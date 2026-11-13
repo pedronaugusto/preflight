@@ -6,8 +6,8 @@
     .paths = .{ "build.zig", "build.zig.zon", "src" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis#688eb2b11a96deb9bef40d8fed31f70892c06f4f",
-            .hash = "aegis-0.2.4-rsxouqrxDAAKNWuauMEXCb0DiNOv0vLWyX2xy0dNEML8",
+            .url = "git+https://github.com/pedronaugusto/aegis#e5a2187000bb9cf05e0f7d20cd09b5c7f8acbf8c",
+            .hash = "aegis-0.2.4-rsxoumsqDQCH1-rjsqugC06sH_1BqYPL4wUScQmUgWOY",
         },
     },
     .dev_dependencies = .{
@@ -15,8 +15,8 @@
             .path = "../..",
         },
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#e8fae93cc7a0858a579f18f9f173f99ffab509c2",
-            .hash = "shakedown-0.6.0-BR8U4_UyGACDv1Jlc8Q1J8QBvht3GkYTgi4SfQxpwj_h",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.5.0#da52bc2e82735906f940a683dd389be2b824adce",
+            .hash = "shakedown-0.5.0-BR8U4wh0FwBSVSfRI-lCTNYLySIZxCQtpQ5-8ochBm0m",
         },
     },
 }

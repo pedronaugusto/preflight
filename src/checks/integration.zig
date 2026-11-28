@@ -1852,26 +1852,36 @@ test "an error one test logs fails that test alone, and a fuzz test after it run
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
+    // Each test writes the names run so far to `ran`: the order the binary ran them in, which
+    // its stderr does not keep (the build prints a test's logged errors with the output around
+    // them, cut where it reads).
+    const ran = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(std.testing.io, ".", a), "ran" });
     var text: std.Io.Writer.Allocating = .init(a);
-    try text.writer.print("const std = @import(\"std\");\ntest \"logs an error\" {{\n    std.debug.print(\"{s}logs an error\\n\", .{{}});\n    std.log.err(\"preflight-error-marker\", .{{}});\n}}\n", .{ran_marker});
-    for (0..4) |i| try text.writer.print("test \"fuzzes {d}\" {{\n    std.debug.print(\"{s}fuzzes {d}\\n\", .{{}});\n    try std.testing.fuzz({{}}, struct {{\n        fn one(_: void, smith: *std.testing.Smith) anyerror!void {{\n            _ = smith;\n        }}\n    }}.one, .{{}});\n}}\n", .{ i, ran_marker, i });
+    try text.writer.print("const std = @import(\"std\");\nvar ran: std.ArrayList(u8) = .empty;\nfn record(name: []const u8) void {{\n    ran.print(std.heap.page_allocator, \"{{s}}\\n\", .{{name}}) catch @panic(\"OOM\");\n    std.Io.Dir.cwd().writeFile(std.testing.io, .{{ .sub_path = \"{f}\", .data = ran.items }}) catch |err| std.debug.panic(\"ran: {{t}}\", .{{err}});\n}}\n", .{std.zig.fmtString(ran)});
+    try text.writer.writeAll("test \"logs an error\" {\n    record(\"logs an error\");\n    std.log.err(\"preflight-error-marker\", .{});\n}\n");
+    for (0..4) |i| try text.writer.print("test \"fuzzes {d}\" {{\n    record(\"fuzzes {d}\");\n    try std.testing.fuzz({{}}, struct {{\n        fn one(_: void, smith: *std.testing.Smith) anyerror!void {{\n            _ = smith;\n        }}\n    }}.one, .{{}});\n}}\n", .{ i, i });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = text.written() });
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    try env.put("PREFLIGHT_TEST_SEED", "42");
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    if (command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
-    try std.testing.expect(!command.succeeded(result));
-    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight-error-marker") != null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "error logs detected") == null);
-    // Every test ran to its end; the one that logged is failed for it.
-    try std.testing.expect(std.mem.find(u8, result.stderr, "5 pass (5 total); 1 error logs") != null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "'sample.test.logs an error' logged 1 errors") != null);
-    // The seed puts a fuzz test after the one that logs, or nothing here
-    // would be tried.
-    const order = try std.mem.join(a, "\n", try ranOrder(a, result.stderr));
-    const logged = std.mem.find(u8, order, "logs an error").?;
-    try std.testing.expect(std.mem.findLast(u8, order, "fuzzes ").? > logged);
+    // A seed fixes the order, but Zig lists a binary's tests in an order of its own, not as
+    // declared, so no seed is known beforehand to run a fuzz test after the one that logs: the
+    // first of these seeds whose run does is the one read.
+    for (1..9) |seed| {
+        try env.put("PREFLIGHT_TEST_SEED", try a.print("{d}", .{seed}));
+        const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        if (command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+        try std.testing.expect(!command.succeeded(result));
+        try std.testing.expect(std.mem.find(u8, result.stderr, "preflight-error-marker") != null);
+        try std.testing.expect(std.mem.find(u8, result.stderr, "error logs detected") == null);
+        // Every test ran to its end; the one that logged is failed for it.
+        try std.testing.expect(std.mem.find(u8, result.stderr, "5 pass (5 total); 1 error logs") != null);
+        try std.testing.expect(std.mem.find(u8, result.stderr, "'sample.test.logs an error' logged 1 errors") != null);
+        const order_ran = try tmp.dir.readFileAlloc(std.testing.io, "ran", a, .limited(1 << 10));
+        try std.testing.expectEqual(5, std.mem.count(u8, order_ran, "\n"));
+        if (!std.mem.endsWith(u8, order_ran, "logs an error\n")) return;
+    }
+    std.debug.print("no seed of 1 to 8 ran a fuzz test after the one that logs\n", .{});
+    return error.TestUnexpectedResult;
 }
 
 /// Whether Zig's fuzzer runs on this host, as `hardened-fuzz` decides it. Where it does not,

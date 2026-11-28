@@ -13,14 +13,14 @@ fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const io = std.testing.io;
     for ([_][]const u8{ "src/testing", "ci" }) |path| try dir.createDirPath(io, path);
     for ([_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" }) |path| {
-        const input = try std.Io.Dir.path.join(a, &.{ root, "sample", path });
+        // The sample as the suite's warm run shaped it (src/testing/fixture_shape.zig): without
+        // the benchmarks and the FreeBSD machine's tests, and built there by a warm run, so a
+        // fixture's build finds what it compiles compiled.
+        const input = try std.Io.Dir.path.join(a, &.{ @import("test_options").fixture_shape, path });
         defer a.free(input);
         const text = try seam.packageFile(io, std.Io.Dir.cwd(), input, a);
         defer a.free(text);
-        // Without the benchmarks, and without the tests of the FreeBSD machine's directories
-        // (a test root of their own, and a host program), which only the sample's FreeBSD run reads.
-        const copied = if (std.mem.eql(u8, path, "build.zig")) try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, text, ".bench = sampleBench(target, optimize),", ""), "    const handshake = machineSide(b, step, target, optimize);\n", "    const handshake: ?Handshake = null;\n") else text;
-        try dir.writeFile(io, .{ .sub_path = path, .data = copied });
+        try dir.writeFile(io, .{ .sub_path = path, .data = text });
     }
     const fixture_root = try dir.realPathFileAlloc(io, ".", a);
     defer a.free(fixture_root);
@@ -2654,12 +2654,17 @@ test "toolchain TSan executes a native consumer and detects an intentional race"
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // A race-free consumer passes its tests under TSan; the racing one below shows the step
-    // runs them there and fails on the race. A run of `hardened-tsan` on the race-free one
-    // showed neither again.
-    const sanitized = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-tsan=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-    if (!command.succeeded(sanitized)) std.debug.print("{s}", .{sanitized.stderr});
-    try std.testing.expect(command.succeeded(sanitized));
+    // A race-free consumer passes its tests under TSan, on Linux, where the hosted
+    // ThreadSanitizer job runs; the racing one below shows the step runs them there and fails
+    // on the race, on every host TSan runs on. A run of `hardened-tsan` on the race-free one
+    // showed neither again (the suite's warm run makes one, to compile TSan's runtime). The
+    // race-free leg compiles the sample's whole suite under TSan, its own minute and more on
+    // a hosted Mac.
+    if (builtin.target.os.tag == .linux) {
+        const sanitized = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-tsan=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        if (!command.succeeded(sanitized)) std.debug.print("{s}", .{sanitized.stderr});
+        try std.testing.expect(command.succeeded(sanitized));
+    }
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
         \\const std = @import("std");
         \\var go: std.atomic.Value(bool) = .init(false);

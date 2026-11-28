@@ -116,6 +116,17 @@ pub fn dev(b: *std.Build, _: type) void {
     options.addOptionPath("bound", bound.getEmittedBin());
     // The fetch tests run the Zig the build runs, as the consumer check does.
     options.addOption([]const u8, "zig", b.graph.zig_exe);
+    // The sample as every fixture takes it (src/testing/fixture_shape.zig), written before the
+    // suite at one place, which each fixture copies and the ThreadSanitizer warm run builds.
+    const fixture_shape = package.path(".zig-cache/fixtures/shape");
+    options.addOptionPathUntracked("fixture_shape", fixture_shape);
+    const shape = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-fixture-shape", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/fixture_shape.zig"), .target = target, .optimize = .debug }) }));
+    shape.step.name = "shape the fixtures' sample";
+    shape.addDirectoryArg2(package.path("sample"), .{});
+    shape.addDirectoryArg2(fixture_shape, .{});
+    shape.addDirectoryArg2(package.path("."), .{});
+    shape.has_side_effects = true;
+    shape.expectExitCode(0);
     // The package developed with bay that the warm run below writes and builds, at one place.
     const developed = package.path(".zig-cache/fixtures/developed");
     options.addOptionPathUntracked("developed", developed);
@@ -147,6 +158,7 @@ pub fn dev(b: *std.Build, _: type) void {
     warm.setCwd(package.path("sample"));
     warm.expectExitCode(0);
     if (fixtures) suite_run.step.dependOn(&warm.step);
+    if (fixtures) suite_run.step.dependOn(&shape.step);
     // And the package build's program, which the hosted runner's tests build (`--build-file`
     // this build.zig, as the runner does): another executable than the gate's
     // `preflight-checks`, so the sample's lint leaves it cold, and its compile (3.5 min at load
@@ -180,6 +192,25 @@ pub fn dev(b: *std.Build, _: type) void {
     warm_developed.has_side_effects = true;
     warm_developed.expectExitCode(0);
     if (fixtures) suite_run.step.dependOn(&warm_developed.step);
+    // And ThreadSanitizer's runtime, which a TSan test compiles from cold (C++ the size of a
+    // package: 17 s of the consumer test's 33 s on a Mac at rest, most of its 149 s on a hosted
+    // macOS runner, nightly run 46172530602), by the sample's own hardened ThreadSanitizer run:
+    // here, beside the compile of the suite, where it was the test's own time. On the hosts
+    // whose TSan the test runs.
+    const host = b.graph.host.result;
+    if (fixtures and (host.os.tag == .linux or host.os.tag == .macos) and (host.cpu.arch == .x86_64 or host.cpu.arch == .aarch64)) {
+        const warm_tsan = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
+        warm_tsan.step.name = "warm the fixtures' cache with ThreadSanitizer";
+        warm_tsan.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
+        warm_tsan.addArg("hardened-tsan");
+        if (held_checks) |path| warm_tsan.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
+        // In the fixtures' own shape, whose build the test's is: the sample's own build is
+        // another runner and another graph, and shared only the runtime (the test still 24 s).
+        warm_tsan.setCwd(fixture_shape);
+        warm_tsan.step.dependOn(&shape.step);
+        warm_tsan.expectExitCode(0);
+        suite_run.step.dependOn(&warm_tsan.step);
+    }
     const suite = &suite_run.step;
     const order = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/order_test.zig"), .target = target, .optimize = .debug }), .filters = test_filters });
     const order_run = b.addRunArtifact(order);

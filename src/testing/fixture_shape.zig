@@ -46,6 +46,14 @@ pub fn main(init: std.process.Init) !void {
         error.PathAlreadyExists, error.AccessDenied, error.PermissionDenied => {},
         else => return err,
     };
+    // Said in the run's log before any test, on every system: whether each fixture's build
+    // reads preflight's packages through a link or copies them (1.1 GB a fixture), which the
+    // cleanup test also says, where a shard's deadline may come first.
+    const kind = if (dir.statFile(io, "zig-pkg", .{ .follow_symlinks = false })) |stat| stat.kind else |err| switch (err) {
+        error.FileNotFound => .unknown,
+        else => return err,
+    };
+    std.log.info("the fixtures' zig-pkg on {t}: {s}", .{ @import("builtin").os.tag, if (kind == .sym_link) "a link to preflight's packages" else "no link, which this system refused: each fixture's build copies preflight's packages" });
 }
 
 /// A fixture's manifest: the sample's package, preflight at `relative`, and its shakedown.

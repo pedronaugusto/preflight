@@ -117,9 +117,13 @@ fn entries(a: std.mem.Allocator, dir: std.Io.Dir) ![][]const u8 {
 /// the Mac, more on a hosted runner); the cleanup unlinks each, as it does the whole link.
 fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) !void {
     const io = std.testing.io;
+    // The link goes as the system made it: a file link (POSIX's) by unlinking it, a directory
+    // link (Windows') by removing it as a directory, which removes the link and never what it
+    // names (nightly run 46185923570 refused `deleteFile` on Windows: IsDir).
     dir.deleteFile(io, "zig-pkg") catch |err| switch (err) {
         // No link: the system refused one.
         error.FileNotFound => {},
+        error.IsDir => try dir.deleteDir(io, "zig-pkg"),
         else => return err,
     };
     try dir.createDir(io, "zig-pkg", .default_dir);

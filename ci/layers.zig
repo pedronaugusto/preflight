@@ -17,6 +17,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "command line", .patterns = &.{"src/cli.zig"} },
     .{ .name = "check index", .patterns = &.{"src/checks.zig"} },
     .{ .name = "structure runner", .patterns = &.{ "src/structure/input.zig", "src/structure.zig", "src/layers_default.zig" } },
+    .{ .name = "project rules", .patterns = &.{"src/project_rules.zig"} },
     .{ .name = "commands", .patterns = &.{"src/main.zig"} },
 };
 pub const required = [_][]const u8{ "src/main.zig", "src/structure.zig", "src/build.zig", "src/runner.zig", "src/order.zig", "src/timings.zig", "src/watchdog.zig" };
@@ -30,6 +31,7 @@ pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "preflight_cputime", .path = "src/runner/cputime.zig" },
     .{ .name = "checks", .path = "src/checks.zig" },
     .{ .name = "facts", .path = "src/facts.zig" },
+    .{ .name = "preflight_project_rules", .path = "src/project_rules.zig" },
 };
 const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named dependencies", .unresolved_only = true, .except_targets = &.{
     "std",

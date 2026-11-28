@@ -67,6 +67,14 @@ pub const Config = struct {
     /// leave waiting on a side that never ran. A host step of such a binary runs where its
     /// tests do: on shard 1/n, or where `PREFLIGHT_SHARD` is unset.
     unsharded: []const *std.Build.Step.Compile = &.{},
+    /// The project's own compiled glint rules: a module whose root declares
+    /// `pub const rules: []const glint.ProjectRule`, given preflight's glint as its `glint`
+    /// import. The lint and `fix` run them in the same glint run as glint's rules and those
+    /// the packages declare, each a finding by default, named in `ci/preflight.json`'s `rules`
+    /// to set it otherwise. They are compiled into preflight's program, so a build that gives
+    /// them compiles that program for its lint, where a hosted job holds one prebuilt
+    /// (`-Dci-checks`) that has none.
+    lint_rules: ?*std.Build.Module = null,
 };
 
 pub const Bench = bench.Bench;
@@ -86,9 +94,10 @@ pub fn dependencyModule(dep: *std.Build.Dependency, name: []const u8) ?*std.Buil
 
 /// The preflight program's root module from `pkg`'s sources, built in `b` for `target`:
 /// ReleaseSafe with glint, which gantry's Zig frontend shares, so gantry is built the
-/// same way, and ensign for its command line. Null while a lazy dependency is still to
-/// be fetched.
-pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Module {
+/// same way, and ensign for its command line. `project_rules` is a project's compiled glint
+/// rules (`Config.lint_rules`), given this glint; null compiles in none. Null while a lazy
+/// dependency is still to be fetched.
+pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget, project_rules: ?*std.Build.Module) ?*std.Build.Module {
     const gantry_dep = pkg.dependencyLazy("gantry", .{ .target = target, .optimize = .safe }) catch return null;
     const gantry = dependencyModule(gantry_dep, "gantry") orelse return null;
     const gantry_zig = dependencyModule(gantry_dep, "gantry.zig") orelse return null;
@@ -98,12 +107,15 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
     const bay = pkg.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch return null;
     // preflight's own aegis (its whole-file read): bay selects one for the whole graph.
     const aegis = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis");
+    // A project's rules are written against the glint that runs them: this one.
+    const rules = project_rules orelse b.createModule(.{ .root_source_file = pkg.path("src/project_rules.zig") });
+    rules.addImport("glint", glint.module("glint"));
     return b.createModule(.{
         .root_source_file = pkg.path("src/main.zig"),
         .target = target,
         .optimize = .safe,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
     });
 }
 
@@ -229,7 +241,14 @@ const Steps = struct {
     /// still to be fetched.
     fn checksTool(steps: Steps, b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?Tool {
         if (steps.checks) |path| return .{ .prebuilt = path };
-        return .{ .compiled = b.addExecutable(.{ .name = "preflight-checks", .root_module = programModule(b, pkg, host) orelse return null }) };
+        return .{ .compiled = b.addExecutable(.{ .name = "preflight-checks", .root_module = programModule(b, pkg, host, null) orelse return null }) };
+    }
+
+    /// The program the lint runs: the checks', or, where the project gives its own glint rules
+    /// (`Config.lint_rules`), preflight's program compiled with them, prebuilt checks or not.
+    fn lintTool(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget, checks: Tool, project_rules: ?*std.Build.Module) ?Tool {
+        const given = project_rules orelse return checks;
+        return .{ .compiled = b.addExecutable(.{ .name = "preflight-lint", .root_module = programModule(b, pkg, host, given) orelse return null }) };
     }
 
     /// `package` is the package checked; `pkg` is the preflight whose sources and tools the gate runs.
@@ -241,6 +260,7 @@ const Steps = struct {
         // The structure program reads its configuration through preflight's own aegis.
         const aegis = pkg.dependency("aegis", .{ .target = host, .optimize = .debug }).module("aegis");
         const executable = steps.checksTool(b, pkg, host) orelse return;
+        const linter = lintTool(b, pkg, host, executable, config.lint_rules) orelse return;
         // What the project holds itself to, from its configuration: a policy misspelt is refused,
         // and held to the family's meanwhile, so nothing it would have caught passes.
         const policy = configure.policy(package, config.config) orelse refused: {
@@ -307,7 +327,7 @@ const Steps = struct {
         for (named) |name| if (b.top_level_steps.contains(name)) for (test_steps.items) |kept| {
             if (std.mem.eql(u8, kept, name)) break;
         } else test_steps.append(b.allocator, name) catch @panic("OOM");
-        const lint = steps.addLint(b, package, pkg, config, executable, gantry, gantry_zig, aegis, test_steps.items);
+        const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, gantry_zig, aegis, test_steps.items);
         const source = lint.checks;
         if (policy == .family) releaseModes(b, config);
         record.counts(b, config.tests, executable, counted);
@@ -342,7 +362,7 @@ const Steps = struct {
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
     /// the lint (glint's and the rest), or the rest alone with `-Dci-lint=false`, and the snippets.
-    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, test_steps: []const []const u8) Lint {
+    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, test_steps: []const []const u8) Lint {
         // A package that declares no structure is held to none.
         const checker = structureChecker(b, pkg, if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, gantry_zig, aegis);
         var format_paths: std.ArrayList([]const u8) = .empty;
@@ -367,7 +387,8 @@ const Steps = struct {
         lint_structure.addArgs(&.{ "--config", config.config });
         lint_structure.setCwd(package.path("."));
         lint_structure.step.dependOn(&format.step);
-        const checks = executable.run(b);
+        // glint's run, with the project's own rules where it gives them (`lintTool`).
+        const checks = linter.run(b);
         checks.addArgs(&.{ "lint", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
         checks.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
         if (steps.release) checks.addArg("--release");
@@ -391,7 +412,7 @@ const Steps = struct {
         source.setCwd(package.path("."));
         source.step.dependOn(&lint_structure.step);
         // `fix`: glint's deterministic fixes written into the sources, then the lint's report.
-        const fixing = executable.run(b);
+        const fixing = linter.run(b);
         fixing.addArgs(&.{ "lint", "--fix", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
         fixing.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
         for (test_steps) |name| fixing.addArgs(&.{ "--test-step", name });

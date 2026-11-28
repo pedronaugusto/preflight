@@ -23,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - preflight passes glint no fact budget: glint's analysis runs at glint's own (100 000 facts a file in glint 0.8; glint 0.9 has none), where preflight raised it to 4 000 000, and a `fact_budget` in `glint.json` is refused by name, read by nothing. glint 0.9 deletes the option, and a preflight that set it would not compile against it.
 
+### Added
+
+- `Config.lint_rules`: a project's own compiled glint rules, a module whose root declares `pub const rules: []const glint.ProjectRule`, given preflight's glint as its `glint` import. The lint and `fix` run them in the same glint run as glint's rules and those the packages declare, each a finding by default; `ci/preflight.json`'s `rules` names one to set its level, any level, the rule being the project's own, and a name no rule has is refused as before. A rule glint would refuse the whole run for (an id below 1000, a name of glint's form or another rule's, no purpose, version 0) is refused by name. A build that gives them compiles preflight's program with them for its lint, the prebuilt one (`-Dci-checks`) holding none: about 100 s on a Mac at 3 cores, cold.
+
 ### Changed
 
 - preflight's own suite runs in fixed parts: three jobs on macOS and two on Windows (`-Dsuite-part=k/3`, `-Dsuite-part=k/2`), each running the integration tests its part lists in `build.zig` (`suite_parts`, balanced once from a Mac's per-test times: 402, 402 and 403 s of three, 604 and 604 s of two), where one job ran past a 15-minute nightly job's time. A unit test holds every integration test in exactly one part of two and one of three. A warm run that one test reads (a package developed with bay, the ThreadSanitizer fixture) runs only in the part that holds the test, and the source checks, the format check and the unit tests in part 1.

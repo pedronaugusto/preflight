@@ -71,7 +71,7 @@ test {
     _ = fuzz;
     // The fixture packages' tests, the nightly tier's heavy leg; a run without them leaves
     // them out (`-Dfixtures=false`).
-    if (@import("test_options").fixture_tests) _ = integration;
+    if (@import("suite_options").fixture_tests) _ = integration;
     _ = runners;
     _ = attest;
     _ = manifest;
@@ -88,4 +88,35 @@ test {
     _ = phases;
     _ = @import("checks/workflow_test.zig");
     _ = @import("deprecations.zig");
+}
+
+test "every integration test is in one part of two and one of three, and each part's names are integration tests" {
+    const std = @import("std");
+    const integration_source = @embedFile("checks/integration.zig");
+    const parts = @import("suite_options").parts;
+    var lines = std.mem.splitScalar(u8, integration_source, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "test \"") or !std.mem.endsWith(u8, line, "\" {")) continue;
+        const name = line["test \"".len .. line.len - "\" {".len];
+        var found: usize = 0;
+        for (parts) |entry| found += @intFromBool(std.mem.eql(u8, entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..], name)); // safe: build.zig writes two tabs
+        if (found != 1) {
+            std.log.err("integration test \"{s}\" is in {d} entries of build.zig's suite_parts, not one", .{ name, found });
+            return error.UnevenParts;
+        }
+    }
+    for (parts) |entry| {
+        const name = entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..]; // safe: build.zig writes two tabs
+        // Zig filters by a name's part: a listed name inside another test's name would run that
+        // test in this part too.
+        var holding: usize = 0;
+        var tests = std.mem.splitScalar(u8, integration_source, '\n');
+        while (tests.next()) |line| {
+            if (std.mem.startsWith(u8, line, "test \"") and std.mem.find(u8, line, name) != null) holding += 1;
+        }
+        if (holding != 1) {
+            std.log.err("suite_parts names \"{s}\", which {d} integration tests' names hold, not one", .{ name, holding });
+            return error.UnevenParts;
+        }
+    }
 }

@@ -907,6 +907,49 @@ test "the sample's clean code passes the gate, beside a style rule reported at i
     try std.testing.expect(std.mem.find(u8, result.stderr, style) != null);
 }
 
+test "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // One rule, a finding at each file's first token: as little of glint's rule context as a
+    // rule can read. Kept in the fixtures' cache, at one path, so the lint program compiled
+    // with it is compiled once and found there after.
+    const rules = try std.Io.Dir.path.join(a, &.{ try fixtureCache(a), "project-rules", "rules.zig" });
+    try std.Io.Dir.cwd().createDirPath(io, std.Io.Dir.path.dirname(rules).?);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rules, .data =
+        \\const glint = @import("glint");
+        \\const own: glint.Rule = @fromBackingInt(1000);
+        \\fn check(context: *glint.RuleContext) glint.RuleContext.Error!void {
+        \\    try context.at(own, 0, "preflight-project-rule-marker");
+        \\}
+        \\pub const rules: []const glint.ProjectRule = &.{.{ .definition = .{ .id = own, .name = "OWN_RULE", .group = .family_policy, .purpose = "marks each file it reads" }, .check = check }};
+        \\
+    });
+    try edit(a, tmp.dir, "build.zig", ".tests = step,", try a.print(".tests = step,\n        .lint_rules = b.createModule(.{{ .root_source_file = .{{ .cwd_relative = \"{f}\" }} }}),", .{std.zig.fmtString(rules)}));
+    // A finding by default: the lint fails on it.
+    const found = try lintFixture(a, tmp.dir);
+    if (command.succeeded(found) or std.mem.find(u8, found.stderr, "OWN_RULE") == null) std.debug.print("{s}\n", .{found.stderr});
+    try std.testing.expect(!command.succeeded(found));
+    try std.testing.expect(std.mem.find(u8, found.stderr, "preflight-project-rule-marker") != null);
+    // Off by its name, in the family's policy too: the lint passes, and the rule says nothing.
+    const config = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"glint\": {\"rules\": [{\"id\": \"{s}\", \"level\": \"off\"}]}}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = try std.mem.replaceOwned(u8, a, config, "{s}", "OWN_RULE") });
+    const off = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(off)) std.debug.print("{s}\n", .{off.stderr});
+    try std.testing.expect(command.succeeded(off));
+    try std.testing.expect(std.mem.find(u8, off.stderr, "preflight-project-rule-marker") == null);
+    // A name no rule of the run has is refused, as ever.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = try std.mem.replaceOwned(u8, a, config, "{s}", "OWN_RULX") });
+    const misspelt = try lintFixture(a, tmp.dir);
+    try std.testing.expect(!command.succeeded(misspelt));
+    if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule glint has") == null) std.debug.print("{s}\n", .{misspelt.stderr});
+    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule glint has") != null);
+}
+
 test "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -15,6 +15,31 @@ test {
     _ = assembly;
 }
 
+test "the project's compiled rules are refused by name where glint would refuse the whole run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    const none = struct {
+        fn check(_: *glint.RuleContext) glint.RuleContext.Error!void {}
+    }.check;
+    const declared = [_]glint.RuleDefinition{.{ .id = @fromBackingInt(@intCast(2000)), .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } }};
+    const good = [_]glint.ProjectRule{.{ .definition = .{ .id = @fromBackingInt(@intCast(1000)), .name = "OWN_RULE", .group = .family_policy, .purpose = "p", .version = 1 }, .check = none }};
+    try std.testing.expectEqual(@as(usize, 1), projectDefinitions(&c, &good, &declared).len);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    const bad = [_]glint.ProjectRule{
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(999)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1001)), .name = "Z_FORM", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1002)), .name = "bad-name", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1003)), .name = "NO_PURPOSE", .group = .family_policy, .purpose = "" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1004)), .name = "NO_VERSION", .group = .family_policy, .purpose = "p", .version = 0 }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1005)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(2000)), .name = "SAME_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1006)), .name = "A007", .group = .family_policy, .purpose = "p" }, .check = none },
+    };
+    _ = projectDefinitions(&c, &bad, &declared);
+    try std.testing.expectEqual(@as(usize, bad.len), c.errors);
+}
+
 pub const Inputs = struct {
     gpa: std.mem.Allocator,
     /// `ci/preflight.json`.
@@ -30,6 +55,9 @@ pub const Inputs = struct {
     /// modules' public declarations. A site a ban decides by a type is decided where a root
     /// holds its function, and counted not reached where none does.
     compiled: []const []const u8 = &.{},
+    /// The project's own compiled rules (`Config.lint_rules`), run beside glint's and the
+    /// packages'.
+    project_rules: []const glint.ProjectRule = &.{},
 };
 
 /// How many lines of one kind a run prints before it counts the rest.
@@ -62,7 +90,8 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
             return;
         },
     };
-    try chosen.resolve(c, declared);
+    const project_definitions = projectDefinitions(c, inputs.project_rules, declared);
+    try chosen.resolve(c, declared, project_definitions);
     if (c.errors != errors) return;
     var files: std.ArrayList(glint.FileConfig) = .empty;
     for (assembled.selected, 0..) |file, index| {
@@ -74,6 +103,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     for (compiled, roots) |*one, *root| one.* = root;
     var report = glint.run(inputs.gpa, &assembled.project, .{
         .config = chosen.base,
+        .project_rules = inputs.project_rules,
         .files = files.items,
         .io = c.io,
         .compiled = compiled,
@@ -89,6 +119,30 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     if (inputs.fix) try applyFixes(c, &assembled.project, &report);
     judge(c, chosen, &assembled.project, &report, inputs.release);
     assertions(c, &assembled.project, &report);
+}
+
+/// The definitions of the project's compiled rules, each refused by name where glint would
+/// refuse the whole run: an id below 1000, which glint keeps for its own rules; a name of
+/// glint's form (a letter and digits, as Z001), not letters, digits and underscores, or over 64
+/// bytes; no purpose; version 0; an id or a name another project rule or a package's rule has.
+pub fn projectDefinitions(c: *src.Context, rules: []const glint.ProjectRule, declared: []const glint.RuleDefinition) []const glint.RuleDefinition {
+    const definitions = c.a.alloc(glint.RuleDefinition, rules.len) catch @panic("OOM");
+    for (rules, definitions, 0..) |rule, *definition, i| {
+        definition.* = rule.definition;
+        const name = definition.name;
+        const id = @backingInt(definition.id);
+        if (id < 1000) c.fail("glint: the project rule {s} has id {d}: glint keeps the ids below 1000 for its own rules", .{ name, id });
+        const formed = name.len != 0 and name.len <= 64 and for (name) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and byte != '_') break false;
+        } else true;
+        if (!formed) c.fail("glint: the project rule `{s}`: a name is 1 to 64 letters, digits and underscores", .{name});
+        if (glint.parseRule(name, &.{}) != null or (name.len != 0 and std.mem.findScalar(u8, "ZPD", name[0]) != null)) c.fail("glint: the project rule {s}: a name starting Z, P or D is of glint's own form", .{name});
+        if (definition.purpose.len == 0) c.fail("glint: the project rule {s} says no purpose", .{name});
+        if (definition.version == 0) c.fail("glint: the project rule {s} has version 0: a rule's version starts at 1", .{name});
+        for (definitions[0..i]) |earlier| if (earlier.id == definition.id or std.mem.eql(u8, earlier.name, name)) c.fail("glint: the project rules {s} and {s} share an id or a name", .{ earlier.name, name });
+        for (declared) |other| if (other.id == definition.id or std.mem.eql(u8, other.name, name)) c.fail("glint: the project rule {s} has the id or the name of {s}, which {s} declares", .{ name, other.name, if (other.declared) |by| by.package else "a package" });
+    }
+    return definitions;
 }
 
 /// Writes each source glint's fixes change (`zig build fix`): the deterministic answers and an

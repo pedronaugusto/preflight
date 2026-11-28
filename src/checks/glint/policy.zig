@@ -85,6 +85,9 @@ pub const Policy = struct {
     pending: []const Pending = &.{},
     /// The rules the run's packages declare, once `resolve` read them.
     declared: []const glint.RuleDefinition = &.{},
+    /// The project's own compiled rules (`Config.lint_rules`), once `resolve` read them: run
+    /// over every file the lint reads, not only what the package ships.
+    compiled: []const glint.RuleDefinition = &.{},
     function_limit: u32,
     /// Where function length is checked: the shipped `sources`, and any path
     /// a `function_limits` pattern names.
@@ -145,11 +148,14 @@ pub const Policy = struct {
 
     /// The policy once the run's packages are read: each rule they declare at its weight (a ban
     /// a finding, hygiene a report, each off where it is off by default), amended by what the
-    /// repository named; then each name glint itself does not have resolved against them. A
-    /// name no rule of the run has fails here.
-    pub fn resolve(policy: *Policy, c: *src.Context, definitions: []const glint.RuleDefinition) !void {
+    /// repository named; each of the project's compiled rules a finding, or the level the
+    /// repository named for it, which the family's floor does not bound, the rule being the
+    /// project's own; then each name glint itself does not have resolved against them. A name
+    /// no rule of the run has fails here.
+    pub fn resolve(policy: *Policy, c: *src.Context, definitions: []const glint.RuleDefinition, compiled: []const glint.RuleDefinition) !void {
         const a = c.a;
         policy.declared = definitions;
+        policy.compiled = compiled;
         var findings: std.ArrayList(glint.Rule) = .empty;
         try findings.appendSlice(a, policy.findings);
         for (definitions) |definition| {
@@ -167,10 +173,25 @@ pub const Policy = struct {
             if (weight == .finding) try findings.append(a, definition.id);
             policy.base = try withLevel(a, policy.base, definition.id, levelOf(weight));
         }
+        for (compiled) |definition| {
+            var weight: Weight = .finding;
+            for (policy.pending) |named| if (std.mem.eql(u8, named.name, definition.name)) {
+                weight = switch (named.level) {
+                    .gate => .gate,
+                    .report => .report,
+                    .off => .off,
+                };
+            };
+            if (weight == .finding) try findings.append(a, definition.id);
+            policy.base = try withLevel(a, policy.base, definition.id, levelOf(weight));
+        }
         for (policy.pending) |named| {
-            for (definitions) |each| {
-                if (std.mem.eql(u8, each.name, named.name)) break;
-            } else c.fail("glint: {s}", .{refusal(c, named.name)});
+            const resolvable = for (definitions) |each| {
+                if (std.mem.eql(u8, each.name, named.name)) break true;
+            } else for (compiled) |each| {
+                if (std.mem.eql(u8, each.name, named.name)) break true;
+            } else false;
+            if (!resolvable) c.fail("glint: {s}", .{refusal(c, named.name)});
         }
         policy.findings = findings.items;
     }
@@ -587,7 +608,7 @@ test "a package's rules join the policy at its weights once the run's table is r
         \\{"glint":{"rules":[{"id":"A004","level":"gate"}]}}
     ), test_shipped)).?;
     try std.testing.expectEqual(@as(usize, 1), policy.pending.len);
-    try policy.resolve(&c, &table);
+    try policy.resolve(&c, &table, &.{});
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expectEqual(.report, policy.base.level(ban));
     try std.testing.expect(policy.fails(ban));
@@ -597,12 +618,40 @@ test "a package's rules join the policy at its weights once the run's table is r
     try std.testing.expect(policy.shippedBan(ban) and policy.shippedBan(.P007) and !policy.shippedBan(.Z026));
     try std.testing.expectEqual(.off, (try policy.forFile(c.a, "bench/main.zig")).level(ban));
     var unknown = (try parse(&c, try parsed(c.a, "{\"glint\":{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}}"), test_shipped)).?;
-    try unknown.resolve(&c, &table);
+    try unknown.resolve(&c, &table, &.{});
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     // Under the family's policy a package's rule may only be raised.
     var family_policy = (try parse(&c, try parsed(c.a, "{\"policy\":\"family\",\"glint\":{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"}]}}"), test_shipped)).?;
-    try family_policy.resolve(&c, &table);
+    try family_policy.resolve(&c, &table, &.{});
     try std.testing.expectEqual(@as(usize, 2), c.errors);
+}
+
+test "the project's compiled rules join the policy as findings, at any level the repository names, over every file it reads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    const own: glint.Rule = @fromBackingInt(@intCast(1000));
+    const quiet: glint.Rule = @fromBackingInt(@intCast(1001));
+    const compiled = [_]glint.RuleDefinition{
+        .{ .id = own, .name = "OWN_RULE", .group = .family_policy, .purpose = "p" },
+        .{ .id = quiet, .name = "QUIET_RULE", .group = .family_policy, .purpose = "p" },
+    };
+    // Under the family's policy too: the floor bounds what a package declares, not the
+    // project's own rules.
+    var policy = (try parse(&c, try parsed(c.a,
+        \\{"policy":"family","glint":{"rules":[{"id":"QUIET_RULE","level":"off"}]}}
+    ), test_shipped)).?;
+    try policy.resolve(&c, &.{}, &compiled);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqual(.report, policy.base.level(own));
+    try std.testing.expect(policy.fails(own));
+    try std.testing.expectEqual(.off, policy.base.level(quiet));
+    try std.testing.expect(!policy.fails(quiet));
+    try std.testing.expect(!policy.shippedBan(own));
+    try std.testing.expectEqual(.report, (try policy.forFile(c.a, "bench/main.zig")).level(own));
+    var unknown = (try parse(&c, try parsed(c.a, "{\"glint\":{\"rules\":[{\"id\":\"OWN_RULX\",\"level\":\"gate\"}]}}"), test_shipped)).?;
+    try unknown.resolve(&c, &.{}, &compiled);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
 }
 
 test "a repository amends the policy by rule and cannot swap it for another profile" {

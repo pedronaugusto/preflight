@@ -71,6 +71,8 @@ test "a fixture's cleanup removes its link to the packages and leaves the packag
     var linked = std.testing.tmpDir(.{});
     try linkPackages(a, linked.dir, owner_root);
     try linked.dir.access(io, "zig-pkg/dep-0.0.0-sentinel/src/root.zig", .{});
+    // What the system made of the link (a directory link, or a junction), which the line below says.
+    const kind = (try linked.dir.statFile(io, "zig-pkg", .{ .follow_symlinks = false })).kind;
     linked.cleanup();
     try owner.dir.access(io, "zig-pkg/dep-0.0.0-sentinel/src/root.zig", .{});
     // A fixture's own `zig-pkg`, each package a link, and a package the test writes there.
@@ -95,6 +97,9 @@ test "a fixture's cleanup removes its link to the packages and leaves the packag
     const after = try entries(a, packages);
     try std.testing.expectEqual(before.len, after.len);
     for (before, after) |x, y| try std.testing.expectEqualStrings(x, y);
+    // Said in the run's log on every system, Windows's above all, where deleting through a
+    // directory link was unproven: the evidence is this line, not the test's silence.
+    std.debug.print("preflight: a fixture's cleanup on {t}: its zig-pkg a {t}, which the cleanup removed, leaving every package behind it ({d} of preflight's)\n", .{ builtin.os.tag, kind, after.len });
 }
 
 /// The names in `dir`, sorted.
@@ -299,6 +304,10 @@ test "format checks owned sources and ignores extracted dependency packages" {
         try tmp.dir.createDirPath(io, path);
         try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ path, "value.zig" }), .data = foreign });
     }
+    // An example ships nowhere: the danger rules hold the sources (in them the same conversion
+    // is P007's site, which the family's gate test fails).
+    try tmp.dir.createDir(io, "examples", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "examples/value.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\n" });
     const valid = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     if (valid.term != .exited or valid.term.exited != 0) std.debug.print("{s}", .{valid.stderr});
     try std.testing.expect(valid.term == .exited and valid.term.exited == 0);
@@ -307,20 +316,9 @@ test "format checks owned sources and ignores extracted dependency packages" {
     const invalid = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(invalid.term == .exited and invalid.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, invalid.stderr, "non-conforming formatting") != null);
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test {}\n" });
-    try tmp.dir.createDir(io, "examples", .default_dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "examples/value.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\n" });
-    // An example ships nowhere: the danger rules hold the sources.
-    const example = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(example.term == .exited and example.term.exited == 0);
-    // In the sources a pointer conversion is P007's site: without a suppression it fails the gate.
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\ntest {}\n" });
-    const cast = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(cast.term == .exited and cast.term.exited != 0);
-    try std.testing.expect(std.mem.find(u8, cast.stderr, "P007: src/sample.zig:2:") != null);
 }
 
-test "lint maps an options module whose options name paths, and a module rooted in a file the build embeds" {
+test "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -328,209 +326,103 @@ test "lint maps an options module whose options name paths, and a module rooted 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
+    // One build of every shape, read by one lint: each shape a test of its own compiled a build
+    // runner and ran a lint of its own, and seven of them were a minute of a hosted shard.
     try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    // An options module whose options name paths, and a module rooted in a file the build embeds.
         \\    const options = b.addOptions();
         \\    options.addOptionPath("data", b.path("README.md"));
         \\    options.addOption(u32, "count", 3);
         \\    module.addOptions("options", options);
-        \\    module.addImport("listing", b.createModule(.{ .root_source_file = b.addWriteFiles().add("listing.zig", "pub const names = [_][]const u8{\"a\"};\n") }));
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\ntest \"reads both\" {\n    _ = @import(\"options\").data;\n    _ = @import(\"options\").count;\n    _ = @import(\"listing\").names;\n}\n" }) });
-    // The builds of the CI's targets each name a generated root by its own step index: one text
-    // is one module across them.
-    const workflow = try aegis.own.readFile(io, std.Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ root, "sample", "ci", "workflow.json" }), a, .fromRaw(1024 * 1024));
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = workflow });
-    // The layer check takes the two modules as the package's own named dependencies.
-    try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"options\", \"listing\" }");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-}
-
-test "lint reads a name two modules that both compile a file bind to two files as either" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // The test module and a second module over the same root, each binding `dep` to its own file.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
-        \\    module.addImport("dep", b.createModule(.{ .root_source_file = b.path("src/first.zig") }));
-        \\    const other = b.createModule(.{ .root_source_file = module.root_source_file, .target = module.resolved_target, .imports = &.{.{ .name = "dep", .module = b.createModule(.{ .root_source_file = b.path("src/second.zig") }) }} });
+        \\    const listing = b.createModule(.{ .root_source_file = b.addWriteFiles().add("listing.zig", "pub const names = [_][]const u8{\"a\"};\n") });
+        \\    module.addImport("listing", listing);
+        \\    // The test module and a second module over the same root, each binding `dep` to its own file.
+        \\    const first = b.createModule(.{ .root_source_file = b.path("src/first.zig") });
+        \\    module.addImport("dep", first);
+        \\    const other = b.createModule(.{ .root_source_file = module.root_source_file, .target = module.resolved_target, .imports = &.{
+        \\        .{ .name = "dep", .module = b.createModule(.{ .root_source_file = b.path("src/second.zig") }) },
+        \\        .{ .name = "options", .module = options.createModule() },
+        \\        .{ .name = "listing", .module = listing },
+        \\    } });
         \\    b.getInstallStep().dependOn(&b.addTest(.{ .root_module = other }).step);
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/first.zig", .data = "pub const value: u32 = 1;\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/second.zig", .data = "pub const value: u32 = 2;\n" });
-    const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\ntest \"reads either\" {\n    _ = @import(\"dep\").value;\n}\n" }) });
-    try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"dep\" }");
-    try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/first.zig\", \"src/second.zig\" } }");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-}
-
-test "lint reads a negative fixture the build compiles expecting its error, the package's own module bound as that compilation binds it" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // A ci/ fixture that must not compile (cloak's ci/weak_options.zig): its compilation is a
-    // step of the build expecting the error, never a `zig build-exe` a tool runs by hand.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    // A ci/ fixture that must not compile (cloak's ci/weak_options.zig): its compilation is a
+        \\    // step of the build expecting the error, never a `zig build-exe` a tool runs by hand.
         \\    const negative = b.addObject(.{ .name = "negative", .root_module = b.createModule(.{ .root_source_file = b.path("ci/negative.zig"), .target = module.resolved_target, .imports = &.{.{ .name = "preflight_sample", .module = module }} }) });
         \\    negative.expect_errors = .{ .contains = "refused by design" };
         \\    b.getInstallStep().dependOn(&negative.step);
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/negative.zig", .data = "const sample = @import(\"preflight_sample\");\ncomptime {\n    _ = sample;\n    @compileError(\"refused by design\");\n}\n" });
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    // The build holds the fixture's error.
-    const built = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{}), .cwd = .{ .dir = tmp.dir } });
-    if (built.term != .exited or built.term.exited != 0) std.debug.print("{s}", .{built.stderr});
-    try std.testing.expect(built.term == .exited and built.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "no module of this build compiles it"));
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-}
-
-test "lint reads a module whose root the build copies, from a source directory or as one file, as the file it copies" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // ensign's second aegis: a dependency's sources copied to another path, a module of their own.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    b.step("negative", "The negative fixture's compile, expecting its error").dependOn(&negative.step);
+        \\    // ensign's second aegis: a dependency's sources copied to another path, a module of their own.
         \\    const copies = b.addWriteFiles();
         \\    const copied_dir = copies.addCopyDirectory(b.path("src"), "copy", .{ .include_extensions = &.{".zig"} });
         \\    const copied_file = copies.addCopyFile(b.path("src/sample.zig"), "one/sample.zig");
-        \\    const reader = b.addObject(.{ .name = "reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reads_copy.zig"), .target = module.resolved_target, .imports = &.{
+        \\    const copy_reader = b.addObject(.{ .name = "copy-reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reads_copy.zig"), .target = module.resolved_target, .imports = &.{
         \\        .{ .name = "copied", .module = b.createModule(.{ .root_source_file = copied_dir.path(b, "sample.zig"), .target = module.resolved_target }) },
         \\        .{ .name = "single", .module = b.createModule(.{ .root_source_file = copied_file, .target = module.resolved_target }) },
         \\    } }) });
-        \\    b.getInstallStep().dependOn(&reader.step);
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/reads_copy.zig", .data = "const copied = @import(\"copied\");\nconst single = @import(\"single\");\ncomptime {\n    _ = copied;\n    _ = single;\n}\n" });
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-}
-
-test "lint reads a test runner of the package's own with the bindings of the test it runs" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // reactor's bench/v11/runner.zig and preflight's src/runner.zig: a file Zig compiles as a
-    // test's runner, reaching the modules the test's root module binds.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
-        \\    const measured = b.addTest(.{ .name = "measured", .root_module = b.createModule(.{ .root_source_file = b.path("src/sample.zig"), .target = module.resolved_target, .imports = &.{.{ .name = "harness", .module = b.createModule(.{ .root_source_file = b.path("ci/harness.zig"), .target = module.resolved_target }) }} }) });
+        \\    b.getInstallStep().dependOn(&copy_reader.step);
+        \\    // reactor's bench/v11/runner.zig and preflight's src/runner.zig: a file Zig compiles as a
+        \\    // test's runner, reaching the modules the test's root module binds.
+        \\    const measured = b.addTest(.{ .name = "measured", .root_module = b.createModule(.{ .root_source_file = b.path("src/sample.zig"), .target = module.resolved_target, .imports = &.{
+        \\        .{ .name = "harness", .module = b.createModule(.{ .root_source_file = b.path("ci/harness.zig"), .target = module.resolved_target }) },
+        \\        .{ .name = "options", .module = options.createModule() },
+        \\        .{ .name = "listing", .module = listing },
+        \\        .{ .name = "dep", .module = first },
+        \\    } }) });
         \\    measured.root_module.addAnonymousImport("std_runner", .{ .root_source_file = b.graph.path(.zig_lib, "compiler/test_runner.zig") });
         \\    measured.test_runner = .{ .path = b.path("ci/runner.zig"), .mode = .simple };
         \\    b.getInstallStep().dependOn(&measured.step);
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/harness.zig", .data = "pub const rounds: u32 = 3;\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/runner.zig", .data = "const builtin = @import(\"builtin\");\nconst harness = @import(\"harness\");\npub const std_runner = @import(\"std_runner\");\npub fn main() void {\n    for (0..harness.rounds) |_| {\n        for (builtin.test_functions) |test_fn| test_fn.func() catch |err| @panic(@errorName(err));\n    }\n}\n" });
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "no module of this build compiles it"));
-}
-
-test "lint reads a module a build step makes as an external module: translate-c's output and a Run step's output file" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // hull's sdl and vt (translate-c) and ghostty_themes (a host tool's output): bytes that
-    // exist only after a build step runs, so the configuration holds none to read.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    // hull's sdl and vt (translate-c) and ghostty_themes (a host tool's output): bytes that
+        \\    // exist only after a build step runs, so the configuration holds none to read.
         \\    const defs = b.addTranslateC(.{ .root_source_file = b.path("ci/defs.h"), .target = module.resolved_target.?, .optimize = .debug }).createModule();
         \\    const tool = b.addExecutable(.{ .name = "table-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/tool.zig"), .target = b.graph.host }) });
         \\    const table = b.addRunArtifact(tool).addOutputFileArg2("table.zig", .{});
-        \\    const reader = b.addObject(.{ .name = "reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reads_made.zig"), .target = module.resolved_target, .imports = &.{
+        \\    const made_reader = b.addObject(.{ .name = "made-reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reads_made.zig"), .target = module.resolved_target, .imports = &.{
         \\        .{ .name = "defs", .module = defs },
         \\        .{ .name = "table", .module = b.createModule(.{ .root_source_file = table }) },
         \\    } }) });
-        \\    b.getInstallStep().dependOn(&reader.step);
-        \\    const tests = b.addTest(.{ .root_module = module });
-        \\
-    );
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/defs.h", .data = "#define ANSWER 42\nint add(int a, int b);\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/tool.zig", .data = "const std = @import(\"std\");\npub fn main(init: std.process.Init) !void {\n    const args = try init.minimal.args.toSlice(init.arena.allocator());\n    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = \"pub const rows: u32 = 3;\\n\" });\n}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/reads_made.zig", .data = "const defs = @import(\"defs\");\nconst table = @import(\"table\");\ncomptime {\n    _ = defs.ANSWER;\n    _ = table.rows;\n}\n" });
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
-    try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "names no module"));
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "no module of this build compiles it"));
-}
-
-test "a test compiled with a runner of the package's own and never run is a harness, owed no run" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    // reactor's bench/v11: a suite its own runner drives at bench time, compiled by check alone.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    b.getInstallStep().dependOn(&made_reader.step);
+        \\    // reactor's bench/v11: a suite its own runner drives at bench time, compiled by check alone.
         \\    const harness = b.addTest(.{ .name = "harness", .root_module = b.createModule(.{ .root_source_file = b.path("ci/suite.zig"), .target = module.resolved_target }) });
         \\    harness.test_runner = .{ .path = b.path("ci/harness_runner.zig"), .mode = .simple };
         \\    b.getInstallStep().dependOn(&harness.step);
         \\    const tests = b.addTest(.{ .root_module = module });
         \\
     );
+    const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\ntest \"reads both\" {\n    _ = @import(\"options\").data;\n    _ = @import(\"options\").count;\n    _ = @import(\"listing\").names;\n}\ntest \"reads either\" {\n    _ = @import(\"dep\").value;\n}\n" }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/first.zig", .data = "pub const value: u32 = 1;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/second.zig", .data = "pub const value: u32 = 2;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/negative.zig", .data = "const sample = @import(\"preflight_sample\");\ncomptime {\n    _ = sample;\n    @compileError(\"refused by design\");\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/reads_copy.zig", .data = "const copied = @import(\"copied\");\nconst single = @import(\"single\");\ncomptime {\n    _ = copied;\n    _ = single;\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/harness.zig", .data = "pub const rounds: u32 = 3;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/runner.zig", .data = "const builtin = @import(\"builtin\");\nconst harness = @import(\"harness\");\npub const std_runner = @import(\"std_runner\");\npub fn main() void {\n    for (0..harness.rounds) |_| {\n        for (builtin.test_functions) |test_fn| test_fn.func() catch |err| @panic(@errorName(err));\n    }\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/defs.h", .data = "#define ANSWER 42\nint add(int a, int b);\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/tool.zig", .data = "const std = @import(\"std\");\npub fn main(init: std.process.Init) !void {\n    const args = try init.minimal.args.toSlice(init.arena.allocator());\n    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = \"pub const rows: u32 = 3;\\n\" });\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/reads_made.zig", .data = "const defs = @import(\"defs\");\nconst table = @import(\"table\");\ncomptime {\n    _ = defs.ANSWER;\n    _ = table.rows;\n}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/suite.zig", .data = "test \"measured\" {}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/harness_runner.zig", .data = "const builtin = @import(\"builtin\");\npub fn main() void {\n    for (builtin.test_functions) |test_fn| test_fn.func() catch |err| @panic(@errorName(err));\n}\n" });
+    // The builds of the CI's targets each name a generated root by its own step index: one text
+    // is one module across them.
+    const workflow = try aegis.own.readFile(io, std.Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ root, "sample", "ci", "workflow.json" }), a, .fromRaw(1024 * 1024));
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = workflow });
+    // The layer check takes the generated and bound modules as the package's own named
+    // dependencies, and the two bound files as its sources.
+    try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"options\", \"listing\", \"dep\" }");
+    try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/first.zig\", \"src/second.zig\" } }");
     const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    // The build holds the negative fixture's error as the one it expects. The other shapes are
+    // read, never built, as their packages' lints read them.
+    const built = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"negative"}), .cwd = .{ .dir = tmp.dir } });
+    if (built.term != .exited or built.term.exited != 0) std.debug.print("{s}", .{built.stderr});
+    try std.testing.expect(built.term == .exited and built.term.exited == 0);
     const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
     try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "never run"));
+    for ([_][]const u8{ "names no module", "no module of this build compiles it", "never run" }) |refusal| {
+        if (std.mem.find(u8, linted.stderr, refusal) != null) std.debug.print("the lint said \"{s}\":\n{s}", .{ refusal, linted.stderr });
+        try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, refusal));
+    }
 }
 
 test "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it" {
@@ -811,12 +703,8 @@ fn fixtureGit(a: std.mem.Allocator, dir: std.Io.Dir, args: []const []const u8) !
     if (result.term != .exited or result.term.exited != 0) return error.FixtureGitFailed;
 }
 
-/// The sample fixture linted with `text` as its source, or as the fixture writes it when null:
-/// each case one lint of its own, so no test holds several and comes near the watchdog's bound.
-fn lintSample(text: ?[]const u8, rule: ?[]const u8, fails: bool) !void {
-    return lintSampleWith(text, rule, fails, &.{}, null);
-}
-
+/// The sample fixture linted with `text` as its source, or as the fixture writes it when null,
+/// with build options `options` and `config` as its ci/preflight.json when given.
 fn lintSampleWith(text: ?[]const u8, rule: ?[]const u8, fails: bool, options: []const []const u8, config: ?[]const u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -870,29 +758,78 @@ test "outside the family's policy a shipped ban reports and does not fail the ga
     try lintSampleWith(cast, "P007", true, &.{"-Dci-release"}, project);
 }
 
-test "the default policy gates P005: a debug print left in" {
-    try lintSample("const std = @import(\"std\");\npub fn work() void {\n    std.debug.print(\"hi\", .{});\n}\ntest {}\n", "P005", true);
+/// Whether the lint failed on rule `id` at `site` (`file:line:`): a failing finding's line
+/// starts with its rule, a reported one's with `glint: `.
+fn failedAt(output: []const u8, id: []const u8, site: []const u8) bool {
+    var lines = std.mem.tokenizeAny(u8, output, "\r\n");
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, id) and std.mem.startsWith(u8, line[id.len..], ": ") and std.mem.startsWith(u8, line[id.len + 2 ..], site)) return true;
+    }
+    return false;
 }
 
-test "the family's policy fails a shipped ban's site: runtime safety switched off (P007)" {
-    try lintSample("pub fn work() void {\n    @setRuntimeSafety(false);\n}\ntest {}\n", "P007", true);
+test "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try bareConsumer(tmp.dir);
+    // Each finding on a line of its own, read by one lint: a lint each was a build and a run of
+    // the checks apiece, on a fixture whose sources alone differed.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\pub fn work() void {
+        \\    std.debug.print("hi", .{});
+        \\}
+        \\pub fn unchecked() void {
+        \\    @setRuntimeSafety(false);
+        \\}
+        \\pub fn old() ?usize {
+        \\    return std.mem.indexOfScalar(u8, "x", 'x');
+        \\}
+        \\pub fn view(p: *u8) *u32 {
+        \\    return @ptrCast(@alignCast(p)); // aegis: boundary(A019): the kernel wrote a u32 there
+        \\}
+        \\pub fn at(address: usize) *const u8 {
+        \\    return @ptrFromInt(address);
+        \\}
+        \\test {}
+        \\
+    });
+    const result = try lintFixture(a, tmp.dir);
+    const sites = [_][2][]const u8{ .{ "P005", "src/sample.zig:3:" }, .{ "P007", "src/sample.zig:6:" }, .{ "Z011", "src/sample.zig:9:" }, .{ "P007", "src/sample.zig:12:" }, .{ "P007", "src/sample.zig:15:" } };
+    for (sites) |site| if (!failedAt(result.stderr, site[0], site[1])) std.debug.print("the lint did not fail on {s} at {s}; it printed:\n{s}\n", .{ site[0], site[1], result.stderr });
+    for (sites) |site| try std.testing.expect(failedAt(result.stderr, site[0], site[1]));
+    try std.testing.expect(!command.succeeded(result));
 }
 
-test "the default policy gates Z011: a deprecated std function" {
-    try lintSample("const std = @import(\"std\");\npub fn old() ?usize { return std.mem.indexOfScalar(u8, \"x\", 'x'); }\ntest {}\n", "Z011", true);
-}
-
-test "a style rule is reported with its site and does not fail the gate" {
-    try lintSample("pub const BadName = 1;\ntest {}\n", "Z006", false);
-}
-
-test "a shipped ban's site a suppression names passes; the old escape form fails until fixed" {
-    try lintSample("pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // glint-ignore: P007 -- the kernel wrote a u32 there\n}\ntest {}\n", null, false);
-    try lintSample("pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // aegis: boundary(A019): the kernel wrote a u32 there\n}\ntest {}\n", "P007", true);
-}
-
-test "the sample's clean code passes the gate" {
-    try lintSample(null, null, false);
+test "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const source = try seam.packageFile(io, tmp.dir, "src/sample.zig", a);
+    const lines = std.mem.count(u8, source, "\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{
+        source,
+        \\pub const BadName = 1;
+        \\pub fn view(p: *u8) *u32 {
+        \\    return @ptrCast(@alignCast(p)); // glint-ignore: P007 -- the kernel wrote a u32 there
+        \\}
+        \\
+    }) });
+    const result = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // The style finding is reported where it is, and fails nothing.
+    const style = try a.print("glint: Z006: src/sample.zig:{d}:", .{lines + 1});
+    if (std.mem.find(u8, result.stderr, style) == null) std.debug.print("the lint reported no {s}; it printed:\n{s}\n", .{ style, result.stderr });
+    try std.testing.expect(std.mem.find(u8, result.stderr, style) != null);
 }
 
 test "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" {
@@ -1402,7 +1339,7 @@ test "the watchdog fails a stalled test by name and phase" {
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1024 * 1024));
-    const bounded = try std.mem.replaceOwned(u8, a, script, ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"a stall test\" } }");
+    const bounded = try std.mem.replaceOwned(u8, a, script, ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
     try std.testing.expect(!std.mem.eql(u8, script, bounded));
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = bounded });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\ntest \"stalls\" {\n    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);\n}\n" });
@@ -1425,7 +1362,7 @@ test "the watchdog names a stalled test that holds the stderr lock, as a hung cr
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"a stall test\" } }");
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\test "stalls holding stderr" {
@@ -1449,7 +1386,7 @@ test "the watchdog names the Io teardown of a test that leaves a task running" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"a teardown test\" } }");
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
     // The task outlives the test body and ignores cancelation, so the backend's
     // teardown, which waits for it, is what stalls.
     const leaving =
@@ -1525,7 +1462,7 @@ test "a test the watchdog ends leaves no process it started running" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"a tree test\" } }");
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
     // One process holds the tests' output and one does not: neither outlives
     // the run, as an integration test's `zig build` once outlived its test.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
@@ -1849,7 +1786,7 @@ test "a test's pending cancel survives a stack capture under preflight's runner,
     var own = std.testing.tmpDir(.{});
     defer own.cleanup();
     try ownRunner(a, own.dir);
-    try edit(a, own.dir, "build.zig", "preflight.addCi(b, b, .{", "preflight.addCi(b, b, .{ .test_timeout = .{ .off = \"the upstream runner\" },");
+    try edit(a, own.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .off = \"the upstream runner\" }");
     try own.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = cancel_through_capture });
     try bareConsumer(own.dir);
     const upstream = try gate(a, own.dir, &.{});
@@ -2311,6 +2248,20 @@ test "without shakedown a stranger's benchmarks are built, smoke-run and run, wi
     try std.testing.expect(std.mem.find(u8, listed.stdout, "bench-ab") == null);
 }
 
+/// The fixture's build of `args` with the artifacts `kinds` broken: it fails, by each one's error.
+fn expectBroken(a: std.mem.Allocator, dir: std.Io.Dir, args: []const []const u8, kinds: []const []const u8) !void {
+    const broken = try a.print("-Dbroken={s}", .{try std.mem.join(a, ",", kinds)});
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ args, &.{broken} })), .cwd = .{ .dir = dir } });
+    try std.testing.expect(result.term == .exited and result.term.exited != 0);
+    for (kinds) |kind| {
+        const said = try a.print("broken artifact: {s}", .{kind});
+        if (std.mem.find(u8, result.stderr, said) == null) {
+            std.log.err("the build {s} did not say \"{s}\"; it printed:\n{s}", .{ broken, said, result.stderr });
+            return error.ArtifactNotNamed;
+        }
+    }
+}
+
 test "owner cross objects retain SDK declarations and validate every artifact" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2326,7 +2277,7 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         \\pub fn build(b: *std.Build) void {
         \\    const target = b.standardTargetOptions(.{});
         \\    const optimize = b.standardOptimizeOption(.{});
-        \\    const broken = b.option([]const u8, "broken", "artifact to break") orelse "";
+        \\    const broken = b.option([]const u8, "broken", "the artifacts to break, comma-separated") orelse "";
         \\    const options = b.addOptions();
         \\    options.addOption([]const u8, "broken", broken);
         \\    const native = b.addLibrary(.{ .name = "native", .linkage = .static, .root_module = b.createModule(.{ .root_source_file = b.path("src/native.zig"), .target = target, .optimize = optimize }) });
@@ -2354,7 +2305,7 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         \\}
         \\
     });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/native.zig", .data = "const std = @import(\"std\");\nconst options = @import(\"options\");\nexport fn nativeValue() u32 { if (comptime std.mem.eql(u8, options.broken, \"native\")) @compileError(\"broken artifact\"); return 7; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/native.zig", .data = "const std = @import(\"std\");\nconst options = @import(\"options\");\nexport fn nativeValue() u32 { if (comptime std.mem.find(u8, \",\" ++ options.broken ++ \",\", \",native,\") != null) @compileError(\"broken artifact: native\"); return 7; }\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\const builtin = @import("builtin");
@@ -2363,7 +2314,7 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         \\extern "c" fn SecCopyErrorMessageString(i32, ?*anyopaque) ?*anyopaque;
         \\extern "c" fn CFRelease(*anyopaque) void;
         \\pub fn value(comptime kind: []const u8) u32 {
-        \\    if (comptime std.mem.eql(u8, kind, options.broken)) @compileError("broken artifact");
+        \\    if (comptime std.mem.find(u8, "," ++ options.broken ++ ",", "," ++ kind ++ ",") != null) @compileError("broken artifact: " ++ kind);
         \\    if (builtin.os.tag == .macos) {
         \\        if (SecCopyErrorMessageString(0, null)) |message| CFRelease(message);
         \\    }
@@ -2382,18 +2333,14 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(result.term == .exited and result.term.exited == 0);
     }
-    for ([_][]const u8{ "test", "helper", "bench", "native" }) |kind| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false", try a.print("-Dbroken={s}", .{kind}) }), .cwd = .{ .dir = tmp.dir } });
-        try std.testing.expect(result.term == .exited and result.term.exited != 0);
-        try std.testing.expect(std.mem.find(u8, result.stderr, "broken artifact") != null);
+    // Each artifact `ci-check` compiles fails it broken, by its own error: those built over the
+    // native library in one build, and the library, which they wait on, alone.
+    for ([_][]const []const u8{ &.{ "test", "helper", "bench" }, &.{"native"} }) |kinds| {
+        try expectBroken(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }, kinds);
     }
     // `check` compiles what `ci-check` does here, running none of it: a benchmark and a program
     // the tests run (as an example is) fail it broken, where a benchmark failed only `test`'s smoke run.
-    for ([_][]const u8{ "helper", "bench" }) |kind| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "check", "-Dci-lint=false", try a.print("-Dbroken={s}", .{kind}) }), .cwd = .{ .dir = tmp.dir } });
-        try std.testing.expect(result.term == .exited and result.term.exited != 0);
-        try std.testing.expect(std.mem.find(u8, result.stderr, "broken artifact") != null);
-    }
+    try expectBroken(a, tmp.dir, &.{ "check", "-Dci-lint=false" }, &.{ "helper", "bench" });
     // The timed ReleaseFast program is a distinct artifact from the Debug one
     // `ci-check` compiles. A successful Debug compile must not hide an error in
     // that artifact, so `ci-check-bench`, which the release tier runs,
@@ -2843,38 +2790,35 @@ fn rootsFixture(a: std.mem.Allocator, dir: std.Io.Dir, build: []const u8, files:
     try dir.writeFile(std.testing.io, .{ .sub_path = "ci/layers.zig", .data = layered });
 }
 
-/// A build whose tests step runs the sample's tests and the tests of `run_root`, and whose
-/// `check` compiles the tests of `compiled_root` without running them.
-fn rootsBuild(a: std.mem.Allocator, run_root: ?[]const u8, compiled_root: ?[]const u8) ![]const u8 {
-    var text: std.Io.Writer.Allocating = .init(a);
-    try text.writer.writeAll(
-        \\const std = @import("std");
-        \\const preflight = @import("preflight");
-        \\pub fn build(b: *std.Build) void {
-        \\    const target = b.standardTargetOptions(.{});
-        \\    const optimize = b.standardOptimizeOption(.{});
-        \\    const module = b.addModule("preflight_sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
-        \\    const test_step = b.step("test", "tests");
-        \\    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
-        \\
-    );
-    if (run_root) |path| try text.writer.print("    test_step.dependOn(&b.addRunArtifact(b.addTest(.{{ .name = \"run-tests\", .root_module = b.createModule(.{{ .root_source_file = b.path(\"{s}\"), .target = target, .optimize = optimize }}) }})).step);\n", .{path});
-    if (compiled_root) |path| try text.writer.print("    b.step(\"check\", \"compile\").dependOn(&b.addTest(.{{ .name = \"compiled-tests\", .root_module = b.createModule(.{{ .root_source_file = b.path(\"{s}\"), .target = target, .optimize = optimize }}) }}).step);\n", .{path});
-    try text.writer.writeAll(
-        \\    preflight.addCi(b, b, .{ .tests = test_step });
-        \\}
-        \\
-    );
-    return text.written();
-}
+/// The roots tests' one build, whatever their sources: its tests step runs the sample's tests
+/// and src/run.zig's, and its `check` compiles src/run.zig's tests again and src/compiled.zig's
+/// without running them. A build each, the tests compiled a build runner each (3.5 s on a Mac).
+const roots_build =
+    \\const std = @import("std");
+    \\const preflight = @import("preflight");
+    \\pub fn build(b: *std.Build) void {
+    \\    const target = b.standardTargetOptions(.{});
+    \\    const optimize = b.standardOptimizeOption(.{});
+    \\    const module = b.addModule("preflight_sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+    \\    const test_step = b.step("test", "tests");
+    \\    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    \\    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "run-tests", .root_module = b.createModule(.{ .root_source_file = b.path("src/run.zig"), .target = target, .optimize = optimize }) })).step);
+    \\    const check = b.step("check", "compile");
+    \\    check.dependOn(&b.addTest(.{ .name = "again-tests", .root_module = b.createModule(.{ .root_source_file = b.path("src/run.zig"), .target = target, .optimize = optimize }) }).step);
+    \\    check.dependOn(&b.addTest(.{ .name = "compiled-tests", .root_module = b.createModule(.{ .root_source_file = b.path("src/compiled.zig"), .target = target, .optimize = optimize }) }).step);
+    \\    preflight.addCi(b, b, .{ .tests = test_step });
+    \\}
+    \\
+;
 
-test "lint fails a test artifact compiled and never run, and the files only it reaches" {
+test "lint fails a test artifact compiled and never run, and the files only it reaches, and passes a root compiled again beside the run that runs it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try rootsFixture(a, tmp.dir, try rootsBuild(a, null, "src/compiled.zig"), &.{
+    try rootsFixture(a, tmp.dir, roots_build, &.{
+        .{ "src/run.zig", "test \"run\" {}\n" },
         .{ "src/compiled.zig", "const reached = @import(\"reached.zig\");\ntest \"compiled\" {\n    _ = reached;\n}\n" },
         .{ "src/reached.zig", "test \"reached\" {}\n" },
     });
@@ -2883,6 +2827,8 @@ test "lint fails a test artifact compiled and never run, and the files only it r
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/reached.zig: tests are unreachable") != null);
+    // src/run.zig's tests are compiled again (again-tests) beside the run that runs them: no refusal.
+    try std.testing.expectEqual(null, std.mem.find(u8, result.stderr, "src/run.zig: its tests are compiled"));
 }
 
 test "lint takes a test root kept beside the package, in ci, without shipping it" {
@@ -2917,29 +2863,17 @@ test "lint takes a test root kept beside the package, in ci, without shipping it
     try std.testing.expect(command.succeeded(result));
 }
 
-test "lint passes a test root compiled again beside the run that runs it" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try rootsFixture(a, tmp.dir, try rootsBuild(a, "src/both.zig", "src/both.zig"), &.{.{ "src/both.zig", "test \"both\" {}\n" }});
-    const result = try lintFixture(a, tmp.dir);
-    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expect(command.succeeded(result));
-}
-
 test "the tests step fails a run root that holds no test" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try rootsFixture(a, tmp.dir, try rootsBuild(a, "src/empty.zig", null), &.{.{ "src/empty.zig", "pub const value = 1;\n" }});
+    try rootsFixture(a, tmp.dir, roots_build, &.{ .{ "src/run.zig", "pub const value = 1;\n" }, .{ "src/compiled.zig", "test \"compiled\" {}\n" } });
     const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-    if (std.mem.find(u8, result.stderr, "src/empty.zig") == null) std.debug.print("{s}\n", .{result.stderr});
+    if (std.mem.find(u8, result.stderr, "src/run.zig") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
-    try std.testing.expect(std.mem.find(u8, result.stderr, "src/empty.zig (run-tests): the binary holds no test") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "src/run.zig (run-tests): the binary holds no test") != null);
 }
 
 test "a test artifact two runs run takes preflight's runner in both" {
@@ -2974,7 +2908,7 @@ test "toolchain hosted runner prints the tests counted per root" {
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try rootsFixture(a, tmp.dir, try rootsBuild(a, "src/two.zig", null), &.{.{ "src/two.zig", "test \"one\" {}\ntest \"two\" {}\n" }});
+    try rootsFixture(a, tmp.dir, roots_build, &.{ .{ "src/run.zig", "test \"one\" {}\ntest \"two\" {}\n" }, .{ "src/compiled.zig", "test \"compiled\" {}\n" } });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
     const fixture_root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     const owner = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, root, a);
@@ -2992,9 +2926,9 @@ test "toolchain hosted runner prints the tests counted per root" {
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     const output = try std.mem.concat(a, u8, &.{ result.stdout, result.stderr });
-    if (std.mem.find(u8, output, "src/sample.zig ") == null or std.mem.find(u8, output, "src/two.zig 2") == null) std.debug.print("{s}", .{output});
+    if (std.mem.find(u8, output, "src/sample.zig ") == null or std.mem.find(u8, output, "src/run.zig 2") == null) std.debug.print("{s}", .{output});
     try std.testing.expect(std.mem.find(u8, output, "src/sample.zig ") != null);
-    try std.testing.expect(std.mem.find(u8, output, "src/two.zig 2") != null);
+    try std.testing.expect(std.mem.find(u8, output, "src/run.zig 2") != null);
 }
 
 test "toolchain canonical sample declares its benchmark artifacts" {

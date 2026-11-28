@@ -512,14 +512,12 @@ test "an analysis glint did not finish is never a pass, whatever its findings" {
     // Source its lowering rejects.
     try f.file("src/root.zig", "pub fn twice() void {\n    const a = 1;\n    const a = 2;\n    _ = a;\n}\n");
     try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
-    // Work it ran out of budget for.
-    const with_std: assembly.Build = .{ .std_dir = @import("test_options").zig_std };
-    try f.file("src/root.zig", "const std = @import(\"std\");\npub fn run() void {\n    _ = std.mem;\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{" ++ paths ++ "}", with_std));
-    // The budget is glint's option, in glint.json.
-    try f.file("glint.json", "{\"fact_budget\":1}");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", with_std) != 0);
+    // A budget glint.json writes, which preflight passes to nothing.
+    try f.file("src/root.zig", "pub const x = 1;\n");
+    try f.file("glint.json", "{\"fact_budget\":4000000}");
+    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
     try f.file("glint.json", "{}");
+    try std.testing.expectEqual(@as(usize, 0), try f.run("{" ++ paths ++ "}", .{}));
     // A suppression that suppresses nothing.
     try f.file("src/root.zig", "// glint-ignore: Z026 -- there is no empty catch here\npub const x = 1;\n");
     try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);

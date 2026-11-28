@@ -347,7 +347,7 @@ more) and a line of the shipped bans' findings.
 ```json
 "glint": {
   "rules": [{"id": "A004", "level": "gate"}, {"id": "Z006", "level": "gate"}],
-  "fact_budget": 4000000, "max_line_length": 100,
+  "max_line_length": 100,
   "disallowed": [{"source": "src/io.zig", "declaration": "write", "reason": "...", "replacement": "..."}]
 }
 ```

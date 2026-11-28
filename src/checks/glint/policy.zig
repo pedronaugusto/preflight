@@ -8,10 +8,6 @@ const src = @import("../source.zig");
 const seam = @import("../input.zig");
 const family = @import("../../family.zig");
 
-/// Work glint may do on one run. The largest repository preflight checks fits in
-/// a fraction of it; a run that spends it is incomplete, never green.
-pub const fact_budget: usize = 4_000_000;
-
 /// The family's one door for durability: only airlock makes a file durable, because only
 /// airlock says what a sync reached (its levels, the refusals std turns into panics). Under the
 /// family's policy every package's production code is held to it by what a reference resolves
@@ -316,11 +312,10 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
 
     var base: glint.Config = glint.Config.none();
     base.strict_suppressions = true;
-    base.fact_budget = fact_budget;
     base.metrics = true;
     // glint's own code options have one home, the repository's glint.json, which a glint run
-    // without preflight reads too: its seams, test inputs, limits, disallowed declarations and
-    // fact budget. Its profile and rules are the glint command line's selection, which
+    // without preflight reads too: its seams, test inputs, limits and disallowed
+    // declarations. Its profile and rules are the glint command line's selection, which
     // preflight's policy replaces.
     try glintOptions(c, &base);
 
@@ -479,7 +474,9 @@ fn glintOptions(c: *src.Context, base: *glint.Config) !void {
     if (has(written, "max_nesting")) base.max_nesting = options.max_nesting;
     if (has(written, "max_stack_array")) base.max_stack_array = options.max_stack_array;
     if (has(written, "disallowed")) base.disallowed = options.disallowed;
-    if (has(written, "fact_budget")) base.fact_budget = options.fact_budget;
+    // glint's analysis runs at its own budget, and glint 0.9 has none: a budget written here
+    // would be read by nothing.
+    if (has(written, "fact_budget")) c.fail("glint.json: `fact_budget` is not an option preflight passes: glint's analysis runs at its own budget", .{});
     if (has(written, "seams")) base.seams = options.seams;
     if (has(written, "test_inputs")) base.test_inputs = options.test_inputs;
     // The function-length options are preflight's (`function_limit`, `function_exceptions`):

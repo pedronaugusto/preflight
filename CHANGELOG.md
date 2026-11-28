@@ -21,6 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `-Dci-timings` and `Config.timings_enabled` are gone, with the timing record they asked for. A job whose `args` pass `-Dci-timings` is refused by name, as Zig refuses it of a build.
 
+- preflight passes glint no fact budget: glint's analysis runs at glint's own (100 000 facts a file in glint 0.8; glint 0.9 has none), where preflight raised it to 4 000 000, and a `fact_budget` in `glint.json` is refused by name, read by nothing. glint 0.9 deletes the option, and a preflight that set it would not compile against it.
+
 ### Changed
 
 - The watchdogs judge progress, not wall time: a test's bound (120 s by default) and every bounded run's (300 s, or its own) end a process tree that used no CPU time for that long, every process it started counted (Linux's `/proc`, macOS's `proc_pid_rusage`, FreeBSD's, NetBSD's, OpenBSD's and DragonFly's `kinfo_proc`, Windows' job object). A deadlock, or a wait nothing completes, fails by name as before; a test a loaded machine or a throttle slows still uses CPU time and runs on, where the wall-clock bound ended it. A test that spins uses CPU time without end: a hosted job's deadline ends it, named.

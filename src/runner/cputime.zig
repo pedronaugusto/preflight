@@ -87,18 +87,42 @@ const Linux = struct {
             // A process's directory is its number; the others (self, net) are the kernel's.
             if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
             const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
-            var path: [32]u8 = undefined;
-            const line = proc.readFile(io, try std.mem.print(&path, "{s}/stat", .{entry.name}), &buffer) catch |err| switch (err) {
-                // It ended since the listing (procfs's ESRCH, which Zig names FileNotFound):
-                // what it used is its parent's once waited for.
-                error.FileNotFound => continue,
-                else => |e| return e,
-            };
+            // Null for one that ended since the listing: what it used is its parent's once
+            // waited for.
+            const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
             const read = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
             const parent = std.math.cast(std.posix.pid_t, read.parent) orelse return error.ProcessStatUnread;
             try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = read.ticks *| (std.time.ns_per_s / hz) });
         }
         return sum(gpa, table.items, root);
+    }
+
+    /// The `/proc/<pid>/stat` line of the process `name` names, or null for one that ended
+    /// since the listing. procfs says so at the open (ENOENT, Zig's FileNotFound) or, once the
+    /// file is open, at the read (ESRCH), which Zig's reader takes for an unexpected errno: a
+    /// test the watchdog read as its process exited failed on it (bay's nightly run
+    /// 46188321682, hardened-tsan and a train's plan, "unexpected errno: 3"). The read is the
+    /// system's own here, its errno read.
+    fn statLine(io: std.Io, proc: std.Io.Dir, name: []const u8, buffer: []u8) !?[]const u8 {
+        var path: [32]u8 = undefined;
+        const file = proc.openFile(io, try std.mem.print(&path, "{s}/stat", .{name}), .{}) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => |e| return e,
+        };
+        defer file.close(io);
+        var filled: usize = 0;
+        while (filled < buffer.len) {
+            const count = std.os.linux.read(file.handle, buffer[filled..].ptr, buffer.len - filled);
+            switch (std.os.linux.errno(count)) {
+                .SUCCESS => if (count == 0) break else {
+                    filled += count;
+                },
+                .INTR => continue,
+                .SRCH => return null,
+                else => |e| return std.posix.unexpectedErrno(e),
+            }
+        }
+        return buffer[0..filled];
     }
 };
 

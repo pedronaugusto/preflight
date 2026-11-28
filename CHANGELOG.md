@@ -40,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The watchdog's reading of a test's process tree on Linux takes a process that ends between opening its `/proc/<pid>/stat` and reading it for ended, as it took one gone before the open: the read answers ESRCH, which Zig's reader counted unexpected, and the watchdog failed the test whose processes it could no longer read (bay's nightly run 46188321682, "unexpected errno: 3" under ThreadSanitizer and in a train's plan).
 - A package with benchmarks configures on a branch git keeps packed, whose directory packing pruned (`wip/x` after `git pack-refs`, which leaves no `refs/heads/wip/`): the benchmarks' provenance watched that directory, which was not there; it now watches the nearest directory on the way to the branch's loose ref that exists, so a commit that makes the ref configures the build again.
 - Only a missing file reads as absent: the build's `exists`, the held git's kept build and the guest's network marker took any `access` error, cancellation among them, as no file; a denied, failed or cancelled access now stops the build, naming the path, or returns its error. The watchdog's scan of a process's descriptors returns a cancellation instead of ending the scan.
 - The workflow reader measures a block scalar (`run: |`) from its entry's indentation, as YAML does, not from its key's column: an anchor before the key (`- &name run: |`) put the script's end past the anchor's name, and a `uses:` line inside the script read as a key.

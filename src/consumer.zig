@@ -237,7 +237,8 @@ fn byHash(key: []const u8) bool {
 /// their own, so a consumer has none of the package's cached packages (Zig 0.17's `--system`
 /// asserts on a lazy package it finds only in the global cache), and one for them all, since
 /// none fetches into it: what it holds is compiled (compiler_rt and the like, most of a cold
-/// consumer build), once for every configuration, not again in each.
+/// consumer build), once for every configuration, not again in each. What it compiles is the
+/// build's own global cache's, linked (`shareCompiled`): its packages alone are apart.
 const consumers_cache = "preflight-consumer/.zig-global-cache";
 
 /// What names a package the consumer's build takes, by its hash and where it is:
@@ -312,7 +313,14 @@ pub fn main(init: std.process.Init) !void {
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try manifest(a, shape.package, relative) });
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try script(a, shape) });
     var env = try init.environ_map.clone(a);
-    try cwd.createDirPath(io, args[8]);
+    var consumers = try cwd.createDirPathOpen(io, args[8], .{});
+    defer consumers.close(io);
+    if (try shareCompiled(io, a, global.borrow().*, try cwd.realPathFileAlloc(io, args[7], a), consumers) == .apart) {
+        var buffer: [256]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+        try stderr.interface.writeAll("check-consumer: this system refused a link to Zig's own cache, so the consumer's build compiles Zig's build tools and compiler_rt anew, which takes longer\n");
+        try stderr.interface.flush();
+    }
     try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args[8], a));
     const packages = try cwd.realPathFileAlloc(io, args[3], a);
     var child = try std.process.spawn(io, .{ .argv = &.{ args[1], "build", "--system", packages }, .cwd = .{ .path = directory }, .environ_map = &env });
@@ -336,6 +344,31 @@ pub fn main(init: std.process.Init) !void {
 
 /// The directory the consumer's build takes its packages from (`--system`), emptied: what an
 /// earlier check put there is a link or a copy, and the packages it names are elsewhere.
+/// The directories of Zig's global cache that hold what it compiled (its build tools, the
+/// `maker` above all, compiler_rt and the like) and its scratch, from which it renames into
+/// them: every one but the packages (`p`), which stay the consumers' own.
+const compiled_dirs = [_][]const u8{ "h", "o", "z", "b", "tmp" };
+
+/// Links each of the consumers' global cache's `compiled_dirs` to the build's own, so a
+/// consumer's build takes what the build compiled. A cache of their own compiled Zig's
+/// `maker` from cold in each job's first consumer build (54 s on a Mac at rest, more on a
+/// hosted runner), and the fixture tests' first consumer check with it. A directory there
+/// already (an earlier preflight's) holds what it compiled and is kept. Where the system
+/// refuses a link, the consumers keep directories of their own: `.apart`, which the check says.
+fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_path: []const u8, consumers: std.Io.Dir) !enum { shared, apart } {
+    for (compiled_dirs) |name| {
+        try global.createDirPath(io, name);
+        consumers.symLink(io, try std.Io.Dir.path.join(a, &.{ global_path, name }), name, .{ .is_directory = true }) catch |err| switch (err) {
+            // Linked by an earlier check, or another configuration's at once; or a directory
+            // of an earlier preflight's.
+            error.PathAlreadyExists => {},
+            error.AccessDenied, error.PermissionDenied => return .apart,
+            else => return err,
+        };
+    }
+    return .shared;
+}
+
 fn gatherStart(io: std.Io, cwd: std.Io.Dir, path: []const u8) !std.Io.Dir {
     try cwd.deleteTree(io, path);
     return cwd.createDirPathOpen(io, path, .{});
@@ -520,6 +553,36 @@ test "a module is optional where a configuration leaves it out" {
     try std.testing.expect(!optional(&.{both}, "relic_lfs"));
     try std.testing.expect(optional(&.{ both, without }, "relic_lfs"));
     try std.testing.expect(!optional(&.{ both, without }, "relic"));
+}
+
+test "the consumers' cache takes what the build's cache compiled and keeps its packages apart; a directory of its own already is kept" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "global/o/abc");
+    try tmp.dir.writeFile(io, .{ .sub_path = "global/o/abc/maker", .data = "compiled" });
+    try tmp.dir.createDirPath(io, "global/p/pkg-0.0.0-x");
+    // An earlier preflight's consumers' cache, with a `z` of its own.
+    try tmp.dir.createDirPath(io, "consumers/z");
+    try tmp.dir.writeFile(io, .{ .sub_path = "consumers/z/kept", .data = "" });
+    var global = try tmp.dir.openDir(io, "global", .{});
+    defer global.close(io);
+    var consumers = try tmp.dir.openDir(io, "consumers", .{});
+    defer consumers.close(io);
+    const global_path = try tmp.dir.realPathFileAlloc(io, "global", a);
+    // Where the system refuses links the check says so, and has nothing to assert here.
+    if (try shareCompiled(io, a, global, global_path, consumers) == .apart) return error.SkipZigTest;
+    try std.testing.expectEqualStrings("compiled", try consumers.readFileAlloc(io, "o/abc/maker", a, .limited(64)));
+    // What a consumer's build writes there is the build's cache's.
+    try consumers.writeFile(io, .{ .sub_path = "h/manifest.txt", .data = "" });
+    try global.access(io, "h/manifest.txt", .{});
+    try consumers.access(io, "z/kept", .{});
+    try std.testing.expectError(error.FileNotFound, consumers.access(io, "p", .{}));
+    // A second check, or another configuration's at once, finds them linked.
+    try std.testing.expectEqual(.shared, try shareCompiled(io, a, global, global_path, consumers));
 }
 
 test "a package fetched by hash is copied for the consumer, one reached by path is not" {

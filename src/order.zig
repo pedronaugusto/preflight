@@ -64,8 +64,7 @@ pub fn init(io: std.Io, process: std.process.Init.Minimal, args: []const []const
     defer gpa.free(names);
     for (tests, names) |test_fn, *name| name.* = test_fn.name;
     const selected = try assign(gpa, names, shard);
-    var random = std.Random.DefaultPrng.init(seed);
-    random.random().shuffle(usize, selected);
+    shuffle(seed, selected);
     if (!announce) return selected;
     var buffer: [256]u8 = undefined;
     var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
@@ -75,6 +74,12 @@ pub fn init(io: std.Io, process: std.process.Init.Minimal, args: []const []const
     }
     try stderr.interface.flush();
     return selected;
+}
+
+/// Puts `selected`, a binary's test indices, in the order `seed` runs them.
+pub fn shuffle(seed: u32, selected: []usize) void {
+    var random = std.Random.DefaultPrng.init(seed);
+    random.random().shuffle(usize, selected);
 }
 
 /// The share of a binary's tests the job's shard `parsed` runs: an unsharded binary's are all of

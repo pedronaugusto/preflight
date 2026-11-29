@@ -90,7 +90,7 @@ test {
     _ = @import("deprecations.zig");
 }
 
-test "every integration test is in one part of two and one of three, and each part's names are integration tests" {
+test "every integration test is in one part of three, and each part's names are integration tests" {
     const std = @import("std");
     const integration_source = @embedFile("checks/integration.zig");
     const parts = @import("suite_options").parts;
@@ -99,14 +99,14 @@ test "every integration test is in one part of two and one of three, and each pa
         if (!std.mem.startsWith(u8, line, "test \"") or !std.mem.endsWith(u8, line, "\" {")) continue;
         const name = line["test \"".len .. line.len - "\" {".len];
         var found: usize = 0;
-        for (parts) |entry| found += @intFromBool(std.mem.eql(u8, entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..], name)); // safe: build.zig writes two tabs
+        for (parts) |entry| found += @intFromBool(std.mem.eql(u8, entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..], name)); // safe: build.zig writes one tab
         if (found != 1) {
             std.log.err("integration test \"{s}\" is in {d} entries of build.zig's suite_parts, not one", .{ name, found });
             return error.UnevenParts;
         }
     }
     for (parts) |entry| {
-        const name = entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..]; // safe: build.zig writes two tabs
+        const name = entry[std.mem.findScalarLast(u8, entry, '\t').? + 1 ..]; // safe: build.zig writes one tab
         // Zig filters by a name's part: a listed name inside another test's name would run that
         // test in this part too.
         var holding: usize = 0;

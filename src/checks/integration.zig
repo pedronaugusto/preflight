@@ -8,6 +8,7 @@ const command = @import("command.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const paths = @import("paths.zig");
+const test_order = @import("preflight_order");
 
 fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const io = std.testing.io;
@@ -707,33 +708,6 @@ fn fixtureGit(a: std.mem.Allocator, dir: std.Io.Dir, args: []const []const u8) !
     if (result.term != .exited or result.term.exited != 0) return error.FixtureGitFailed;
 }
 
-/// The sample fixture linted with `text` as its source, or as the fixture writes it when null,
-/// with build options `options` and `config` as its ci/preflight.json when given.
-fn lintSampleWith(text: ?[]const u8, rule: ?[]const u8, fails: bool, options: []const []const u8, config: ?[]const u8) !void {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    if (text) |source| {
-        try bareConsumer(tmp.dir);
-        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = source });
-    }
-    if (config) |settings| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = settings });
-    const result = try lintFixtureWith(a, tmp.dir, options);
-    // A failing test shows the lint output it did not find the rule in.
-    if (rule) |id| {
-        if (std.mem.find(u8, result.stderr, id) == null) {
-            std.log.err("the lint reported no {s}; it printed:\n{s}", .{ id, result.stderr });
-            return error.RuleNotReported;
-        }
-    }
-    const ended = result.term == .exited and (result.term.exited != 0) == fails;
-    if (!ended) std.log.err("the lint {s}; it printed:\n{s}", .{ if (fails) "passed" else "failed", result.stderr });
-    try std.testing.expect(ended);
-}
-
 test "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -753,13 +727,6 @@ test "a red lint and a failing unit test are each reported: the suite runs whate
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, result.stderr, "P005") != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "the sample's own check") != null);
-}
-
-test "outside the family's policy a shipped ban reports and does not fail the gate; the release tier fails it" {
-    const project = "{\"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"]}";
-    const cast = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\ntest {}\n";
-    try lintSampleWith(cast, "P007", false, &.{}, project);
-    try lintSampleWith(cast, "P007", true, &.{"-Dci-release"}, project);
 }
 
 /// Whether the lint failed on rule `id` at `site` (`file:line:`): a failing finding's line
@@ -938,21 +905,6 @@ fn adapting(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     try edit(a, dir, "ci/preflight.json", "\"policy\": \"family\", ", "");
 }
 
-test "without the family's policy, a project that doesn't release with bay keeps its CHANGELOG its own" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    try adapting(a, tmp.dir);
-    // The same CHANGELOG the family's policy refuses (the test before): not bay's to read here.
-    try edit(a, tmp.dir, "CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n## [0.1.0] - 2026-10-21\n\n### Added\n\n- The sample.\n");
-    const result = try lintFixture(a, tmp.dir);
-    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expect(command.succeeded(result));
-}
-
 test "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -982,27 +934,42 @@ test "a test the default build compiles ReleaseFast passes the lint, and a progr
     try std.testing.expect(std.mem.find(u8, installed.stderr, "sample-fast") == null);
 }
 
-test "without the family's policy, a program the build installs ReleaseFast is the project's choice" {
+test "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try adapting(a, tmp.dir);
+    try bareConsumer(tmp.dir);
+    // Each on one fixture, read by one lint, as the family's policy refuses each (the tests
+    // before): a shipped ban, a pointer made of an integer (P007);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\ntest {}\n" });
+    // a CHANGELOG that is not bay's to read here;
+    try edit(a, tmp.dir, "CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n## [0.1.0] - 2026-10-21\n\n### Added\n\n- The sample.\n");
+    // and a program the build installs ReleaseFast.
     const anchor = "    b.step(\"check\", \"Compile the sample\").dependOn(&tests.step);\n";
-    try tmp.dir.createDirPath(std.testing.io, "tool");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "tool/main.zig", .data = "pub fn main() void {}\n" });
-    // The program the family's policy refuses (the test before).
+    try tmp.dir.createDirPath(io, "tool");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tool/main.zig", .data = "pub fn main() void {}\n" });
     try edit(a, tmp.dir, "build.zig", anchor, anchor ++
         \\    b.installArtifact(b.addExecutable(.{ .name = "sample-tool", .root_module = b.createModule(.{ .root_source_file = b.path("tool/main.zig"), .target = target, .optimize = .fast }) }));
         \\
     );
-    const installed = try lintFixture(a, tmp.dir);
-    if (!command.succeeded(installed)) std.debug.print("{s}\n", .{installed.stderr});
-    try std.testing.expect(command.succeeded(installed));
+    // The ban reported, and nothing failing.
+    const adapted = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(adapted) or std.mem.find(u8, adapted.stderr, "P007") == null) std.debug.print("{s}\n", .{adapted.stderr});
+    try std.testing.expect(command.succeeded(adapted));
+    try std.testing.expect(std.mem.find(u8, adapted.stderr, "P007") != null);
+    try std.testing.expect(!failedAt(adapted.stderr, "P007", "src/sample.zig:2:"));
+    // The release tier fails the ban at its site.
+    const release = try lintFixtureWith(a, tmp.dir, &.{"-Dci-release"});
+    if (command.succeeded(release) or !failedAt(release.stderr, "P007", "src/sample.zig:2:")) std.debug.print("{s}\n", .{release.stderr});
+    try std.testing.expect(!command.succeeded(release));
+    try std.testing.expect(failedAt(release.stderr, "P007", "src/sample.zig:2:"));
     // A policy misspelt is refused by name, never read as none.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"]}\n" });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
     try std.testing.expect(std.mem.find(u8, misspelt.stderr, "the one policy is \"family\"") != null);
@@ -1863,25 +1830,40 @@ test "an error one test logs fails that test alone, and a fuzz test after it run
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = text.written() });
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    // A seed fixes the order, but Zig lists a binary's tests in an order of its own, not as
-    // declared, so no seed is known beforehand to run a fuzz test after the one that logs: the
-    // first of these seeds whose run does is the one read.
-    for (1..9) |seed| {
-        try env.put("PREFLIGHT_TEST_SEED", try a.print("{d}", .{seed}));
-        const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-        if (command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
-        try std.testing.expect(!command.succeeded(result));
-        try std.testing.expect(std.mem.find(u8, result.stderr, "preflight-error-marker") != null);
-        try std.testing.expect(std.mem.find(u8, result.stderr, "error logs detected") == null);
-        // Every test ran to its end; the one that logged is failed for it.
-        try std.testing.expect(std.mem.find(u8, result.stderr, "5 pass (5 total); 1 error logs") != null);
-        try std.testing.expect(std.mem.find(u8, result.stderr, "'sample.test.logs an error' logged 1 errors") != null);
-        const order_ran = try tmp.dir.readFileAlloc(std.testing.io, "ran", a, .limited(1 << 10));
-        try std.testing.expectEqual(5, std.mem.count(u8, order_ran, "\n"));
-        if (!std.mem.endsWith(u8, order_ran, "logs an error\n")) return;
-    }
-    std.debug.print("no seed of 1 to 8 ran a fuzz test after the one that logs\n", .{});
-    return error.TestUnexpectedResult;
+    const first = try errorLogRun(a, tmp.dir, &env, 1);
+    if (!std.mem.endsWith(u8, first, "logs an error\n")) return;
+    // Seed 1 ran the test that logs last. The runner runs a binary's tests in its shuffle of
+    // their indices (order.zig's `shuffle`), and Zig lists the tests in an order of its own: seed
+    // 1's run names the index of the test that logs, the last of seed 1's shuffle, and the first
+    // seed whose shuffle puts that index elsewhere runs a fuzz test after it.
+    var by_first = [_]usize{ 0, 1, 2, 3, 4 };
+    test_order.shuffle(1, &by_first);
+    const logging = by_first[by_first.len - 1];
+    const seed: u32 = for (2..std.math.maxInt(u32)) |candidate| {
+        var tests = [_]usize{ 0, 1, 2, 3, 4 };
+        test_order.shuffle(@intCast(candidate), &tests);
+        if (tests[tests.len - 1] != logging) break @intCast(candidate);
+    } else unreachable;
+    const second = try errorLogRun(a, tmp.dir, &env, seed);
+    if (std.mem.endsWith(u8, second, "logs an error\n")) std.debug.print("seed {d} ran the test that logs last too:\n{s}", .{ seed, second });
+    try std.testing.expect(!std.mem.endsWith(u8, second, "logs an error\n"));
+}
+
+/// The fixture's tests run with `seed` (the error-log test's), held to what every such run
+/// shows, and the order they ran in, a name a line.
+fn errorLogRun(a: std.mem.Allocator, dir: std.Io.Dir, env: *std.process.Environ.Map, seed: u32) ![]const u8 {
+    try env.put("PREFLIGHT_TEST_SEED", try a.print("{d}", .{seed}));
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = dir }, .environ_map = env });
+    if (command.succeeded(result)) std.log.err("the fixture's tests passed; it printed:\n{s}", .{result.stderr});
+    try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight-error-marker") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "error logs detected") == null);
+    // Every test ran to its end; the one that logged is failed for it.
+    try std.testing.expect(std.mem.find(u8, result.stderr, "5 pass (5 total); 1 error logs") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "'sample.test.logs an error' logged 1 errors") != null);
+    const ran = try seam.packageFile(std.testing.io, dir, "ran", a);
+    try std.testing.expectEqual(5, std.mem.count(u8, ran, "\n"));
+    return ran;
 }
 
 /// Whether Zig's fuzzer runs on this host, as `hardened-fuzz` decides it. Where it does not,
@@ -2340,34 +2322,40 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
     for ([_][]const u8{ "src/helper.zig", "bench/main.zig" }, [_][]const u8{ "helper", "bench" }) |path, kind| {
         try tmp.dir.writeFile(io, .{ .sub_path = path, .data = try a.print("const sample = @import(\"sample\");\npub fn main() void {{ _ = sample.value(\"{s}\"); }}\n", .{kind}) });
     }
-    // One macOS target holds the SDK's declarations as another does: aarch64-macos proved
-    // nothing x86_64-macos, built here and again below, does not.
-    for ([_][]const u8{ "x86_64-macos", "x86_64-windows-gnu" }) |target| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-        if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
-        try std.testing.expect(result.term == .exited and result.term.exited == 0);
-    }
-    // Each artifact `ci-check` compiles fails it broken, by its own error: those built over the
-    // native library in one build, and the library, which they wait on, alone.
-    for ([_][]const []const u8{ &.{ "test", "helper", "bench" }, &.{"native"} }) |kinds| {
-        try expectBroken(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }, kinds);
+    // The cross compiles, which compile the same from any host, and the macOS benchmark's
+    // ReleaseFast build run on one host, the Mac; the other hosts keep the native legs. On
+    // Windows they were most of this test's 149 s (nightly run 46212325903), proving nothing
+    // of Windows.
+    if (builtin.target.os.tag == .macos) {
+        // One macOS target holds the SDK's declarations as another does: aarch64-macos proved
+        // nothing x86_64-macos, built here and again below, does not.
+        for ([_][]const u8{ "x86_64-macos", "x86_64-windows-gnu" }) |target| {
+            const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+            if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
+            try std.testing.expect(result.term == .exited and result.term.exited == 0);
+        }
+        // Each artifact `ci-check` compiles fails it broken, by its own error: those built over the
+        // native library in one build, and the library, which they wait on, alone.
+        for ([_][]const []const u8{ &.{ "test", "helper", "bench" }, &.{"native"} }) |kinds| {
+            try expectBroken(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }, kinds);
+        }
+        // The timed ReleaseFast program is a distinct artifact from the Debug one
+        // `ci-check` compiles. A successful Debug compile must not hide an error in
+        // that artifact, so `ci-check-bench`, which the release tier runs,
+        // compiles it; the ci tier's `ci-check` leaves it out, since its
+        // optimizing compile costs more than all the other objects together.
+        const good_bench = try tmp.dir.readFileAlloc(io, "bench/main.zig", a, .limited(4096));
+        try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = "const sample = @import(\"sample\");\nconst builtin = @import(\"builtin\");\npub fn main() void { if (builtin.mode == .fast) @compileError(\"broken fast benchmark\"); _ = sample.value(\"bench\"); }\n" });
+        const debug_only = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(debug_only.term == .exited and debug_only.term.exited == 0);
+        const fast_bench = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check-bench", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(fast_bench.term == .exited and fast_bench.term.exited != 0);
+        try std.testing.expect(std.mem.find(u8, fast_bench.stderr, "broken fast benchmark") != null);
+        try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = good_bench });
     }
     // `check` compiles what `ci-check` does here, running none of it: a benchmark and a program
     // the tests run (as an example is) fail it broken, where a benchmark failed only `test`'s smoke run.
     try expectBroken(a, tmp.dir, &.{ "check", "-Dci-lint=false" }, &.{ "helper", "bench" });
-    // The timed ReleaseFast program is a distinct artifact from the Debug one
-    // `ci-check` compiles. A successful Debug compile must not hide an error in
-    // that artifact, so `ci-check-bench`, which the release tier runs,
-    // compiles it; the ci tier's `ci-check` leaves it out, since its
-    // optimizing compile costs more than all the other objects together.
-    const good_bench = try tmp.dir.readFileAlloc(io, "bench/main.zig", a, .limited(4096));
-    try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = "const sample = @import(\"sample\");\nconst builtin = @import(\"builtin\");\npub fn main() void { if (builtin.mode == .fast) @compileError(\"broken fast benchmark\"); _ = sample.value(\"bench\"); }\n" });
-    const debug_only = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(debug_only.term == .exited and debug_only.term.exited == 0);
-    const fast_bench = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check-bench", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-    try std.testing.expect(fast_bench.term == .exited and fast_bench.term.exited != 0);
-    try std.testing.expect(std.mem.find(u8, fast_bench.stderr, "broken fast benchmark") != null);
-    try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = good_bench });
     const native = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (native.term != .exited or native.term.exited != 0) std.debug.print("{s}", .{native.stderr});
     try std.testing.expect(native.term == .exited and native.term.exited == 0);

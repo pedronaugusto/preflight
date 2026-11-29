@@ -3495,14 +3495,66 @@ test "toolchain hardened leaves a module that takes its artifact's mode taking i
     try std.testing.expect(command.succeeded(result));
 }
 
-/// `text` with the quoted string that starts with `prefix` replaced by `with`.
-fn replaceQuoted(a: std.mem.Allocator, text: []const u8, prefix: []const u8, with: []const u8) ![]const u8 {
-    const start = std.mem.find(u8, text, prefix) orelse return error.PinNotFound;
-    const end = std.mem.findScalarPos(u8, text, start, '"') orelse return error.PinNotFound;
-    return std.mem.concat(a, u8, &.{ text[0..start], with, text[end..] });
+/// The option a configure is handed so that Zig refuses it: no build declares it.
+const undeclared_option = "preflight-undeclared-probe";
+
+/// The options a configure of the build in `dir` declared by the end of its first pass. Zig
+/// refuses an option no build declared there, before it fetches a lazy package, and names each
+/// one it has (`available option: "<name>"`).
+fn declaredOptions(a: std.mem.Allocator, dir: std.Io.Dir) ![]const []const u8 {
+    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "--list-steps", "-D" ++ undeclared_option ++ "=x" }, .cwd = .{ .dir = dir } });
+    if (std.mem.find(u8, result.stderr, "invalid option: \"" ++ undeclared_option ++ "\"") == null) {
+        std.log.err("the configure took -D{s}, or failed before its first pass ended:\n{s}", .{ undeclared_option, result.stderr });
+        return error.UndeclaredOptionTaken;
+    }
+    var names: std.ArrayList([]const u8) = .empty;
+    const key = "available option: \"";
+    var rest = result.stderr;
+    while (std.mem.find(u8, rest, key)) |at| {
+        const start = at + key.len;
+        const end = std.mem.findScalarPos(u8, rest, start, '"') orelse break;
+        try names.append(a, rest[start..end]);
+        rest = rest[end..];
+    }
+    return names.items;
 }
 
-test "toolchain cold root declares CI controls before lazy discovery returns" {
+/// The manifest `text` with every lazy package out of reach, a dev dependency's as well: its
+/// source one nothing serves and its hash one no cache holds (the real one's last characters
+/// changed), so a configure meets each lazy dependency missing, as a runner's first configure
+/// does on an empty cache, and the eager ones as the cache has them.
+fn coldManifest(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var done: usize = 0;
+    var from: usize = 0;
+    while (std.mem.findPos(u8, text, from, ".lazy = true")) |at| {
+        const open = std.mem.findLast(u8, text[0..at], ".{") orelse return error.InvalidManifest;
+        const close = std.mem.findScalarPos(u8, text, at, '}') orelse return error.InvalidManifest;
+        var body = text[open..close];
+        for ([_][]const u8{ ".url = \"", ".hash = \"" }) |field| {
+            const field_at = std.mem.find(u8, body, field) orelse return error.InvalidManifest;
+            const value = field_at + field.len;
+            const value_end = std.mem.findScalarPos(u8, body, value, '"') orelse return error.InvalidManifest;
+            if (value_end - value < 8) return error.InvalidManifest;
+            const replaced = if (field[1] == 'u') "file:///preflight-deliberately-missing-lazy-package" else try a.print("{s}cold00", .{body[value .. value_end - 6]});
+            body = try std.mem.concat(a, u8, &.{ body[0..value], replaced, body[value_end..] });
+        }
+        try out.appendSlice(a, text[done..open]);
+        try out.appendSlice(a, body);
+        done = close;
+        from = close;
+    }
+    try out.appendSlice(a, text[done..]);
+    return out.items;
+}
+
+// preflight's build declares every option before its first lazy dependency's return. On a
+// runner's empty cache the first configure pass ends at that return, and Zig refuses any option
+// handed to it that the pass did not declare, before it fetches: `-Dtoolchain-runners`, declared
+// past gantry's return, turned every hosted toolchain job red (eb6dcad, fixed in 92c8470), where
+// any warm cache took it. Here the build is configured with every lazy package missing, and must
+// declare all the options a configure with every package present declares.
+test "every option preflight's build declares, a runner's first configure on an empty cache declares too" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -3511,15 +3563,8 @@ test "toolchain cold root declares CI controls before lazy discovery returns" {
     const io = std.testing.io;
     var owner = try std.Io.Dir.cwd().openDir(io, root, .{});
     defer owner.close(io);
-    for ([_][]const u8{ "build.zig", "build.zig.zon" }) |name| {
-        const text = try owner.readFileAlloc(io, name, a, .limited(1024 * 1024));
-        // Whatever gantry pin the manifest holds: a source nothing serves and a hash no cache has.
-        const uncached = if (std.mem.eql(u8, name, "build.zig.zon"))
-            try replaceQuoted(a, try replaceQuoted(a, text, "git+https://github.com/pedronaugusto/gantry", "file:///preflight-deliberately-missing-lazy-package"), "gantry-", "gantry-0.1.0-1iNrkTxCDAAGb-z9PfKY87xoFPNpMfdvguhnsUlqngxF")
-        else
-            text;
-        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = uncached });
-    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try owner.readFileAlloc(io, "build.zig", a, .limited(1024 * 1024)) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try coldManifest(a, try owner.readFileAlloc(io, "build.zig.zon", a, .limited(1024 * 1024))) });
     var sources = try owner.openDir(io, "src", .{ .iterate = true });
     defer sources.close(io);
     var walk = try sources.walk(a);
@@ -3533,16 +3578,29 @@ test "toolchain cold root declares CI controls before lazy discovery returns" {
             try tmp.dir.writeFile(io, .{ .sub_path = dest, .data = try sources.readFileAlloc(io, entry.path, a, .limited(1024 * 1024)) });
         }
     }
-    // The actual first configurer pass must accept controls before returning
-    // for the missing lazy dependency; its subsequent local fetch must fail.
+    const warm = try declaredOptions(a, owner);
+    const cold = try declaredOptions(a, tmp.dir);
+    try std.testing.expect(warm.len > 0);
+    var late: usize = 0;
+    for (warm) |name| {
+        for (cold) |held| {
+            if (std.mem.eql(u8, held, name)) break;
+        } else {
+            std.debug.print("preflight: -D{s} is declared only once the lazy packages are fetched: a runner's first configure on an empty cache refuses it; declare it before the build's first lazy return\n", .{name});
+            late += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), late);
+    // And the copy was cold: handed the options a hosted job hands it, its first pass ends at a
+    // lazy dependency it then fails to fetch, and refuses none of them.
     const result = try seam.build(a, io, .{
         .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-Dci-bench-smoke=false", "-Dci-hardened=false", "-Dci-tsan=false", "-Dci-lint=false" },
         .cwd = .{ .dir = tmp.dir },
     });
+    if (std.mem.find(u8, result.stderr, "invalid option:") != null or std.mem.find(u8, result.stderr, "fetching lazy dependency") == null) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
-    if (std.mem.find(u8, result.stderr, "invalid option:") != null) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(std.mem.find(u8, result.stderr, "invalid option:") == null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "fetching lazy dependency gantry-") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "fetching lazy dependency") != null);
 }
 
 test "owner cross objects preserve expected compile failure diagnostics without an emitted binary" {

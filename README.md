@@ -420,7 +420,7 @@ whose instrumentation lists the coverage Zig's fuzzer reads (the self-hosted x86
 backend's lists none); without it the backend is the package's.
 
 On GitHub the nightly tier's fuzz job does the same for `fuzz_minutes` of `ci/workflow.json`
-(10 by default and at most, which leaves its 15-minute job room for its build; 0 for none; a
+(10 by default and at most, which leaves its 20-minute job room for its build; 0 for none; a
 dispatched fuzz run gives up to 330): `zig build ci-fuzz`, where `preflight fuzz-budget`
 spends the minutes in sessions one after another, each paced to what is left, since Zig's
 `--fuzz` counts runs and not time. The first finding fails the job, each finding's file

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const ci = @import("src/build.zig");
 const vm = @import("src/vm.zig");
 /// Adds preflight's gate to a build, over a package: from `dev` with bay, or from `build`.
@@ -33,7 +34,7 @@ pub fn build(b: *std.Build) void {
     // The runners `toolchain` builds for, which the planner lists beside the tier's matrix
     // (`<tier>-runners` in the caller): declared here for the same reason, as the hosted
     // toolchain job's first pass on an empty package cache ends before `addToolchain`.
-    const toolchain_runners = b.option([]const u8, "toolchain-runners", "The runners to build the checks and bay for, space-separated (linux linux-arm macos windows windows-arm); every one when not given") orelse "";
+    const toolchain_runners = b.option([]const u8, "toolchain-runners", "The runners to build the checks and bay for, space-separated (linux linux-arm macos windows windows-arm, each also as <runner>-zig-<version>, built only by that Zig); every one when not given") orelse "";
     // A package that depends on preflight builds nothing of it here: its gate
     // installs the tools through addCi.
     if (b.pkg_hash.len != 0) return;
@@ -466,19 +467,24 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
     const step = b.step("toolchain", "Build the checks and bay for the Linux, macOS and Windows runners, ARM ones included, under <prefix>/toolchain");
     // A run builds the runners its jobs run on (`wanted`, every one when empty): the ci tier has
     // no ARM job, and two ARM builds kept its toolchain past ten minutes.
+    var chosen: std.ArrayList(@TypeOf(runners[0])) = .empty;
+    if (std.mem.trim(u8, wanted, " ").len == 0) chosen.appendSlice(b.allocator, &runners) catch @panic("OOM");
     var names = std.mem.tokenizeScalar(u8, wanted, ' ');
     while (names.next()) |name| {
-        for (runners) |runner| {
-            if (std.mem.eql(u8, runner.name, name)) break;
-        } else step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows or windows-arm", .{name})).step);
-    }
-    for (runners) |runner| {
-        if (std.mem.trim(u8, wanted, " ").len != 0) {
-            var each = std.mem.tokenizeScalar(u8, wanted, ' ');
-            while (each.next()) |name| {
-                if (std.mem.eql(u8, runner.name, name)) break;
-            } else continue;
+        // `<runner>-zig-<version>`: the runner's toolchain built with that Zig, for the jobs that
+        // name it (`zig` in ci/workflow.json), which only that Zig builds; its checks go where
+        // the runner's do, and its artifact carries the whole name.
+        const marker = "-zig-";
+        const base = if (std.mem.find(u8, name, marker)) |at| name[0..at] else name;
+        if (std.mem.find(u8, name, marker)) |at| {
+            const version = name[at + marker.len ..];
+            if (!std.mem.eql(u8, version, builtin.zig_version_string)) step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is built with Zig {s}, and this is Zig {s}", .{ name, version, builtin.zig_version_string })).step);
         }
+        for (runners) |runner| {
+            if (std.mem.eql(u8, runner.name, base)) break chosen.append(b.allocator, runner) catch @panic("OOM");
+        } else step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows or windows-arm, each alone or as `<runner>-zig-<version>`", .{name})).step);
+    }
+    for (chosen.items) |runner| {
         const target = b.resolveTargetQuery(runner.query);
         const executable = b.addExecutable(.{ .name = "preflight", .root_module = ci.programModule(b, b, target) orelse {
             pending(b);

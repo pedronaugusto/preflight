@@ -3,6 +3,10 @@ const src = @import("source.zig");
 const keys = @import("keys.zig");
 const heldgit = @import("heldgit.zig");
 const family = @import("../family.zig");
+const zig_version = @import("../zig_version.zig");
+
+/// The Zig the hosted jobs install (zig.yml and its actions), a job that names no other.
+pub const hosted_zig = zig_version.releases[0];
 
 pub const hosts = [_][]const u8{ "ubuntu-latest", "macos-latest", "windows-latest" };
 /// The `shards` keys of `ci/workflow.json`, in `hosts` order.
@@ -126,6 +130,10 @@ pub const Job = struct {
     /// that runner's artifact alone. The caller's matrix sets it (`include`); the plan, whose
     /// jobs are keyed without it, leaves it null.
     toolchain: ?[]const u8 = null,
+    /// A verified Zig release other than `hosted_zig` that a job of the package's own builds
+    /// with (`zig`): the gate installs it, and takes its runner's toolchain built with it
+    /// (`<runner>-zig-<version>`). Null, and absent from the matrix, for the rest.
+    zig: ?[]const u8 = null,
 };
 
 /// A target no hosted runner is, whose tests run on its own kernel under QEMU.
@@ -191,10 +199,31 @@ fn shardName(a: std.mem.Allocator, index: usize, count: usize) ![]const u8 {
 /// was before the field was.
 const job_json: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
 
+/// A declared job's `zig`: a Zig release `zig_version.zig` verifies other than `hosted_zig`,
+/// which a job that names none builds with; null when it names none.
+fn declaredZig(a: std.mem.Allocator, name: []const u8, given: src.Value) !?[]const u8 {
+    if (given == .null) return null;
+    const text = if (given == .string) given.string else {
+        problem = try a.print("jobs: {s}: zig is a Zig release, as \"0.17.1\"", .{name});
+        return error.InvalidDeclaredJob;
+    };
+    if (std.mem.eql(u8, text, hosted_zig)) {
+        problem = try a.print("jobs: {s}: Zig {s} is the one every hosted job builds with; leave zig unset", .{ name, text });
+        return error.InvalidDeclaredJob;
+    }
+    const version = std.SemanticVersion.parse(text) catch null;
+    const verified = if (version) |parsed| parsed.pre == null and parsed.build == null and zig_version.series(parsed) != null else false;
+    if (!verified) {
+        problem = try a.print("jobs: {s}: zig `{s}` is no Zig release preflight verifies ({s})", .{ name, text, zig_version.supported });
+        return error.InvalidDeclaredJob;
+    }
+    return text;
+}
+
 /// `jobs` as a hosted caller's matrix, each naming the toolchain its runner takes.
 pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     const named = try a.dupe(Job, jobs);
-    for (named) |*job| job.toolchain = try toolchainName(job.os);
+    for (named) |*job| job.toolchain = try toolchainName(a, job.*);
     return std.json.Stringify.valueAlloc(a, .{ .include = named }, job_json);
 }
 
@@ -207,9 +236,14 @@ const toolchain_names = [_]struct { host: []const u8, name: []const u8 }{
     .{ .host = arm_hosts[1], .name = "windows-arm" },
 };
 
-/// The toolchain's name for the runner `host`, which every job's is (`every_host`).
-fn toolchainName(host: []const u8) error{UnknownHost}![]const u8 {
-    for (toolchain_names) |runner| if (std.mem.eql(u8, runner.host, host)) return runner.name;
+/// The toolchain's name for `job`'s runner, which every job's is (`every_host`): the runner's,
+/// or `<runner>-zig-<version>` for a job that builds with another Zig (`Job.zig`), which only
+/// that Zig builds (`zig build toolchain`).
+fn toolchainName(a: std.mem.Allocator, job: Job) error{ UnknownHost, OutOfMemory }![]const u8 {
+    for (toolchain_names) |runner| if (std.mem.eql(u8, runner.host, job.os)) {
+        const zig = job.zig orelse return runner.name;
+        return a.print("{s}-zig-{s}", .{ runner.name, zig });
+    };
     return error.UnknownHost;
 }
 
@@ -221,9 +255,16 @@ pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     for (toolchain_names, 0..) |runner, index| {
         const taken = index == 0 or for (jobs) |job| {
-            if (std.mem.eql(u8, job.os, runner.host)) break true;
+            if (std.mem.eql(u8, job.os, runner.host) and job.zig == null) break true;
         } else false;
         if (taken) try names.append(a, runner.name);
+        // Each other Zig a job on the runner builds with, once: its own toolchain job.
+        for (jobs) |job| if (job.zig != null and std.mem.eql(u8, job.os, runner.host)) {
+            const name = try toolchainName(a, job);
+            for (names.items) |known| {
+                if (std.mem.eql(u8, known, name)) break;
+            } else try names.append(a, name);
+        };
     }
     return std.json.Stringify.valueAlloc(a, names.items, .{});
 }
@@ -404,7 +445,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
     for (declared.array.items) |entry| {
         if (entry != .object) return error.InvalidDeclaredJob;
         for (entry.object.keys()) |key_name| {
-            for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory" }) |known| {
+            for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig" }) |known| {
                 if (std.mem.eql(u8, key_name, known)) break;
             } else {
                 problem = key_name;
@@ -423,6 +464,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             return error.InvalidDeclaredJob;
         }
         const advisory = marked == .bool and marked.bool;
+        const zig = try declaredZig(a, name, src.get(entry, "zig"));
         var wanted = false;
         var tiers_named: std.ArrayList(Tier) = .empty;
         const tiers = src.get(entry, "tiers");
@@ -484,6 +526,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
                     .directory = directory,
                     .declared = true,
                     .any_host = hosted == .null,
+                    .zig = zig,
                 };
                 try out.append(a, job);
             }
@@ -1374,6 +1417,42 @@ test "a package's own jobs join the tiers they name, on the hosts they name, wit
         "{\"jobs\":[{\"name\":\"x\",\"step\":\"t\"},{\"name\":\"x\",\"step\":\"u\"}]}",
         "{\"jobs\":[{\"name\":\"x\",\"step\":\"t\",\"advisory\":\"yes\"}]}",
     }) |bad| try std.testing.expect(std.meta.isError(plan(a, try parseJson(a, bad), .ci)));
+}
+
+test "a job of the package's own may build with another verified Zig release, which takes its runner's toolchain built with it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // preflight's own macOS suite parts on Zig 0.17.1, beside a macOS job on the hosted Zig.
+    const config = try parseJson(a,
+        \\{"jobs":[
+        \\ {"name":"suite","step":"verify","os":["macos-latest"],"tiers":["nightly"],"zig":"0.17.1","shards":2},
+        \\ {"name":"plain","step":"ci","os":["macos-latest"],"tiers":["nightly"]}]}
+    );
+    const jobs = try plan(a, config, .nightly);
+    var newer: usize = 0;
+    for (jobs) |job| if (job.declared) {
+        if (std.mem.eql(u8, job.step, "verify")) {
+            newer += 1;
+            try std.testing.expectEqualStrings("0.17.1", job.zig.?);
+        } else try std.testing.expectEqual(@as(?[]const u8, null), job.zig);
+    };
+    try std.testing.expectEqual(@as(usize, 2), newer);
+    // The matrix names the Zig and the toolchain built with it; the rest carry neither.
+    const listed = try include(a, jobs);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, listed, "\"zig\":\"0.17.1\""));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, listed, "\"toolchain\":\"macos-zig-0.17.1\""));
+    try std.testing.expect(std.mem.find(u8, listed, "\"toolchain\":\"macos\"") != null);
+    // One toolchain job builds it, beside the runner's own, which the hosted Zig's jobs take.
+    const runners_listed = try toolchainRunners(a, jobs);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, runners_listed, "\"macos-zig-0.17.1\""));
+    try std.testing.expect(std.mem.find(u8, runners_listed, "\"macos\"") != null);
+    // The hosted Zig, a release preflight does not verify, a build of master and a number are refused by name.
+    for ([_][]const u8{ "\"0.17.0\"", "\"0.17.2\"", "\"0.18.0-dev.131+41f885830\"", "\"master\"", "17" }) |given| {
+        problem = "";
+        try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, try a.print("{{\"jobs\":[{{\"name\":\"suite\",\"step\":\"t\",\"zig\":{s}}}]}}", .{given})), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "jobs: suite: "));
+    }
 }
 
 test "an advisory job runs as declared, alone, says non-blocking in its name and carries its flag in the matrix" {

@@ -375,6 +375,11 @@ test "one job builds the checks, and the others take them" {
     const gate = try job(workflow, "gate");
     // Each gate job takes its own runner's build, which the planner names in its matrix entry.
     try contains(gate, "toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}");
+    // A job builds with the Zig its matrix entry names, or the hosted jobs' own; the toolchain
+    // built for it is built with that Zig, each verified release named, the hosted Zig the rest.
+    try contains(gate, try arena.allocator().print("zig-version: ${{{{ matrix.zig || '{s}' }}}}", .{matrix.hosted_zig}));
+    for (@import("../zig_version.zig").releases[1..]) |release| try contains(action, try arena.allocator().print("endsWith(inputs.runner, '-zig-{s}') && '{s}'", .{ release, release }));
+    try contains(action, try arena.allocator().print("|| '{s}' }}}}", .{matrix.hosted_zig}));
     try contains(gate, "needs:");
     try std.testing.expect(std.mem.find(u8, gate, "build.zig") == null);
     // Zig master builds its own, by the Zig that the checks read.

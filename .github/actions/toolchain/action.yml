@@ -5,7 +5,7 @@ inputs:
     description: The preflight commit the caller is pinned to, checked out at .preflight
     required: true
   runner:
-    description: The runner to build for (linux, linux-arm, macos, windows or windows-arm); the toolchain job runs once per runner the tier's jobs run on
+    description: The runner to build for (linux, linux-arm, macos, windows or windows-arm, or <runner>-zig-<version> for the jobs that build with that Zig); the toolchain job runs once per runner the tier's jobs run on
     required: true
 outputs:
   source:
@@ -42,10 +42,13 @@ runs:
           echo "found=false" >> "$GITHUB_OUTPUT"
           echo "No published $NAME; building it"
         fi
+    # A runner's toolchain is built with the hosted jobs' Zig; `<runner>-zig-<version>` with that
+    # Zig, one verified release each (src/zig_version.zig's `releases`), which the build refuses
+    # any other Zig to make.
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
       if: steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
       with:
-        version: 0.17.0
+        version: ${{ endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' || '0.17.0' }}
         use-cache: false
     - name: Build the toolchain for the runner
       if: steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'

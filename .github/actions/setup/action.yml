@@ -11,7 +11,7 @@ inputs:
     description: The arguments the job builds with; the fetch configures that build and fetches what it asks for
     default: ''
   zig-version:
-    description: The Zig to install, 0.17.0 or master; cache keys carry it
+    description: The Zig to install, 0.17.0, a verified release a job names (0.17.1), or master; cache keys carry it
     default: 0.17.0
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig

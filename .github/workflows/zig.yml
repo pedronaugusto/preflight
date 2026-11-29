@@ -187,6 +187,9 @@ jobs:
           working-directory: ${{ matrix.directory || inputs.working-directory }}
           build-args: ${{ matrix.args }}
           build-key: ${{ matrix.step }}
+          # The job's Zig: the hosted jobs' own, or the verified release a job of the package's
+          # own names (`zig`), whose toolchain the planner names in its matrix entry.
+          zig-version: ${{ matrix.zig || '0.17.0' }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
       # riscv64 Linux runs on its own kernel under QEMU's system emulation (`-Dci-vm`). Ubuntu 26.04

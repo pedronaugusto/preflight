@@ -72,6 +72,10 @@ runs:
         esac
         echo "cpu=$(printf %s "$cpu" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
         echo "cpu_name=$cpu" >> "$GITHUB_OUTPUT"
+        # The job's build arguments, which decide the lazy packages its fetch asks for.
+        echo "args=$(printf %s "$BUILD_ARGS" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      env:
+        BUILD_ARGS: ${{ inputs.build-args }}
       id: global
     - name: Cache fetched Zig packages
       id: packages
@@ -80,12 +84,19 @@ runs:
         path: ${{ runner.temp }}/zig-global/p
         # Zig compiles the build script of every package it finds here, asked
         # for or not, so a job restores only what a configured fetch of its own
-        # kind saved: the Zig master leg never meets a script written for another Zig.
-        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ hashFiles('**/build.zig.zon') }}
+        # kind and arguments saved. The sources are addressed by their hashes, not
+        # by the Zig that fetched them, so the verified releases share them (a job
+        # building with 0.17.1 found none of 0.17.0's under a key naming its Zig,
+        # nightly run 46286474880); the Zig master leg keeps its own and never
+        # meets a script written for another Zig.
+        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ hashFiles('**/build.zig.zon') }}
     # The build runner every `zig build` compiles first, and the compiler's
     # runtime for each target, which Zig builds on first use. The key is the
-    # same for every kind of job and is renewed weekly; the ci run of each push to
-    # main saves it, and a branch sees the caches of main and its own.
+    # same for every kind of job and is renewed weekly. A job saves it on a miss
+    # when it passes (the action saves only then), and a branch sees the caches of
+    # main and its own: the ci run of each push to main saves the hosted Zig's, and
+    # the scheduled nightly run on main a verified release's that only its jobs
+    # build with (a run dispatched on a land/ branch saves for that branch alone).
     - name: Cache what Zig builds for itself
       id: products
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

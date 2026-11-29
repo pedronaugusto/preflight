@@ -65,23 +65,24 @@ pub fn build(b: *std.Build) void {
 
 /// preflight's integration tests in the three fixed parts its nightly jobs run on macOS and on
 /// Windows alike (`-Dsuite-part`), balanced once and written here, not measured again: from a
-/// Mac at rest (2026-11-28; the first part's units and source checks counted at 60 s, and a warm
-/// run only one test needs at its test: 402 s a part) and, 2026-11-29, from hosted Windows' own
-/// times (nightly run 46212325903, which ran out at 752 s in the first of two parts; a test it
-/// never reached at 1.22 times its Mac time, the median ratio), moving 11 tests so that
-/// Windows' parts hold 459, 458 and 459 s of tests and the Mac's stay within 15 s of where they
-/// were (422, 366 and 377 s; the second's warm run makes up the rest). A hash of each test's name
-/// split them before, and left macOS's shards at 306, 810 and 747 s (nightly run 46185923570). A
-/// test added to integration.zig joins a part here, which a test in checks.zig holds every one
-/// of them to. Only the part that holds the test a warm run serves runs it, and only the first
-/// runs preflight's own source checks.
+/// Mac at rest (2026-11-28), from hosted Windows' own times (2026-11-29, nightly run
+/// 46212325903), and then, 2026-11-29, from hosted macOS on cold caches (nightly run 46286474880,
+/// its first on Zig 0.17.1, where Zig's products, the packages and the tools all missed): from
+/// the setup's start, 745, 833 and 812 s a part (a test the watchdog cut off counted at its warm
+/// time, nightly run 46279770372, times the part's cold ratio). Moving five tests of the second
+/// part (36 s cold) and two of the third (13 s) to the first leaves 794, 797 and 799 s of a
+/// nightly job's 1080 to its watchdog, and Windows' parts near 480, 640 and 570 s. A hash of each
+/// test's name split them before, and left macOS's shards at 306, 810 and 747 s (nightly run
+/// 46185923570). A test added to integration.zig joins a part here, which a test in checks.zig
+/// holds every one of them to. Only the part that holds the test a warm run serves runs it, and
+/// only the first runs preflight's own source checks.
 const SuitePart = struct { name: []const u8, part: u8 };
 const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a fixture's cleanup removes its link to the packages and leaves the packages" },
     .{ .part = 3, .name = "structure runner rejects undeclared imports, production reaching tests and duplicate layer owners" },
     .{ .part = 3, .name = "an option the build passes a dependency that the dependency does not declare fails the tests' step by name" },
     .{ .part = 3, .name = "-Dci-lint=false leaves out glint's lint alone: an import of the tests from production still fails the tests' step" },
-    .{ .part = 2, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place" },
+    .{ .part = 1, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place" },
     .{ .part = 3, .name = "structure runner walks every configured source root" },
     .{ .part = 1, .name = "format checks owned sources and ignores extracted dependency packages" },
     .{ .part = 1, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
@@ -103,13 +104,13 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 1, .name = "hosted output appends to existing records" },
     .{ .part = 2, .name = "compiled caches never skip a second CI execution" },
-    .{ .part = 2, .name = "compile-only test graph builds foreign binaries without executing failing tests" },
+    .{ .part = 1, .name = "compile-only test graph builds foreign binaries without executing failing tests" },
     .{ .part = 2, .name = "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" },
     .{ .part = 1, .name = "the compile check compiles a module's assembly sources for COFF, each to an object of its own" },
     .{ .part = 2, .name = "the compile check compiles a C library of several sources and no Zig root for COFF, its first source its own object's" },
     .{ .part = 1, .name = "the compile check compiles an installed C library of several sources and no Zig root for COFF, which the tests step depends on" },
     .{ .part = 3, .name = "check compiles the tests for every target of the ci tier, where a test behind another system's branch fails" },
-    .{ .part = 3, .name = "shards split the tests once between them by name" },
+    .{ .part = 1, .name = "shards split the tests once between them by name" },
     .{ .part = 2, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" },
     .{ .part = 3, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
     .{ .part = 2, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
@@ -151,14 +152,14 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "without shakedown a stranger's hardened run is on std's allocator; the family's policy refuses it" },
     .{ .part = 3, .name = "toolchain facts come from the configured build including options and generated test roots" },
     .{ .part = 3, .name = "toolchain TSan executes a native consumer and detects an intentional race" },
-    .{ .part = 2, .name = "toolchain hosted runner forwards its benchmark control exactly once" },
+    .{ .part = 1, .name = "toolchain hosted runner forwards its benchmark control exactly once" },
     .{ .part = 2, .name = "toolchain hosted runner passes the SDK only to a build that declares it" },
     .{ .part = 1, .name = "toolchain hosted runner refuses a test that joined the tests after addCi read them" },
     .{ .part = 2, .name = "lint fails a test artifact compiled and never run, and the files only it reaches, and passes a root compiled again beside the run that runs it" },
     .{ .part = 2, .name = "lint takes a test root kept beside the package, in ci, without shipping it" },
-    .{ .part = 2, .name = "the tests step fails a run root that holds no test" },
-    .{ .part = 3, .name = "a test artifact two runs run takes preflight's runner in both" },
-    .{ .part = 2, .name = "toolchain hosted runner prints the tests counted per root" },
+    .{ .part = 1, .name = "the tests step fails a run root that holds no test" },
+    .{ .part = 1, .name = "a test artifact two runs run takes preflight's runner in both" },
+    .{ .part = 1, .name = "toolchain hosted runner prints the tests counted per root" },
     .{ .part = 1, .name = "toolchain canonical sample declares its benchmark artifacts" },
     .{ .part = 1, .name = "toolchain hardened selects LLVM for the native fuzz rebuild" },
     .{ .part = 3, .name = "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only a fuzzing build" },

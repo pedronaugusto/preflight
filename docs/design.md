@@ -113,7 +113,7 @@ pushes a `land/` branch after the Mac's fast checks, the branch's ci run is read
 fast-forwards to it only when it is green. So every push runs the ci tier, a handful of jobs of
 at most ten minutes; the release tier runs once per release, on the head it is cut from; and
 the heavy legs (emulated architectures, VM kernels, sanitizers, fuzz campaigns) run nightly
-and on that head. No job of the release or nightly tier passes fifteen minutes, so a run's wall
+and on that head. No job of the release or nightly tier passes twenty minutes, so a run's wall
 time is a job's.
 
 The matrix is fixed, by no record: each tier is the jobs `matrix.zig` names, each host's suites

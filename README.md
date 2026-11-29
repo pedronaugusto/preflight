@@ -590,7 +590,7 @@ the command's name.
 ### Hosted gate
 
 The gate has three tiers, and a dispatched fuzz run. Every job of the ci tier ends within ten
-minutes and every job of the others within fifteen, and a run asks for at most 20 jobs, 3 of
+minutes, every job of release and nightly within twenty, and a run asks for at most 20 jobs, 3 of
 them on macOS: the account runs 20 at once and 5 on macOS, and bay paces a release batch's
 runs within them. The plan sizes each job's work to its tier from what the last runs recorded
 (below), deals a runner's work into as few jobs as hold it, and refuses a plan past any of

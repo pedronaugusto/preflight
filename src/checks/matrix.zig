@@ -46,24 +46,29 @@ pub const Tier = enum {
     /// cross job also compiling the ReleaseFast benchmarks and every target in ReleaseSmall, the
     /// ReleaseSafe suite on Linux, macOS and Windows and the ReleaseFast one on Linux, the links
     /// in one job per system, the hardened run and the package's own jobs that name it, each job
-    /// within fifteen minutes. A tag needs it green on its commit, and the last nightly run too.
+    /// within twenty minutes. A tag needs it green on its commit, and the last nightly run too.
     release,
     /// The heavy legs and the extra runners, nightly: the riscv64 suite on its kernel under QEMU,
     /// FreeBSD's under KVM, ThreadSanitizer, the hardened fuzz run, the fuzz job, the ReleaseFast
     /// suite on macOS and Windows, the Debug suite on the ARM runners and each configured
     /// target's on its runner, the package's own jobs that name it and Zig master, each job
-    /// within fifteen minutes.
+    /// within twenty minutes.
     nightly,
     /// The fuzz job alone, by dispatch: a session fuzzes a package on GitHub's runners and not on
     /// the machine at hand, for as many minutes as the dispatch says.
     fuzz,
 };
 
-/// The minutes a job of `tier` is given, its bound on GitHub.
+/// The minutes a job of `tier` is given, its bound on GitHub. A release or nightly job has
+/// twenty, room for a first run on cold caches (Zig's own products and the external tools are
+/// keyed by the Zig a job builds with, and a cache GitHub evicted is cold for any): preflight's
+/// own macOS suite parts took 13 to 14 minutes so (nightly run 46286474880), where a hang is the
+/// watchdog's to end, not the job's bound. A dispatched fuzz run's job is the nightly fuzz job,
+/// its minutes with it, unless the dispatch names its own (zig.yml's gate).
 pub fn jobMinutes(tier: Tier) usize {
     return switch (tier) {
         .ci => 10,
-        .release, .nightly, .fuzz => 15,
+        .release, .nightly, .fuzz => 20,
     };
 }
 
@@ -161,8 +166,9 @@ pub fn fuzzMinutes(config: src.Value) !usize {
     return @intCast(value.integer);
 }
 
-/// The most minutes the planned fuzz job fuzzes for: a nightly job's, less five for its build.
-pub const max_fuzz_minutes = jobMinutes(.nightly) - 5;
+/// The most minutes the planned fuzz job fuzzes for: ten, which leaves a nightly job's minutes its
+/// build and its corpora's save.
+pub const max_fuzz_minutes = 10;
 /// The most minutes a dispatched fuzz run fuzzes for: GitHub's 360, less the 20 its build and
 /// last session are given and 10 to spare.
 pub const max_dispatched_fuzz_minutes = 330;
@@ -954,7 +960,7 @@ fn jobsNamed(jobs: []const Job, name: []const u8) usize {
     return n;
 }
 
-test "every job of a tier ends within its minutes: ten in ci, fifteen in release and nightly" {
+test "every job of a tier ends within its minutes: ten in ci, twenty in release and nightly" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -963,7 +969,8 @@ test "every job of a tier ends within its minutes: ten in ci, fifteen in release
         for (try plan(a, config, tier)) |job| try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
     }
     try std.testing.expectEqual(@as(usize, 10), jobMinutes(.ci));
-    try std.testing.expectEqual(@as(usize, 15), jobMinutes(.release));
+    try std.testing.expectEqual(@as(usize, 20), jobMinutes(.release));
+    try std.testing.expectEqual(@as(usize, 20), jobMinutes(.nightly));
     // No job passes a test timeout: the watchdog bounds each test.
     for (try plan(a, config, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
 }
@@ -1182,7 +1189,7 @@ test "the cross targets compile in one job, or in the `cross_jobs` asked for, de
     try std.testing.expectEqualStrings("Cross compile 1/2", jobs.items[0].name);
     try std.testing.expectEqualStrings("a c", jobs.items[0].targets);
     try std.testing.expectEqualStrings("b", jobs.items[1].targets);
-    try std.testing.expectEqual(@as(usize, 15), jobs.items[0].job_timeout);
+    try std.testing.expectEqual(jobMinutes(.release), jobs.items[0].job_timeout);
     // More jobs than targets is a job each.
     const many = try parseJson(a, "{\"cross_jobs\":5,\"targets\":[\"a\",\"b\"]}");
     jobs.clearRetainingCapacity();
@@ -1533,7 +1540,7 @@ test "only the release tier's source checks hold every aegis-pack finding to the
     }
 }
 
-test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where the build has its step, within fifteen minutes" {
+test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where the build has its step, within its tier's minutes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1549,7 +1556,7 @@ test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where 
     const nightly = found(try plan(a, fuzzed, .nightly)).?;
     try std.testing.expectEqualStrings("fuzz", nightly.name);
     try std.testing.expectEqualStrings(hosts[0], nightly.os);
-    try std.testing.expectEqual(@as(usize, 15), nightly.job_timeout);
+    try std.testing.expectEqual(@as(usize, 20), nightly.job_timeout);
     try std.testing.expect(nightly.setup);
     try std.testing.expectEqualStrings("-Dci-lint=false -Dci-bench-smoke=false -Dsuite=released", nightly.args);
     // A dispatched fuzz run is that job alone, the same job.

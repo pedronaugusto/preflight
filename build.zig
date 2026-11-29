@@ -164,7 +164,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "toolchain hardened selects LLVM for the native fuzz rebuild" },
     .{ .part = 3, .name = "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only a fuzzing build" },
     .{ .part = 3, .name = "toolchain hardened leaves a module that takes its artifact's mode taking it" },
-    .{ .part = 3, .name = "toolchain cold root declares CI controls before lazy discovery returns" },
+    .{ .part = 3, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
     .{ .part = 3, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
 };
 

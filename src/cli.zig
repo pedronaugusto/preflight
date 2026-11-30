@@ -174,7 +174,7 @@ pub const Targets = struct {
     zig_exe: ?[]const u8 = null,
     config: []const u8 = "ci/workflow.json",
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Compile the package for every target the ci tier's cross-compile jobs name, as they do, without linking or running; zig build check runs it",
+        .about = "Compile the package for every configured target, as the release tier's cross-compile jobs do, without linking or running; zig build check runs it",
         .options = .{ .zig_exe = zig_exe, .config = workflow_config },
     };
 };

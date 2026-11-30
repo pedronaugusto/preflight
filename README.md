@@ -84,14 +84,14 @@ rename, since the gate would otherwise run the package's step in place of its ow
 on the machine at hand: the tests, the programs they run (an example among them), the
 installed artifacts, the public modules and the benchmarks in Debug, so a broken benchmark
 fails `zig build check` (`bay check`) and not only `test`'s smoke run. With them come the
-ci tier's cross compiles: `check` runs `ci-check` for every target the ci tier names, as its
+release tier's cross compiles: `check` runs `ci-check` for every configured target, as those
 hosted jobs do, so a test behind another system's branch, a Linux-only body on a Mac, fails
 on the machine at hand rather than first in the hosted run. A build that takes `-Dtarget`
 gets them. One that defines `check` before `addCi` keeps its own, with these added, and one
 without gets preflight's. Each target is a build of its own, which takes every core unless
 `PREFLIGHT_JOBS=N` holds it to N jobs (`-jN`): `-j` given to the outer build cannot reach it,
 since Zig reads `-j` after the build script has made its steps. A planned job leaves them to the
-plan's own cross-compile jobs.
+release tier's cross-compile jobs.
 
 `zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. `zig build ci` checks sources before running
 tests. A watchdog in the shared test runner fails a test that makes no progress for
@@ -599,18 +599,16 @@ these bounds by name.
 
 - **ci**: what every push to main and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken
-  snippet), the Debug suites on Linux, macOS and Windows, an object compile of one configured
-  target per operating system (the first the configuration names of each, in one job), the
-  package's compile in each of its `configurations`, and its own jobs that name the tier. Test,
-  helper and public-module objects are compiled for each target, and the benchmarks in Debug:
-  this proves compilation, not linking. A landing proves each system compiles; every target
-  compiles in the release tier alone, which a tag cannot skip, and the nightly keeps its slots for
-  the heavy legs. Main is kept green: a red push is fixed forward at once.
+  snippet), the Debug suites on Linux, macOS and Windows, the
+  package's compile in each of its `configurations`, and its own jobs that name the tier. It has
+  no cross compile: its suites compile the package for each system a landing can break, and
+  every configured target compiles in the release tier alone, which a tag cannot skip. Main is
+  kept green: a red push is fixed forward at once.
 - **release**: dispatched on the head a release is cut from: the ci tier's jobs (its source
   checks at the release bar), the ReleaseSafe suite on Linux, macOS and Windows, the ReleaseFast
   suite on Linux, the cross jobs compiling every configured target, in as many jobs as
-  `cross_jobs` asks for, their ReleaseFast benchmarks and ReleaseSmall objects as well as their
-  Debug ones, one link job per system whose SDK a target needs
+  `cross_jobs` asks for, their test, helper and public-module objects and Debug benchmarks, and
+  their ReleaseFast benchmarks and ReleaseSmall objects (this proves compilation, not linking), one link job per system whose SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
   and the package's own jobs that name the tier.
@@ -871,9 +869,8 @@ For example:
 These flags must be individual whitespace-free `-D` arguments. Malformed
 triples, arrays, CPUs, shard counts and booleans are refused, and so is `windows_git_latest` (the held git replaces it). A
 workflow-level `test_timeout` is refused: `Config.test_timeout` bounds each test.
-The source checks and the cross compile are jobs of their own. The ci tier compiles the first
-configured target of each operating system in one job; `cross_jobs` sets how many jobs share
-every target in the release tier, one by default. Static jobs explicitly distinguish `execute`, `objects` and
+The source checks and the cross compile are jobs of their own. The cross compile is the release
+tier's alone; `cross_jobs` sets how many jobs share every target there, one by default. Static jobs explicitly distinguish `execute`, `objects` and
 `link` operations; SDK links stay on their system's runner.
 
 `ci-check` emits objects for the configured test graph, installed artifacts,

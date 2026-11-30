@@ -742,10 +742,10 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     if (covered == 0) return error.MissingCrossTargets;
 }
 
-/// `zig build check`'s other targets: what the ci tier's cross-compile jobs compile, for
-/// every target they name, so that a test behind a target's branch (a Linux-only body on a
+/// `zig build check`'s other targets: what the release tier's cross-compile jobs compile, for
+/// every configured target, so that a test behind a target's branch (a Linux-only body on a
 /// Mac) fails on the machine at hand rather than first in the hosted run. A planned job
-/// (`PREFLIGHT_PLANNED`, hosted or `gate`'s) leaves it to the plan's own cross-compile jobs.
+/// (`PREFLIGHT_PLANNED`, hosted or `gate`'s) leaves it to the release tier's cross-compile jobs.
 fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "targets")) !void {
     var c = context;
     if (environ.get("PREFLIGHT_PLANNED") != null) return;

@@ -350,16 +350,15 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
     try declaredJobs(a, config, tier, out);
 }
 
-/// The source checks, the Debug suite on Linux, macOS and Windows, an object compile of the
-/// configured targets (`crossJobs`: one per operating system in the ci tier, every one in the
-/// release tier) and the package's compile in each configuration: what every push and pull
-/// request runs, and what the release tier runs first, its source checks at the release bar and
-/// its cross jobs compiling the benchmarks and ReleaseSmall too.
+/// The source checks, the Debug suite on Linux, macOS and Windows and the package's compile in
+/// each configuration: what every push and pull request runs, and what the release tier runs
+/// first, its source checks at the release bar, with the object compile of every configured
+/// target (`crossJobs`), the release tier's alone.
 fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     try out.append(a, try lintJob(a, config, tier));
     try out.append(a, try snippetsJob(a, config, tier));
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{.debug});
-    try crossJobs(a, config, out, tier, try src.items(src.get(config, "targets")), tier == .release);
+    try crossJobs(a, config, out, tier, try src.items(src.get(config, "targets")));
     try configurationJobs(a, config, out, tier);
 }
 
@@ -734,49 +733,33 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
     return if (target == .string) target.string else try src.string(src.get(target, "target"), "");
 }
 
-/// The object compile of `all`, the configured targets. The ci tier compiles the first target
-/// of each operating system they name (`systemTargets`) in one job, so a landing proves each
-/// system compiles within its tier's minutes. The release tier compiles every target, in as
-/// many jobs as `cross_jobs` asks for, one where it says nothing: the targets dealt in their
-/// order, the first to the first job; a tag cannot skip it, and the nightly keeps its slots for
-/// the heavy legs. With `release`, each job also compiles the ReleaseFast benchmarks and the
-/// targets in ReleaseSmall.
-fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, all: []const src.Value, release: bool) !void {
-    if (all.len == 0) return;
+/// The object compile of `all`, the configured targets: the release tier's alone, in as many
+/// jobs as `cross_jobs` asks for, one where it says nothing, the targets dealt in their order,
+/// the first to the first job. Each job also compiles the ReleaseFast benchmarks and the targets
+/// in ReleaseSmall. A tag cannot skip it. The ci tier has none: its Debug suites on Linux, macOS
+/// and Windows compile the package for each system a landing can break, and a cross compile of
+/// the targets did not fit its ten minutes (strand's ci 46517234047, cloak's 46517243697). The
+/// nightly keeps its slots for the heavy legs. `cross_jobs` is checked in every tier.
+fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, all: []const src.Value) !void {
     const wanted = src.get(config, "cross_jobs");
     if (wanted != .null and (wanted != .integer or wanted.integer < 1)) return error.InvalidCrossJobs;
     const asked = if (wanted == .null) 1 else std.math.cast(usize, wanted.integer) orelse return error.InvalidCrossJobs;
-    const targets = if (tier == .ci) try systemTargets(a, all) else all;
-    const count = if (tier == .ci) 1 else @min(asked, targets.len);
+    if (tier != .release or all.len == 0) return;
+    const count = @min(asked, all.len);
     for (0..count) |group| {
         var names: std.ArrayList(u8) = .empty;
-        for (targets, 0..) |target, index| if (index % count == group) {
+        for (all, 0..) |target, index| if (index % count == group) {
             if (names.items.len > 0) try names.append(a, ' ');
             try names.appendSlice(a, try targetName(target));
         };
         try out.append(a, single(tier, .{
             .os = hosts[0],
             .name = try a.print("Cross compile{s}{s}", .{ if (count > 1) " " else "", try shardName(a, group, count) }),
-            .step = if (release) "preflight-cross-release" else "preflight-cross",
+            .step = "preflight-cross-release",
             .operation = .objects,
             .targets = names.items,
         }));
     }
-}
-
-/// The first of `targets` for each operating system they name, in their order: the ci tier's
-/// cross compile, one object set per system.
-fn systemTargets(a: std.mem.Allocator, targets: []const src.Value) ![]const src.Value {
-    var kept: std.ArrayList(src.Value) = .empty;
-    var seen: std.EnumSet(std.Target.Os.Tag) = .empty;
-    for (targets) |target| {
-        const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
-        const os = query.os_tag orelse return error.InvalidCrossTarget;
-        if (seen.contains(os)) continue;
-        seen.insert(os);
-        try kept.append(a, target);
-    }
-    return kept.items;
 }
 
 /// The targets a cross-compile job may name: the configured ones, and
@@ -1000,27 +983,24 @@ test "every job of a tier ends within its minutes: ten in ci, twenty in release 
     for (try plan(a, config, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
 }
 
-test "the ci tier is the source checks, the Debug suite on Linux, macOS and Windows, the targets' objects and the configurations" {
+test "the ci tier is the source checks, the Debug suite on Linux, macOS and Windows and the configurations, and no cross compile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const config = try parseJson(a, "{\"cross_jobs\":1,\"targets\":[\"aarch64-linux-gnu\"],\"hardened\":true,\"fuzzed\":true,\"configurations\":[{\"name\":\"plain\"}]}");
     const jobs = try plan(a, config, .ci);
-    try expectNames(a, jobs, &.{ "source checks", "documented snippets", "test (ubuntu-latest, Debug)", "test (macos-latest, Debug)", "test (windows-latest, Debug)", "Cross compile", "check (plain)" });
+    try expectNames(a, jobs, &.{ "source checks", "documented snippets", "test (ubuntu-latest, Debug)", "test (macos-latest, Debug)", "test (windows-latest, Debug)", "check (plain)" });
     for (jobs) |job| {
         if (std.mem.startsWith(u8, job.name, "test (")) {
             try std.testing.expectEqualStrings("ci-test", job.step);
             try std.testing.expectEqualStrings("-Doptimize=debug -Dci-lint=false", job.args);
             try std.testing.expect(job.operation == .execute);
         }
-        if (std.mem.eql(u8, job.name, "Cross compile")) {
-            try std.testing.expectEqualStrings("preflight-cross", job.step);
-            try std.testing.expectEqualStrings("aarch64-linux-gnu", job.targets);
-        }
-        // SDK links, benchmarks, the hardened runs and the fuzz job are the other tiers'.
+        // The targets' objects, SDK links, benchmarks, the hardened runs and the fuzz job are the other tiers'.
         try std.testing.expect(!std.mem.startsWith(u8, job.step, "hardened"));
         try std.testing.expect(!std.mem.eql(u8, job.step, "ci-link"));
         try std.testing.expect(!std.mem.eql(u8, job.step, "ci-fuzz"));
+        try std.testing.expect(job.operation != .objects);
         try std.testing.expect(job.machine == .none);
         // The source checks job owns lint; no other job repeats it.
         if (!std.mem.eql(u8, job.step, "lint") and job.setup) try std.testing.expect(std.mem.find(u8, job.args, "-Dci-lint=false") != null);
@@ -1198,34 +1178,28 @@ test "a cross-compile job names the configured targets and the macOS and Windows
     try std.testing.expectEqualStrings("-Doptimize=small", small[6]);
 }
 
-test "the ci tier compiles one target per operating system in one job; the release tier every target, in the `cross_jobs` asked for, dealt in their order" {
+test "the release tier alone compiles the targets, every one, in the `cross_jobs` asked for, dealt in their order; the ci tier none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var jobs: std.ArrayList(Job) = .empty;
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-windows-gnu\",\"aarch64-macos\",\"x86_64-macos\",\"aarch64-windows-gnu\",\"x86_64-freebsd\"]";
     const one = try parseJson(a, "{\"targets\":" ++ triples ++ "}");
-    // The ci tier: the first target of each system, in their order, in one job of its minutes,
-    // whatever `cross_jobs` asks for the other tiers.
+    // The ci tier: none, whatever `cross_jobs` asks for the release tier.
     for ([_][]const u8{ "{\"targets\":" ++ triples ++ "}", "{\"cross_jobs\":3,\"targets\":" ++ triples ++ "}" }) |text| {
         const config = try parseJson(a, text);
-        jobs.clearRetainingCapacity();
-        try crossJobs(a, config, &jobs, .ci, try src.items(src.get(config, "targets")), false);
-        try std.testing.expectEqual(@as(usize, 1), jobs.items.len);
-        try std.testing.expectEqualStrings("Cross compile", jobs.items[0].name);
-        try std.testing.expectEqualStrings("preflight-cross", jobs.items[0].step);
-        try std.testing.expectEqualStrings("x86_64-linux-gnu x86_64-windows-gnu aarch64-macos x86_64-freebsd", jobs.items[0].targets);
-        try std.testing.expectEqual(@as(usize, 10), jobs.items[0].job_timeout);
+        try crossJobs(a, config, &jobs, .ci, try src.items(src.get(config, "targets")));
+        try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
     }
     // The release tier: every target, in one job where `cross_jobs` says nothing.
     jobs.clearRetainingCapacity();
-    try crossJobs(a, one, &jobs, .release, try src.items(src.get(one, "targets")), true);
+    try crossJobs(a, one, &jobs, .release, try src.items(src.get(one, "targets")));
     try std.testing.expectEqual(@as(usize, 1), jobs.items.len);
     try std.testing.expectEqualStrings("Cross compile", jobs.items[0].name);
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-linux-gnu x86_64-windows-gnu aarch64-macos x86_64-macos aarch64-windows-gnu x86_64-freebsd", jobs.items[0].targets);
     const asked = try parseJson(a, "{\"cross_jobs\":2,\"targets\":[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"]}");
     jobs.clearRetainingCapacity();
-    try crossJobs(a, asked, &jobs, .release, try src.items(src.get(asked, "targets")), true);
+    try crossJobs(a, asked, &jobs, .release, try src.items(src.get(asked, "targets")));
     try std.testing.expectEqual(@as(usize, 2), jobs.items.len);
     try std.testing.expectEqualStrings("preflight-cross-release", jobs.items[0].step);
     try std.testing.expectEqualStrings("Cross compile 1/2", jobs.items[0].name);
@@ -1235,12 +1209,12 @@ test "the ci tier compiles one target per operating system in one job; the relea
     // More jobs than targets is a job each.
     const many = try parseJson(a, "{\"cross_jobs\":5,\"targets\":[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\"]}");
     jobs.clearRetainingCapacity();
-    try crossJobs(a, many, &jobs, .release, try src.items(src.get(many, "targets")), true);
+    try crossJobs(a, many, &jobs, .release, try src.items(src.get(many, "targets")));
     try std.testing.expectEqual(@as(usize, 2), jobs.items.len);
-    // A count below one is refused in both tiers, the ci tier's too, which does not deal by it.
+    // A count below one is refused in both tiers, the ci tier's too, which compiles no target.
     const bad = try parseJson(a, "{\"cross_jobs\":0,\"targets\":[\"x86_64-linux-gnu\"]}");
     for ([_]Tier{ .ci, .release }) |tier| {
-        try std.testing.expectError(error.InvalidCrossJobs, crossJobs(a, bad, &jobs, tier, try src.items(src.get(bad, "targets")), false));
+        try std.testing.expectError(error.InvalidCrossJobs, crossJobs(a, bad, &jobs, tier, try src.items(src.get(bad, "targets"))));
     }
 }
 

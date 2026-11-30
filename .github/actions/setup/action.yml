@@ -1,5 +1,5 @@
 name: Zig setup
-description: Install Zig, take the prebuilt checks and restore the package, product and external-tool caches; fetch with retries
+description: Install Zig, take the prebuilt checks and restore the package, product and external-tool caches, which the save action keeps after the gate whatever its outcome; fetch with retries
 inputs:
   working-directory:
     description: Package root
@@ -20,6 +20,22 @@ outputs:
   tools-hit:
     description: "'true' when the external tools came from the cache; on a miss the setup step builds them, which a tools attempt's limit must leave room for"
     value: ${{ steps.tools.outputs.cache-hit }}
+  # Each cache's key and whether it came back whole, for the save action after the gate.
+  packages-key:
+    description: The key the fetched packages are restored and saved under
+    value: ${{ steps.packages.outputs.cache-primary-key }}
+  packages-hit:
+    description: "'true' when the fetched packages came back under their own key, which is then not saved again"
+    value: ${{ steps.packages.outputs.cache-hit }}
+  products-key:
+    description: The key what Zig builds for itself is restored and saved under
+    value: ${{ steps.products.outputs.cache-primary-key }}
+  products-hit:
+    description: "'true' when what Zig builds for itself came back under its own key, not an older week's"
+    value: ${{ steps.products.outputs.cache-hit }}
+  tools-key:
+    description: The key the external tools are restored and saved under
+    value: ${{ steps.tools.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
@@ -77,9 +93,14 @@ runs:
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
       id: global
-    - name: Cache fetched Zig packages
+    # Each cache is restored here and saved after the gate (the save action), whatever the
+    # gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
+    # a save only on success never did (a member's first run under a new pin is cold, and one
+    # that cannot fit cold never got warm). Zig's caches are addressed by content, so what a
+    # job ended early had made is whole where it is there at all.
+    - name: Restore fetched Zig packages
       id: packages
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/zig-global/p
         # Zig compiles the build script of every package it finds here, asked
@@ -92,14 +113,14 @@ runs:
         key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ hashFiles('**/build.zig.zon') }}
     # The build runner every `zig build` compiles first, and the compiler's
     # runtime for each target, which Zig builds on first use. The key is the
-    # same for every kind of job and is renewed weekly. A job saves it on a miss
-    # when it passes (the action saves only then), and a branch sees the caches of
-    # main and its own: the ci run of each push to main saves the hosted Zig's, and
-    # the scheduled nightly run on main a verified release's that only its jobs
-    # build with (a run dispatched on a land/ branch saves for that branch alone).
-    - name: Cache what Zig builds for itself
+    # same for every kind of job and is renewed weekly. A job saves it on a miss,
+    # whatever its outcome, and a branch sees the caches of main and its own:
+    # the ci run of each push to main saves the hosted Zig's, and the scheduled
+    # nightly run on main a verified release's that only its jobs build with (a
+    # run on a land/ branch saves for that branch alone).
+    - name: Restore what Zig builds for itself
       id: products
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ${{ runner.temp }}/zig-global/o
@@ -109,9 +130,9 @@ runs:
         key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ steps.global.outputs.week }}
         restore-keys: |
           zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-
-    - name: Cache external tools
+    - name: Restore external tools
       id: tools
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/preflight-tools
         # The tools are what the package's setup step installs, which its build script and

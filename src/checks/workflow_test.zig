@@ -449,6 +449,48 @@ test "the held git's build is cached by its release, the recipe and the machine,
     try std.testing.expect(std.mem.find(u8, setup, "choco") == null);
 }
 
+test "the setup restores the package, product and tool caches, and the gate saves them after its run whatever its outcome, under the same paths and keys" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    const save = try read(a, ".github/actions/save/action.yml");
+    // The setup only restores: actions/cache's own save runs only where the job passed, so a
+    // job that ran out of its minutes cold never warmed the next run.
+    try std.testing.expect(std.mem.find(u8, setup, "uses: actions/cache@") == null);
+    try std.testing.expectEqual(3, std.mem.count(u8, setup, "uses: actions/cache/restore@"));
+    try std.testing.expectEqual(3, std.mem.count(u8, save, "uses: actions/cache/save@"));
+    // A cache's version is made from its paths: each is saved under the paths it is restored from.
+    for ([_][]const u8{
+        "        path: ${{ runner.temp }}/zig-global/p\n",
+        "        path: |\n          ${{ runner.temp }}/zig-global/o\n          ${{ runner.temp }}/zig-global/h\n          ${{ runner.temp }}/zig-global/z\n          ${{ runner.temp }}/zig-global/b\n",
+        "        path: ${{ runner.temp }}/preflight-tools\n",
+    }) |path| {
+        try contains(setup, path);
+        try contains(save, path);
+    }
+    // Each is saved under the key the setup restored it by, unless it came back under that
+    // key whole, and only where the job made it, which spares a warning for each that is not.
+    for ([_][]const u8{ "packages", "products", "tools" }) |name| {
+        try contains(setup, try a.print("  {s}-key:\n", .{name}));
+        try contains(setup, try a.print("  {s}-hit:\n", .{name}));
+        try contains(save, try a.print("        key: ${{{{ inputs.{s}-key }}}}\n", .{name}));
+        try contains(save, try a.print("      if: always() && inputs.{s}-hit != 'true' && inputs.{s}-key != '' && steps.made.outputs.{s} == 'true'\n", .{ name, name, name }));
+    }
+    try contains(setup, "    value: ${{ steps.products.outputs.cache-primary-key }}\n");
+    const text = try read(a, ".github/workflows/zig.yml");
+    for ([_][]const u8{ "gate", "master" }) |name| {
+        const body = try job(text, name);
+        const run = std.mem.find(u8, body, "        id: suite\n") orelse return error.MissingRun;
+        const step = std.mem.find(u8, body, "      - name: Save the caches\n        if: always() && steps.setup.outcome == 'success'\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n") orelse return error.MissingSave;
+        try std.testing.expect(run < step);
+        for ([_][]const u8{ "packages", "products", "tools" }) |cache| {
+            try contains(body[step..], try a.print("          {s}-key: ${{{{ steps.setup.outputs.{s}-key }}}}\n", .{ cache, cache }));
+            try contains(body[step..], try a.print("          {s}-hit: ${{{{ steps.setup.outputs.{s}-hit }}}}\n", .{ cache, cache }));
+        }
+    }
+}
+
 test "each job of the gate names its token's permissions, and none writes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

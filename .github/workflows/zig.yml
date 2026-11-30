@@ -310,6 +310,21 @@ jobs:
         with:
           path: ${{ runner.temp }}/preflight-git
           key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
+      # The caches the setup restored, saved whatever the gate's outcome: a job that ran out
+      # of its minutes cold warms the next run's. The gate's deadline (the watchdog's
+      # after_tests_s) leaves this step its minutes before the job's bound.
+      - name: Save the caches
+        if: always() && steps.setup.outcome == 'success'
+        uses: ./.preflight/.github/actions/save
+        timeout-minutes: 2
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          packages-key: ${{ steps.setup.outputs.packages-key }}
+          packages-hit: ${{ steps.setup.outputs.packages-hit }}
+          products-key: ${{ steps.setup.outputs.products-key }}
+          products-hit: ${{ steps.setup.outputs.products-hit }}
+          tools-key: ${{ steps.setup.outputs.tools-key }}
+          tools-hit: ${{ steps.setup.outputs.tools-hit }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && matrix.step == 'hardened-fuzz'
         timeout-minutes: 5
@@ -379,7 +394,7 @@ jobs:
     # workflow's run "failure" (ensign's 45437116488, red on this job alone), and a release
     # needs the nightly run's "success". So every step that can fail continues, each step that needs
     # an earlier one runs only where it passed, and the report names each outcome in the
-    # summary and as a warning. All step budgets total 102 minutes, 132 with the held git's
+    # summary and as a warning. All step budgets total 104 minutes, 134 with the held git's
     # build; a stalled step ends before this bound, which would cancel the job.
     timeout-minutes: ${{ inputs.held-git != '' && 135 || 105 }}
     steps:
@@ -483,6 +498,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/preflight-git
           key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-none
+      - name: Save the caches
+        if: always() && steps.setup.outcome == 'success'
+        uses: ./.preflight/.github/actions/save
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          packages-key: ${{ steps.setup.outputs.packages-key }}
+          packages-hit: ${{ steps.setup.outputs.packages-hit }}
+          products-key: ${{ steps.setup.outputs.products-key }}
+          products-hit: ${{ steps.setup.outputs.products-hit }}
+          tools-key: ${{ steps.setup.outputs.tools-key }}
+          tools-hit: ${{ steps.setup.outputs.tools-hit }}
       # Each outcome is the step's own: `failure` where it failed, `skipped` where what it
       # needs did not pass, empty where it never ran. The report is every non-blocking job's;
       # without preflight's checkout it cannot run, nor can any blocking job, whose red shows.

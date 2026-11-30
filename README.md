@@ -599,15 +599,18 @@ these bounds by name.
 
 - **ci**: what every push to main and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken
-  snippet), the Debug suites on Linux, macOS and Windows, an object compile of every configured
-  cross target in as many jobs as `cross_jobs` asks for, the package's compile in each of its
-  `configurations`, and its own jobs that name the tier. Test, helper and public-module objects
-  are compiled for each target, and the benchmarks in Debug: this proves compilation, not
-  linking. Main is kept green: a red push is fixed forward at once.
+  snippet), the Debug suites on Linux, macOS and Windows, an object compile of one configured
+  target per operating system (the first the configuration names of each, in one job), the
+  package's compile in each of its `configurations`, and its own jobs that name the tier. Test,
+  helper and public-module objects are compiled for each target, and the benchmarks in Debug:
+  this proves compilation, not linking. A landing proves each system compiles; every target
+  compiles in the release tier alone, which a tag cannot skip, and the nightly keeps its slots for
+  the heavy legs. Main is kept green: a red push is fixed forward at once.
 - **release**: dispatched on the head a release is cut from: the ci tier's jobs (its source
   checks at the release bar), the ReleaseSafe suite on Linux, macOS and Windows, the ReleaseFast
-  suite on Linux, the cross job compiling every target's ReleaseFast benchmarks and ReleaseSmall
-  objects as well as its Debug ones, one link job per system whose SDK a target needs
+  suite on Linux, the cross jobs compiling every configured target, in as many jobs as
+  `cross_jobs` asks for, their ReleaseFast benchmarks and ReleaseSmall objects as well as their
+  Debug ones, one link job per system whose SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
   and the package's own jobs that name the tier.
@@ -867,8 +870,9 @@ For example:
 These flags must be individual whitespace-free `-D` arguments. Malformed
 triples, arrays, CPUs, shard counts and booleans are refused, and so is `windows_git_latest` (the held git replaces it). A
 workflow-level `test_timeout` is refused: `Config.test_timeout` bounds each test.
-The source checks and the cross compile are jobs of their own. `cross_jobs` sets how many jobs share the cross
-targets, one by default. Static jobs explicitly distinguish `execute`, `objects` and
+The source checks and the cross compile are jobs of their own. The ci tier compiles the first
+configured target of each operating system in one job; `cross_jobs` sets how many jobs share
+every target in the release tier, one by default. Static jobs explicitly distinguish `execute`, `objects` and
 `link` operations; SDK links stay on their system's runner.
 
 `ci-check` emits objects for the configured test graph, installed artifacts,
@@ -916,8 +920,7 @@ recorded, and the build runner's `-j` bounds how many run at once, as it does an
 captures or names an output, the machine legs and the fuzzing build run in one process. Tests
 that collide when they run at once on one machine are isolation bugs, fixed in their package. A package's own jobs are declared in `ci/workflow.json`
 `jobs` and run in the tiers they name (see the options below).
-Cross targets are dealt out to the Linux jobs `cross_jobs` asks for, one by default, in their
-order, each target keeping its optional CPU and flags. The checks run on their host's baseline CPU target, so a
+In the release tier, cross targets are dealt out to the Linux jobs `cross_jobs` asks for, one by default, in their order, each target keeping its optional CPU and flags. The checks run on their host's baseline CPU target, so a
 binary built once serves every runner model.
 
 Every job takes the checks as a binary, and none compiles them. The first jobs of a
@@ -948,7 +951,11 @@ have several, and a runner built on one is of no use on another, so the cache is
 by the model) and renewed weekly, together with the package's external tools: the ci run of
 each push to main saves them, and a branch sees the caches of main and its own, so a pull
 request's jobs restore the runner instead of compiling it, and the tools instead of
-building them.
+building them. The setup restores each cache, and the job saves it after its run whatever
+the run's outcome (`.github/actions/save`), where it did not come back whole under its own
+key: a job that ran out of its minutes cold still warms the next run, since Zig's caches are
+addressed by content and what a job ended early had made is whole. The gate ends a job's
+tests three minutes before its limit (`after_tests_s`), which leaves the save its two.
 Each job fetches what its own build asks for: it configures the build with the
 job's arguments (`zig build --list-steps`) and builds nothing, retrying three times
 with backoff, as tool setup does. Zig compiles the build script of every package a

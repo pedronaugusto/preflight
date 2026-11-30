@@ -1,0 +1,60 @@
+name: Save the caches
+description: Save the package, product and external-tool caches the setup action restored, whatever the gate's outcome; each that came back under its own key, or that the job never made, is left as it is
+inputs:
+  packages-key:
+    description: The setup action's packages-key
+    required: true
+  packages-hit:
+    description: The setup action's packages-hit
+    default: ''
+  products-key:
+    description: The setup action's products-key
+    required: true
+  products-hit:
+    description: The setup action's products-hit
+    default: ''
+  tools-key:
+    description: The setup action's tools-key
+    required: true
+  tools-hit:
+    description: The setup action's tools-hit
+    default: ''
+runs:
+  using: composite
+  steps:
+    # A cache the job never made (a package with no external tools has none) is not saved:
+    # the save would warn that its path is not there, on every job of such a package.
+    - name: Find the caches the job made
+      id: made
+      shell: bash
+      run: |
+        made() { [ -n "$(ls -A "$1" 2> /dev/null)" ] && echo true || echo false; }
+        echo "packages=$(made "$RUNNER_TEMP/zig-global/p")" >> "$GITHUB_OUTPUT"
+        products=false
+        for part in o h z b; do [ "$(made "$RUNNER_TEMP/zig-global/$part")" = true ] && products=true; done
+        echo "products=$products" >> "$GITHUB_OUTPUT"
+        echo "tools=$(made "$RUNNER_TEMP/preflight-tools")" >> "$GITHUB_OUTPUT"
+    # Each path is the setup action's restore path to the character: the cache's version is
+    # made from its paths, and a save under other paths is one no restore finds.
+    - name: Save fetched Zig packages
+      if: always() && inputs.packages-hit != 'true' && inputs.packages-key != '' && steps.made.outputs.packages == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/zig-global/p
+        key: ${{ inputs.packages-key }}
+    - name: Save what Zig builds for itself
+      if: always() && inputs.products-hit != 'true' && inputs.products-key != '' && steps.made.outputs.products == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ${{ runner.temp }}/zig-global/o
+          ${{ runner.temp }}/zig-global/h
+          ${{ runner.temp }}/zig-global/z
+          ${{ runner.temp }}/zig-global/b
+        key: ${{ inputs.products-key }}
+    - name: Save external tools
+      if: always() && inputs.tools-hit != 'true' && inputs.tools-key != '' && steps.made.outputs.tools == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/preflight-tools
+        key: ${{ inputs.tools-key }}

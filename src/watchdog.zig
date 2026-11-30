@@ -117,9 +117,11 @@ pub fn parseDeadline(text: ?[]const u8) error{InvalidDeadline}!?i64 {
     return std.fmt.parseInt(i64, value, 10) catch error.InvalidDeadline;
 }
 
-/// What a job does after its tests, before the host's limit: the build's
-/// report and the upload of the timing records.
-pub const after_tests_s = 120;
+/// What a job does after its tests, before the host's limit: the caches'
+/// save (zig.yml's `Save the caches`, two minutes at most), which runs
+/// whatever the gate's outcome so that a job ended here still warms the next
+/// run, and a minute for the steps after it.
+pub const after_tests_s = 180;
 
 /// What `jobDeadline` fails with: a job that sets one of its start and limit
 /// and not the other, or either as no whole number.

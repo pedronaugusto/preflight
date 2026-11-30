@@ -112,6 +112,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "check compiles the tests for every target of the ci tier, where a test behind another system's branch fails" },
     .{ .part = 1, .name = "shards split the tests once between them by name" },
     .{ .part = 2, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" },
+    .{ .part = 2, .name = "a hosted job's tests run each binary in parts, one per core, and their counts add up; a local run runs it whole" },
     .{ .part = 3, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
     .{ .part = 2, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 1, .name = "the watchdog fails a stalled test by name and phase" },
@@ -374,7 +375,11 @@ pub fn dev(b: *std.Build, _: type) void {
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache", .limit = .fromSeconds(1800), .reason = "the sample's whole lint and its consumer check, which compile preflight's checks, runner and tools and the consumers' global cache from cold" }) catch @panic("OOM");
     if (fixtures and partHolds(part, developed_test)) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with a package developed with bay", .limit = .fromSeconds(1800), .reason = "a development build's checks, build runner and benchmarks, compiled from cold: 200 to 290 s at rest" }) catch @panic("OOM");
     if (program_warmed) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with the program", .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
-    ci.addCi(b, package, .{ .tests = test_step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(300), .reason = "an integration test may compile the checks a fixture's gate runs from cold, before the shared fixture cache is warm" } }, .run_bounds = warm_bounds.items, .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }, .bench = .{
+    // The suite's binary runs whole in a hosted job, never in parts (`parts.zig`): its
+    // integration tests share one fixtures cache (integration.zig's fixtureCache), where the
+    // fixtures' builds keep their count records by binary name, so two at once overwrote each
+    // other's (nightly 46505241499: "its parts hold 1 and 2 tests").
+    ci.addCi(b, package, .{ .tests = test_step, .unsharded = &.{tests}, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(300), .reason = "an integration test may compile the checks a fixture's gate runs from cold, before the shared fixture cache is warm" } }, .run_bounds = warm_bounds.items, .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }, .bench = .{
         .programs = &.{ .{ .name = "source", .source = "bench/source.zig" }, .{ .name = "workflow", .source = "bench/workflow.zig" }, .{ .name = "configuration", .source = "bench/configuration.zig" } },
         .imports = &bench_imports,
         .target = target,

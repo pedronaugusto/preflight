@@ -1253,6 +1253,30 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
 }
 
+test "a hosted job's tests run each binary in parts, one per core, and their counts add up; a local run runs it whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test \"one\" {}\ntest \"two\" {}\ntest \"three\" {}\ntest \"four\" {}\ntest \"five\" {}\n" });
+    const cores = std.Thread.getCpuCount() catch 1;
+    // Locally: one process, its one summary line.
+    const whole = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(whole)) std.debug.print("{s}\n", .{whole.stderr});
+    try std.testing.expect(command.succeeded(whole));
+    try std.testing.expect(std.mem.find(u8, whole.stderr, "(part ") == null);
+    try std.testing.expect(std.mem.find(u8, whole.stderr, "5 pass (5 total)") != null);
+    // As `preflight run` asks in a hosted job: a part per core, each a run of its own, and the
+    // count check after them adds their records up to the binary's five.
+    const split = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(split)) std.debug.print("{s}\n", .{split.stderr});
+    try std.testing.expect(command.succeeded(split));
+    if (cores > 1) try std.testing.expect(std.mem.find(u8, split.stderr, try a.print("(part {d}/{d})", .{ cores, cores })) != null);
+}
+
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

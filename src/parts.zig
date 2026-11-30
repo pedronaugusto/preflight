@@ -1,12 +1,17 @@
-//! A job's test step runs each test binary as several processes at once, one per core of the
-//! runner, each its part of the job's tests (`--preflight-part`, which the runner composes with
-//! the job's shard: `order.within`). Zig's build runner asks a binary for its tests one at a
-//! time, so one run of a binary used one core of a runner's three or four; its parts are runs of
-//! their own, which the build runner runs side by side. `shards` stays the count of jobs; the
+//! A hosted job's test step runs each test binary as several processes at once, one per core of
+//! the runner, each its part of the job's tests (`--preflight-part`, which the runner composes
+//! with the job's shard: `order.within`). `preflight run` asks for it (`-Dci-parts`, its own
+//! option, not a package's); a local run runs each binary whole, one summary a run. Zig's build
+//! runner asks a binary for its tests one at a time, so one run of a binary used one core of a
+//! runner's three or four; its parts are runs of their own, which the build runner runs side
+//! by side. `shards` stays the count of jobs; the
 //! parts are each job's own, counted where the build configures, never recorded. Tests that
 //! collide when they run at once on one machine are isolation bugs of their package's.
 const std = @import("std");
 const Run = std.Build.Step.Run;
+
+/// The build option that asks for parts: `preflight run`'s, for a hosted job's tests.
+pub const option = "ci-parts";
 
 /// The runner's argument naming a run's part, `order.part_flag`. order.zig is a module of the
 /// runner's, and the build helper does not import the runner's modules; a test holds the two
@@ -82,6 +87,9 @@ fn splittable(run: *const Run, unsharded: []const *std.Build.Step.Compile) bool 
     if (run.argv.items.len == 0 or run.argv.items[0] != .artifact) return false;
     const artifact = run.argv.items[0].artifact.artifact;
     if (artifact.kind != .@"test") return false;
+    // A test runner of the package's own knows no `--preflight-part`: its binary runs whole.
+    // Here, before `record.add`, a runner set is never preflight's.
+    if (artifact.test_runner != null) return false;
     if (std.mem.findScalar(*std.Build.Step.Compile, unsharded, artifact) != null) return false;
     if (run.captured_stdout != null or run.captured_stderr != null) return false;
     for (run.argv.items) |arg| switch (arg) {

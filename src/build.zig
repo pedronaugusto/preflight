@@ -178,6 +178,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .bay = b.option([]const u8, prebuilt_bay, "Path of the bay built beside it, which the hosted runner holds, in place of compiling bay"),
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
+        .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
     };
 }
 /// Controls accepted during a root script's lazy-discovery pass.
@@ -192,6 +193,9 @@ pub const CiOptions = struct {
     vm: bool,
     /// Whether the runs of preflight's steps run under their bound (`runs.zig`).
     bound: bool,
+    /// Whether each test binary runs in parts, one per core (`parts.zig`): a hosted job's
+    /// tests, which `preflight run` asks for. Locally a binary runs whole, one summary a run.
+    parts: bool,
 };
 
 const Steps = struct {
@@ -210,6 +214,7 @@ const Steps = struct {
     smoke: bool,
     vm: bool,
     bound: bool,
+    parts: bool,
     profile_options: hardened.Options,
 
     fn create(b: *std.Build, config: Config) Steps {
@@ -222,7 +227,7 @@ const Steps = struct {
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const bench_objects_step = configure.claim(b, "ci-check-bench", "Compile the benchmarks as they are built to run (ReleaseFast) without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .bench_objects = bench_objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .bench_objects = bench_objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -271,8 +276,10 @@ const Steps = struct {
         const roots: []const *std.Build.Step = &roots_buffer;
         // Before every walk of the tests: each walk reads a binary's parts as runs of their own.
         // A machine's leg runs one test process: each would be a machine of its own. A fuzzing
-        // session's build is the fuzzer's to run.
-        const processes: usize = if (steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
+        // session's build is the fuzzer's to run. Only a hosted job's tests run in parts
+        // (`-Dci-parts`, which `preflight run` passes): locally the build's -j spreads the
+        // binaries, and each run prints one summary.
+        const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
         const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);

@@ -653,6 +653,9 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         for (snapshot.config.available_options) |available_option| {
             const name = available_option.name.slice(&snapshot.config);
             if (std.mem.eql(u8, name, "ci-bench-smoke")) try argv.append(c.a, "-Dci-bench-smoke=false");
+            // A hosted job's tests run each binary in parts, one per core of the runner
+            // (`parts.zig`): they exist to fit the job's minutes. A local run runs it whole.
+            if (std.mem.eql(u8, name, "ci-parts")) if (env.get("PREFLIGHT_JOB")) |job| if (job.len != 0) try argv.append(c.a, "-Dci-parts");
             // This program is the checks the build would compile, built from the same commit.
             if (std.mem.eql(u8, name, "ci-checks")) try argv.append(c.a, try c.a.print("-Dci-checks={s}", .{try std.process.executablePathAlloc(c.io, c.a)}));
             // And the bay the toolchain built beside it, for a build that would compile one.

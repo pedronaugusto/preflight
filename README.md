@@ -545,9 +545,9 @@ refused.
 
 ### Held git
 
-A package whose tests compare against git names one git release in `ci/workflow.json`,
-and every job that runs its tests runs that git, on every host and the riscv64 machine,
-where it ran whatever the runner's image had:
+A package whose tests compare against git names git's latest release in `ci/workflow.json`,
+the oldest git its tests run against, and every job that runs its tests runs that release or a
+newer git, on every host and the riscv64 machine:
 
 ```json
 {"git": {"version": "2.56.0", "sha256": "<the release tarball's>",
@@ -560,11 +560,17 @@ so a move to another git is a diff that shows them. A run reads no checksum from
 network: a download that does not match the configuration fails by name. A package that
 names no git keeps the runner's.
 
+A job runs the runner's own git, the first `git` on its path, where it is that release or
+newer: `preflight prepare --held-git` asks it for its release and names it in `PREFLIGHT_GIT`,
+and nothing is configured, fetched or built for it. preflight provides the release only where
+the runner's is older, or where the machine has no git of its own (the riscv64 and FreeBSD
+machines, whose git the tests' step builds), as follows.
+
 On Windows the job unpacks Git for Windows' release into the store from its portable build
 (`PortableGit`, the installer's files in a self-extracting archive), checked against the
 hash, and puts it first on the path. No installer runs: one refuses to put an older release
 beside the runner's newer Git, and over it could not replace the programs of the bash that
-runs the job's steps; the runner's own Git never matters. Everywhere else `zig build ci-held-git` builds git from the
+runs the job's steps. Everywhere else `zig build ci-held-git` builds git from the
 tarball with `zig cc` for a target named outright (`aarch64-macos.13.0`,
 `x86_64-linux-gnu.2.31`, `aarch64-linux-gnu.2.31`, `riscv64-linux-musl`), against zlib,
 LibreSSL and curl built from the releases `build.zig.zon` pins by hash, fetched by any build
@@ -702,7 +708,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
-- `git`: the held git every test job runs (above), written by `preflight held-git-pin`.
+- `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
   `windows_git_latest` is refused: it took whatever release was newest that day.
 - `test_job_timeout`, `windows_job_timeout`, `source_job_timeout`, `cross_job_timeout`,
   `riscv64_seconds`, `portable_hosts` and `cross_seconds` were removed in 0.20.0 and are

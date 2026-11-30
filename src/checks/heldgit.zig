@@ -1,7 +1,9 @@
-//! The package's held git: one git release, named with its hashes in `ci/workflow.json`
-//! (`"git": {"version", "sha256", "windows": {"x86_64", "aarch64"}}`), on every job that runs
-//! the package's tests, so a result that compares against git never depends on the runner's.
-//! A package that names none keeps the runner's git.
+//! The package's held git: git's latest release or a newer git on every job that runs the
+//! package's tests, the release named with its hashes in `ci/workflow.json` (`"git": {"version",
+//! "sha256", "windows": {"x86_64", "aarch64"}}`, `version` the least). A job runs the runner's own
+//! git where it is that release or newer (`machineGit`), and preflight provides the release only
+//! where it is not: a lagging image, or a machine with no git of its own (the riscv64 and FreeBSD
+//! machines, whose git the tests' step builds). A package that names none keeps the runner's git.
 //!
 //! On Windows it is that Git for Windows release, its portable build (`PortableGit`, the
 //! installer's files in a self-extracting archive) checked against the hash the configuration
@@ -90,6 +92,60 @@ pub fn isRelease(text: []const u8) bool {
         for (part) |c| if (!std.ascii.isDigit(c)) return false;
     }
     return count == 3;
+}
+
+/// A release's three numbers, from `X.Y.Z` or from what `git --version` prints (`git version
+/// 2.56.1`, `git version 2.56.1.windows.1`, `git version 2.39.5 (Apple Git-154)`); null where it
+/// names none.
+pub fn release(text: []const u8) ?[3]u32 {
+    const prefix = "git version ";
+    const rest = if (std.mem.find(u8, text, prefix)) |at| text[at + prefix.len ..] else text;
+    var numbers = std.mem.splitScalar(u8, rest[0 .. std.mem.findNone(u8, rest, "0123456789.") orelse rest.len], '.');
+    var found: [3]u32 = undefined;
+    for (&found) |*number| number.* = std.fmt.parseUnsigned(u32, numbers.next() orelse return null, 10) catch return null;
+    return found;
+}
+
+/// Whether a git that says `said` of itself is the release `floor` or a later one.
+pub fn meets(said: []const u8, floor: []const u8) bool {
+    const found = release(said) orelse return false;
+    const least = release(floor) orelse return false;
+    for (found, least) |have, want| if (have != want) return have > want;
+    return true;
+}
+
+/// The machine's own git, the first on `PATH`, where it is the configuration's release or newer.
+pub const MachineGit = struct {
+    /// Its path, for `PREFLIGHT_GIT`.
+    path: []const u8,
+    /// What it says of its release (`git version 2.56.1`).
+    said: []const u8,
+};
+
+/// The machine's own git where it is `floor` or newer: the first `git` on `PATH`, as a job's steps
+/// find it. A job runs it, and preflight builds or installs none; null where there is none, or the
+/// first is older.
+pub fn machineGit(c: *src.Context, environ: *const std.process.Environ.Map, floor: []const u8) !?MachineGit {
+    const name = if (builtin.target.os.tag == .windows) "git.exe" else "git";
+    const search = environ.get("PATH") orelse return null;
+    var dirs = std.mem.tokenizeScalar(u8, search, std.fs.path.delimiter);
+    while (dirs.next()) |dir| {
+        const path = try std.fs.path.join(c.a, &.{ dir, name });
+        // As a shell searches the path: a directory with no git, or a git that is no program this
+        // machine runs, is passed over for the next.
+        std.Io.Dir.cwd().access(c.io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound, error.AccessDenied, error.PermissionDenied => continue,
+            else => |e| return e,
+        };
+        const said = seam.run(c.a, c.io, .{ .argv = &.{ path, "--version" } }, .line) catch |err| switch (err) {
+            error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.InvalidExe, error.IsDir => continue,
+            else => |e| return e,
+        };
+        if (!command.succeeded(said)) continue;
+        const line = std.mem.trimEnd(u8, said.stdout, "\r\n");
+        return if (meets(line, floor)) .{ .path = path, .said = line } else null;
+    }
+    return null;
 }
 
 /// Whether `text` is a sha256 as the configuration writes one.
@@ -695,6 +751,39 @@ test "a held git is a release and three sha256s, each refused by name" {
         try std.testing.expect(problem.len != 0);
     }
     try std.testing.expect(isRelease("2.56.0") and !isRelease("2.56") and !isRelease("2.56.0-rc1") and !isRelease("v2.56.0"));
+}
+
+test "a git meets the configuration's release when it is that release or later, whatever its build adds" {
+    for ([_][]const u8{ "git version 2.56.1", "git version 2.56.1.windows.1", "git version 2.56.2", "git version 2.57.0.rc0.12.gabcdef", "git version 3.0.0 (Apple Git-200)" }) |said| try std.testing.expect(meets(said, "2.56.1"));
+    for ([_][]const u8{ "git version 2.56.0", "git version 2.39.5 (Apple Git-154)", "git version 1.99.99", "not git", "" }) |said| try std.testing.expect(!meets(said, "2.56.1"));
+    try std.testing.expectEqual([3]u32{ 2, 56, 1 }, release("2.56.1").?);
+    try std.testing.expectEqual(@as(?[3]u32, null), release("git version 2.56"));
+}
+
+test "the machine's git is the first on PATH, the job's where it meets the release, and none where it is older" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][2][]const u8{ .{ "new", "2.57.0" }, .{ "old", "2.56.0" } }) |git| {
+        try tmp.dir.createDirPath(io, git[0]);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/git", .{git[0]}), .data = try a.print("#!/bin/sh\necho 'git version {s}'\n", .{git[1]}), .flags = .{ .permissions = .executable_file } });
+    }
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", try a.print("{s}/none:{s}/new:{s}/old", .{ root, root, root }));
+    const found = (try machineGit(&c, &environ, "2.56.1")).?;
+    try std.testing.expectEqualStrings(try a.print("{s}/new/git", .{root}), found.path);
+    try std.testing.expectEqualStrings("git version 2.57.0", found.said);
+    try environ.put("PATH", try a.print("{s}/old:{s}/new", .{ root, root }));
+    try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
+    try environ.put("PATH", try a.print("{s}/none", .{root}));
+    try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
 }
 
 test "every hosted platform and the riscv64 machine are named outright, and no other" {

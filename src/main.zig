@@ -38,10 +38,19 @@ pub fn main(init: std.process.Init) !void {
         .prepare => |args| {
             // The held git first: a setup step of the package's may run git itself. A hosted
             // job holds it in a step of its own (`--held-git`), whose deadline is a build's,
-            // and only where it runs tests; on the machine at hand `prepare` does both.
+            // and only where it runs tests; on the machine at hand `prepare` does both. The
+            // machine's own git, where it is the release or newer, is the job's, and nothing is
+            // configured, fetched or built for it.
             const hosted = std.mem.eql(u8, init.environ_map.get("GITHUB_ACTIONS") orelse "", "true");
-            const names_git = src.get(try c.options("ci/workflow.json"), "git") != .null;
-            if (names_git and (args.held_git or !hosted)) try checks.command.execute(c, "ci-held-git", try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+            const config = try c.options("ci/workflow.json");
+            if (src.get(config, "git") != .null and (args.held_git or !hosted)) {
+                const held = checks.heldgit.parse(config) catch null;
+                const machine = if (held) |h| try checks.heldgit.machineGit(&c, init.environ_map, h.version) else null;
+                if (machine) |git| {
+                    c.report("held-git: the machine's git ({s}, {s}) is git {s} or newer: the job runs it\n", .{ git.path, git.said, held.?.version });
+                    if (init.environ_map.get("GITHUB_ENV")) |env_file| try append(c, env_file, try a.print("PREFLIGHT_GIT={s}\n", .{git.path}));
+                } else try checks.command.execute(c, "ci-held-git", try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+            }
             if (args.held_git) return;
             if (try setupStep(c, init.environ_map)) |step| try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));
         },

@@ -1349,6 +1349,39 @@ test "the watchdog names a stalled test that holds the stderr lock, as a hung cr
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "stalls holding stderr made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body") != null);
 }
 
+test "the watchdog names a stalled test that has put a file at its process's stderr" {
+    // A test may hold descriptor 2 itself, as conduit's do to hand a child this process's own
+    // descriptors crossed. The watchdog's line goes to the runner's own copy of stderr, taken
+    // when it started: written to descriptor 2 it went into the test's file, and the run showed a
+    // bare exit 1 (conduit's fuzz job, run 46422883802). Windows lends no standard handle so.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "stalls with a file at stderr" {
+        \\    const held = try std.Io.Dir.cwd().createFile(std.testing.io, "held-stderr", .{});
+        \\    try std.Io.Threaded.dup2(held.handle, std.posix.STDERR_FILENO);
+        \\    std.log.err("a line the runner reports while the test holds stderr", .{});
+        \\    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);
+        \\}
+        \\
+    });
+    const stalled = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const named = "stalls with a file at stderr made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body";
+    if (std.mem.find(u8, stalled.stderr, named) == null) std.debug.print("{s}", .{stalled.stderr});
+    try std.testing.expect(!command.succeeded(stalled));
+    try std.testing.expect(std.mem.find(u8, stalled.stderr, named) != null);
+    // The runner's report of the test's log reaches the build too, not the test's file.
+    try std.testing.expect(std.mem.find(u8, stalled.stderr, "a line the runner reports while the test holds stderr") != null);
+}
+
 test "the watchdog names the Io teardown of a test that leaves a task running" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

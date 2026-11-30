@@ -116,6 +116,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 1, .name = "the watchdog fails a stalled test by name and phase" },
     .{ .part = 3, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does" },
+    .{ .part = 3, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },
     .{ .part = 3, .name = "the watchdog names the Io teardown of a test that leaves a task running" },
     .{ .part = 3, .name = "a process a test leaves holding the tests' output is named at once, and a crash's report still reaches the build" },
     .{ .part = 3, .name = "a test the watchdog ends leaves no process it started running" },

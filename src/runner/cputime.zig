@@ -9,6 +9,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 /// Linux's `/proc/<pid>/stat` parsed, which `cputime_test.zig` tests through this module.
 pub const proc_stat = @import("proc_stat.zig");
+/// One process's `/proc/<pid>/stat` line read from a `/proc` the caller opened, null for a process
+/// that ended since the listing: Linux's, which `cputime_test.zig` tests against a `/proc` of its own.
+pub const proc_stat_line = Linux.statLine;
 
 const os = builtin.target.os.tag;
 
@@ -98,31 +101,46 @@ const Linux = struct {
     }
 
     /// The `/proc/<pid>/stat` line of the process `name` names, or null for one that ended
-    /// since the listing. procfs says so at the open (ENOENT, Zig's FileNotFound) or, once the
-    /// file is open, at the read (ESRCH), which Zig's reader takes for an unexpected errno: a
-    /// test the watchdog read as its process exited failed on it (bay's nightly run
-    /// 46188321682, hardened-tsan and a train's plan, "unexpected errno: 3"). The read is the
-    /// system's own here, its errno read.
+    /// since the listing. A process ends between the listing and the read in more ways than one
+    /// errno says: procfs answers the open with ENOENT (Zig's FileNotFound), or with ENOTDIR
+    /// once the entry being torn down is no directory (conduit's nightly run 46422883802 on the
+    /// riscv64 kernel), or, once the file is open, the read with ESRCH (bay's nightly run
+    /// 46188321682), which Zig's reader takes for an unexpected errno. So a failed open or read
+    /// is asked again of the listing: a process whose `/proc/<pid>` is gone, or no longer a
+    /// directory, has ended, whatever the errno; one still there is a reading that failed. The
+    /// read is the system's own here, its errno read. Only Linux has the `/proc` it is given, but
+    /// it reads any directory laid out as one, so its tests run on every POSIX host.
     fn statLine(io: std.Io, proc: std.Io.Dir, name: []const u8, buffer: []u8) !?[]const u8 {
         var path: [32]u8 = undefined;
-        const file = proc.openFile(io, try std.mem.print(&path, "{s}/stat", .{name}), .{}) catch |err| switch (err) {
-            error.FileNotFound => return null,
-            else => |e| return e,
+        const file = proc.openFile(io, try std.mem.print(&path, "{s}/stat", .{name}), .{}) catch |err| {
+            if (try ended(io, proc, name)) return null;
+            return err;
         };
         defer file.close(io);
         var filled: usize = 0;
         while (filled < buffer.len) {
-            const count = std.os.linux.read(file.handle, buffer[filled..].ptr, buffer.len - filled);
-            switch (std.os.linux.errno(count)) {
+            const count = std.posix.system.read(file.handle, buffer[filled..].ptr, buffer.len - filled);
+            switch (std.posix.system.errno(count)) {
                 .SUCCESS => if (count == 0) break else {
-                    filled += count;
+                    filled += @intCast(count); // safe: a successful read returns the bytes it read
                 },
                 .INTR => continue,
-                .SRCH => return null,
-                else => |e| return std.posix.unexpectedErrno(e),
+                else => |e| {
+                    if (try ended(io, proc, name)) return null;
+                    return std.posix.unexpectedErrno(e);
+                },
             }
         }
         return buffer[0..filled];
+    }
+
+    /// Whether the process `name` names has ended: its `/proc` entry gone, or no directory.
+    fn ended(io: std.Io, proc: std.Io.Dir, name: []const u8) !bool {
+        const stat = proc.statFile(io, name, .{}) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return true,
+            else => |e| return e,
+        };
+        return stat.kind != .directory;
     }
 };
 

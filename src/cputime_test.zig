@@ -103,3 +103,24 @@ test "a process's parent and CPU ticks, its waited-for children's among them, ar
     try std.testing.expectEqual(null, cpu_time.proc_stat.cpuTicks("4242 (cut) S 1 2 3"));
     try std.testing.expectEqual(null, cpu_time.proc_stat.cpuTicks("4242 (neg) S 1 2 3 0 -1 0 0 0 0 0 5 1 -7 3"));
 }
+
+test "a process whose /proc entry is gone, or no directory, when its stat is read has ended, whatever the errno" {
+    if (os == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var proc = std.testing.tmpDir(.{});
+    defer proc.cleanup();
+    // A /proc of the test's own, its processes as procfs leaves them mid-walk: 100 torn down to an
+    // entry that is no directory (ENOTDIR at the open, conduit's riscv64 nightly 46422883802), 200
+    // gone since the listing (ENOENT), 300 alive, and 400 still there with a stat no read gets.
+    try proc.dir.writeFile(io, .{ .sub_path = "100", .data = "" });
+    try proc.dir.createDirPath(io, "300");
+    const line = "300 (sh) S 1 300 300 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 1 0 777 1234567 2048\n";
+    try proc.dir.writeFile(io, .{ .sub_path = "300/stat", .data = line });
+    try proc.dir.createDirPath(io, "400/stat");
+    var buffer: [1024]u8 = undefined;
+    try std.testing.expectEqual(null, try cpu_time.proc_stat_line(io, proc.dir, "100", &buffer));
+    try std.testing.expectEqual(null, try cpu_time.proc_stat_line(io, proc.dir, "200", &buffer));
+    try std.testing.expectEqualStrings(line, (try cpu_time.proc_stat_line(io, proc.dir, "300", &buffer)).?);
+    // A process still listed whose stat cannot be read is a failed reading, not an ended one.
+    if (cpu_time.proc_stat_line(io, proc.dir, "400", &buffer)) |_| return error.TestUnexpectedResult else |_| {}
+}

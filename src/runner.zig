@@ -263,14 +263,39 @@ const Fuzzing = if (builtin.fuzz) struct {
     }
 } else void;
 
-/// The runner's own lines on stderr, under the lock `std.log` takes.
+/// Where the runner's own lines go: a copy of the process's stderr taken when it starts (above
+/// 2, closed on exec), not descriptor 2 itself, which a test may hold for the length of a test.
+/// conduit's tests that hand a child this process's own descriptors put files at 1 and 2, and a
+/// watchdog's line written to 2 then went into the test's file: its end showed as a bare exit 1
+/// (conduit's fuzz job, run 46422883802). Null before `main` takes it, and in a fuzzing build.
+var diagnostics: ?std.Io.File = null;
+
+fn diagnosticsFile() std.Io.File {
+    return diagnostics orelse .stderr();
+}
+
+/// Takes `diagnostics`. Windows keeps its standard error handle: a test there names a child's
+/// handles in an attribute list and borrows no standard one.
+fn takeDiagnostics() void {
+    if (builtin.target.os.tag == .windows) return;
+    const fd = Protocol.private(std.posix.STDERR_FILENO) catch |err| std.debug.panic("preflight test runner: a copy of stderr for its own lines: {t}", .{err});
+    diagnostics = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+}
+
+/// The runner's own lines, to `diagnostics`, under the stderr lock `std.log` and a panic take,
+/// so a line is never cut into another's.
 fn report(comptime format: []const u8, args: anytype) void {
-    var buffer: [64]u8 = undefined;
-    const stderr = std.debug.lockStderr(&buffer);
+    _ = std.debug.lockStderr(&.{});
     defer std.debug.unlockStderr();
-    // stderr is where the runner reports: a line lost there is counted as an error logged, so
-    // the test it was about fails rather than passing with what it said lost.
-    stderr.file_writer.interface.print(format, args) catch {
+    var buffer: [64]u8 = undefined;
+    var writer = diagnosticsFile().writerStreaming(io, &buffer);
+    // The runner reports here: a line lost is counted as an error logged, so the test it was
+    // about fails rather than passing with what it said lost.
+    writer.interface.print(format, args) catch {
+        _ = errors.fetchAdd(1, .monotonic);
+        return;
+    };
+    writer.interface.flush() catch {
         _ = errors.fetchAdd(1, .monotonic);
     };
 }
@@ -319,7 +344,7 @@ const Watchdog = struct {
             .stalled => text.print("\npreflight: watchdog: {s} made no progress for {f}: its processes used under {f} of CPU time in it; phase {t}; seed {d}\n", .{ name, test_timeout, bound.progress_floor, phase, testing.random_seed }) catch cut(&text),
             .unread => |err| text.print("\npreflight: watchdog: {s}: its processes' CPU time is unread ({t}), so its progress is unknown; phase {t}; seed {d}\n", .{ name, err, phase, testing.random_seed }) catch cut(&text),
         }
-        var stderr = std.Io.File.stderr().writerStreaming(io, &.{});
+        var stderr = diagnosticsFile().writerStreaming(io, &.{});
         // The process ends next either way: a line lost on stderr has nowhere else to go.
         stderr.interface.writeAll(text.buffered()) catch std.process.exit(1);
         std.process.exit(1);
@@ -348,6 +373,7 @@ const Watchdog = struct {
 pub fn main(init: std.process.Init.Minimal) void {
     @disableInstrumentation();
     if (builtin.fuzz) return Fuzzing.main(init);
+    takeDiagnostics();
     var arg_buffer: [8192]u8 = undefined;
     var allocator: std.heap.FixedBufferAllocator = .init(&arg_buffer);
     const args = init.args.toSlice(allocator.allocator()) catch @panic("test runner arguments");

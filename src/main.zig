@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
         .gate => |args| try gateCommand(&c, args),
         .targets => |args| try targetsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
-        .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", environment(init.environ_map, checks.counts.summary_variable)),
+        .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
             c.fail("{s}: a test runner of its own runs every shard's tests; drop the shards or the runner", .{args.name});
         },

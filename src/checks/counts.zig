@@ -13,6 +13,37 @@ pub const summary_name = "summary.txt";
 /// cache, where the records are, can be anywhere (`--cache-dir`, `ZIG_LOCAL_CACHE_DIR`).
 pub const summary_variable = "PREFLIGHT_COUNTS";
 
+/// The record of the binary `name`, its parts' summed when the job ran it as `parts` processes
+/// at once (`--preflight-part`), or null where one is missing or unreadable, failed by name.
+fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const u8, parts: usize) !?Record {
+    var sum: ?Record = null;
+    for (0..parts) |index| {
+        const path = if (parts == 1)
+            try c.a.print("{s}-{s}.json", .{ name, shard_part })
+        else
+            try c.a.print("{s}-{s}-{d}of{d}.json", .{ name, shard_part, index + 1, parts });
+        const text = seam.file(c.io, dir, path, c.a, .record) catch |err| switch (err) {
+            error.FileNotFound => {
+                if (parts == 1) c.fail("{s}: no count of its tests: its run never reached preflight's runner", .{name}) else c.fail("{s}: no count of its tests in part {d} of {d}: that run never reached preflight's runner", .{ name, index + 1, parts });
+                return null;
+            },
+            else => return err,
+        };
+        const record = std.json.parseFromSliceLeaky(Record, c.a, text, .{}) catch {
+            c.fail("{s}: its count of tests is not the runner's record", .{name});
+            return null;
+        };
+        if (sum) |*so_far| {
+            if (record.tests != so_far.tests) {
+                c.fail("{s}: its parts hold {d} and {d} tests: they ran different binaries", .{ name, so_far.tests, record.tests });
+                return null;
+            }
+            so_far.selected += record.selected;
+        } else sum = record;
+    }
+    return sum;
+}
+
 /// The runner's record, as `timings.Count` writes it.
 const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "" };
 
@@ -21,7 +52,11 @@ const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, 
 /// reached preflight's runner, and a binary that holds no test, unfiltered, has its tests in
 /// modules it imports, which Zig never runs, or none: both fail by name. The counts go to
 /// `summary`, given, else `summary_name` beside the records, either way.
-pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, shard: []const u8, summary: ?[]const u8) !void {
+pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, shard: []const u8, parts: []const usize, summary: ?[]const u8) !void {
+    if (parts.len != 0 and parts.len != names.len) {
+        c.fail("counts: {d} part counts for {d} records: each `--expect` takes its `--parts`", .{ parts.len, names.len });
+        return;
+    }
     const part = if (shard.len == 0) "all" else try std.mem.replaceOwned(u8, c.a, shard, "/", "of");
     try std.Io.Dir.cwd().createDirPath(c.io, records);
     var dir = try std.Io.Dir.cwd().openDir(c.io, records, .{});
@@ -29,17 +64,7 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
     var line: std.Io.Writer.Allocating = .init(c.a);
     try line.writer.writeAll("preflight: tests per root:");
     for (names, 0..) |name, i| {
-        const text = seam.file(c.io, dir, try c.a.print("{s}-{s}.json", .{ name, part }), c.a, .record) catch |err| switch (err) {
-            error.FileNotFound => {
-                c.fail("{s}: no count of its tests: its run never reached preflight's runner", .{name});
-                continue;
-            },
-            else => return err,
-        };
-        const record = std.json.parseFromSliceLeaky(Record, c.a, text, .{}) catch {
-            c.fail("{s}: its count of tests is not the runner's record", .{name});
-            continue;
-        };
+        const record = try whole(c, dir, name, part, if (parts.len == 0) 1 else parts[i]) orelse continue;
         if (record.tests == 0 and !record.filtered)
             c.fail("{s} ({s}): the binary holds no test: its tests are in modules it imports, which Zig never runs, or it has none; give its root the tests, or drop the run", .{ record.root, record.artifact });
         try line.writer.print("{s} {s} {d}", .{ if (i == 0) "" else ",", record.root, record.selected });
@@ -67,12 +92,12 @@ test "the counts name each root, and fail a missing record and a binary with no 
     const records = try tmp.dir.realPathFileAlloc(io, ".", a);
     var held: std.Io.Writer.Allocating = .init(a);
     var c: src.Context = .{ .a = a, .io = io, .held = &held };
-    try check(&c, records, &.{ "tests-macos-Debug", "only-macos-Debug" }, "", null);
+    try check(&c, records, &.{ "tests-macos-Debug", "only-macos-Debug" }, "", &.{}, null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expectEqualStrings("preflight: tests per root: src/root.zig 3 (tests), src/only.zig 0 (only)\n", try tmp.dir.readFileAlloc(io, summary_name, a, .limited(1024)));
-    try check(&c, records, &.{"tests-macos-Debug"}, "2/2", null);
+    try check(&c, records, &.{"tests-macos-Debug"}, "2/2", &.{}, null);
     try std.testing.expectEqualStrings("preflight: tests per root: src/root.zig 1 of 3 (tests)\n", try tmp.dir.readFileAlloc(io, summary_name, a, .limited(1024)));
-    try check(&c, records, &.{ "empty-macos-Debug", "gone-macos-Debug" }, "", null);
+    try check(&c, records, &.{ "empty-macos-Debug", "gone-macos-Debug" }, "", &.{}, null);
     try std.testing.expectEqual(@as(usize, 2), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/empty.zig (empty): the binary holds no test") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "gone-macos-Debug: no count of its tests") != null);
@@ -91,7 +116,35 @@ test "the counts go to the file the gate names, wherever the records are" {
     const summary = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "package", ".zig-cache", "preflight-counts", summary_name });
     var held: std.Io.Writer.Allocating = .init(a);
     var c: src.Context = .{ .a = a, .io = io, .held = &held };
-    try check(&c, records, &.{"tests-macos-Debug"}, "", summary);
+    try check(&c, records, &.{"tests-macos-Debug"}, "", &.{}, summary);
     try std.testing.expectEqualStrings("preflight: tests per root: src/root.zig 3 (tests)\n", try std.Io.Dir.cwd().readFileAlloc(io, summary, a, .limited(1024)));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/preflight-counts/" ++ summary_name, .{}));
+}
+
+test "a binary run as parts at once is counted whole from its parts' records, and a missing part fails by name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    // Shard 2 of 2, as 3 processes: 4 of its tests, 1, 2 and 1 a part.
+    for ([_]usize{ 1, 2, 1 }, 1..) |selected, index| try tmp.dir.writeFile(io, .{
+        .sub_path = try a.print("tests-macos-Debug-2of2-{d}of3.json", .{index}),
+        .data = try a.print("{{\"root\":\"src/root.zig\",\"artifact\":\"tests\",\"filtered\":false,\"tests\":9,\"selected\":{d},\"shard\":\"2/2\"}}", .{selected}),
+    });
+    const records = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    try check(&c, records, &.{"tests-macos-Debug"}, "2/2", &.{3}, null);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings("preflight: tests per root: src/root.zig 4 of 9 (tests)\n", try tmp.dir.readFileAlloc(io, summary_name, a, .limited(1024)));
+    // As 4 processes, the fourth part never wrote its record.
+    for (1..4) |index| try tmp.dir.writeFile(io, .{
+        .sub_path = try a.print("tests-macos-Debug-2of2-{d}of4.json", .{index}),
+        .data = "{\"root\":\"src/root.zig\",\"artifact\":\"tests\",\"filtered\":false,\"tests\":9,\"selected\":1,\"shard\":\"2/2\"}",
+    });
+    try check(&c, records, &.{"tests-macos-Debug"}, "2/2", &.{4}, null);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "tests-macos-Debug: no count of its tests in part 4 of 4") != null);
 }

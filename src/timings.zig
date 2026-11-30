@@ -35,11 +35,16 @@ pub const Count = struct {
 pub const CountError = std.process.Environ.CreateMapError || std.Io.Dir.CreateDirPathError || std.Io.Dir.WriteFileError || std.Io.Writer.Error || std.mem.Allocator.Error;
 
 /// Writes `record` to `<stem>-<shard part>.json`, in place of an earlier run's: the build's
-/// count of the run's tests reads it after the run.
-pub fn count(io: std.Io, environ: std.process.Environ, stem: []const u8, record: Count) CountError!void {
+/// count of the run's tests reads it after the run. A run that is one of its job's parts
+/// (`part`, `2/4`; empty for the whole) writes `<stem>-<shard part>-2of4.json`, beside its
+/// fellows': the parts of one binary run at once.
+pub fn count(io: std.Io, environ: std.process.Environ, stem: []const u8, part: []const u8, record: Count) CountError!void {
     const a = std.heap.page_allocator;
     const shard = try Shard.read(a, environ);
-    const path = try a.print("{s}-{s}.json", .{ stem, shard.part });
+    const path = if (part.len == 0)
+        try a.print("{s}-{s}.json", .{ stem, shard.part })
+    else
+        try a.print("{s}-{s}-{s}.json", .{ stem, shard.part, (try Shard.of(a, part)).part });
     if (std.Io.Dir.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
     var with_shard = record;
     with_shard.shard = shard.name;

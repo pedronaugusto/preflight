@@ -7,6 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const configure = @import("configure.zig");
 const family = @import("family.zig");
+const parts = @import("parts.zig");
 const Tool = @import("tool.zig").Tool;
 
 pub const Options = struct {
@@ -58,12 +59,13 @@ pub const TestTimeout = union(enum) {
 pub fn add(b: *std.Build, roots: []const *std.Build.Step, pkg: *std.Build, checker: Tool, options: Options) Counted {
     var state: State = .{ .context = .{ .pkg = pkg, .checker = checker, .options = options } };
     for (roots, 0..) |root, index| visit(b, root, &state, index == 0);
-    return .{ .names = state.counted.keys(), .runs = state.runs.items };
+    return .{ .names = state.counted.keys(), .parts = state.counted.values(), .runs = state.runs.items };
 }
 
-/// The runs of the tests step that take preflight's runner, and the names of the records of
-/// their roots' tests the runner writes, one per root module: what `counts` reads.
-pub const Counted = struct { names: []const []const u8, runs: []const *std.Build.Step };
+/// The runs of the tests step that take preflight's runner, the names of the records of their
+/// roots' tests the runner writes, one per root module, and the processes each binary ran as
+/// (`parts.zig`): what `counts` reads.
+pub const Counted = struct { names: []const []const u8, parts: []const usize, runs: []const *std.Build.Step };
 
 const Context = struct {
     pkg: *std.Build,
@@ -80,7 +82,8 @@ const State = struct {
     records: std.AutoHashMapUnmanaged(*std.Build.Module, []const u8) = .empty,
     /// The artifacts given preflight's runner.
     ours: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty,
-    counted: std.array_hash_map.String(void) = .empty,
+    /// Each counted record's name, and the processes its binary runs as.
+    counted: std.array_hash_map.String(usize) = .empty,
     runs: std.ArrayList(*std.Build.Step) = .empty,
 };
 
@@ -93,7 +96,9 @@ fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void 
         if (artifact.kind != .@"test") return;
         instrument(b, run, state);
         if (tests and state.ours.contains(artifact)) {
-            state.counted.put(b.allocator, state.records.get(artifact.root_module).?, {}) catch @panic("OOM");
+            const counted = state.counted.getOrPut(b.allocator, state.records.get(artifact.root_module).?) catch @panic("OOM");
+            if (!counted.found_existing) counted.value_ptr.* = 1;
+            counted.value_ptr.* = @max(counted.value_ptr.*, parts.countOf(run));
             state.runs.append(b.allocator, &run.step) catch @panic("OOM");
         }
         return;
@@ -112,7 +117,7 @@ pub fn counts(b: *std.Build, holder: *std.Build.Step, checker: Tool, counted: Co
     const count = checker.run(b);
     count.addArg("counts");
     count.addDirectoryArg2(std.Build.LazyPath.cache_root.join(b.allocator, records_dir) catch @panic("OOM"), .{ .prefix = "--records=" });
-    for (counted.names) |name| count.addArgs(&.{ "--expect", name });
+    for (counted.names, counted.parts) |name, processes| count.addArgs(&.{ "--expect", name, "--parts", b.fmt("{d}", .{processes}) });
     count.has_side_effects = true;
     for (counted.runs) |run| count.step.dependOn(run);
     holder.dependOn(&count.step);

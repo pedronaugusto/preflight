@@ -48,18 +48,20 @@ pub const InitError = error{ InvalidSeed, InvalidShard, WriteFailed, Unexpected,
 /// on the others: its tests answer each other or the host, and a split leaves one
 /// side waiting on the other.
 pub fn init(io: std.Io, process: std.process.Init.Minimal, args: []const []const u8, tests: []const std.lang.TestFn, announce: bool, unsharded: bool) InitError![]usize {
+    var part: Shard = .all;
     const gpa = std.heap.page_allocator;
     var bytes: [4]u8 = undefined;
     std.Io.random(io, &bytes);
     var seed = std.mem.readInt(u32, &bytes, .little);
     for (args[1..]) |arg| {
         if (std.mem.startsWith(u8, arg, "--seed=")) seed = std.fmt.parseUnsigned(u32, arg[7..], 0) catch return error.InvalidSeed;
+        if (std.mem.startsWith(u8, arg, part_flag)) part = try Shard.parse(arg[part_flag.len..]);
     }
     var env = try process.environ.createMap(gpa);
     defer env.deinit();
     if (env.get("PREFLIGHT_TEST_SEED")) |value| seed = std.fmt.parseUnsigned(u32, value, 0) catch return error.InvalidSeed;
     std.testing.random_seed = seed;
-    const shard = share(try Shard.parse(env.get("PREFLIGHT_SHARD") orelse ""), unsharded) orelse return gpa.alloc(usize, 0);
+    const shard = within(try Shard.parse(env.get("PREFLIGHT_SHARD") orelse ""), part, unsharded) orelse return gpa.alloc(usize, 0);
     const names = try gpa.alloc([]const u8, tests.len);
     defer gpa.free(names);
     for (tests, names) |test_fn, *name| name.* = test_fn.name;
@@ -87,6 +89,20 @@ pub fn shuffle(seed: u32, selected: []usize) void {
 pub fn share(parsed: Shard, unsharded: bool) ?Shard {
     if (!unsharded) return parsed;
     return if (parsed.index == 0) .all else null;
+}
+
+/// The argument that names a run's part of its job's tests (`--preflight-part=2/4`): a job runs
+/// a test binary as several processes at once, one per core, each its part.
+pub const part_flag = "--preflight-part=";
+
+/// The tests part `part` of the job's shard `job` runs: the job's own split again, by the same
+/// hash, so the parts of a shard are its tests and no others, each once. Part p of n within shard
+/// k of s is shard k + s*p of s*n: a test there has a hash that is k modulo s, so it is the job's.
+/// An unsharded binary runs whole in its first part of shard 1/n, and nowhere else.
+pub fn within(job: Shard, part: Shard, unsharded: bool) ?Shard {
+    const shared = share(job, unsharded) orelse return null;
+    if (unsharded) return if (part.index == 0) shared else null;
+    return .{ .index = shared.index + shared.count * part.index, .count = shared.count * part.count };
 }
 
 pub const AssignError = std.mem.Allocator.Error || error{InvalidShard};

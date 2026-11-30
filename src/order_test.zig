@@ -58,3 +58,38 @@ test "an unsharded binary runs whole on shard 1/n and not at all on the others" 
     try std.testing.expectEqual(Shard.all, order.share(.all, true).?);
     try std.testing.expectEqual(try Shard.init(2, 4), order.share(try Shard.init(2, 4), false).?);
 }
+
+test "a job's parts run its shard's tests, each in one part, and no test of another shard" {
+    const gpa = std.testing.allocator;
+    var names: [200][]const u8 = undefined;
+    var buffers: [200][16]u8 = undefined;
+    for (&names, &buffers, 0..) |*name, *buffer, i| name.* = try std.mem.print(buffer, "test.case {d}", .{i});
+    for ([_]usize{ 1, 2, 3 }) |jobs| for ([_]usize{ 1, 2, 4 }) |parts| for (0..jobs) |job| {
+        const shard = try Shard.init(job, jobs);
+        const whole = try order.assign(gpa, &names, shard);
+        defer gpa.free(whole);
+        var seen: [names.len]u8 = @splat(0);
+        for (0..parts) |part| {
+            const share = order.within(shard, try Shard.init(part, parts), false).?;
+            const selected = try order.assign(gpa, &names, share);
+            defer gpa.free(selected);
+            for (selected) |index| seen[index] += 1;
+        }
+        for (seen, 0..) |times, index| {
+            const in_shard = std.mem.findScalar(usize, whole, index) != null;
+            try std.testing.expectEqual(@as(u8, if (in_shard) 1 else 0), times);
+        }
+    };
+}
+
+test "an unsharded binary runs whole in its first part of shard 1/n, and in no other part" {
+    try std.testing.expectEqual(Shard.all, order.within(try Shard.init(0, 3), try Shard.init(0, 4), true).?);
+    for (1..4) |part| try std.testing.expectEqual(null, order.within(try Shard.init(0, 3), try Shard.init(part, 4), true));
+    try std.testing.expectEqual(null, order.within(try Shard.init(1, 3), try Shard.init(0, 4), true));
+    // One part is the job's shard itself.
+    try std.testing.expectEqual(try Shard.init(1, 3), order.within(try Shard.init(1, 3), .all, false).?);
+}
+
+test "the build helper names a run's part with the runner's own argument" {
+    try std.testing.expectEqualStrings(order.part_flag, @import("parts.zig").flag);
+}

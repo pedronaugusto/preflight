@@ -305,11 +305,13 @@ pub const TestArguments = struct {
 pub const Counts = struct {
     records: []const u8 = ".zig-cache/preflight-counts",
     expect: []const []const u8 = &.{},
+    parts: []const usize = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Count the tests per root after the tests' runs, from the records preflight's runner wrote; fail a run with no record or a binary with no test",
         .options = .{
             .records = .{ .value_name = "DIR", .hint = .directory, .help = "Where the runner wrote the records" },
             .expect = .{ .value_name = "NAME", .help = "The record of a root module the tests ran, repeated" },
+            .parts = .{ .value_name = "N", .help = "The processes the binary of the `--expect` before it ran as, each its part, whose records are summed; 1 where none is given" },
         },
     };
 };

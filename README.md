@@ -907,7 +907,14 @@ others are added. A test binary whose tests answer each other, or a step of the
 host's beside the run, is named in `Config.unsharded` and runs whole on shard 1/n and not at
 all on the others: split, one side waits on a side another shard holds (the sample's FreeBSD
 machine tests, whose host's side waits for a test's word and reads what it made). Its host
-steps act where the tests do, on shard 1/n or where `PREFLIGHT_SHARD` is unset. A package's own jobs are declared in `ci/workflow.json`
+steps act where the tests do, on shard 1/n or where `PREFLIGHT_SHARD` is unset.
+Within a job, each test binary runs as one process per core of the runner, side by side,
+each its hash share of the job's shard (`--preflight-part=i/n`): Zig's build runner asks a
+binary for its tests one at a time, so one process would hold one core. `shards` counts jobs;
+the processes are the job's own, the host's CPU count read where the build configures
+(`-Dci-test-processes=n` names them), never recorded. An unsharded binary, a run that
+captures or names an output, the machine legs and the fuzzing build run in one process. Tests
+that collide when they run at once on one machine are isolation bugs, fixed in their package. A package's own jobs are declared in `ci/workflow.json`
 `jobs` and run in the tiers they name (see the options below).
 Cross targets are dealt out to the Linux jobs `cross_jobs` asks for, one by default, in their
 order, each target keeping its optional CPU and flags. The checks run on their host's baseline CPU target, so a

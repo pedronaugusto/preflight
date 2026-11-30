@@ -11,6 +11,7 @@ const fuzz = @import("fuzz.zig");
 const hardened = @import("hardened.zig");
 const held = @import("held.zig");
 const vm = @import("vm.zig");
+const parts = @import("parts.zig");
 const family = @import("family.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -177,6 +178,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .bay = b.option([]const u8, prebuilt_bay, "Path of the bay built beside it, which the hosted runner holds, in place of compiling bay"),
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
+        .test_processes = parts.count(b.option(usize, parts.option, "The processes a job runs each test binary as, each its part of the job's tests: the host's CPU count unless given")),
     };
 }
 /// Controls accepted during a root script's lazy-discovery pass.
@@ -191,6 +193,8 @@ pub const CiOptions = struct {
     vm: bool,
     /// Whether the runs of preflight's steps run under their bound (`runs.zig`).
     bound: bool,
+    /// The processes a job runs each test binary as (`parts.zig`).
+    test_processes: usize,
 };
 
 const Steps = struct {
@@ -209,6 +213,7 @@ const Steps = struct {
     smoke: bool,
     vm: bool,
     bound: bool,
+    test_processes: usize,
     profile_options: hardened.Options,
 
     fn create(b: *std.Build, config: Config) Steps {
@@ -221,7 +226,7 @@ const Steps = struct {
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const bench_objects_step = configure.claim(b, "ci-check-bench", "Compile the benchmarks as they are built to run (ReleaseFast) without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .bench_objects = bench_objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .bench_objects = bench_objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .test_processes = controls.test_processes, .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -268,6 +273,11 @@ const Steps = struct {
         var roots_buffer: [2]*std.Build.Step = .{ config.tests, config.tests };
         if (b.top_level_steps.get(fuzzed)) |top| roots_buffer[1] = &top.step;
         const roots: []const *std.Build.Step = &roots_buffer;
+        // Before every walk of the tests: each walk reads a binary's parts as runs of their own.
+        // A machine's leg runs one test process: each would be a machine of its own. A fuzzing
+        // session's build is the fuzzer's to run.
+        const processes: usize = if (steps.vm or steps.profile_options.fuzzing) 1 else steps.test_processes;
+        parts.split(b, config.tests, processes, config.unsharded);
         const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);

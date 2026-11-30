@@ -93,10 +93,10 @@ pub fn limits(tier: Tier) struct { jobs: usize, macos: usize } {
 }
 
 /// The most minutes an advisory job's steps but its run take, as zig.yml's gate job budgets
-/// them: the two checkouts, the setup, the held git's restore, build and save, the three tools
-/// attempts, the caches' save and the report (workflow_test sums them from the workflow). An
-/// advisory job never blocks, so it is not held to its tier's minutes.
-pub const advisory_overhead_minutes = 117;
+/// them: the two checkouts, the setup, the job's git found and the held git's restore, build
+/// and save, the three tools attempts, the caches' save and the report (workflow_test sums them
+/// from the workflow). An advisory job never blocks, so it is not held to its tier's minutes.
+pub const advisory_overhead_minutes = 119;
 
 pub const Job = struct {
     os: []const u8,
@@ -1517,8 +1517,8 @@ test "an advisory job runs as declared, alone, says non-blocking in its name and
     try std.testing.expect(std.mem.find(u8, listed, "\"advisory\":false") == null);
     // A timeout that leaves no room for the other steps' budgets within GitHub's 360 is refused.
     problem = "";
-    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"git master\",\"step\":\"t\",\"advisory\":true,\"timeout\":244}]}"), .ci));
-    try std.testing.expectEqualStrings("jobs: git master: an advisory job's timeout is at most 243 minutes, which leaves its other steps' 117 within GitHub's 360", problem);
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"git master\",\"step\":\"t\",\"advisory\":true,\"timeout\":242}]}"), .ci));
+    try std.testing.expectEqualStrings("jobs: git master: an advisory job's timeout is at most 241 minutes, which leaves its other steps' 119 within GitHub's 360", problem);
     // An advisory macOS job runs alone, a job of its own, and counts among the run's.
     const mac = try parseJson(a,
         \\{"jobs":[

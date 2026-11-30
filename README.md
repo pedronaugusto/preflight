@@ -562,7 +562,10 @@ names no git keeps the runner's.
 
 A job runs the runner's own git, the first `git` on its path, where it is that release or
 newer: `preflight prepare --held-git` asks it for its release and names it in `PREFLIGHT_GIT`,
-and nothing is configured, fetched or built for it. preflight provides the release only where
+and nothing is configured, fetched or built for it. A hosted job asks first, in a step of its
+own (`preflight prepare --find-git`, whose output `build` says whether the job builds), and
+restores, builds and saves the store only where it does, so a job that runs the runner's git
+has no store to keep. preflight provides the release only where
 the runner's is older, or where the machine has no git of its own (the riscv64 and FreeBSD
 machines, whose git the tests' step builds), as follows.
 

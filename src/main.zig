@@ -42,14 +42,24 @@ pub fn main(init: std.process.Init) !void {
             // machine's own git, where it is the release or newer, is the job's, and nothing is
             // configured, fetched or built for it.
             const hosted = std.mem.eql(u8, init.environ_map.get("GITHUB_ACTIONS") orelse "", "true");
+            // A hosted job asks first (`--find-git`), and restores, builds and saves the store
+            // only where the step's output says it builds.
             const config = try c.options("ci/workflow.json");
-            if (src.get(config, "git") != .null and (args.held_git or !hosted)) {
+            const names_git = src.get(config, "git") != .null;
+            var build = false;
+            if (names_git and (args.held_git or args.find_git or !hosted)) {
                 const held = checks.heldgit.parse(config) catch null;
                 const machine = if (held) |h| try checks.heldgit.machineGit(&c, init.environ_map, h.version) else null;
                 if (machine) |git| {
                     c.report("held-git: the machine's git ({s}, {s}) is git {s} or newer: the job runs it\n", .{ git.path, git.said, held.?.version });
                     if (init.environ_map.get("GITHUB_ENV")) |env_file| try append(c, env_file, try a.print("PREFLIGHT_GIT={s}\n", .{git.path}));
+                } else if (args.find_git) {
+                    build = true;
                 } else try checks.command.execute(c, "ci-held-git", try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+            }
+            if (args.find_git) {
+                if (init.environ_map.get("GITHUB_OUTPUT")) |outputs| try append(c, outputs, if (build) "build=true\n" else "build=false\n");
+                return;
             }
             if (args.held_git) return;
             if (try setupStep(c, init.environ_map)) |step| try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));

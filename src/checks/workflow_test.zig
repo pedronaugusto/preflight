@@ -429,7 +429,7 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     try contains(proof, "name: preflight-${{ inputs.tier }}-${{ github.sha }}\n");
 }
 
-test "the held git's build is cached by its release, the recipe and the machine, restored before the tools and saved after the tests" {
+test "the held git's build is cached by its release, the recipe and the machine, restored before the tools and saved after the tests, only where the job builds it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -443,6 +443,17 @@ test "the held git's build is cached by its release, the recipe and the machine,
         try std.testing.expect(restore < tools and tools < save);
         try std.testing.expectEqual(2, std.mem.count(u8, body, key));
         try std.testing.expect(std.mem.find(u8, body[save..], "steps.held_git.outputs.cache-hit != 'true'") != null);
+        // The job's git is found first; the store is restored, built and saved only where the
+        // runner's own git is older, so a job that runs the runner's saves nothing and warns of
+        // nothing.
+        const find = std.mem.find(u8, body, "- name: Find the job's git") orelse return error.MissingFind;
+        try std.testing.expect(find < restore);
+        try contains(body[find..restore], "--find-git");
+        const hold = std.mem.find(u8, body, "- name: Hold the package's git") orelse return error.MissingHold;
+        for ([_]usize{ restore, hold, save }) |at| {
+            const step = body[at .. std.mem.findPos(u8, body, at + 1, "      - ") orelse body.len];
+            try contains(step, "steps.find_git.outputs.build == 'true'");
+        }
     }
     const setup = try read(a, ".github/actions/setup/action.yml");
     try contains(setup, "PREFLIGHT_GIT_STORE=${RUNNER_TEMP}/preflight-git");

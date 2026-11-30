@@ -60,10 +60,12 @@ const build_option: ensign.Option = .{ .value_name = "-DNAME=VALUE", .help = "An
 
 pub const Prepare = struct {
     held_git: bool = false,
+    find_git: bool = false,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Set up the job's external tools: the held git ci/workflow.json names (ci-held-git), then the package's setup step, when it has one",
         .options = .{
             .held_git = .{ .negatable = false, .help = "The held git alone, which a hosted job holds in a step of its own; a hosted job's setup step leaves it to that step" },
+            .find_git = .{ .negatable = false, .help = "Whether the job's git must be built, and nothing built: the runner's own, where it is the held release or newer, named in PREFLIGHT_GIT and `build=false` written to the step's outputs, else `build=true`" },
         },
     };
 };
@@ -431,6 +433,8 @@ test "the hosted workflows' commands" {
     for ([_][]const u8{ "skip", "attest", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
     try std.testing.expect((try parsed(a, &.{ "prepare", "--held-git" })).command.prepare.held_git);
     try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.held_git);
+    try std.testing.expect((try parsed(a, &.{ "prepare", "--find-git" })).command.prepare.find_git);
+    try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.find_git);
     const pin = (try parsed(a, &.{ "pin", "--ref", "c2f1d775a45316a76daf72dcb750c6e343044669" })).command.pin;
     try std.testing.expectEqualStrings("build.zig.zon", pin.manifest);
     try std.testing.expectEqualStrings("jobs.json", (try parsed(a, &.{ "runners", "--jobs", "jobs.json" })).command.runners.jobs);

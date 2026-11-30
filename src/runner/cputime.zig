@@ -127,7 +127,10 @@ const Linux = struct {
                 .INTR => continue,
                 else => |e| {
                     if (try ended(io, proc, name)) return null;
-                    return std.posix.unexpectedErrno(e);
+                    return switch (e) {
+                        .ISDIR => error.IsDir,
+                        else => std.posix.unexpectedErrno(e),
+                    };
                 },
             }
         }

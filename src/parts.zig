@@ -25,13 +25,10 @@ pub fn countOf(run: *const Run) usize {
     return 1;
 }
 
-/// The option that names how many processes a job runs each test binary as: the host's CPU
-/// count unless given.
-pub const option = "ci-test-processes";
-
-/// The processes a job runs each test binary as here: `given`, else the host's CPU count.
-pub fn count(given: ?usize) usize {
-    return @max(1, given orelse (std.Thread.getCpuCount() catch 1));
+/// The processes a job runs each test binary as here: the host's CPU count. The build runner's
+/// `-j` bounds how many of them run at once, as it does any run.
+pub fn count() usize {
+    return @max(1, std.Thread.getCpuCount() catch 1);
 }
 
 /// Splits each run of a test binary under `tests` into `n` runs, each its part. A binary in

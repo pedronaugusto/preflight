@@ -569,7 +569,9 @@ const Supervisor = struct {
         const questions = try Pipe.open();
         defer questions.read.close(sio);
         const answers = try Pipe.open();
-        defer answers.write.close(sio);
+        // The answering closes its end as it ends; until it starts, this does.
+        var answering_end: ?std.Io.File = answers.write;
+        defer if (answering_end) |end| end.close(sio);
         var number: [96]u8 = undefined;
         argv[args.len] = try std.mem.print(&number, flag ++ "{d},{d},{d}", .{ Pipe.number(lifeline.read), Pipe.number(questions.write), Pipe.number(answers.read) });
         var child = spawn: {
@@ -592,6 +594,10 @@ const Supervisor = struct {
         // the tree its process leads (POSIX), the job that holds it (Windows).
         const root: cpu_time.Root = if (builtin.target.os.tag == .windows) tree.job else tree.group;
         var answering = try sio.concurrent(Readings.answer, .{ sio, questions.read, answers.write, root });
+        answering_end = null;
+        // Only on a way out before the tests' process is waited for, failing
+        // with its own error.
+        errdefer _ = answering.cancel(sio);
         // The pipe is this process's, not the child's: `wait` closes what the
         // child still names, and the forwarding outlives the wait.
         const output = child.stderr.?;
@@ -605,10 +611,9 @@ const Supervisor = struct {
         // with a process still holding it.
         const status = process_tree.waitStatus(&child);
         const term = try child.wait(sio);
-        answering.cancel(sio) catch |err| switch (err) {
-            error.Canceled => {},
-            else => |e| return e,
-        };
+        // The tests' process held the questions' only write end, closed on exec
+        // there: it has ended, and the answering with it.
+        const answered = answering.await(sio);
         const forwarded = try forwarding.cancel(sio);
         const held = switch (forwarded) {
             .ended => false,
@@ -616,6 +621,8 @@ const Supervisor = struct {
             .canceled => try pump(sio, output, stderr, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
         };
         if (held) try nameHolders(sio, output, stderr);
+        // The tests' output is through first: a failed answering is the run's error after it.
+        if (answered) |failed| return failed;
         return .{ .term = term, .status = status, .held = held };
     }
 
@@ -677,31 +684,36 @@ const Supervisor = struct {
             return if (used == unread) error.TreeUnread else used;
         }
 
-        /// In the supervisor: answers each question, until the questions end
-        /// with the tests' process or the task is canceled; a read is canceled
-        /// through its batch, as `pump`'s is.
-        fn answer(sio: std.Io, questions: std.Io.File, answers: std.Io.File, root: cpu_time.Root) !void {
+        /// In the supervisor: answers each question until the questions end
+        /// with the tests' process. A plain read: the end comes of itself, and
+        /// a batch's concurrent read takes a handle opened for it, which
+        /// Windows' pipes here are not. Whatever ends the answering closes the
+        /// answers, so a watchdog waiting on one reads their end and ends the
+        /// tests saying their progress is unknown.
+        /// Null when the tests' process ended the answering; the supervisor
+        /// fails with any other end, once the tests' process has.
+        fn answer(sio: std.Io, questions: std.Io.File, answers: std.Io.File, root: cpu_time.Root) ?Failed {
+            defer answers.close(sio);
+            answerAll(sio, questions, answers, root) catch |err| switch (err) {
+                // The questions' end, the tests' process ended; or its end while
+                // its question was answered: nothing more is asked.
+                error.EndOfStream, error.BrokenPipe => return null,
+                else => |failed| return failed,
+            };
+        }
+
+        const Failed = std.Io.File.ReadStreamingError || std.Io.File.Writer.Error || error{NoSpaceLeft};
+
+        fn answerAll(sio: std.Io, questions: std.Io.File, answers: std.Io.File, root: cpu_time.Root) Failed!noreturn {
             var question: [1]u8 = undefined;
-            const data: [1][]u8 = .{&question};
-            var storage: [1]std.Io.Operation.Storage = undefined;
-            var batch: std.Io.Batch = .init(&storage);
-            defer batch.cancel(sio);
             while (true) {
-                batch.addAt(0, inbound.streaming(questions, &data));
-                try batch.awaitConcurrent(sio, .none);
-                const read = batch.next() orelse return error.ReadVanished;
-                _ = read.result.file_read_streaming catch |err| switch (err) {
-                    error.EndOfStream => return,
-                    else => |e| return e,
-                };
+                if (try inbound.chunk(sio, questions, &question) == 0) continue;
                 const used = cpu_time.tree(sio, std.heap.page_allocator, root) catch |err| {
-                    // The watchdog ends the tests on this answer, saying the reading failed;
-                    // this line, after it, says why.
-                    try reply(sio, answers, unread);
+                    // The watchdog ends the tests on this answer, saying the reading
+                    // failed; this line, before it, says why.
                     var line: [128]u8 = undefined;
-                    var stderr = std.Io.File.stderr().writerStreaming(sio, &line);
-                    try stderr.interface.print("preflight test runner: the tests' CPU time is unread: {t}\n", .{err});
-                    try stderr.interface.flush();
+                    try std.Io.File.stderr().writeStreamingAll(sio, try std.mem.print(&line, "preflight test runner: the tests' CPU time is unread: {t}\n", .{err}));
+                    try reply(sio, answers, unread);
                     continue;
                 };
                 try reply(sio, answers, used);

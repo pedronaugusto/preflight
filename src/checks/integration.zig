@@ -1565,7 +1565,7 @@ test "the watchdog ends a test that deadlocks, by name, and lets a test a thrott
     // Slow work still uses CPU time. One test works in its own process, 20 ms of CPU time in
     // each 100 ms, for three limits; the other waits, using none itself, on a child held to a
     // quarter of the time by a throttle that stops and continues it, until the child has used 2 s
-    // of CPU time (`ulimit -t`), some 8 s of wall time. A wall-clock bound of 2 s ended both.
+    // of CPU time (its soft `ulimit -t`), some 8 s of wall time. A wall-clock bound of 2 s ended both.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\const builtin = @import("builtin");
@@ -1594,7 +1594,9 @@ test "the watchdog ends a test that deadlocks, by name, and lets a test a thrott
         \\test "waits on a child a throttle slows" {
         \\    if (builtin.os.tag == .windows) return error.SkipZigTest;
         \\    const io = std.testing.io;
-        \\    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "ulimit -t 2; while :; do :; done" } });
+        \\    // The soft limit below the hard one: Linux sends KILL alone where the two are equal, as
+        \\    // `ulimit -t` alone sets them, and XCPU at a soft limit below the hard one, as macOS does.
+        \\    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "ulimit -S -t 2; ulimit -H -t 4; while :; do :; done" } });
         \\    var throttle: Throttle = .{ .pid = child.id.? };
         \\    const thread = try std.Thread.spawn(.{}, Throttle.run, .{&throttle});
         \\    const start: std.Io.Clock.Timestamp = .now(io, .awake);

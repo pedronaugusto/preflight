@@ -84,11 +84,19 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
 test "a Windows job's CPU time grows while a process in it works" {
     if (os != .windows) return error.SkipZigTest;
     const io = std.testing.io;
-    const job = try cpu_time.own();
+    // A job holding the working process, as the runner's supervisor's holds the tests' process.
+    const job = Windows.CreateJobObjectW(null, null) orelse return error.JobUncreated;
+    defer std.os.windows.CloseHandle(job);
     var working = try std.process.spawn(io, .{ .argv = &.{ "cmd.exe", "/c", "for /L %i in (0,0,1) do @rem" } });
     defer working.kill(io);
+    if (Windows.AssignProcessToJobObject(job, working.id.?) == .FALSE) return error.JobUnassigned;
     try std.testing.expect(try growth(io, job, floor_ns) >= floor_ns);
 }
+
+const Windows = struct {
+    extern "kernel32" fn CreateJobObjectW(security: ?*std.os.windows.SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?std.os.windows.HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(job: std.os.windows.HANDLE, process: std.os.windows.HANDLE) callconv(.winapi) std.os.windows.BOOL;
+};
 
 test "a process's group and resident pages are read past a command holding spaces and parentheses" {
     const line = "4242 (zig (build) x) S 4200 4100 4100 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 3 0 777 1234567 2048 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 17 2 0 0 0 0 0\n";

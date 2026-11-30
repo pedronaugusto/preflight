@@ -70,7 +70,14 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     if (os == .windows) return error.SkipZigTest;
     const io = std.testing.io;
     const root = self();
-    const from = try others(io, root);
+    var before: [1024]u8 = undefined;
+    const stat_before = try statOf(io, root, &before);
+    // The tree whole, this thread in it: a lower bound needs no reader taken off. `others`
+    // takes off this thread's time after its whole walk of `/proc`, where the tree held it only
+    // up to the walk's reading of this process: with a busy system's hundreds of processes
+    // (Linux's suite parts, the fixtures' builds beside it), the rest of the walk is taken off
+    // uncounted, tens of milliseconds a reading (nightly 46497202045, part 1).
+    const from = try cpu_time.tree(io, std.testing.allocator, root);
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin } });
     const term = try child.wait(io);
     // Ended by its limits, XCPU or KILL: never of itself.
@@ -78,7 +85,22 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     try std.testing.expect(term == .signal);
     try std.testing.expect(term.signal == .XCPU or term.signal == .KILL);
     // A second of the child's at least, less what the clock ticks round off.
-    try std.testing.expect((try others(io, root)) -| from >= 900 * std.time.ns_per_ms);
+    const after = try cpu_time.tree(io, std.testing.allocator, root);
+    if (after -| from < 900 * std.time.ns_per_ms) {
+        var buffer: [1024]u8 = undefined;
+        std.debug.print("the tree read {d} ns, then {d} ns; this process's stat read\n{s}then\n{s}", .{ from, after, stat_before, try statOf(io, root, &buffer) });
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// `pid`'s `/proc/<pid>/stat` line where there is a `/proc`, for a failure to show what the
+/// reading read.
+fn statOf(io: std.Io, pid: cpu_time.Root, buffer: []u8) ![]const u8 {
+    if (os != .linux) return "(no /proc)\n";
+    var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{});
+    defer proc.close(io);
+    var name: [24]u8 = undefined;
+    return (try cpu_time.proc_stat_line(io, proc, try std.mem.print(&name, "{d}", .{pid}), buffer)) orelse "(ended)\n";
 }
 
 test "a Windows job's CPU time grows while a process in it works" {

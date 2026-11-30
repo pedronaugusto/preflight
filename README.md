@@ -96,7 +96,8 @@ plan's own cross-compile jobs.
 `zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. `zig build ci` checks sources before running
 tests. A watchdog in the shared test runner fails a test that makes no progress for
 120 s, its Io teardown included, by name, phase and seed, in local runs too: progress is
-the CPU time of the test's process tree, every process it started included, so a deadlock
+the CPU time of the test's process tree, every process it started included, read from outside
+the tests' process, whose descriptors a test may count, so a deadlock
 or a wait nothing completes fails, and a test a busy machine slows still uses CPU time and
 runs on. A test that spins uses CPU time without end: a hosted job's deadline ends it, named,
 and locally nothing does. A
@@ -119,8 +120,8 @@ reason: `.run_bounds = &.{.{ .step = "run exe example", .limit = .fromSeconds(90
 the host runs only through an emulator (`-fqemu`, `-fwine`) keeps the job's bound alone, since
 Zig starts the emulator only for a run's first argument. `.test_log_level = .info` prints a library's `std.log.info` lines in its tests,
 where Zig's runner prints `.warn` and above. `zig build check-imports -- --audit` exposes gantry's graph for inspection.
-Serving the build, the runner runs the tests in a process of its own and keeps the
-build's streams to itself: the tests get an empty stdin, and their stdout and stderr
+The runner runs the tests in a process of its own wherever it can start one, and
+serving the build keeps the build's streams to itself: the tests get an empty stdin, and their stdout and stderr
 reach the build through it. A process a test started that still holds that output two
 seconds after the tests ended fails the run, named with its arguments on Linux and
 macOS, where the build would otherwise wait for it and kill the runner a minute later

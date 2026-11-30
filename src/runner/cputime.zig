@@ -15,23 +15,9 @@ pub const proc_stat_line = Linux.statLine;
 
 const os = builtin.target.os.tag;
 
-/// What a tree is read by: its first process on POSIX, the job that holds it on Windows.
+/// What a tree is read by: its first process on POSIX, the job that holds it on Windows. The
+/// runner's supervisor reads the tests' tree so, from outside it.
 pub const Root = if (os == .windows) std.os.windows.HANDLE else std.posix.pid_t;
-
-/// The tree this process leads, for its watchdog to read: on POSIX this process, and on Windows
-/// a job of its own that it joins, with every process it starts after.
-pub fn own() !Root {
-    switch (os) {
-        .windows => {
-            const job = Windows.CreateJobObjectW(null, null) orelse return error.JobUncreated;
-            // A process already in a job (the runner's supervisor's) joins this one nested in it.
-            if (Windows.AssignProcessToJobObject(job, std.os.windows.GetCurrentProcess()) == .FALSE) return error.JobUnjoined;
-            return job;
-        },
-        .linux => return if (builtin.link_libc) std.c.getpid() else std.os.linux.getpid(),
-        else => return std.c.getpid(),
-    }
-}
 
 /// Nanoseconds of CPU time `root` and every process under it have used, the ended ones their
 /// parents have waited for among them. A process that ends while the tree is read is counted
@@ -229,8 +215,6 @@ const Windows = struct {
         active_processes: u32,
         total_terminated_processes: u32,
     };
-    extern "kernel32" fn CreateJobObjectW(security: ?*std.os.windows.SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?std.os.windows.HANDLE;
-    extern "kernel32" fn AssignProcessToJobObject(job: std.os.windows.HANDLE, process: std.os.windows.HANDLE) callconv(.winapi) std.os.windows.BOOL;
     extern "kernel32" fn QueryInformationJobObject(job: std.os.windows.HANDLE, class: c_int, information: *anyopaque, length: std.os.windows.DWORD, returned: ?*std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL;
 
     fn tree(job: Root) !u64 {

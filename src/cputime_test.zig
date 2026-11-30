@@ -25,6 +25,12 @@ fn growth(io: std.Io, root: cpu_time.Root, by: u64) !u64 {
     return (try others(io, root)) -| from;
 }
 
+/// This process, the root of the tree a POSIX test reads, as the runner's supervisor reads the
+/// tests' process by its id.
+fn self() cpu_time.Root {
+    return if (os == .linux and !builtin.link_libc) std.os.linux.getpid() else std.c.getpid();
+}
+
 const floor_ns = 50 * std.time.ns_per_ms; // `watchdog.progress_floor`
 
 /// A shell line that spins until the kernel ends it: XCPU at its soft limit of a second of CPU
@@ -37,7 +43,7 @@ const spin = "ulimit -S -t 1; ulimit -H -t 3; while :; do :; done";
 test "a tree's CPU time grows while a process it started works in a group of its own, and not while one is stopped" {
     if (os == .windows) return error.SkipZigTest;
     const io = std.testing.io;
-    const root = try cpu_time.own();
+    const root = self();
     // A grandchild in a process group of its own (job control's), as a nested preflight run's
     // tests are: found by its parent links. It ends of itself, after a second of CPU time.
     var working = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "set -m; /bin/sh -c '" ++ spin ++ "' & wait" } });
@@ -63,7 +69,7 @@ test "a tree's CPU time grows while a process it started works in a group of its
 test "a child's CPU time stays in the tree once it has ended and been waited for" {
     if (os == .windows) return error.SkipZigTest;
     const io = std.testing.io;
-    const root = try cpu_time.own();
+    const root = self();
     const from = try others(io, root);
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin } });
     const term = try child.wait(io);

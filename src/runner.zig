@@ -23,8 +23,9 @@ var errors: std.atomic.Value(usize) = .init(0);
 var order: []usize = &.{};
 /// The job's deadline, `PREFLIGHT_DEADLINE`, which a hosted job's runner sets.
 var job_deadline: ?i64 = null;
-/// The tests' process tree, whose CPU time the watchdog reads as a test's progress.
-var tests_tree: cpu_time.Root = undefined;
+/// Where the watchdog asks the supervisor for the CPU time of the tests' process tree, its
+/// reading of a test's progress (`Supervisor.Readings`); null in a process no supervisor started.
+var readings: ?Supervisor.Readings = null;
 /// As upstream's runner sets up `std.testing.allocator` for each test.
 const allocator_options: std.heap.SafeAllocator.Options = .{ .canary = 0xc3a701ba, .check_write_after_free = true };
 
@@ -315,6 +316,7 @@ const Watchdog = struct {
     fn start(watchdog: *Watchdog) !void {
         // The build refuses a single-threaded build with a watchdog.
         if (builtin.single_threaded or options.test_timeout_ns == 0) return;
+        if (!Supervisor.possible) @compileError("preflight's watchdog reads the tests' process tree through the runner's supervisor, a process this target cannot start: give the package `.test_timeout = .{ .off = \"...\" }`");
         watchdog.thread = try std.Thread.spawn(.{}, watch, .{watchdog});
     }
 
@@ -350,12 +352,13 @@ const Watchdog = struct {
         std.process.exit(1);
     }
 
-    /// A test's progress: the CPU time of the tests' process tree, less the watchdog thread's
-    /// own, whose reading is no work of the test's. Read before this thread's, so the reading's
-    /// own cost is taken off whole.
+    /// A test's progress: the CPU time of the tests' process tree, as the supervisor reads it
+    /// outside the tree, less the watchdog thread's own, whose asking is no work of the test's.
+    /// Read before this thread's, so the asking's own cost is taken off whole.
     const Progress = struct {
         pub fn cpu(_: Progress) !u64 {
-            const used = try cpu_time.tree(io, std.heap.page_allocator, tests_tree);
+            const asked = readings orelse return error.Unsupervised;
+            const used = try asked.cpu();
             const watching = std.Io.Clock.cpu_thread.now(io).nanoseconds;
             return used -| (std.math.cast(u64, watching) orelse 0);
         }
@@ -384,9 +387,8 @@ pub fn main(init: std.process.Init.Minimal) void {
         if (std.mem.startsWith(u8, arg, "--cache-dir=")) build_cache = arg["--cache-dir=".len..];
         if (std.mem.startsWith(u8, arg, Supervisor.flag)) lifeline = arg[Supervisor.flag.len..];
     }
-    if (Supervisor.possible) if (lifeline) |handle| Supervisor.follow(handle) catch |err| std.debug.panic("preflight test runner: the supervisor's lifeline: {t}", .{err});
-    if (listen and lifeline == null and Supervisor.possible) Supervisor.run(init, args);
-    if (!builtin.single_threaded and options.test_timeout_ns != 0) tests_tree = cpu_time.own() catch |err| std.debug.panic("preflight test runner: the tests' process tree, for the watchdog to read: {t}", .{err});
+    if (Supervisor.possible) if (lifeline) |handles| Supervisor.follow(handles) catch |err| std.debug.panic("preflight test runner: the supervisor's lifeline and readings: {t}", .{err});
+    if (lifeline == null and Supervisor.possible) Supervisor.run(init, args);
     order = order_module.init(io, init, args, builtin.test_functions, !listen, options.unsharded) catch |err| std.debug.panic("test runner seed, shard and order: {t}", .{err});
     job_deadline = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
     FuzzNames.read(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_FUZZ_NAMES: {t}", .{err});
@@ -509,9 +511,10 @@ fn serve(init: std.process.Init.Minimal) !void {
     }
 }
 
-/// The process the build starts, when the runner serves the build and can
-/// start a process. It runs the tests in a process of their own, which takes
-/// the build's protocol from it (`Protocol`) and writes everything else, its
+/// The process started to run the tests, wherever the runner can start a
+/// process. It runs the tests in a process of their own, and reads that
+/// process's tree for its watchdog (`Readings`). Serving the build, that
+/// process takes the build's protocol from it (`Protocol`) and writes everything else, its
 /// own and its tests' output and a crash's report alike, into a pipe this
 /// process forwards to the build. A process a test started that outlives the
 /// tests holds that pipe, never the build's stderr: the build would wait for
@@ -522,7 +525,9 @@ fn serve(init: std.process.Init.Minimal) !void {
 /// becomes this process's own.
 const Supervisor = struct {
     /// What the supervisor adds to the tests' process's arguments, before
-    /// the lifeline's descriptor (handle, on Windows) in decimal.
+    /// the descriptors (handles, on Windows) the tests' process holds of it,
+    /// in decimal: the lifeline's, then the readings' question and answer
+    /// ends, apart by commas.
     const flag = "--preflight-supervised=";
     /// Starting a process, and forwarding while waiting for one, take threads.
     const possible = std.process.can_spawn and !builtin.single_threaded;
@@ -557,16 +562,24 @@ const Supervisor = struct {
         // build kills it, not the tests', when a test outlasts a timeout given
         // by hand. The lifeline's write end is this process's alone, so its
         // read end ends as this process does.
-        const lifeline = try Lifeline.open();
+        const lifeline = try Pipe.open();
         defer lifeline.write.close(sio);
-        var number: [32]u8 = undefined;
-        argv[args.len] = try std.mem.print(&number, flag ++ "{d}", .{Lifeline.number(lifeline.read)});
+        // The watchdog's questions, and this process's answers: the tests'
+        // process writes the one and reads the other.
+        const questions = try Pipe.open();
+        defer questions.read.close(sio);
+        const answers = try Pipe.open();
+        defer answers.write.close(sio);
+        var number: [96]u8 = undefined;
+        argv[args.len] = try std.mem.print(&number, flag ++ "{d},{d},{d}", .{ Pipe.number(lifeline.read), Pipe.number(questions.write), Pipe.number(answers.read) });
         var child = spawn: {
             defer lifeline.read.close(sio);
+            defer questions.write.close(sio);
+            defer answers.read.close(sio);
             break :spawn try std.process.spawn(sio, .{
                 .argv = argv,
                 .stderr = .pipe,
-                .inherit_files = &.{lifeline.read},
+                .inherit_files = &.{ lifeline.read, questions.write, answers.read },
                 .pgid = if (builtin.target.os.tag == .windows) null else 0,
                 .start_suspended = builtin.target.os.tag == .windows,
             });
@@ -575,6 +588,10 @@ const Supervisor = struct {
         // the holders of their output are named.
         const tree = try Tree.hold(&child);
         defer tree.end(sio);
+        // Answered until the tests' process ends, its questions' end with it:
+        // the tree its process leads (POSIX), the job that holds it (Windows).
+        const root: cpu_time.Root = if (builtin.target.os.tag == .windows) tree.job else tree.group;
+        var answering = try sio.concurrent(Readings.answer, .{ sio, questions.read, answers.write, root });
         // The pipe is this process's, not the child's: `wait` closes what the
         // child still names, and the forwarding outlives the wait.
         const output = child.stderr.?;
@@ -588,6 +605,10 @@ const Supervisor = struct {
         // with a process still holding it.
         const status = process_tree.waitStatus(&child);
         const term = try child.wait(sio);
+        answering.cancel(sio) catch |err| switch (err) {
+            error.Canceled => {},
+            else => |e| return e,
+        };
         const forwarded = try forwarding.cancel(sio);
         const held = switch (forwarded) {
             .ended => false,
@@ -600,19 +621,20 @@ const Supervisor = struct {
 
     const Tree = process_tree.Tree;
 
-    /// A pipe whose write end only the supervisor holds; the tests' process
-    /// holds the read end, which ends when the supervisor does.
-    const Lifeline = struct {
+    /// A pipe of the supervisor's and the tests' process's: the lifeline, whose
+    /// write end only the supervisor holds and whose read end, the tests'
+    /// process's, ends when the supervisor does; and the readings' two.
+    const Pipe = struct {
         read: std.Io.File,
         write: std.Io.File,
 
         /// Both ends close on exec and are not inherited; the spawn passes the
-        /// read end alone.
-        fn open() !Lifeline {
+        /// tests' process its end alone.
+        fn open() !Pipe {
             if (builtin.target.os.tag == .windows) {
                 var read: std.os.windows.HANDLE = std.os.windows.INVALID_HANDLE_VALUE;
                 var write: std.os.windows.HANDLE = std.os.windows.INVALID_HANDLE_VALUE;
-                if (CreatePipe(&read, &write, null, 0) == .FALSE) return error.LifelineUnopened;
+                if (CreatePipe(&read, &write, null, 0) == .FALSE) return error.PipeUnopened;
                 return .{ .read = file(read), .write = file(write) };
             }
             const ends = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
@@ -630,19 +652,94 @@ const Supervisor = struct {
         extern "kernel32" fn CreatePipe(read: *std.os.windows.HANDLE, write: *std.os.windows.HANDLE, security: ?*std.os.windows.SECURITY_ATTRIBUTES, size: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL;
     };
 
-    /// In the tests' process: keeps the lifeline from every process it starts,
-    /// and ends this process when the lifeline ends, the supervisor gone.
+    /// The watchdog's readings of the tests' process tree, taken by the
+    /// supervisor, outside the tree. Taken in the tests' process, Linux's
+    /// reading opened /proc and each process's stat there, and a test that
+    /// counted its process's descriptors saw them move under it (airlock
+    /// 0.8.0's leak tests, run 46459979916: "expected 15, found 13"). The
+    /// tests' process asks with a byte; the answer is the tree's CPU time in
+    /// nanoseconds, eight bytes little-endian, or `unread` for a reading that
+    /// failed, which the supervisor says on its stderr.
+    const Readings = struct {
+        questions: std.Io.File,
+        answers: std.Io.File,
+
+        /// The answer to a question whose reading failed.
+        const unread = std.math.maxInt(u64);
+
+        /// In the tests' process: the tree's CPU time, asked of the supervisor.
+        fn cpu(r: Readings) !u64 {
+            try r.questions.writeStreamingAll(io, "?");
+            var answer_bytes: [8]u8 = undefined;
+            var filled: usize = 0;
+            while (filled < answer_bytes.len) filled += try inbound.chunk(io, r.answers, answer_bytes[filled..]);
+            const used = std.mem.readInt(u64, &answer_bytes, .little);
+            return if (used == unread) error.TreeUnread else used;
+        }
+
+        /// In the supervisor: answers each question, until the questions end
+        /// with the tests' process or the task is canceled; a read is canceled
+        /// through its batch, as `pump`'s is.
+        fn answer(sio: std.Io, questions: std.Io.File, answers: std.Io.File, root: cpu_time.Root) !void {
+            var question: [1]u8 = undefined;
+            const data: [1][]u8 = .{&question};
+            var storage: [1]std.Io.Operation.Storage = undefined;
+            var batch: std.Io.Batch = .init(&storage);
+            defer batch.cancel(sio);
+            while (true) {
+                batch.addAt(0, inbound.streaming(questions, &data));
+                try batch.awaitConcurrent(sio, .none);
+                const read = batch.next() orelse return error.ReadVanished;
+                _ = read.result.file_read_streaming catch |err| switch (err) {
+                    error.EndOfStream => return,
+                    else => |e| return e,
+                };
+                const used = cpu_time.tree(sio, std.heap.page_allocator, root) catch |err| {
+                    // The watchdog ends the tests on this answer, saying the reading failed;
+                    // this line, after it, says why.
+                    try reply(sio, answers, unread);
+                    var line: [128]u8 = undefined;
+                    var stderr = std.Io.File.stderr().writerStreaming(sio, &line);
+                    try stderr.interface.print("preflight test runner: the tests' CPU time is unread: {t}\n", .{err});
+                    try stderr.interface.flush();
+                    continue;
+                };
+                try reply(sio, answers, used);
+            }
+        }
+
+        fn reply(sio: std.Io, answers: std.Io.File, used: u64) !void {
+            var bytes: [8]u8 = undefined;
+            std.mem.writeInt(u64, &bytes, used, .little);
+            try answers.writeStreamingAll(sio, &bytes);
+        }
+    };
+
+    /// In the tests' process, before any test: keeps what it holds of the
+    /// supervisor (the lifeline and the readings' ends) from every process it
+    /// starts, so a child a test starts holds none of them; and ends this
+    /// process when the lifeline ends, the supervisor gone.
     fn follow(text: []const u8) !void {
-        const value = std.fmt.parseUnsigned(usize, text, 10) catch return error.InvalidLifeline;
-        const end: std.Io.File = if (builtin.target.os.tag == .windows)
-            Lifeline.file(@ptrFromInt(value))
-        else
-            Lifeline.file(std.math.cast(std.posix.fd_t, value) orelse return error.InvalidLifeline);
-        if (builtin.target.os.tag == .windows) {
-            if (Protocol.SetHandleInformation(end.handle, Protocol.handle_flag_inherit, 0) == .FALSE) return error.InvalidLifeline;
-        } else if (std.posix.errno(std.posix.system.fcntl(end.handle, std.posix.F.SETFD, @as(usize, std.posix.FD_CLOEXEC))) != .SUCCESS) return error.InvalidLifeline;
+        var numbers = std.mem.splitScalar(u8, text, ',');
+        const end = try kept(numbers.next());
+        readings = .{ .questions = try kept(numbers.next()), .answers = try kept(numbers.next()) };
+        if (numbers.next() != null) return error.InvalidSupervision;
         const watch = try std.Thread.spawn(.{}, awaitEnd, .{end});
         watch.detach();
+    }
+
+    /// The descriptor (handle, on Windows) `text` names in decimal, kept from
+    /// the processes this one starts.
+    fn kept(text: ?[]const u8) !std.Io.File {
+        const value = std.fmt.parseUnsigned(usize, text orelse return error.InvalidSupervision, 10) catch return error.InvalidSupervision;
+        const end: std.Io.File = if (builtin.target.os.tag == .windows)
+            Pipe.file(@ptrFromInt(value))
+        else
+            Pipe.file(std.math.cast(std.posix.fd_t, value) orelse return error.InvalidSupervision);
+        if (builtin.target.os.tag == .windows) {
+            if (Protocol.SetHandleInformation(end.handle, Protocol.handle_flag_inherit, 0) == .FALSE) return error.InvalidSupervision;
+        } else if (std.posix.errno(std.posix.system.fcntl(end.handle, std.posix.F.SETFD, @as(usize, std.posix.FD_CLOEXEC))) != .SUCCESS) return error.InvalidSupervision;
+        return end;
     }
 
     fn awaitEnd(end: std.Io.File) void {

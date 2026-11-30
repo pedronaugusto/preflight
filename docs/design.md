@@ -176,9 +176,20 @@ fails a run that would have passed. The tests' ending becomes the supervisor's: 
 status, Windows' whole, or its signal raised again. The tests' process ends with the
 supervisor however that ends (the build kills the process it started when a test
 outlasts a `--test-timeout` given by hand): it holds the read end of a pipe whose write
-end only the supervisor holds, and a thread of its own ends it when that pipe ends. The supervisor takes threads and a
-spawn, so a single-threaded build or a system that cannot start a process runs the
-tests in the one process, with the protocol still moved.
+end only the supervisor holds, and a thread of its own ends it when that pipe ends.
+
+The supervisor also takes the watchdog's readings of the tests' process tree, and the
+runner starts one wherever it can start a process, run by hand as well as serving the
+build. The watchdog asks over two pipes the tests' process holds from its start, closed
+on exec there: a byte asks, and eight bytes answer, the tree's CPU time in nanoseconds,
+read by the tests' process's id (POSIX) or the job that holds it (Windows). Read in the
+tests' process, Linux's reading opened `/proc` and each process's stat there, and a test
+that counted its process's descriptors saw them move under it (airlock 0.8.0's leak
+tests, release run 46459979916); read outside, the tests' process holds the same
+descriptors through a test, and a child a test starts holds none of the supervisor's.
+The supervisor takes threads and a spawn, so a single-threaded build or a system that
+cannot start a process runs the tests in the one process, with the protocol still moved;
+a watchdog there has no reading, and fails to compile, by name.
 
 ## Shard and watchdog boundaries
 

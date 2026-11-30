@@ -568,7 +568,7 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     const step = env.get("STEP") orelse "ci";
     const config = try c.options("ci/workflow.json");
     const log = checks.phases.Log.init(env);
-    if (std.mem.startsWith(u8, step, "preflight-cross")) return crossCompile(c, env, config, std.mem.eql(u8, step, "preflight-cross-release"));
+    if (std.mem.eql(u8, step, "preflight-cross-release")) return crossCompile(c, env, config);
     if (std.mem.eql(u8, env.get("PREFLIGHT_SETUP") orelse "false", "true")) {
         if (try setupStep(c, env)) |setup_step| if (!std.mem.eql(u8, env.get("PREFLIGHT_PREPARED") orelse "false", "true")) {
             const timer = checks.phases.Timer.begin(c, "install the external tools");
@@ -714,12 +714,11 @@ fn heldBay(c: src.Context) !?[]const u8 {
     return bay;
 }
 
-/// Compiles the targets this job covers, `PREFLIGHT_TARGETS` by name, to
-/// objects: one build each, in Debug, and with `release` the ReleaseFast
-/// benchmarks and the ReleaseSmall objects in builds of their own, each timed.
-/// A name the configuration lacks fails the job, since the generated workflow
-/// no longer matches `ci/workflow.json`.
-fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value, release: bool) !void {
+/// The release tier's cross job: compiles the targets it covers, `PREFLIGHT_TARGETS` by
+/// name, to objects: one build each, in Debug, and the ReleaseFast benchmarks and the
+/// ReleaseSmall objects in builds of their own, each timed. A name the configuration lacks
+/// fails the job, since the generated workflow no longer matches `ci/workflow.json`.
+fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
     const log = checks.phases.Log.init(env);
     const jobs = checks.matrix.jobsFrom(env) catch return error.InvalidJobs;
     const wanted = env.get("PREFLIGHT_TARGETS") orelse "";
@@ -732,7 +731,7 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
             if (!std.mem.eql(u8, try checks.matrix.targetName(target), name)) continue;
             found = true;
             covered += 1;
-            try compileTarget(c, log, config, target, release, jobs);
+            try compileTarget(c, log, config, target, true, jobs);
         }
         if (!found) {
             c.report("preflight: {s} is no target of ci/workflow.json; regenerate the workflow\n", .{name});

@@ -78,13 +78,16 @@ pub const max_macos_jobs = 5;
 
 /// The most jobs, and macOS jobs, one run of `tier` may ask for. bay keeps six jobs and two
 /// macOS ones for landings' ci runs, which a release run must leave them; a ci run is a
-/// landing's; the nightly run takes the account when nothing else runs, its Zig master job
-/// (zig.yml's `master`) among its twenty.
+/// landing's. The nightly run takes nineteen jobs, its Zig master job (zig.yml's `master`)
+/// the twentieth, but only the release tier's three macOS: the packages' scheduled nightlies
+/// overlap, and bay dispatches a nightly beside each release run, so a nightly that asked for
+/// all five waited on any macOS job another run held (preflight's own nightly, twice on
+/// 11-30, its macOS ReleaseFast queued fifteen minutes and canceled).
 pub fn limits(tier: Tier) struct { jobs: usize, macos: usize } {
     return switch (tier) {
         .ci => .{ .jobs = 8, .macos = 2 },
         .release => .{ .jobs = max_jobs - 6, .macos = max_macos_jobs - 2 },
-        .nightly => .{ .jobs = max_jobs - 1, .macos = max_macos_jobs },
+        .nightly => .{ .jobs = max_jobs - 1, .macos = max_macos_jobs - 2 },
         .fuzz => .{ .jobs = 1, .macos = 0 },
     };
 }
@@ -1121,11 +1124,12 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"linux\":3}}"), .release));
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"linux\":2}}"), .release);
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":2}}"), .release));
-    // The nightly tier, at most 20 with Zig master's job, and 5 on macOS.
+    // The nightly tier, at most 20 with Zig master's job, and 3 on macOS, as the release tier.
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":15}}"), .nightly));
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":14}}"), .nightly);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":6}}"), .nightly));
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":5}}"), .nightly);
+    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .nightly));
+    try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs, more than the 3 a nightly run may of the account's 5") != null);
+    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .nightly);
     // A run holds no more than the account's twenty and five, whatever its tier.
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         try std.testing.expect(limits(tier).jobs <= max_jobs);

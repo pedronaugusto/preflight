@@ -629,7 +629,8 @@ A tag needs green release and nightly runs on its commit, each leaving its proof
 The matrix is fixed: each job is the one this list names, each suite in the jobs `shards` gives
 its host. Each tier holds its share of the account's 20 runners and 5 macOS ones, so the
 landings' ci runs always find room: the ci tier at most 8 jobs, 2 of them on macOS; the release
-tier 14, 3 on macOS; the nightly tier 20 with Zig master's, 5 on macOS. A plan past its tier's
+tier 14, 3 on macOS; the nightly tier 20 with Zig master's, 3 on macOS, since the packages'
+nightlies overlap and bay dispatches one beside each release run. A plan past its tier's
 is refused by name at `generate`, naming each runner's jobs: lower a host's `shards`, or move a
 job of the package's own to another tier.
 

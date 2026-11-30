@@ -1476,10 +1476,11 @@ test "a job of the package's own may build with another verified Zig release, wh
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // preflight's own macOS suite parts on Zig 0.17.1, beside a macOS job on the hosted Zig.
+    // preflight's own macOS suite on Zig 0.17.1, beside a macOS job on the hosted Zig: with the
+    // toolchain job that builds for it, the nightly's three macOS runners.
     const config = try parseJson(a,
         \\{"jobs":[
-        \\ {"name":"suite","step":"verify","os":["macos-latest"],"tiers":["nightly"],"zig":"0.17.1","shards":2},
+        \\ {"name":"suite","step":"verify","os":["macos-latest"],"tiers":["nightly"],"zig":"0.17.1"},
         \\ {"name":"plain","step":"ci","os":["macos-latest"],"tiers":["nightly"]}]}
     );
     const jobs = try plan(a, config, .nightly);
@@ -1490,11 +1491,11 @@ test "a job of the package's own may build with another verified Zig release, wh
             try std.testing.expectEqualStrings("0.17.1", job.zig.?);
         } else try std.testing.expectEqual(@as(?[]const u8, null), job.zig);
     };
-    try std.testing.expectEqual(@as(usize, 2), newer);
+    try std.testing.expectEqual(@as(usize, 1), newer);
     // The matrix names the Zig and the toolchain built with it; the rest carry neither.
     const listed = try include(a, jobs);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, listed, "\"zig\":\"0.17.1\""));
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, listed, "\"toolchain\":\"macos-zig-0.17.1\""));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, listed, "\"zig\":\"0.17.1\""));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, listed, "\"toolchain\":\"macos-zig-0.17.1\""));
     try std.testing.expect(std.mem.find(u8, listed, "\"toolchain\":\"macos\"") != null);
     // One toolchain job builds it, beside the runner's own, which the hosted Zig's jobs take.
     const runners_listed = try toolchainRunners(a, jobs);

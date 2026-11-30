@@ -1382,6 +1382,56 @@ test "the watchdog names a stalled test that has put a file at its process's std
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "a line the runner reports while the test holds stderr") != null);
 }
 
+test "a test's process holds the same descriptors while the watchdog reads its tree, and a child it starts holds none of the runner's" {
+    // A test may count its process's descriptors to show it leaks none, as airlock's do. The
+    // watchdog reads the tree's CPU time every eighth of the bound; on Linux that reading opens
+    // /proc and each process's stat, and made in the tests' process it moved their count: airlock
+    // 0.8.0's release run, "expected 15, found 13" (run 46459979916). Windows has no descriptors
+    // to count so. What the runner holds of its supervisor is closed on exec: a child a test starts
+    // holds none of it, as conduit's spawn tests and any test of a child's descriptors take it.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\fn open() usize {
+        \\    var n: usize = 0;
+        \\    for (0..1024) |fd| {
+        \\        if (std.posix.errno(std.posix.system.fcntl(@intCast(fd), std.posix.F.GETFD, @as(usize, 0))) == .SUCCESS) n += 1;
+        \\    }
+        \\    return n;
+        \\}
+        \\test "counts its descriptors while the watchdog reads forty times" {
+        \\    const before = open();
+        \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
+        \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 1500 * std.time.ns_per_ms) {
+        \\        try std.testing.expectEqual(before, open());
+        \\    }
+        \\}
+        \\test "starts a child that holds none of what the runner holds of its supervisor" {
+        \\    // The child reads the descriptors its parent was handed (`--preflight-supervised=`) and
+        \\    // names each it holds itself; a process no supervisor started says so.
+        \\    const script = "s=$(ps -ww -o command= -p $PPID); case $s in *--preflight-supervised=*) ;; *) echo unsupervised; exit 0;; esac; " ++
+        \\        "s=${s##*--preflight-supervised=}; s=${s%% *}; for fd in $(echo $s | tr , ' '); do [ -e /dev/fd/$fd ] && echo $fd; done; exit 0";
+        \\    const gpa = std.testing.allocator;
+        \\    const held = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", script } });
+        \\    defer gpa.free(held.stdout);
+        \\    defer gpa.free(held.stderr);
+        \\    try std.testing.expectEqualStrings("", held.stdout);
+        \\}
+        \\
+    });
+    const counted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(counted)) std.debug.print("{s}", .{counted.stderr});
+    try std.testing.expect(command.succeeded(counted));
+}
+
 test "the watchdog names the Io teardown of a test that leaves a task running" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

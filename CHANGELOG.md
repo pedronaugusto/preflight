@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
 ### Breaking
 
 - The hosted gate has three tiers of fixed jobs: `ci` on every push to main and to a `land/` branch and on every pull request, each job within 10 minutes; `release`, dispatched on the head a release is cut from: the ci tier's jobs, the ReleaseSafe suite on Linux, macOS and Windows, the ReleaseFast suite on Linux, the cross job compiling each target's benchmarks and ReleaseSmall objects too, one link job per system whose SDK a target needs (`SDK link (Windows)`; `SDK link (macOS)` on a Mac where a macOS target links a framework, else `link (macOS)` on Linux), the hardened run and the package's own jobs that name it; and `nightly`, the heavy legs: ReleaseFast on macOS and Windows, the ARM runners' Debug suites, each configured target's suite on its runner, riscv64 under QEMU, FreeBSD under KVM, the hardened ThreadSanitizer run and fuzz campaign, the fuzz job and Zig master. `fuzz` stays a dispatch. Every job of `release` and `nightly` ends within 20 minutes, room for a first run on cold caches. Each tier holds its share of GitHub Free's 20 jobs and 5 macOS, leaving bay room for the landings' ci runs: `ci` at most 8 jobs, 2 on macOS; `release` 14, 3 on macOS; `nightly` 20 with Zig master's, 5 on macOS; a plan past its tier's is refused by name at `generate`. A declared job's `tiers` names ci, release or nightly, and any other name is refused with them. A tag needs green release and nightly runs on its commit (`attest` finds `preflight-release-<sha>` and `preflight-nightly-<sha>`, which the gate's `proof` job uploads for a green run).
@@ -18,9 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   4. Delete `ci/durations.json` and `ci/costs.json`, drop `cross_seconds` from `ci/workflow.json`, and write each `shards` floor or cap object as the number of jobs that host's suites run in (`"linux": {"min": 2, "max": 6}` becomes `"linux": 2`, or what its tier's cap leaves room for).
   5. Drop `-Dci-timings=true` from any job's `args` in `ci/workflow.json` (relic's ThreadSanitizer job) and `.timings_enabled` from the `addCi` options.
   6. `bay generate`, and commit the caller with the rest; a `land/` branch's push then runs the ci tier.
-
 - `-Dci-timings` and `Config.timings_enabled` are gone, with the timing record they asked for. A job whose `args` pass `-Dci-timings` is refused by name, as Zig refuses it of a build.
-
 - preflight passes glint no fact budget: glint's analysis runs at glint's own (100 000 facts a file in glint 0.8; glint 0.9 has none), where preflight raised it to 4 000 000, and a `fact_budget` in `glint.json` is refused by name, read by nothing. glint 0.9 deletes the option, and a preflight that set it would not compile against it.
 
 ### Added

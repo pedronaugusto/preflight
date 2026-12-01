@@ -310,9 +310,50 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
     if (tier == .fuzz) {
         if (try fuzzJob(a, config, tier)) |job| try jobs.append(a, job);
     } else try tierJobs(a, config, tier, &jobs);
+    try addSuiteArgs(a, config, tier, jobs.items);
     for (jobs.items) |*job| job.cache_key = try key(a, job.*);
     if (tier != .fuzz) try bounded(a, tier, jobs.items);
     return jobs.toOwnedSlice(a);
+}
+
+/// The tiers `suite_args` may name: those that run the package's suites.
+const suite_tiers = [_]Tier{ .ci, .release, .nightly };
+
+/// `suite_args`'s arguments for `tier` given to its standard suite jobs (`ci-test`, every
+/// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
+/// runs, the fuzz job or the package's own jobs), after `build_args`: a package's quick form
+/// of its suite in the ci tier, its whole suite everywhere else (relic's
+/// `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its record (`key`), so the ci
+/// and release tiers' Debug jobs are two records where their arguments differ, and one, as
+/// with none declared, where they do not.
+fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
+    const declared = src.get(config, "suite_args");
+    if (declared == .null) return;
+    const extra = try buildArgs(a, src.get(declared, @tagName(tier)));
+    if (extra.len == 0) return;
+    for (jobs) |*job| if (!job.declared and std.mem.eql(u8, job.step, "ci-test")) {
+        job.args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ job.args, extra }), " ");
+    };
+}
+
+/// `suite_args`, checked: an object of the tiers that run suites, each an array of `-D` flags,
+/// checked as `build_args` is.
+fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
+    const declared = src.get(config, "suite_args");
+    if (declared == .null) return;
+    if (declared != .object) {
+        problem = "suite_args: an object of tiers, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"]}`)";
+        return error.InvalidSuiteArgs;
+    }
+    for (declared.object.keys(), declared.object.values()) |name, value| {
+        for (suite_tiers) |tier| {
+            if (std.mem.eql(u8, name, @tagName(tier))) break;
+        } else {
+            problem = try a.print("suite_args: `{s}` is no tier that runs the suites: ci, release or nightly", .{name});
+            return error.InvalidSuiteArgs;
+        }
+        _ = try validatedArgs(a, value);
+    }
 }
 
 /// The jobs of a tier that runs on its own account: ci, release or nightly.
@@ -813,6 +854,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     if (targets != .null and targets != .array) return error.InvalidCrossTargets;
     for (try src.items(targets)) |target| _ = try crossOptions(a, config, target);
     _ = try validatedArgs(a, src.get(config, "build_args"));
+    try validSuiteArgs(a, config);
     const shards = src.get(config, "shards");
     if (shards != .null and shards != .object) return error.InvalidShardCount;
     for (shard_hosts) |host| _ = try shardsOf(a, config, host);
@@ -1322,6 +1364,49 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"build_args\":[\"-Dtarget=x86_64-macos\"]}"), .ci));
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"tsan\",\"step\":\"test\",\"args\":[\"-Dci-tsan=true\",\"-Dci-timings=true\"],\"tiers\":[\"release\"]}]}"), .release));
     try std.testing.expect(std.mem.find(u8, problem, "-Dci-timings: preflight 0.20.0 removed it") != null);
+}
+
+test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is refused, and none declared changes nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-windows-msvc\",\"aarch64-macos\"],\"jobs\":[{\"name\":\"own\",\"step\":\"ci-test\",\"tiers\":[\"ci\",\"release\"]}]";
+    const plain = try parseJson(a, "{" ++ base ++ "}");
+    const quick = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{\"ci\":[\"-Dref-formats=files\"]}}");
+    // In ci, every suite job takes them after build_args; no other job does, a job of the
+    // package's own that runs ci-test among them.
+    var suites: usize = 0;
+    for (try plan(a, quick, .ci)) |job| {
+        const takes = std.mem.endsWith(u8, job.args, "-Dfeature=true -Dref-formats=files");
+        if (std.mem.eql(u8, job.step, "ci-test") and !job.declared) {
+            suites += 1;
+            try std.testing.expect(takes);
+        } else try std.testing.expect(std.mem.find(u8, job.args, "-Dref-formats") == null);
+    }
+    try std.testing.expectEqual(@as(usize, 3), suites);
+    // Release and nightly run the whole suite: their jobs are as with none declared, keys and all.
+    for ([_]Tier{ .release, .nightly }) |tier| {
+        try std.testing.expectEqualStrings(try include(a, try plan(a, plain, tier)), try include(a, try plan(a, quick, tier)));
+    }
+    // ci's Debug job and release's are two records where their arguments differ, one where not.
+    const ci_debug = (try plan(a, quick, .ci))[2];
+    const release_debug = (try plan(a, quick, .release))[2];
+    try std.testing.expectEqualStrings("test (ubuntu-latest, Debug)", ci_debug.name);
+    try std.testing.expectEqualStrings(ci_debug.name, release_debug.name);
+    try std.testing.expect(!std.mem.eql(u8, ci_debug.cache_key, release_debug.cache_key));
+    try std.testing.expectEqualStrings((try plan(a, plain, .ci))[2].cache_key, release_debug.cache_key);
+    // None declared, or none for a tier: every tier's matrix byte for byte as before.
+    const empty = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{}}");
+    for ([_]Tier{ .ci, .release, .nightly, .fuzz }) |tier| {
+        try std.testing.expectEqualStrings(try include(a, try plan(a, plain, tier)), try include(a, try plan(a, empty, tier)));
+    }
+    // An unknown tier, a tier with no suites, a value that is no list of flags: refused.
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"merge\":[\"-Dx=1\"]}}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "`merge` is no tier") != null);
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"fuzz\":[\"-Dx=1\"]}}"), .release));
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":[\"-Dx=1\"]}"), .ci));
+    try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":[\"-Dtarget=x86_64-macos\"]}}"), .nightly));
+    try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":\"-Dx=1\"}}"), .ci));
 }
 
 test "the macOS links run on Linux when none links a framework, and on a Mac when one does; Windows' on Windows" {

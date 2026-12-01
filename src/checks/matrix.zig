@@ -323,9 +323,8 @@ const suite_tiers = [_]Tier{ .ci, .release, .nightly };
 /// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
 /// runs, the fuzz job or the package's own jobs), after `build_args`: a package's quick form
 /// of its suite in the ci tier, its whole suite everywhere else (relic's
-/// `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its record (`key`), so the ci
-/// and release tiers' Debug jobs are two records where their arguments differ, and one, as
-/// with none declared, where they do not.
+/// `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its record (`key`), so a suite
+/// job given them is a record of its own, and with none declared every job is as before.
 fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
     const declared = src.get(config, "suite_args");
     if (declared == .null) return;
@@ -1388,13 +1387,14 @@ test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is
     for ([_]Tier{ .release, .nightly }) |tier| {
         try std.testing.expectEqualStrings(try include(a, try plan(a, plain, tier)), try include(a, try plan(a, quick, tier)));
     }
-    // ci's Debug job and release's are two records where their arguments differ, one where not.
+    // A suite job's arguments are in its record: ci's Debug job given them is a record of its
+    // own, and release's, given none, is the one it was.
     const ci_debug = (try plan(a, quick, .ci))[2];
     const release_debug = (try plan(a, quick, .release))[2];
     try std.testing.expectEqualStrings("test (ubuntu-latest, Debug)", ci_debug.name);
     try std.testing.expectEqualStrings(ci_debug.name, release_debug.name);
-    try std.testing.expect(!std.mem.eql(u8, ci_debug.cache_key, release_debug.cache_key));
-    try std.testing.expectEqualStrings((try plan(a, plain, .ci))[2].cache_key, release_debug.cache_key);
+    try std.testing.expect(!std.mem.eql(u8, ci_debug.cache_key, (try plan(a, plain, .ci))[2].cache_key));
+    try std.testing.expectEqualStrings((try plan(a, plain, .release))[2].cache_key, release_debug.cache_key);
     // None declared, or none for a tier: every tier's matrix byte for byte as before.
     const empty = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{}}");
     for ([_]Tier{ .ci, .release, .nightly, .fuzz }) |tier| {

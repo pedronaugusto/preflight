@@ -714,8 +714,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   suite on every landing, the whole one everywhere else. Only the suite jobs of that tier
   take them (not the source checks, snippets, compiles, links, hardened runs, the fuzz job or
   the package's own jobs); another key is refused, and the flags are checked as
-  `build_args`' are. A job's arguments are in its record, so the ci and release tiers'
-  Debug jobs are two where their arguments differ.
+  `build_args`' are. A suite job given them is a record of its own, its arguments being in
+  its key.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.

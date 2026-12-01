@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `suite_args` in `ci/workflow.json`: flags one tier's standard suite jobs take after `build_args`, keyed by tier (`{"ci": ["-Dref-formats=files"]}`), so a package runs a quick form of its suite in the ci tier and the whole one in release and nightly, release's Debug jobs included. Every suite job took only `build_args`, the same in every tier, and relic could not keep both ref formats out of its ten-minute landings without dropping one from its releases. Only that tier's suite jobs take them; a key that is no tier running the suites is refused, and the flags are checked as `build_args`' are. A job's arguments are in its record, so ci's and release's Debug jobs are two where their arguments differ; with none declared every tier's jobs are as before, byte for byte.
+- `suite_args` in `ci/workflow.json`: flags one tier's standard suite jobs take after `build_args`, keyed by tier (`{"ci": ["-Dref-formats=files"]}`), so a package runs a quick form of its suite in the ci tier and the whole one in release and nightly, release's Debug jobs included. Every suite job took only `build_args`, the same in every tier, and relic could not keep both ref formats out of its ten-minute landings without dropping one from its releases. Only that tier's suite jobs take them; a key that is no tier running the suites is refused, and the flags are checked as `build_args`' are. A suite job given them is a record of its own, its arguments being in its key; with none declared every tier's jobs are as before, byte for byte.
 
 ### Changed
 

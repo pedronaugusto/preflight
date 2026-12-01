@@ -6,14 +6,14 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint#348f7d7008a719ebefc698440461368481862116",
-            .hash = "glint-0.8.0-3jcpoclUIQCbwEI57hbzt-944IuAaU1V3DDzIM-G0E9G",
+            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.9.0#806ba97f16e78de3442ef35eebe3f61a17cad562",
+            .hash = "glint-0.9.0-3jcpofnwFgAVSrHDJhcIADulCVtPcboHqFaVO8fKDkPK",
             .lazy = true,
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry#2d693f61e5fdf6933fc08b2ea66870d7d7853b22",
-            .hash = "gantry-0.4.0-1iNrkdNrDQBgAjXTMx8O4wAILHxF_CWIil_JBewlMrv8",
+            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.0#99d736d7c55e910c75c7a739dfc85c35b2b8cb09",
+            .hash = "gantry-0.5.0-1iNrkQ5sDQDZ97Kgh8a0_H3cz1cTXlHudJ6lTIHtUjzA",
             .lazy = true,
         },
 
@@ -95,14 +95,14 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay#86200425ac69102e8692a661589b09fc7cf341be",
-            .hash = "bay-0.3.0-uwJ5ZzNVDgAWFJuK7ObQLhexkbaLD9PAQ8gusPgkZ7p0",
+            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.3.1#4f1f062859c01584fd803d53bd5c5da305153bff",
+            .hash = "bay-0.3.1-uwJ5Z5ibDgABLsmXG-cOuF2IQsbe3nat7sTtFLrZroNh",
             .lazy = true,
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign#c2c13f50f088ffef2a7051104140c691bc386ac8",
-            .hash = "ensign-0.4.0-6eMTD0q-BQC5EAcXlfCq2XammPiEm6YzTcFUZmVvw2RF",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.1#45d8faea58d7a5c1b94367dd075007ec50bc02f1",
+            .hash = "ensign-0.4.1-6eMTDzO-BQCAFlVHXFEpPg2KC6_871srsftzdW34kbQc",
             .lazy = true,
         },
 

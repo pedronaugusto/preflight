@@ -701,10 +701,16 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
     if (env.get("PREFLIGHT_JOB")) |job| if (job.len != 0) try argv.appendSlice(c.a, &.{ "--summary", "all" });
     const first_option = argv.items.len;
     var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
+    // The benchmarks' smoke run is off in a hosted job but the one the plan asks it of, the
+    // release tier's Linux ReleaseFast suite (`-Dci-bench-smoke=true`). Repeating a boolean
+    // turns it into a Zig list, so it is given once, below, where the build declares it.
+    var smoke = false;
     while (tokens.next()) |token| {
-        // The canonical planner may already specify this hosted control.
-        // Repeating a boolean turns it into a Zig list, so emit it once.
         if (std.mem.eql(u8, token, "-Dci-bench-smoke=false")) continue;
+        if (std.mem.eql(u8, token, "-Dci-bench-smoke=true")) {
+            smoke = true;
+            continue;
+        }
         try argv.append(c.a, token);
     }
     // Custom legacy steps may not use addCi. Ask the configured compiler
@@ -725,7 +731,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         if (outside.len != 0) return error.TestOutsideRunner;
         for (snapshot.config.available_options) |available_option| {
             const name = available_option.name.slice(&snapshot.config);
-            if (std.mem.eql(u8, name, "ci-bench-smoke")) try argv.append(c.a, "-Dci-bench-smoke=false");
+            if (std.mem.eql(u8, name, "ci-bench-smoke")) try argv.append(c.a, if (smoke) "-Dci-bench-smoke=true" else "-Dci-bench-smoke=false");
             // A hosted job's tests run each binary in parts, one per core of the runner
             // (`parts.zig`): they exist to fit the job's minutes. A local run runs it whole.
             if (std.mem.eql(u8, name, "ci-parts")) if (env.get("PREFLIGHT_JOB")) |job| if (job.len != 0) try argv.append(c.a, "-Dci-parts");
@@ -788,8 +794,9 @@ fn heldBay(c: src.Context) !?[]const u8 {
 }
 
 /// The release tier's cross job: compiles the targets it covers, `PREFLIGHT_TARGETS` by
-/// name, to objects: one build each, in Debug, and the ReleaseFast benchmarks and the
-/// ReleaseSmall objects in builds of their own, each timed. A name the configuration lacks
+/// name, to objects: one build each in Debug, and the ReleaseSmall objects in a build of
+/// their own, each timed. The benchmarks' optimizing compile is the Linux ReleaseFast
+/// suite's, which runs them. A name the configuration lacks
 /// fails the job, since the generated workflow no longer matches `ci/workflow.json`.
 fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
     const log = checks.phases.Log.init(env);
@@ -831,13 +838,12 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, false, jobs);
 }
 
-/// One target's objects in Debug, and with `release` its ReleaseFast benchmarks and its
-/// ReleaseSmall objects in builds of their own, each timed.
+/// One target's objects in Debug, and with `release` its ReleaseSmall objects in a build of
+/// their own, each timed.
 fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: src.Value, release: bool, jobs: ?u32) !void {
     const name = try checks.matrix.targetName(target);
     for ([_]struct { step: []const u8, optimize: []const u8, label: []const u8 }{
         .{ .step = "ci-check", .optimize = "debug", .label = "compile" },
-        .{ .step = "ci-check-bench", .optimize = "debug", .label = "benchmarks" },
         .{ .step = "ci-check", .optimize = "small", .label = "compile ReleaseSmall" },
     }, 0..) |kind, index| {
         if (index != 0 and !release) break;

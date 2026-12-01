@@ -1,5 +1,5 @@
 name: Zig setup
-description: Install Zig, take the prebuilt checks and restore the package, product and external-tool caches, which the save action keeps after the gate whatever its outcome; fetch with retries
+description: Install Zig, take the prebuilt checks and restore the package, product, compile and external-tool caches, which the save action keeps after the gate whatever its outcome; fetch with retries
 inputs:
   working-directory:
     description: Package root
@@ -33,6 +33,12 @@ outputs:
   products-hit:
     description: "'true' when what Zig builds for itself came back under its own key, not an older week's"
     value: ${{ steps.products.outputs.cache-hit }}
+  compiled-key:
+    description: The key the package's own compile cache is restored and saved under
+    value: ${{ steps.compiled.outputs.cache-primary-key }}
+  compiled-hit:
+    description: "'true' when the package's compile cache came back under its own key, not an earlier one of its kind"
+    value: ${{ steps.compiled.outputs.cache-hit }}
   tools-key:
     description: The key the external tools are restored and saved under
     value: ${{ steps.tools.outputs.cache-primary-key }}
@@ -65,9 +71,8 @@ runs:
         zig_path=$(command -v zig)
         if [ "$RUNNER_OS" = Windows ]; then zig_path=$(cygpath -w "$zig_path"); fi
         echo "ZIG=$zig_path" >> "$GITHUB_ENV"
-    # What the build of the package makes stays in .zig-cache and is not kept:
-    # the next run changes the sources, and what a run built from them is of no
-    # use to it, though it fills a gigabyte. Zig's own cache holds what lasts.
+    # Zig's own cache (what it builds for itself, the fetched packages) is kept apart from
+    # the package's (.zig-cache, setup-zig's ZIG_LOCAL_CACHE_DIR), each cached on its own.
     - name: Keep Zig's own cache apart from the package's
       shell: bash
       run: |
@@ -103,21 +108,26 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/zig-global/p
-        # Zig compiles the build script of every package it finds here, asked
-        # for or not, so a job restores only what a configured fetch of its own
-        # kind and arguments saved. The sources are addressed by their hashes, not
-        # by the Zig that fetched them, so the verified releases share them (a job
-        # building with 0.17.1 found none of 0.17.0's under a key naming its Zig,
-        # nightly run 46286474880); the Zig master leg keeps its own and never
-        # meets a script written for another Zig.
-        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ hashFiles('**/build.zig.zon') }}
+        # One entry for every kind of job on a system: the sources are addressed by their
+        # hashes, so a job of any kind takes what another fetched, and a re-pin falls back to
+        # the newest earlier entry and fetches only what changed. What the dependency tree no
+        # longer names is pruned before the fetch (below): Zig compiles the build script of
+        # every package it finds here, asked for or not. The sources are not the Zig's that
+        # fetched them, so the verified releases share them (a job building with 0.17.1 found
+        # none of 0.17.0's under a key naming its Zig, nightly run 46286474880); the Zig
+        # master leg keeps its own and never meets a script written for another Zig.
+        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}
+        restore-keys: |
+          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-
     # The build runner every `zig build` compiles first, and the compiler's
-    # runtime for each target, which Zig builds on first use. The key is the
-    # same for every kind of job and is renewed weekly. A job saves it on a miss,
-    # whatever its outcome, and a branch sees the caches of main and its own:
-    # the ci run of each push to main saves the hosted Zig's, and the scheduled
-    # nightly run on main a verified release's that only its jobs build with (a
-    # run on a land/ branch saves for that branch alone).
+    # runtime for each target, which Zig builds on first use. Each kind of job keeps
+    # its own, renewed weekly: one key for every kind let the first job of a week save
+    # what it alone had built, and every other kind lost the race to save its own
+    # ("Unable to reserve cache", cloak's ci 46517243697). A new kind falls back to the
+    # newest of any kind. A job saves it on a miss, whatever its outcome, and a branch
+    # sees the caches of main and its own: the ci run of each push to main saves the
+    # hosted Zig's, and the scheduled nightly run on main a verified release's that only
+    # its jobs build with (a run on a land/ branch saves for that branch alone).
     - name: Restore what Zig builds for itself
       id: products
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -127,9 +137,28 @@ runs:
           ${{ runner.temp }}/zig-global/h
           ${{ runner.temp }}/zig-global/z
           ${{ runner.temp }}/zig-global/b
-        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ steps.global.outputs.week }}
+        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}
         restore-keys: |
+          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-
           zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-
+    # What the package's own build compiled (.zig-cache: its tests, programs and objects),
+    # four minutes of strand's macOS Debug job on every run (ci 46527913866). Each kind of
+    # job, with its arguments, keeps its own, renewed weekly and falling back to the newest
+    # earlier entry of its kind: Zig's cache is addressed by content, so what a run finds
+    # only spares it work. The save prunes what no run made in 14 days and saves nothing
+    # past its size (the save action); the CPU is in the key, as a host's objects are its
+    # model's.
+    - name: Restore the package's compile cache
+      id: compiled
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ${{ env.ZIG_LOCAL_CACHE_DIR }}/o
+          ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
+          ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
+        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}
+        restore-keys: |
+          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-
     - name: Restore external tools
       id: tools
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -138,6 +167,36 @@ runs:
         # The tools are what the package's setup step installs, which its build script and
         # manifest say: any change to either renews them.
         key: preflight-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ hashFiles(format('{0}/build.zig', inputs.working-directory), format('{0}/build.zig.zon', inputs.working-directory), format('{0}/ci/**', inputs.working-directory)) }}
+    # A fallback restore holds the packages an earlier pin named. Zig compiles the build
+    # script of every package it finds in the store, so before the fetch the store keeps only
+    # those the dependency tree names: each `.hash` of the package's manifests and
+    # preflight's, and of each named package's own manifest the store holds, transitively.
+    - name: Prune the packages the dependency tree no longer names
+      if: steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key != ''
+      working-directory: ${{ inputs.working-directory }}
+      shell: bash
+      run: |
+        store="$RUNNER_TEMP/zig-global/p"
+        [ -d "$store" ] || exit 0
+        # macOS's bash is 3.2: no associative arrays, so the names are a file of lines.
+        named="$RUNNER_TEMP/preflight-named-packages"
+        : > "$named"
+        queue=$(find . "$GITHUB_WORKSPACE/.preflight" -name build.zig.zon -not -path '*/.zig-cache/*' -not -path '*/zig-pkg/*' 2> /dev/null || true)
+        while [ -n "$queue" ]; do
+          next=""
+          for hash in $(printf '%s\n' "$queue" | while IFS= read -r manifest; do if [ -n "$manifest" ]; then grep -o '\.hash *= *"[^"]*"' "$manifest" 2> /dev/null | sed 's/.*"\(.*\)"/\1/' || true; fi; done); do
+            if grep -qxF "$hash" "$named"; then continue; fi
+            echo "$hash" >> "$named"
+            if [ -f "$store/$hash/build.zig.zon" ]; then next="$next$store/$hash/build.zig.zon"$'\n'; fi
+          done
+          queue=$next
+        done
+        pruned=0
+        for entry in "$store"/*; do
+          if [ ! -e "$entry" ] || grep -qxF "$(basename "$entry")" "$named"; then continue; fi
+          rm -rf "$entry"; pruned=$((pruned + 1))
+        done
+        echo "- packages: $(wc -l < "$named" | tr -d ' ') named by the dependency tree; $pruned others pruned from the store restored under ${{ steps.packages.outputs.cache-matched-key }}" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Fetch what the job's build asks for, with retries
       env:
         BUILD_ARGS: ${{ inputs.build-args }}

@@ -73,7 +73,7 @@ hold, `ci/workflow.json` what the hosted gate runs, and `ci/layers.zig` a source
 to enforce; a project needs none of them to start. [sample/zero](sample/zero) is such a
 project, and preflight's own gate runs it on every host.
 
-`addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`, `ci-check-bench`,
+`addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
 `ci-link`, `plan`, `facts`, `cache`, `docs`, `deprecations`,
 `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`,
 `hardened`, `hardened-fuzz`, `hardened-tsan`, `check-consumer`). A package that already has a
@@ -615,9 +615,10 @@ these bounds by name.
   kept green: a red push is fixed forward at once.
 - **release**: dispatched on the head a release is cut from: the ci tier's jobs (its source
   checks at the release bar), the ReleaseSafe suite on Linux, macOS and Windows, the ReleaseFast
-  suite on Linux, the cross jobs compiling every configured target, in as many jobs as
-  `cross_jobs` asks for, their test, helper and public-module objects and Debug benchmarks, and
-  their ReleaseFast benchmarks and ReleaseSmall objects (this proves compilation, not linking), one link job per system whose SDK a target needs
+  suite on Linux, which runs each benchmark once as it is built to run, the cross jobs compiling
+  every configured target, in as many jobs as `cross_jobs` asks for, in Debug (its test, helper
+  and public-module objects and its benchmarks) and in ReleaseSmall, its one optimized mode
+  (this proves compilation, not linking), one link job per system whose SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
   and the package's own jobs that name the tier.
@@ -884,10 +885,10 @@ tier's alone; `cross_jobs` sets how many jobs share every target there, one by d
 
 `ci-check` emits objects for the configured test graph, installed artifacts,
 the `check` graph and public modules, the benchmarks in Debug,
-helpers, generated inputs and transitive native libraries. `ci-check-bench` emits
-the benchmarks as they are built to run, in ReleaseFast: the release tier
-compiles them for every target, and the ci tier does not, since that optimizing
-compile takes longer than all the other objects together. The compile
+helpers, generated inputs and transitive native libraries. The benchmarks as
+they are built to run, in ReleaseFast, are the release tier's Linux ReleaseFast
+suite's, which compiles them and runs each once (`--smoke`): that optimizing
+compile took longer than all of a target's other objects together. The compile
 projection carries target, CPU, optimization and source/header options; SDK
 link requests stay on the original native modules. Zig resolves framework and
 system-library names even in object mode, so those link-only requests are not
@@ -951,13 +952,17 @@ both for its tests, its warm runs and every fixture's build, so a shard spends i
 its tests. The Zig master leg builds its own, since the checks
 read the configuration of the Zig that compiled them.
 
-Fetched packages, what Zig builds for itself and pinned external tools have separate
-caches; what a job builds of the package is kept in none, since the next run changes
-the sources and a gigabyte of objects per job evicted the rest of the repository's
-caches. What Zig builds for itself is the build runner and each target's runtime,
-which every `zig build` compiles first, for the CPU model it runs on (the hosted runners
-have several, and a runner built on one is of no use on another, so the cache is keyed
-by the model) and renewed weekly, together with the package's external tools: the ci run of
+Fetched packages, what Zig builds for itself, the package's own compile and pinned
+external tools have separate caches. The fetched packages are one entry for every kind of
+job on a system, keyed by the manifests; a re-pin falls back to the newest earlier entry,
+and before the fetch such a store keeps only the packages the dependency tree names. What
+Zig builds for itself is the build runner and each target's runtime, which every `zig build`
+compiles first, for the CPU model it runs on (the hosted runners have several, and a runner
+built on one is of no use on another, so the cache is keyed by the model), each kind of job's
+own and renewed weekly. The package's own compile (`.zig-cache`'s `o`, `h` and `z`) is each
+kind of job's with its arguments, weekly, falling back to the newest earlier entry of its
+kind; before its save the job deletes what no run made in 14 days and saves nothing past
+2 GiB, named in its summary. These and the package's external tools: the ci run of
 each push to main saves them, and a branch sees the caches of main and its own, so a pull
 request's jobs restore the runner instead of compiling it, and the tools instead of
 building them. The setup restores each cache, and the job saves it after its run whatever

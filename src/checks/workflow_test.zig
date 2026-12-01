@@ -217,7 +217,7 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "master");
     // A held git's build (30 minutes) raises the bound by as much, and only for a package
     // that names one.
-    try contains(body, "    timeout-minutes: ${{ inputs.held-git != '' && 135 || 105 }}\n");
+    try contains(body, "    timeout-minutes: ${{ inputs.held-git != '' && 137 || 107 }}\n");
     var total: usize = 0;
     var steps: usize = 0;
     var deadlines: usize = 0;
@@ -235,8 +235,8 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     }
     try std.testing.expectEqual(steps, deadlines);
     // The held git's 30 minutes apart, the steps fit the bound of a package without one.
-    try std.testing.expect(total - 30 < 105);
-    try std.testing.expect(total < 135);
+    try std.testing.expect(total - 30 < 107);
+    try std.testing.expect(total < 137);
     try contains(body, "        if: always()\n");
     try contains(body, "steps.suite.outcome");
     const workflow = try read(arena.allocator(), ".github/workflows/zig.yml");
@@ -460,7 +460,7 @@ test "the held git's build is cached by its release, the recipe and the machine,
     try std.testing.expect(std.mem.find(u8, setup, "choco") == null);
 }
 
-test "the setup restores the package, product and tool caches, and the gate saves them after its run whatever its outcome, under the same paths and keys" {
+test "the setup restores the package, product, compile and tool caches, and the gate saves them after its run whatever its outcome, under the same paths and keys" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -469,13 +469,14 @@ test "the setup restores the package, product and tool caches, and the gate save
     // The setup only restores: actions/cache's own save runs only where the job passed, so a
     // job that ran out of its minutes cold never warmed the next run.
     try std.testing.expect(std.mem.find(u8, setup, "uses: actions/cache@") == null);
-    try std.testing.expectEqual(3, std.mem.count(u8, setup, "uses: actions/cache/restore@"));
-    try std.testing.expectEqual(3, std.mem.count(u8, save, "uses: actions/cache/save@"));
+    try std.testing.expectEqual(4, std.mem.count(u8, setup, "uses: actions/cache/restore@"));
+    try std.testing.expectEqual(4, std.mem.count(u8, save, "uses: actions/cache/save@"));
     // A cache's version is made from its paths: each is saved under the paths it is restored from.
     for ([_][]const u8{
         "        path: ${{ runner.temp }}/zig-global/p\n",
         "        path: |\n          ${{ runner.temp }}/zig-global/o\n          ${{ runner.temp }}/zig-global/h\n          ${{ runner.temp }}/zig-global/z\n          ${{ runner.temp }}/zig-global/b\n",
         "        path: ${{ runner.temp }}/preflight-tools\n",
+        "        path: |\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/o\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/h\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/z\n",
     }) |path| {
         try contains(setup, path);
         try contains(save, path);
@@ -489,13 +490,29 @@ test "the setup restores the package, product and tool caches, and the gate save
         try contains(save, try a.print("      if: always() && inputs.{s}-hit != 'true' && inputs.{s}-key != '' && steps.made.outputs.{s} == 'true'\n", .{ name, name, name }));
     }
     try contains(setup, "    value: ${{ steps.products.outputs.cache-primary-key }}\n");
+    // The packages are one entry for every kind of job on a system, falling back to an earlier
+    // pin's, pruned to what the dependency tree names before the fetch.
+    try contains(setup, "        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
+    const prune = std.mem.find(u8, setup, "    - name: Prune the packages the dependency tree no longer names\n") orelse return error.MissingPrune;
+    try std.testing.expect(prune < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
+    // What Zig builds for itself and the package's compile are each kind of job's own, weekly.
+    try contains(setup, "-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
+    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
+    try contains(setup, "  compiled-key:\n");
+    try contains(setup, "  compiled-hit:\n");
+    // The compile cache is bounded before its save: 14 days of what runs made, and no save past 2 GiB.
+    try contains(save, "-mtime +14");
+    try contains(save, "$((2 * 1024 * 1024))");
+    try contains(save, "      if: always() && inputs.compiled-hit != 'true' && inputs.compiled-key != ''\n");
+    try contains(save, "      if: always() && steps.compiled.outputs.save == 'true'\n");
+    try contains(save, "        key: ${{ inputs.compiled-key }}\n");
     const text = try read(a, ".github/workflows/zig.yml");
     for ([_][]const u8{ "gate", "master" }) |name| {
         const body = try job(text, name);
         const run = std.mem.find(u8, body, "        id: suite\n") orelse return error.MissingRun;
         const step = std.mem.find(u8, body, "      - name: Save the caches\n        if: always() && steps.setup.outcome == 'success'\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n") orelse return error.MissingSave;
         try std.testing.expect(run < step);
-        for ([_][]const u8{ "packages", "products", "tools" }) |cache| {
+        for ([_][]const u8{ "packages", "products", "compiled", "tools" }) |cache| {
             try contains(body[step..], try a.print("          {s}-key: ${{{{ steps.setup.outputs.{s}-key }}}}\n", .{ cache, cache }));
             try contains(body[step..], try a.print("          {s}-hit: ${{{{ steps.setup.outputs.{s}-hit }}}}\n", .{ cache, cache }));
         }

@@ -331,6 +331,8 @@ jobs:
           packages-hit: ${{ steps.setup.outputs.packages-hit }}
           products-key: ${{ steps.setup.outputs.products-key }}
           products-hit: ${{ steps.setup.outputs.products-hit }}
+          compiled-key: ${{ steps.setup.outputs.compiled-key }}
+          compiled-hit: ${{ steps.setup.outputs.compiled-hit }}
           tools-key: ${{ steps.setup.outputs.tools-key }}
           tools-hit: ${{ steps.setup.outputs.tools-hit }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -402,9 +404,9 @@ jobs:
     # workflow's run "failure" (ensign's 45437116488, red on this job alone), and a release
     # needs the nightly run's "success". So every step that can fail continues, each step that needs
     # an earlier one runs only where it passed, and the report names each outcome in the
-    # summary and as a warning. All step budgets total 104 minutes, 134 with the held git's
+    # summary and as a warning. All step budgets total 106 minutes, 136 with the held git's
     # build; a stalled step ends before this bound, which would cancel the job.
-    timeout-minutes: ${{ inputs.held-git != '' && 135 || 105 }}
+    timeout-minutes: ${{ inputs.held-git != '' && 137 || 107 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         id: package
@@ -522,6 +524,8 @@ jobs:
           packages-hit: ${{ steps.setup.outputs.packages-hit }}
           products-key: ${{ steps.setup.outputs.products-key }}
           products-hit: ${{ steps.setup.outputs.products-hit }}
+          compiled-key: ${{ steps.setup.outputs.compiled-key }}
+          compiled-hit: ${{ steps.setup.outputs.compiled-hit }}
           tools-key: ${{ steps.setup.outputs.tools-key }}
           tools-hit: ${{ steps.setup.outputs.tools-hit }}
       # Each outcome is the step's own: `failure` where it failed, `skipped` where what it

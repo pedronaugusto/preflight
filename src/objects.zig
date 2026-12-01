@@ -10,17 +10,16 @@ const std = @import("std");
 /// modules a second time linking libc, for each target Zig ships a libc for,
 /// unless they link it already. A program's libc is its own, so the installed
 /// artifacts and the benchmarks are compiled as they are built.
-/// `ci-check-bench` compiles the benchmarks as they are built to run, which in
-/// ReleaseFast takes longer than all the rest: the ci tier leaves it to the
-/// release tier, since a benchmark's Debug object already holds what a target
-/// accepts of its source.
+/// The benchmarks as they are built to run, in ReleaseFast, are no object here:
+/// their optimizing compile takes longer than all the rest of a target, and a
+/// benchmark's Debug object holds what a target accepts of its source. The
+/// release tier's Linux ReleaseFast suite compiles and runs each once.
 /// `targets` is `check`'s compile of the other targets, which runs builds of its own: no
 /// projection reaches into it. `check` is the development build's own, null where preflight's is the step.
-pub const Steps = struct { objects: *std.Build.Step, bench_objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, targets: ?*std.Build.Step, check: ?*std.Build.Step };
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, targets: ?*std.Build.Step, check: ?*std.Build.Step };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
-    const bench_objects = steps.bench_objects;
     const links = steps.links;
     var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .skip = steps.targets };
     projection.collect(tests, links);
@@ -30,8 +29,6 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     if (steps.bench) |bench| {
         var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .debug = true };
         debug.collect(bench, links);
-        var release: Projection = .{ .b = b, .objects = bench_objects, .sdk = sdk, .skip = steps.targets };
-        release.collect(bench, links);
     }
     var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .libc = true };
     libc.collect(tests, null);

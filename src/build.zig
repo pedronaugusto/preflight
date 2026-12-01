@@ -206,7 +206,6 @@ const Steps = struct {
     tests_only: *std.Build.Step,
     ci: *std.Build.Step,
     objects: *std.Build.Step,
-    bench_objects: *std.Build.Step,
     links: *std.Build.Step,
     lint_enabled: bool,
     release: bool,
@@ -226,9 +225,8 @@ const Steps = struct {
         ci.dependOn(config.tests);
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
-        const bench_objects_step = configure.claim(b, "ci-check-bench", "Compile the benchmarks as they are built to run (ReleaseFast) without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .bench_objects = bench_objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -307,7 +305,7 @@ const Steps = struct {
             check.dependOn(&run.step);
             break :step &run.step;
         } else null;
-        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .bench_objects = steps.bench_objects, .links = steps.links, .bench = bench_build, .targets = targets, .check = own_check });
+        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .targets = targets, .check = own_check });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         // After the projection too: the machines' programs are built for their own targets, in

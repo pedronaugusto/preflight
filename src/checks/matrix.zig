@@ -42,9 +42,10 @@ pub const Tier = enum {
     /// every configured target and the package's own jobs that name it, each job within ten
     /// minutes. A `land/` branch fast-forwards main only when it is green.
     ci,
-    /// The release tier, on a head a release is cut from, by dispatch: the ci tier's jobs, its
-    /// cross job also compiling the ReleaseFast benchmarks and every target in ReleaseSmall, the
-    /// ReleaseSafe suite on Linux, macOS and Windows and the ReleaseFast one on Linux, the links
+    /// The release tier, on a head a release is cut from, by dispatch: the ci tier's jobs, the
+    /// cross jobs compiling every configured target in Debug and ReleaseSmall, the ReleaseSafe
+    /// suite on Linux, macOS and Windows and the ReleaseFast one on Linux, which runs each
+    /// benchmark once as it is built to run, the links
     /// in one job per system, the hardened run and the package's own jobs that name it, each job
     /// within twenty minutes. A tag needs it green on its commit, and the last nightly run too.
     release,
@@ -364,10 +365,21 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
 
 /// What the release tier adds to the ci tier's: the ReleaseSafe suite on Linux, macOS and
 /// Windows, so that a gate at hand on any of them proves its own system in the mode a package
-/// releases in, the ReleaseFast suite on Linux, and the links.
+/// releases in, the ReleaseFast suite on Linux, and the links. The ReleaseFast suite runs each
+/// benchmark once (`--smoke`, `-Dci-bench-smoke=true`), compiled as it is built to run: the
+/// one optimizing compile of the benchmarks, which outweighed every other object of a target
+/// when the cross jobs compiled it for each (cloak's release run 46115907167: 168 to 267 s a
+/// target, beside 14 to 151 s for its other objects).
 fn releaseJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
-    try hostJobs(a, config, out, .release, hosts[0], host_names[0], &.{.fast});
+    const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
+    const fast: Job = .{
+        .os = hosts[0],
+        .name = name,
+        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke=true{s}", .{ Mode.fast, try buildArgs(a, src.get(config, "build_args")) }),
+        .setup = true,
+    };
+    try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0]));
     try linkJobs(a, config, out);
 }
 
@@ -735,8 +747,8 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
 
 /// The object compile of `all`, the configured targets: the release tier's alone, in as many
 /// jobs as `cross_jobs` asks for, one where it says nothing, the targets dealt in their order,
-/// the first to the first job. Each job also compiles the ReleaseFast benchmarks and the targets
-/// in ReleaseSmall. A tag cannot skip it. The ci tier has none: its Debug suites on Linux, macOS
+/// the first to the first job. Each target compiles in Debug and in ReleaseSmall, its one
+/// optimized mode: the benchmarks' optimizing compile is the Linux ReleaseFast suite's. A tag cannot skip it. The ci tier has none: its Debug suites on Linux, macOS
 /// and Windows compile the package for each system a landing can break, and a cross compile of
 /// the targets did not fit its ten minutes (strand's ci 46517234047, cloak's 46517243697). The
 /// nightly keeps its slots for the heavy legs. `cross_jobs` is checked in every tier.
@@ -876,8 +888,7 @@ fn buildArgs(a: std.mem.Allocator, value: src.Value) ![]const u8 {
 }
 
 /// The command that makes the objects of `target` in `optimize` (`debug`, or `small` for the
-/// release tier's ReleaseSmall compile): the build's `step`, `ci-check`, or `ci-check-bench`
-/// for the ReleaseFast benchmarks.
+/// release tier's ReleaseSmall compile): the build's `step`, `ci-check` in every plan.
 pub fn crossArgs(a: std.mem.Allocator, command: []const []const u8, config: src.Value, target: src.Value, step: []const u8, optimize: []const u8, jobs: ?u32) ![]const []const u8 {
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(a, command);
@@ -1033,9 +1044,16 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on every runner, Relea
     const cross = for (jobs) |job| {
         if (std.mem.eql(u8, job.name, "Cross compile")) break job;
     } else return error.NoCrossJob;
-    // The release cross job compiles the benchmarks and ReleaseSmall too (main.zig's crossCompile).
+    // The release cross job compiles each target in ReleaseSmall too (main.zig's crossCompile).
     try std.testing.expectEqualStrings("preflight-cross-release", cross.step);
     try std.testing.expectEqualStrings("aarch64-linux-gnu x86_64-windows-gnu", cross.targets);
+    // The benchmarks' optimizing compile is the Linux ReleaseFast suite's, which runs each once;
+    // every other suite leaves their smoke run to it.
+    for (jobs) |job| if (job.setup and std.mem.startsWith(u8, job.name, "test (")) {
+        const fast = std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, ReleaseFast)");
+        try std.testing.expectEqual(fast, std.mem.find(u8, job.args, "-Dci-bench-smoke=true") != null);
+    };
+    for (try plan(a, config, .nightly)) |job| try std.testing.expect(std.mem.find(u8, job.args, "-Dci-bench-smoke=true") == null);
     // Its source checks hold the release bar.
     for (jobs) |job| if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(std.mem.find(u8, job.args, "-Dci-release") != null);
 }
@@ -1150,10 +1168,10 @@ test "the cross bundle retains every target, CPU and caller compile step" {
     try std.testing.expectEqual(@as(usize, 1), bundles);
     const targets = try src.items(src.get(config, "targets"));
     const first = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check", "debug", null);
-    const second = try crossArgs(a, &.{ "zig", "build" }, config, targets[1], "ci-check-bench", "debug", null);
+    const second = try crossArgs(a, &.{ "zig", "build" }, config, targets[1], "ci-check", "small", null);
     try std.testing.expectEqualStrings("ci-check", first[2]);
     try std.testing.expectEqualStrings("-Dtarget=x86_64-windows-gnu", first[4]);
-    try std.testing.expectEqualStrings("ci-check-bench", second[2]);
+    try std.testing.expectEqualStrings("ci-check", second[2]);
     try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[4]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[5]);
     try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, config, .null, "ci-check", "debug", null));
@@ -1172,8 +1190,6 @@ test "a cross-compile job names the configured targets and the macOS and Windows
     try std.testing.expectEqualStrings("ci-check", args[2]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", args[5]);
     try std.testing.expectEqualStrings("-Doptimize=debug", args[6]);
-    const bench = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check-bench", "debug", null);
-    try std.testing.expectEqualStrings("ci-check-bench", bench[2]);
     const small = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check", "small", null);
     try std.testing.expectEqualStrings("-Doptimize=small", small[6]);
 }

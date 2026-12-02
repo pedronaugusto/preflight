@@ -239,8 +239,19 @@ fn jobKey(line: []const u8) ?[]const u8 {
 /// day of its own, so the packages' heavy legs start apart rather than all at once on the
 /// account's shared runners.
 pub fn nightly(a: std.mem.Allocator, seed: u64) ![]const u8 {
-    const minute_of_day = std.hash.Wyhash.hash(0x6e696768746c79, std.mem.asBytes(&seed)) % (24 * 60);
+    const minute_of_day = minuteOfDay(seed);
     return a.print("{d} {d} * * *", .{ minute_of_day % 60, minute_of_day / 60 });
+}
+
+/// The weekly ci run's time on main for the package whose manifest fingerprint is `seed`: Monday
+/// at 03 UTC, at the minute of the hour its nightly takes, so the packages' runs start apart. It
+/// saves the ci tier's caches, whose keys carry the week, for the week's landings.
+pub fn weekly(a: std.mem.Allocator, seed: u64) ![]const u8 {
+    return a.print("{d} 3 * * 1", .{minuteOfDay(seed) % 60});
+}
+
+fn minuteOfDay(seed: u64) u64 {
+    return std.hash.Wyhash.hash(0x6e696768746c79, std.mem.asBytes(&seed)) % (24 * 60);
 }
 
 /// The caller of `config`, pinned to `pin` (to the commit under test with `own`), gated in
@@ -268,8 +279,8 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: []const u8, di
         try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, try matrix.toolchainRunners(a, jobs) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin});
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@MATRICES@", "@HELD_GIT@" };
-    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin, try std.json.Stringify.valueAlloc(a, directory, .{}), try nightly(a, seed), matrices.written(), try heldGit(a, config) };
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@" };
+    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin, try std.json.Stringify.valueAlloc(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config) };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -482,7 +493,7 @@ test "every caller runs the ci tier on each push to a land/ branch and pull requ
     try std.testing.expect(std.mem.find(u8, plain, "    paths-ignore: ['docs/**', '*.md']\n  pull_request:\n") != null);
     try std.testing.expect(std.mem.find(u8, plain, "  pull_request:\n") != null);
     try std.testing.expect(std.mem.find(u8, plain, try a.print("    - cron: '{s}'\n", .{try nightly(a, 0x1234)})) != null);
-    try std.testing.expect(std.mem.find(u8, plain, "github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci'") != null);
+    try std.testing.expect(std.mem.find(u8, plain, try a.print("github.event_name == 'schedule' && (github.event.schedule == '{s}' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci'", .{try weekly(a, 0x1234)})) != null);
     try std.testing.expect(std.mem.find(u8, plain, "options: [ci, release, nightly, fuzz]") != null);
     // Each push runs on its own commit; nothing confirms another run's.
     try std.testing.expect(std.mem.find(u8, plain, "format('push-{0}', github.sha)") != null);
@@ -491,6 +502,29 @@ test "every caller runs the ci tier on each push to a land/ branch and pull requ
     try std.testing.expect(std.mem.find(u8, plain, "  land:") == null);
     try std.testing.expectEqual(0, std.mem.count(u8, plain, "contents: write"));
     try std.testing.expect(std.mem.find(u8, plain, "  gate:\n    uses: pedronaugusto/preflight/.github/workflows/zig.yml@" ++ pin ++ "\n") != null);
+}
+
+test "every caller runs the ci tier on main weekly, Monday at 03 UTC at its nightly's minute, and a scheduled run takes its tier by the cron that started it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
+    for ([_]u64{ 0x1234, 42, 7 }) |seed| {
+        const text = try render(a, (try std.json.parseFromSlice(src.Value, a, "{}", .{})).value, pin, ".", false, "ci.yml", seed);
+        const week = try weekly(a, seed);
+        const night = try nightly(a, seed);
+        // The two schedules, the nightly's daily and the ci tier's on Mondays, are distinct crons
+        // even where their times meet: a run tells which started it.
+        try std.testing.expect(!std.mem.eql(u8, week, night));
+        try std.testing.expect(std.mem.endsWith(u8, week, " 3 * * 1"));
+        try std.testing.expectEqualStrings(night[0 .. std.mem.findScalar(u8, night, ' ').? + 1], week[0 .. std.mem.findScalar(u8, week, ' ').? + 1]);
+        try std.testing.expect(std.mem.find(u8, text, try a.print("    - cron: '{s}'\n    # The ci tier on main", .{night})) != null);
+        try std.testing.expect(std.mem.find(u8, text, try a.print("    - cron: '{s}'\n  workflow_dispatch:\n", .{week})) != null);
+        // The tier, and the queue a scheduled run waits in, by the cron.
+        const pick = try a.print("github.event_name == 'schedule' && (github.event.schedule == '{s}' && 'ci' || 'nightly')", .{week});
+        try std.testing.expectEqual(2, std.mem.count(u8, text, pick));
+        try std.testing.expect(std.mem.find(u8, text, "'schedule' && 'nightly'") == null);
+    }
 }
 
 test "the nightly time is a minute of the day of the package's own, spread over the day" {

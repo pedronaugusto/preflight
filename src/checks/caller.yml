@@ -4,9 +4,9 @@ on:
   push:
     # A `land/` branch, which fast-forwards main only when its ci tier is green. main itself
     # runs no ci: it takes only those fast-forwards (and documentation), whose commits ran
-    # it already, so a push there would run the same commit twice. Its scheduled nightly,
-    # its dispatched release runs and the ci run bay dispatches on it after a train's re-pins
-    # and at a week's first landing save the caches every branch restores from.
+    # it already, so a push there would run the same commit twice. Its scheduled runs (the
+    # nightly, and the ci tier weekly), its dispatched release runs and the ci run bay
+    # dispatches on it after a train's re-pins save the caches every branch restores from.
     branches: ['land/**']
     # A commit that changes documentation alone runs nothing: the next commit's run, a pull
     # request and the release tier check it.
@@ -16,6 +16,10 @@ on:
     # The nightly tier, the heavy legs, daily at this package's own minute: the account's
     # runners are never asked for every package's at once.
     - cron: '@NIGHTLY@'
+    # The ci tier on main, weekly, Monday at 03 UTC at this package's own minute: the caches
+    # carry the week, so this run saves the keys the week's landings restore. A warm-up only:
+    # a landing's run fits its minutes cold.
+    - cron: '@WEEKLY@'
   workflow_dispatch:
     inputs:
       tier:
@@ -31,7 +35,7 @@ concurrency:
   # Every push runs on its own commit, so each commit gets its status; a newer
   # update of a pull request replaces the run of the older; a dispatched or scheduled
   # run queues per ref and tier.
-  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.event_name == 'schedule' && 'nightly' || inputs.tier) }}
+  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || inputs.tier) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
@@ -40,7 +44,7 @@ jobs:
   gate:
     uses: @GATE@
     with:
-      tier: ${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}
+      tier: ${{ github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}
       working-directory: @DIRECTORY@
       preflight-ref: @PIN@
 @MATRICES@      fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}

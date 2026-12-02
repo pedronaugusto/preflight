@@ -585,6 +585,26 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
     return out;
 }
 
+/// Where a held git sits for the steps after the one that holds it: its directory of programs
+/// and the program's name there.
+pub const OnPath = struct { bin: []const u8, program: []const u8 };
+
+/// The held git for `target` held with no build of the package, or null when it is still to
+/// build. Git for Windows is installed from its release (`installWindows`), which names none
+/// of the pinned sources; elsewhere a git the store keeps (a hosted job's comes back from its
+/// cache) is the job's. Only a git still to build needs the build (`zig build ci-held-git`)
+/// to name the pinned sources, and its build runner compiled cold in every job that held a
+/// git, whatever its store held.
+pub fn withoutBuild(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, target: std.Target, store: []const u8) !?OnPath {
+    if (target.os.tag == .windows) return .{ .bin = try std.fs.path.join(c.a, &.{ try installWindows(c, environ, held, target.cpu.arch, store), "cmd" }), .program = "git.exe" };
+    const p = platform(target) orelse return null;
+    const name = try buildName(c.a, held, p);
+    const out = try std.fs.path.join(c.a, &.{ store, name });
+    if (!try exists(c.io, try std.fs.path.join(c.a, &.{ out, "bin", "git" }))) return null;
+    c.report("held git: {s}, kept in {s}\n", .{ name, store });
+    return .{ .bin = try std.fs.path.join(c.a, &.{ out, "bin" }), .program = "git" };
+}
+
 fn exists(io: std.Io, path: []const u8) !bool {
     std.Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
@@ -784,6 +804,31 @@ test "the machine's git is the first on PATH, the job's where it meets the relea
     try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
     try environ.put("PATH", try a.print("{s}/none", .{root}));
     try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
+}
+
+test "a held git its store keeps is held with no build of the package, and one it lacks is left to the build" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const target = try std.Target.Query.parse(.{ .arch_os_abi = "x86_64-linux-gnu" });
+    const linux = try std.zig.system.resolveTargetQuery(io, target);
+    const sha = "26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3";
+    const held: Held = .{ .version = "2.56.0", .sha256 = sha, .windows_x86_64 = sha, .windows_aarch64 = sha };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &said };
+    var environ: std.process.Environ.Map = .init(a);
+    try std.testing.expectEqual(@as(?OnPath, null), try withoutBuild(&c, &environ, held, linux, store));
+    const name = try buildName(a, held, platform(linux).?);
+    try tmp.dir.createDirPath(io, try a.print("{s}/bin", .{name}));
+    try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/bin/git", .{name}), .data = "" });
+    const on = (try withoutBuild(&c, &environ, held, linux, store)).?;
+    try std.testing.expectEqualStrings(try a.print("{s}/{s}/bin", .{ store, name }), on.bin);
+    try std.testing.expectEqualStrings("git", on.program);
 }
 
 test "every hosted platform and the riscv64 machine are named outright, and no other" {

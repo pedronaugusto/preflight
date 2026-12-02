@@ -1111,6 +1111,69 @@ test "compile-only test graph builds foreign binaries without executing failing 
     try std.testing.expect(result.term == .exited and result.term.exited == 0);
 }
 
+test "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As the review's probe: an error in a Windows branch and one in a ReleaseSmall branch,
+    // which no compile for another target or mode analyzes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const builtin = @import("builtin");
+        \\fn windowsOnly() u32 {
+        \\    if (builtin.os.tag == .windows) {
+        \\        const wrong: u32 = "an error only Windows compiles";
+        \\        return wrong;
+        \\    }
+        \\    return 1;
+        \\}
+        \\fn smallOnly() u32 {
+        \\    if (builtin.mode == .small) {
+        \\        const wrong: u8 = 300;
+        \\        return wrong;
+        \\    }
+        \\    return 2;
+        \\}
+        \\pub fn run() u32 {
+        \\    return windowsOnly() + smallOnly();
+        \\}
+        \\test "run" {
+        \\    _ = run();
+        \\}
+        \\
+    });
+    const Case = struct { target: []const u8, optimize: []const u8, err: ?[]const u8 };
+    for ([_]Case{
+        .{ .target = "x86_64-linux-gnu", .optimize = "debug", .err = null },
+        .{ .target = "x86_64-windows-gnu", .optimize = "debug", .err = "src/sample.zig:4:28: error: expected type 'u32'" },
+        .{ .target = "x86_64-linux-gnu", .optimize = "small", .err = "src/sample.zig:11:27: error: type 'u8' cannot represent integer value '300'" },
+    }) |case| {
+        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{case.target}), try a.print("-Doptimize={s}", .{case.optimize}), "-Dci-lint=false", "-Dci-semantic=true", "--verbose" }), .cwd = .{ .dir = tmp.dir } });
+        if (case.err) |expected| {
+            if (command.succeeded(result) or std.mem.find(u8, result.stderr, expected) == null) std.debug.print("{s} {s}:\n{s}\n", .{ case.target, case.optimize, result.stderr });
+            try std.testing.expect(!command.succeeded(result));
+            try std.testing.expect(std.mem.find(u8, result.stderr, expected) != null);
+        } else {
+            if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+            try std.testing.expect(command.succeeded(result));
+        }
+        // Each object is analyzed, none emitted: every compile of the sample says so.
+        var compiles: usize = 0;
+        var lines = std.mem.tokenizeScalar(u8, result.stderr, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.find(u8, line, " build-obj ") == null and std.mem.find(u8, line, " test-obj ") == null) continue;
+            if (std.mem.find(u8, line, "src/sample.zig") == null) continue;
+            compiles += 1;
+            try std.testing.expect(std.mem.find(u8, line, "-fno-emit-bin") != null);
+            try std.testing.expect(std.mem.find(u8, line, "-femit-bin") == null);
+        }
+        try std.testing.expect(compiles > 0);
+    }
+}
+
 test "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

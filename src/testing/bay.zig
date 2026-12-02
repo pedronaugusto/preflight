@@ -1,11 +1,23 @@
 //! A stand-in for bay that the facts' tests run in its place: `locate --dev` names
 //! `FAKE_BAY_ROOT`, or, without it, fails as a bay from before `locate` does.
 const std = @import("std");
+const ensign = @import("ensign");
+
+/// bay's own `locate --dev`, the one command the facts ask it.
+const Arguments = struct {
+    command: union(enum) {
+        locate: struct {
+            dev: bool = false,
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Name the development build's root", .options = .{ .dev = .{ .help = "The development build's, not the package's" } } };
+        },
+    },
+    pub const spec: ensign.Spec(@This()) = .{ .name = "bay", .about = "A stand-in for bay in the facts' tests" };
+};
 
 pub fn main(init: std.process.Init) !void {
-    const a = init.arena.allocator();
-    const args = (try init.minimal.args.toSlice(a))[1..];
-    if (args.len == 0 or !std.mem.eql(u8, args[0], "locate")) return error.UnknownCommand;
+    switch (ensign.parseOrExit(Arguments, init).command) {
+        .locate => {},
+    }
     const root = init.environ_map.get("FAKE_BAY_ROOT") orelse {
         var buffer: [256]u8 = undefined;
         var err = std.Io.File.stderr().writerStreaming(init.io, &buffer);

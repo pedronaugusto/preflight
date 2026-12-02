@@ -36,7 +36,6 @@ test {
     _ = @import("consumer.zig");
     _ = @import("nested.zig");
     _ = @import("checks/poisoned.zig");
-    _ = @import("library_path.zig");
     _ = @import("plain.zig");
     _ = @import("record.zig");
     _ = @import("checks/counts.zig");

@@ -4,6 +4,7 @@
 //! The build runs this file as a program to write the project.
 const std = @import("std");
 const aegis = @import("aegis");
+const ensign = @import("ensign");
 const configure = @import("configure.zig");
 const run_bound = @import("runs.zig");
 const input = @import("build/input.zig");
@@ -118,11 +119,16 @@ const Shape = struct {
 pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
     if (b.pkg_hash.len != 0) return;
     const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
+    // Its command line is ensign's, fetched with the checks' own.
+    const ensign_module = (configure.lazy(pkg, "ensign", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("ensign");
     const consumer = b.addExecutable(.{ .name = "preflight-consumer", .root_module = b.createModule(.{
         .root_source_file = pkg.path("src/consumer.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") }},
+        .imports = &.{
+            .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") },
+            .{ .name = "ensign", .module = ensign_module },
+        },
     }) });
     var closure: std.array_hash_map.String(void) = .empty;
     for (options.packages) |dependency| gather(b, &closure, dependency.builder.pkg_hash);
@@ -245,53 +251,82 @@ const consumers_cache = "preflight-consumer/.zig-global-cache";
 /// `--package=<hash>=<path>`.
 const package_flag = "--package=";
 
-/// Checks the graph plain `zig build` fetches for the package, then writes the
-/// project and builds it: `<zig> <project> <packages> <package root> <program>
-/// <package> <global cache> <consumers' global cache> <option, package or module>...`. The
-/// consumer's build takes the packages from `<packages>`, which this gathers anew.
+/// What the build passes the consumer check (`add`).
+const Arguments = struct {
+    zig: []const u8,
+    project: []const u8,
+    packages: []const u8,
+    root: []const u8,
+    program: []const u8,
+    package: []const u8,
+    global_cache: []const u8,
+    consumers_cache: []const u8,
+    /// The package's options as the consumer gives them, `name=value`.
+    define: []const []const u8 = &.{},
+    /// A package the consumer's build takes, `<hash>=<path>`.
+    package_place: []const []const u8 = &.{},
+    modules: []const []const u8 = &.{},
+
+    pub const spec: ensign.Spec(@This()) = .{
+        .name = "preflight-consumer",
+        .about = "Check the graph plain zig build fetches for a package, then build a project that depends on it",
+        .options = .{
+            .zig = .{ .positional = true, .help = "The Zig that builds the consumer" },
+            .project = .{ .positional = true, .hint = .directory, .help = "Where the consumer project is written" },
+            .packages = .{ .positional = true, .hint = .directory, .help = "Where the consumer's packages are gathered anew" },
+            .root = .{ .positional = true, .hint = .directory, .help = "The package's root" },
+            .program = .{ .positional = true, .hint = .file, .help = "The consumer's program" },
+            .package = .{ .positional = true, .help = "The package's name" },
+            .global_cache = .{ .positional = true, .hint = .directory, .help = "The build's global cache" },
+            .consumers_cache = .{ .positional = true, .hint = .directory, .help = "The consumers' global cache" },
+            .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
+            .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
+            .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
+        },
+    };
+};
+
+/// Checks the graph plain `zig build` fetches for the package, then writes the project and
+/// builds it (`Arguments`). The consumer's build takes the packages from `packages`, which
+/// this gathers anew.
 pub fn main(init: std.process.Init) !void {
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const io = init.io;
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len < 10) return error.MissingConsumerArguments;
+    const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
-    var dir = try cwd.createDirPathOpen(io, args[2], .{});
+    var dir = try cwd.createDirPathOpen(io, args.project, .{});
     defer dir.close(io);
     try dir.createDirPath(io, "src");
-    const directory = try cwd.realPathFileAlloc(io, args[2], a);
-    const root = try cwd.realPathFileAlloc(io, args[4], a);
+    const directory = try cwd.realPathFileAlloc(io, args.project, a);
+    const root = try cwd.realPathFileAlloc(io, args.root, a);
     const in_place = try std.Io.Dir.path.relativeAlloc(a, directory, null, directory, root);
     std.mem.replaceScalar(u8, in_place, '\\', '/');
-    const text = try input.file(io, cwd, args[5], a, .program);
-    var modules: std.ArrayList([]const u8) = .empty;
+    const text = try input.file(io, cwd, args.program, a, .program);
     var dependency_options: std.ArrayList(Option) = .empty;
-    var system = try gatherStart(io, cwd, args[3]);
+    for (args.define) |define| try dependency_options.append(a, try parseOption(define));
+    var system = try gatherStart(io, cwd, args.packages);
     defer system.close(io);
     // Whether the packages are copied, which the check says once.
     var copying = false;
-    for (args[9..]) |arg| {
-        if (std.mem.startsWith(u8, arg, "-D")) {
-            try dependency_options.append(a, try parseOption(arg[2..]));
-        } else if (std.mem.startsWith(u8, arg, package_flag)) {
-            const hash, const path = std.mem.cutScalar(u8, arg[package_flag.len..], '=') orelse return error.InvalidPackageArgument;
-            if (try place(io, a, system, hash, path) == .copied and !copying) {
-                copying = true;
-                var buffer: [256]u8 = undefined;
-                var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-                try stderr.interface.writeAll("check-consumer: this system refused a link to a package, so the consumer's packages are copied, which takes longer\n");
-                try stderr.interface.flush();
-            }
-        } else try modules.append(a, arg);
+    for (args.package_place) |given| {
+        const hash, const path = std.mem.cutScalar(u8, given, '=') orelse return error.InvalidPackageArgument;
+        if (try place(io, a, system, hash, path) == .copied and !copying) {
+            copying = true;
+            var buffer: [256]u8 = undefined;
+            var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+            try stderr.interface.writeAll("check-consumer: this system refused a link to a package, so the consumer's packages are copied, which takes longer\n");
+            try stderr.interface.flush();
+        }
     }
-    const shape: Shape = .{ .package = args[6], .modules = modules.items, .options = dependency_options.items };
+    const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items };
     // A consumer that builds without bay takes every pin as written: two packages that pin
     // a third at two revisions link both, which bay's one selection hides.
-    var global: OwnedDir = .init(try cwd.openDir(io, args[7], .{}));
+    var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
     const package_manifest = try input.file(io, cwd, try std.Io.Dir.path.join(a, &.{ root, "build.zig.zon" }), a, .manifest);
-    switch (try plain.conflicts(a, io, package_manifest, shape.package, .{ .global = .of(global.borrow().*), .zig = args[1] })) {
+    switch (try plain.conflicts(a, io, package_manifest, shape.package, .{ .global = .of(global.borrow().*), .zig = args.zig })) {
         .conflicts => |found| if (found.len != 0) {
             var buffer: [1024]u8 = undefined;
             var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
@@ -313,17 +348,17 @@ pub fn main(init: std.process.Init) !void {
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try manifest(a, shape.package, relative) });
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try script(a, shape) });
     var env = try init.environ_map.clone(a);
-    var consumers = try cwd.createDirPathOpen(io, args[8], .{});
+    var consumers = try cwd.createDirPathOpen(io, args.consumers_cache, .{});
     defer consumers.close(io);
-    if (try shareCompiled(io, a, global.borrow().*, try cwd.realPathFileAlloc(io, args[7], a), consumers) == .apart) {
+    if (try shareCompiled(io, a, global.borrow().*, try cwd.realPathFileAlloc(io, args.global_cache, a), consumers) == .apart) {
         var buffer: [256]u8 = undefined;
         var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
         try stderr.interface.writeAll("check-consumer: this system refused a link to Zig's own cache, so the consumer's build compiles Zig's build tools and compiler_rt anew, which takes longer\n");
         try stderr.interface.flush();
     }
-    try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args[8], a));
-    const packages = try cwd.realPathFileAlloc(io, args[3], a);
-    var child = try std.process.spawn(io, .{ .argv = &.{ args[1], "build", "--system", packages }, .cwd = .{ .path = directory }, .environ_map = &env });
+    try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.consumers_cache, a));
+    const packages = try cwd.realPathFileAlloc(io, args.packages, a);
+    var child = try std.process.spawn(io, .{ .argv = &.{ args.zig, "build", "--system", packages }, .cwd = .{ .path = directory }, .environ_map = &env });
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) {
         // Which configuration failed: its options, as the dependency took them.
@@ -593,4 +628,18 @@ test "a package fetched by hash is copied for the consumer, one reached by path 
     try std.testing.expect(!byHash("../../preflight"));
     try std.testing.expect(!byHash("/p/aegis-0.1.17-rsxouvGhCAD_-g4V2I9sq2lY_uNA5M3zBHIw7uX4WfWt/sub"));
     try std.testing.expect(!byHash("0f3a8c21d4e5b6a79f0e1d2c3b4a59687f6e5d4c3b2a19087f6e5d4c3b2a1908"));
+}
+
+test "the consumer check's program reads what add writes: its options, packages and modules apart" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "-Dlevel=i64:2", "-Dc=bool:false", "--package=aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
+    const args = outcome.parsed;
+    try std.testing.expectEqualStrings("warp", args.package);
+    try std.testing.expectEqualStrings("consumers", args.consumers_cache);
+    try std.testing.expectEqual(@as(usize, 2), args.define.len);
+    try std.testing.expectEqualStrings("level=i64:2", args.define[0]);
+    try std.testing.expectEqualStrings("aegis-0.5.0-x=/p/aegis", args.package_place[0]);
+    try std.testing.expectEqual(@as(usize, 2), args.modules.len);
+    try std.testing.expectEqualStrings("warp.zon", args.modules[1]);
 }

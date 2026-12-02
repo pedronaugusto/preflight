@@ -199,6 +199,7 @@ fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) 
             .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
             .{ .name = "warp", .module = (pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null).module("warp") },
             .{ .name = "hold", .module = (pkg.dependencyLazy("hold", .{ .target = target, .optimize = .safe }) catch return null).module("hold") },
+            .{ .name = "ensign", .module = (pkg.dependencyLazy("ensign", .{ .target = target, .optimize = .safe }) catch return null).module("ensign") },
         },
     });
 }

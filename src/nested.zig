@@ -5,6 +5,7 @@
 //! nested build's sources, and the package may be the root or a dependency, as in a development
 //! build. The build runs this file as a program to assemble and run the nested build.
 const std = @import("std");
+const ensign = @import("ensign");
 const configure = @import("configure.zig");
 const input = @import("build/input.zig");
 const zon = @import("zon.zig");
@@ -47,48 +48,71 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) *std.Build.Step
     const manifest = b.addWriteFiles().add("build.zig.zon", text);
     // Fetched lazily: until it is, this configure pass ends and the step is never run.
     const pkg = b.dependencyLazy("preflight", .{}) catch return &b.addWriteFiles().step;
+    const ensign_dep = pkg.builder.dependencyLazy("ensign", .{ .target = b.graph.host, .optimize = .debug }) catch return &b.addWriteFiles().step;
     const program = b.addExecutable(.{ .name = "preflight-nested", .root_module = b.createModule(.{
         .root_source_file = pkg.builder.path("src/nested.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "aegis", .module = pkg.builder.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") }},
+        .imports = &.{
+            .{ .name = "aegis", .module = pkg.builder.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") },
+            .{ .name = "ensign", .module = ensign_dep.module("ensign") },
+        },
     }) });
     const run = b.addRunArtifact(program);
     run.addArg(configure.bay(b, package) orelse b.graph.zig_exe);
     _ = run.addOutputDirectoryArg2(options.name, .{});
     run.addDirectoryArg2(package.path(options.directory), .{});
     run.addFileArg(manifest);
-    for (options.paths) |path| if (!std.mem.eql(u8, path, "build.zig.zon")) run.addArg(path);
+    for (options.paths) |path| if (!std.mem.eql(u8, path, "build.zig.zon")) run.addArgs(&.{ "--copy", path });
     run.addArg("--");
     run.addArgs(options.args);
     run.has_side_effects = true;
     return &run.step;
 }
 
-/// `<zig or bay> <out> <nested> <manifest> <path>... -- <build arguments>`: copies each path
-/// of the nested build from `nested` into `out`, writes `manifest` there with every path
-/// dependency, written relative to `nested`, made relative to `out`, and runs `<zig or bay>
-/// build` in `out`, exiting as it exits.
+/// What `add` passes the nested build's program.
+const Arguments = struct {
+    zig: []const u8,
+    out: []const u8,
+    nested: []const u8,
+    manifest: []const u8,
+    copy: []const []const u8 = &.{},
+    build: []const []const u8 = &.{},
+
+    pub const spec: ensign.Spec(@This()) = .{
+        .name = "preflight-nested",
+        .about = "Assemble the build nested in a package under the cache, and run it",
+        .options = .{
+            .zig = .{ .positional = true, .help = "zig, or bay, which runs the nested build" },
+            .out = .{ .positional = true, .hint = .directory, .help = "Where the nested build is assembled" },
+            .nested = .{ .positional = true, .hint = .directory, .help = "The nested build's directory in the package" },
+            .manifest = .{ .positional = true, .hint = .file, .help = "The nested build's manifest" },
+            .copy = .{ .value_name = "PATH", .help = "A path of the nested build, copied from it" },
+            .build = .{ .positional = true, .raw = true, .help = "What follows zig build: the step and its options" },
+        },
+    };
+};
+
+/// Copies each `--copy` path of the nested build from `nested` into `out`, writes `manifest`
+/// there with every path dependency, written relative to `nested`, made relative to `out`, and
+/// runs `<zig or bay> build` in `out` with the arguments after `--`, exiting as it exits.
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len < 6) return error.MissingNestedArguments;
+    const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
-    const out = try cwd.realPathFileAlloc(io, args[2], a);
-    const nested = try cwd.realPathFileAlloc(io, args[3], a);
+    const out = try cwd.realPathFileAlloc(io, args.out, a);
+    const nested = try cwd.realPathFileAlloc(io, args.nested, a);
     var source = try cwd.openDir(io, nested, .{ .iterate = true });
     defer source.close(io);
     var target = try cwd.openDir(io, out, .{});
     defer target.close(io);
-    var next: usize = 5;
-    while (next < args.len and !std.mem.eql(u8, args[next], "--")) : (next += 1) try copy(io, a, source, target, args[next]);
-    if (next == args.len) return error.MissingNestedArguments;
-    const text = try input.file(io, cwd, args[4], a, .manifest);
+    for (args.copy) |path| try copy(io, a, source, target, path);
+    const text = try input.file(io, cwd, args.manifest, a, .manifest);
     try target.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try relocate(a, text, nested, out) });
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ args[1], "build" });
-    try argv.appendSlice(a, args[next + 1 ..]);
+    try argv.appendSlice(a, &.{ args.zig, "build" });
+    try argv.appendSlice(a, args.build);
     var child = try std.process.spawn(io, .{ .argv = argv.items, .cwd = .{ .path = out } });
     const term = try child.wait(io);
     std.process.exit(if (term == .exited) term.exited else 1);
@@ -343,4 +367,17 @@ test "a nested manifest's path dependencies are made relative to where the build
     const manifest = ".{ .dependencies = .{ .pkg = .{ .path = \"..\" }, .tool = .{ .path = \"../tools/one\" }, .x = .{ .url = \"u\", .hash = \"h\" } } }";
     const moved = try relocate(a, manifest, "/repo/conformance", "/repo/.zig-cache/o/abc/conformance");
     try std.testing.expectEqualStrings(".{ .dependencies = .{ .pkg = .{ .path = \"../../../..\" }, .tool = .{ .path = \"../../../../tools/one\" }, .x = .{ .url = \"u\", .hash = \"h\" } } }", moved);
+}
+
+test "the nested build's program reads what add writes: the paths to copy, then the build's arguments as given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "out", "nested", "manifest", "--copy", "build.zig", "--copy", "src", "--", "test", "-Dlevel=2", "--summary", "all" }, .{});
+    const args = outcome.parsed;
+    try std.testing.expectEqualStrings("manifest", args.manifest);
+    try std.testing.expectEqual(@as(usize, 2), args.copy.len);
+    try std.testing.expectEqualStrings("src", args.copy[1]);
+    try std.testing.expectEqual(@as(usize, 4), args.build.len);
+    try std.testing.expectEqualStrings("-Dlevel=2", args.build[1]);
+    try std.testing.expectEqualStrings("--summary", args.build[2]);
 }

@@ -234,7 +234,7 @@ pub fn dev(b: *std.Build, _: type) void {
     options.addOptionPath("preflight", if (held_checks) |path| .{ .cwd_relative = path } else executable.getEmittedBin());
     // What a fixture's build is handed (`-Dci-checks`), where the run holds it.
     options.addOption(?[]const u8, "checks", held_checks);
-    const fake = b.addExecutable(.{ .name = "bay", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/bay.zig"), .target = target, .optimize = .debug }) });
+    const fake = b.addExecutable(.{ .name = "bay", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/bay.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "ensign", .module = ensign }} }) });
     options.addOptionPath("fake_bay", fake.getEmittedBin());
     // The bound's tests run its program as the build puts it before a run: Debug, as there.
     const bound = b.addExecutable(.{ .name = "preflight-bound", .root_module = b.createModule(.{ .root_source_file = package.path("src/bound.zig"), .target = target, .optimize = .debug }) });
@@ -245,7 +245,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // suite at one place, which each fixture copies and the ThreadSanitizer warm run builds.
     const fixture_shape = package.path(".zig-cache/fixtures/shape");
     options.addOptionPathUntracked("fixture_shape", fixture_shape);
-    const shape = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-fixture-shape", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/fixture_shape.zig"), .target = target, .optimize = .debug }) }));
+    const shape = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-fixture-shape", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/fixture_shape.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "ensign", .module = ensign }} }) }));
     shape.step.name = "shape the fixtures' sample";
     shape.addDirectoryArg2(package.path("sample"), .{});
     shape.addDirectoryArg2(fixture_shape, .{});
@@ -302,7 +302,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // temporary directory, compiled preflight's checks, its build runner and the benchmarks from
     // cold inside its bound (200 to 290 s at rest; past 300 s under load). Written at one place
     // and built here, the test finds them compiled.
-    const warm_developed = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-developed", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/developed.zig"), .target = target, .optimize = .debug }) }));
+    const warm_developed = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-developed", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/developed.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "ensign", .module = ensign }} }) }));
     warm_developed.step.name = "warm the fixtures' cache with a package developed with bay";
     warm_developed.addDirectoryArg2(developed, .{});
     warm_developed.addDirectoryArg2(package.path("."), .{});
@@ -355,6 +355,7 @@ pub fn dev(b: *std.Build, _: type) void {
         .root_source_file = package.path("src/vm/zig_argument.zig"),
         .target = target,
         .optimize = .debug,
+        .imports = &.{.{ .name = "ensign", .module = ensign }},
     }) }));
     zig_argument.addFileArg2(.zig_exe, .{});
     zig_argument.addDirectoryArg2(.zig_lib, .{});
@@ -375,7 +376,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
     // linted, on every host. So are the test machines' programs, which no package's check builds.
-    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis).step);
+    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign).step);
     vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.

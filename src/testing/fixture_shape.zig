@@ -6,6 +6,18 @@
 //! `fixture`), so a warm run of this directory compiles what a fixture's build compiles: the
 //! suite's ThreadSanitizer warm run builds it, where the TSan test compiled it again.
 const std = @import("std");
+const ensign = @import("ensign");
+
+const Arguments = struct {
+    sample: []const u8,
+    directory: []const u8,
+    root: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .name = "preflight-fixture-shape",
+        .about = "Write the sample as every fixture takes it",
+        .options = .{ .sample = .{ .positional = true, .hint = .directory }, .directory = .{ .positional = true, .hint = .directory }, .root = .{ .positional = true, .hint = .directory } },
+    };
+};
 
 /// The sample's files a fixture takes.
 pub const files = [_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" };
@@ -13,15 +25,11 @@ pub const files = [_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cas
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len != 4) {
-        std.log.err("usage: fixture-shape <sample> <directory> <root>", .{});
-        return error.Usage;
-    }
+    const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
-    var sample = try cwd.openDir(io, args[1], .{});
+    var sample = try cwd.openDir(io, args.sample, .{});
     defer sample.close(io);
-    var dir = try cwd.createDirPathOpen(io, args[2], .{});
+    var dir = try cwd.createDirPathOpen(io, args.directory, .{});
     defer dir.close(io);
     for ([_][]const u8{ "src/testing", "ci" }) |path| try dir.createDirPath(io, path);
     for (files) |path| {
@@ -29,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
         const shaped = if (std.mem.eql(u8, path, "build.zig")) try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, text, ".bench = sampleBench(target, optimize),", ""), "    const handshake = machineSide(b, step, target, optimize);\n", "    const handshake: ?Handshake = null;\n") else text;
         try dir.writeFile(io, .{ .sub_path = path, .data = shaped });
     }
-    const root = try cwd.realPathFileAlloc(io, args[3], a);
+    const root = try cwd.realPathFileAlloc(io, args.root, a);
     const at = try dir.realPathFileAlloc(io, ".", a);
     const relative = try std.Io.Dir.path.relativeAlloc(a, root, null, at, root);
     // The benchmarks take the package's own shakedown: preflight's pin, read from its manifest.

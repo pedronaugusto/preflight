@@ -1,5 +1,6 @@
 //! Source boundaries. Layer data belongs to this package; graph rules belong to gantry.
 const std = @import("std");
+const ensign = @import("ensign");
 const gantry = @import("gantry");
 const declared = @import("layers");
 const source = @import("checks/source.zig");
@@ -28,22 +29,28 @@ const reexports = if (@hasDecl(declared, "reexports")) blk: {
     break :blk final;
 } else [0]structure.Reexport{};
 
+/// The structure check's command line, as lint runs it.
+const Arguments = struct {
+    audit: bool = false,
+    config: []const u8 = "ci/preflight.json",
+
+    pub const spec: ensign.Spec(@This()) = .{
+        .name = "preflight-structure",
+        .about = "Check the package's sources against its declared layers",
+        .options = .{
+            .audit = .{ .help = "Print the import graph as JSON (paths, edges, references) in place of checking it" },
+            .config = .{ .hint = .file, .help = "The source checks' configuration" },
+        },
+    };
+};
+
 pub fn main(init: std.process.Init) !void {
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const args = try init.minimal.args.toSlice(a);
-    var config_path: []const u8 = "ci/preflight.json";
-    var audit = false;
-    var index: usize = 1;
-    while (index < args.len) : (index += 1) {
-        if (std.mem.eql(u8, args[index], "--audit")) {
-            audit = true;
-        } else if (std.mem.eql(u8, args[index], "--config") and index + 1 < args.len) {
-            index += 1;
-            config_path = args[index];
-        } else return error.UnknownArgument;
-    }
+    const args = ensign.parseOrExit(Arguments, init);
+    const config_path = args.config;
+    const audit = args.audit;
     // Every option has a default: a package needs no file to start.
     const text = input.file(init.io, std.Io.Dir.cwd(), config_path, a, .configuration) catch |err| switch (err) {
         error.FileNotFound => "{}",

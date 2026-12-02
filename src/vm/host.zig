@@ -16,6 +16,7 @@
 //! on FreeBSD's own kernel under KVM (vm/freebsd.zig).
 const std = @import("std");
 const builtin = @import("builtin");
+const ensign = @import("ensign");
 const Io = std.Io;
 const cpio = @import("cpio.zig");
 const seam = @import("input.zig");
@@ -24,15 +25,53 @@ const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
 const Ending = @import("ending.zig").Ending;
 
-const usage =
-    \\usage: preflight-vm image <alpine> <rootfs> <init> <kernel-out> <initrd-out>
-    \\       preflight-vm install <kernel> <initrd> <rootfs> <initrd-out> <package>...
-    \\       preflight-vm overlay <initrd> <tree> <initrd-out>
-    \\       preflight-vm run <kernel> <initrd> <program> [args...]
-    \\       preflight-vm freebsd-image <kernel-set> <runtime-image> <init> <kernel-out> <root-out>
-    \\       preflight-vm freebsd-run <kernel> <root> <program> [args...]
-    \\
-;
+/// What the build runs preflight-vm with: one command a run.
+const Arguments = struct {
+    command: union(enum) {
+        image: struct {
+            alpine: []const u8,
+            rootfs: []const u8,
+            init: []const u8,
+            kernel_out: []const u8,
+            initrd_out: []const u8,
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Make the riscv64 machine's kernel and initrd", .options = .{ .alpine = .{ .positional = true }, .rootfs = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .initrd_out = .{ .positional = true } } };
+        },
+        install: struct {
+            kernel: []const u8,
+            initrd: []const u8,
+            rootfs: []const u8,
+            initrd_out: []const u8,
+            packages: []const []const u8,
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Install Alpine packages into the machine's initrd", .options = .{ .kernel = .{ .positional = true }, .initrd = .{ .positional = true }, .rootfs = .{ .positional = true }, .initrd_out = .{ .positional = true }, .packages = .{ .positional = true } } };
+        },
+        overlay: struct {
+            initrd: []const u8,
+            tree: []const u8,
+            initrd_out: []const u8,
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Add a tree to the machine's initrd", .options = .{ .initrd = .{ .positional = true }, .tree = .{ .positional = true }, .initrd_out = .{ .positional = true } } };
+        },
+        run: Run,
+        freebsd_image: struct {
+            kernel_set: []const u8,
+            runtime_image: []const u8,
+            init: []const u8,
+            kernel_out: []const u8,
+            root_out: []const u8,
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Make the FreeBSD machine's kernel and root image", .options = .{ .kernel_set = .{ .positional = true }, .runtime_image = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .root_out = .{ .positional = true } } };
+        },
+        freebsd_run: Run,
+    },
+
+    pub const spec: ensign.Spec(@This()) = .{ .name = "preflight-vm", .about = "Make the test machines' images and run programs on them" };
+
+    /// A program run on a machine, with its arguments as given.
+    const Run = struct {
+        kernel: []const u8,
+        image: []const u8,
+        command: []const []const u8,
+        pub const spec: ensign.Spec(@This()) = .{ .about = "Run a program on the machine and end as it ended", .options = .{ .kernel = .{ .positional = true }, .image = .{ .positional = true }, .command = .{ .positional = true, .raw = true, .help = "The program and its arguments" } } };
+    };
+};
 
 /// The machine's QEMU, found on PATH.
 const qemu = "qemu-system-riscv64";
@@ -43,24 +82,21 @@ const max_cpus = 8;
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const gpa = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(gpa);
-    if (args.len >= 7 and std.mem.eql(u8, args[1], "image")) {
-        try image(io, gpa, .{ .alpine = args[2], .rootfs = args[3], .init = args[4], .kernel = args[5], .initrd = args[6] });
-        return 0;
+    switch (ensign.parseOrExit(Arguments, init).command) {
+        .image => |a| try image(io, gpa, .{ .alpine = a.alpine, .rootfs = a.rootfs, .init = a.init, .kernel = a.kernel_out, .initrd = a.initrd_out }),
+        .install => |a| return install(io, gpa, .{ .kernel = a.kernel, .initrd = a.initrd, .rootfs = a.rootfs, .out = a.initrd_out }, a.packages),
+        .overlay => |a| try overlay(io, gpa, a.initrd, a.tree, a.initrd_out),
+        .run => |a| return run(io, gpa, init.environ_map, a.kernel, a.image, try runCommand(a.command)),
+        .freebsd_image => |a| try freebsd.image(io, gpa, .{ .kernel_set = a.kernel_set, .runtime = a.runtime_image, .init = a.init, .kernel = a.kernel_out, .root = a.root_out }),
+        .freebsd_run => |a| return freebsdRun(io, gpa, init.environ_map, a.kernel, a.image, try runCommand(a.command)),
     }
-    if (args.len >= 7 and std.mem.eql(u8, args[1], "install")) return install(io, gpa, .{ .kernel = args[2], .initrd = args[3], .rootfs = args[4], .out = args[5] }, args[6..]);
-    if (args.len == 5 and std.mem.eql(u8, args[1], "overlay")) {
-        try overlay(io, gpa, args[2], args[3], args[4]);
-        return 0;
-    }
-    if (args.len >= 5 and std.mem.eql(u8, args[1], "run")) return run(io, gpa, init.environ_map, args[2], args[3], args[4..]);
-    if (args.len == 7 and std.mem.eql(u8, args[1], "freebsd-image")) {
-        try freebsd.image(io, gpa, .{ .kernel_set = args[2], .runtime = args[3], .init = args[4], .kernel = args[5], .root = args[6] });
-        return 0;
-    }
-    if (args.len >= 5 and std.mem.eql(u8, args[1], "freebsd-run")) return freebsdRun(io, gpa, init.environ_map, args[2], args[3], args[4..]);
-    try Io.File.stderr().writeStreamingAll(io, usage);
-    return 2;
+    return 0;
+}
+
+/// A run's program and its arguments: at least the program.
+fn runCommand(command: []const []const u8) error{MissingProgram}![]const []const u8 {
+    if (command.len == 0) return error.MissingProgram;
+    return command;
 }
 
 const ImagePaths = struct { alpine: []const u8, rootfs: []const u8, init: []const u8, kernel: []const u8, initrd: []const u8 };
@@ -737,4 +773,19 @@ test "any status text reads as an ending or as none, never past its bytes" {
             _ = ending;
         }
     }.one, .{ .corpus = &.{ "exited 0\n", "signal 11\n", "exited 300\n", "failed Mount9p\n" } });
+}
+
+test "preflight-vm reads the build's commands: a run's program takes its own options as given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ran = (try ensign.parse(Arguments, a, &.{ "run", "Image", "initrd.cpio", "./test", "--seed=0x1", "--listen=-" }, .{})).parsed.command;
+    try std.testing.expectEqualStrings("initrd.cpio", ran.run.image);
+    try std.testing.expectEqual(@as(usize, 3), ran.run.command.len);
+    try std.testing.expectEqualStrings("--listen=-", ran.run.command[2]);
+    const made = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso" }, .{})).parsed.command;
+    try std.testing.expectEqualStrings("root.iso", made.freebsd_image.root_out);
+    const installed = (try ensign.parse(Arguments, a, &.{ "install", "Image", "initrd", "rootfs", "out", "git", "make" }, .{})).parsed.command;
+    try std.testing.expectEqual(@as(usize, 2), installed.install.packages.len);
+    try std.testing.expectError(error.MissingProgram, runCommand(&.{}));
 }

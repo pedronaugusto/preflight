@@ -10,6 +10,21 @@
 //! (200 to 290 s at rest, 2 min of it the checks; past 300 s under load). Written at one place
 //! and built here, the test finds every compile of it done.
 const std = @import("std");
+const ensign = @import("ensign");
+
+const Arguments = struct {
+    directory: []const u8,
+    root: []const u8,
+    bay: []const u8,
+    cache: []const u8,
+    /// The preflight the run holds (`-Dci-checks`), or empty for none.
+    checks: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .name = "preflight-developed",
+        .about = "Write the package developed with bay and warm its gate and benchmarks",
+        .options = .{ .directory = .{ .positional = true, .hint = .directory }, .root = .{ .positional = true, .hint = .directory }, .bay = .{ .positional = true, .hint = .file }, .cache = .{ .positional = true, .hint = .directory }, .checks = .{ .positional = true, .help = "The preflight the run holds, or empty" } },
+    };
+};
 
 /// The sample's files the package takes as they are: what its gate and its consumer check read.
 const copied = [_][]const u8{ "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md", "bench/sum.zig" };
@@ -49,14 +64,13 @@ const Pin = struct { url: []const u8, hash: []const u8 };
 pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     const io = init.io;
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len != 6) return error.DevelopedArguments;
+    const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, args[1]);
-    var dir = try cwd.openDir(io, args[1], .{});
+    try cwd.createDirPath(io, args.directory);
+    var dir = try cwd.openDir(io, args.directory, .{});
     defer dir.close(io);
     const directory = try dir.realPathFileAlloc(io, ".", a);
-    const root = try cwd.realPathFileAlloc(io, args[2], a);
+    const root = try cwd.realPathFileAlloc(io, args.root, a);
     for (copied) |path| try put(io, a, dir, path, try cwd.readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ root, "sample", path }), a, .limited(1 << 20)));
     try put(io, a, dir, "build.zig", build_zig);
     // The benchmarks take preflight's own shakedown: its pin, read from its manifest, so it never drifts.
@@ -66,12 +80,12 @@ pub fn main(init: std.process.Init) !u8 {
     // One development build runs the gate and the benchmarks, as a runner would: with the
     // cache outside the package, where `ZIG_LOCAL_CACHE_DIR` names the workspace's.
     var env = try init.environ_map.clone(a);
-    try env.put("ZIG_LOCAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args[4], a));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.cache, a));
     // `checks`, where the run holds one, is the preflight its gate runs (`-Dci-checks`), as the
     // integration test hands it too: empty, the gate compiles its checks.
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ try cwd.realPathFileAlloc(io, args[3], a), "dev", "ci-test", "bench-build", "-Dci-lint=false" });
-    if (args[5].len != 0) try argv.append(a, try a.print("-Dci-checks={s}", .{args[5]}));
+    try argv.appendSlice(a, &.{ try cwd.realPathFileAlloc(io, args.bay, a), "dev", "ci-test", "bench-build", "-Dci-lint=false" });
+    if (args.checks.len != 0) try argv.append(a, try a.print("-Dci-checks={s}", .{args.checks}));
     var child = try std.process.spawn(io, .{ .argv = argv.items, .cwd = .{ .path = directory }, .environ_map = &env });
     const term = try child.wait(io);
     return switch (term) {

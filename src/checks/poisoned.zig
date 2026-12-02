@@ -7,6 +7,8 @@
 //! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each
 //! container declaration's name, then the declaration's.
 const std = @import("std");
+const aegis = @import("aegis");
+const seam = @import("input.zig");
 const Ast = std.zig.Ast;
 const path = std.Io.Dir.path;
 
@@ -21,10 +23,10 @@ pub const Found = struct {
 /// its root file and every file reached from it by `@import("<path>.zig")`. A file that does
 /// not open is the compiler's to report, and left out.
 pub fn scan(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, roots: []const []const u8) !Found {
-    var s: Scan = .{ .a = a, .io = io, .dir = dir };
+    var s: Scan = .{ .a = a, .io = io, .dir = .of(dir) };
     for (roots) |root| {
         const base = path.dirname(root) orelse ".";
-        try s.file(base, try path.resolvePosix(a, &.{path.basename(root)}));
+        try s.file(base, try path.resolveAllocPosix(a, &.{path.basename(root)}));
     }
     return .{ .names = s.names.items, .files = s.files.items };
 }
@@ -32,7 +34,8 @@ pub fn scan(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, roots: []const []
 const Scan = struct {
     a: std.mem.Allocator,
     io: std.Io,
-    dir: std.Io.Dir,
+    /// The caller's: the scan reads through it and never closes it.
+    dir: aegis.own.Unowned(std.Io.Dir),
     names: std.ArrayList([]const u8) = .empty,
     files: std.ArrayList([]const u8) = .empty,
     seen: std.StringHashMapUnmanaged(void) = .empty,
@@ -44,12 +47,12 @@ const Scan = struct {
         const full = try path.join(s.a, &.{ base, relative });
         const entry = try s.seen.getOrPut(s.a, full);
         if (entry.found_existing) return;
-        const source = s.dir.readFileAllocOptions(s.io, full, s.a, .limited(64 << 20), .of(u8), 0) catch |err| switch (err) {
+        const bytes = seam.packageFile(s.io, s.dir.get(), full, s.a) catch |err| switch (err) {
             error.FileNotFound, error.NotDir, error.IsDir => return,
             else => return err,
         };
         try s.files.append(s.a, full);
-        const tree = try Ast.parse(s.a, source, .{});
+        const tree = try Ast.parse(s.a, try s.a.dupeSentinel(u8, bytes, 0), .{});
         const stem = relative[0 .. relative.len - ".zig".len];
         const prefix = try s.a.dupe(u8, stem);
         std.mem.replaceScalar(u8, prefix, '/', '.');
@@ -58,8 +61,12 @@ const Scan = struct {
         for (0..tree.nodes.len) |index| {
             const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
             const imported = importPath(&tree, node) orelse continue;
-            const literal = std.zig.string_literal.parseAlloc(s.a, imported) catch continue;
-            try s.file(base, try path.resolvePosix(s.a, &.{ here, literal }));
+            const literal = std.zig.string_literal.parseAlloc(s.a, imported) catch |err| switch (err) {
+                // An import whose path is no valid string literal is the compiler's error.
+                error.InvalidLiteral => continue,
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            try s.file(base, try path.resolveAllocPosix(s.a, &.{ here, literal }));
         }
     }
 

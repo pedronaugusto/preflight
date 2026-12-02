@@ -388,9 +388,9 @@ const Fixture = struct {
                 "x86_64-linux",              try a.print("-femit-bin={s}", .{object}), "--dep",
                 "fixture",                   try a.print("-Mroot={s}", .{refs}),       try a.print("-Mfixture={s}", .{path}),
             };
-            const result = try std.process.run(a, io, .{ .argv = &argv, .cwd = .{ .path = here } });
+            const result = try seam.build(a, io, .{ .argv = &argv, .cwd = .{ .path = here } });
             if (result.term != .exited or result.term.exited != 0) {
-                std.debug.print("the compiled root of {s} did not compile:\n{s}\n", .{ path, result.stderr });
+                self.c.report("the compiled root of {s} did not compile:\n{s}\n", .{ path, result.stderr });
                 return error.FixtureRootFailed;
             }
             try objects.append(a, object);

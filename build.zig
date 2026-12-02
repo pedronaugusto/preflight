@@ -91,6 +91,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" },
     .{ .part = 2, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
     .{ .part = 3, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
+    .{ .part = 3, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
+    .{ .part = 3, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" },
     .{ .part = 1, .name = "the sample's tests shuffle reproducibly with an explicit seed" },
     .{ .part = 2, .name = "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" },
     .{ .part = 1, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" },

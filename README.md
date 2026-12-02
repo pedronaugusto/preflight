@@ -730,7 +730,13 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   run's summary and warns on the run when its suite did not pass (a package's tests against a
   dependency's unreleased head, such as relic's against git's). Its `timeout` is its run's,
   at most 245 minutes; its job has that and 115 more for its other steps, and it runs on a
-  runner of its own, counted among the run's jobs. Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
+  runner of its own, counted among the run's jobs. `within` names a job of the same tier on
+  the job's own runner (one of the planner's, or another declared job), and the job runs inside
+  it as a step, after that job's own step, in its directory and with its packages fetched first:
+  a small job takes no runner of its own (preflight's sample builds run so, inside its own suite
+  jobs and the macOS ReleaseFast job). Such a job has no `shards`, `timeout`, `zig` or
+  `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
+  Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.

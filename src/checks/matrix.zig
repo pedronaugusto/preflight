@@ -150,6 +150,14 @@ pub const Job = struct {
     /// with (`zig`): the gate installs it, and takes its runner's toolchain built with it
     /// (`<runner>-zig-<version>`). Null, and absent from the matrix, for the rest.
     zig: ?[]const u8 = null,
+    /// The jobs of the package's own folded into this one (`within`), each run after its step,
+    /// in its directory, on this runner: a small job takes no runner of its own. Null, and
+    /// absent from the matrix, for the rest.
+    then: ?[]const Folded = null,
+
+    /// A job of the package's own run inside another (`within`): its build's step and options,
+    /// where it builds, and whether it installs its external tools first.
+    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true };
 };
 
 /// A target no hosted runner is, whose tests run on its own kernel under QEMU.
@@ -534,10 +542,12 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
     if (declared == .null) return;
     if (declared != .array) return error.InvalidDeclaredJob;
     var names: std.ArrayList([]const u8) = .empty;
+    // The jobs run inside another (`within`), folded once every job of the tier is planned.
+    var folding: std.ArrayList(Folding) = .empty;
     for (declared.array.items) |entry| {
         if (entry != .object) return error.InvalidDeclaredJob;
         for (entry.object.keys()) |key_name| {
-            for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig" }) |known| {
+            for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig", "within" }) |known| {
                 if (std.mem.eql(u8, key_name, known)) break;
             } else {
                 problem = key_name;
@@ -557,6 +567,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
         }
         const advisory = marked == .bool and marked.bool;
         const zig = try declaredZig(a, name, src.get(entry, "zig"));
+        const within = try withinOf(a, entry, name, advisory or zig != null);
         var wanted = false;
         var tiers_named: std.ArrayList(Tier) = .empty;
         const tiers = src.get(entry, "tiers");
@@ -612,6 +623,11 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
                 if (std.mem.eql(u8, known, os)) break;
             } else return error.InvalidDeclaredJob;
             if (!wanted) continue;
+            if (within) |into| {
+                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .bool or setup.bool };
+                try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
+                continue;
+            }
             const hosted_name = if (systems.len > 1) try a.print("{s} ({s})", .{ name, os }) else name;
             for (0..count) |i| {
                 const shard = try shardName(a, i, count);
@@ -636,6 +652,37 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             }
         }
     }
+    try foldWithin(a, tier, out.items, folding.items);
+}
+
+/// A job of the package's own to run inside another (`within`): its name, the job it names, the
+/// runner it is declared for, and what it runs there.
+const Folding = struct { name: []const u8, into: []const u8, os: []const u8, folded: Job.Folded };
+
+/// Folds each of `folding` into the job of `jobs` it names on its runner, as a step of it; one
+/// that names no job of `tier` there is refused by name.
+fn foldWithin(a: std.mem.Allocator, tier: Tier, jobs: []Job, folding: []const Folding) !void {
+    for (folding) |fold| {
+        const into = for (jobs) |*job| {
+            if (std.mem.eql(u8, job.name, fold.into) and std.mem.eql(u8, job.os, fold.os)) break job;
+        } else {
+            problem = try a.print("jobs: {s}: `within` names `{s}`, which is no job of the {t} tier on {s}", .{ fold.name, fold.into, tier, fold.os });
+            return error.InvalidDeclaredJob;
+        };
+        into.then = try std.mem.concat(a, Job.Folded, &.{ into.then orelse &.{}, &.{fold.folded} });
+    }
+}
+
+/// The job a declared job runs inside (`within`, that job's name), as a step of it on its runner,
+/// or null: such a job has no shards, timeout, Zig or advisory result (`own`) of its own.
+fn withinOf(a: std.mem.Allocator, entry: src.Value, name: []const u8, own: bool) !?[]const u8 {
+    if (src.get(entry, "within") == .null) return null;
+    const within = try field(entry, "within", null);
+    if (own or src.get(entry, "shards") != .null or src.get(entry, "timeout") != .null) {
+        problem = try a.print("jobs: {s}: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", .{name});
+        return error.InvalidDeclaredJob;
+    }
+    return within;
 }
 
 /// The string `field` of `entry`: `fallback` when absent, or an error when it is
@@ -644,7 +691,9 @@ fn field(entry: src.Value, name: []const u8, fallback: ?[]const u8) ![]const u8 
     const value = src.get(entry, name);
     if (value == .null) return fallback orelse error.InvalidDeclaredJob;
     if (value != .string or value.string.len == 0) return error.InvalidDeclaredJob;
-    for (value.string) |byte| if (byte < 32 or byte == 127 or (byte == ' ' and !std.mem.eql(u8, name, "name"))) return error.InvalidDeclaredJob;
+    // A name, and `within`, which names a job, may hold spaces.
+    const named = std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "within");
+    for (value.string) |byte| if (byte < 32 or byte == 127 or (byte == ' ' and !named)) return error.InvalidDeclaredJob;
     return value.string;
 }
 
@@ -1639,6 +1688,46 @@ test "the hardened runs are every package's under the family's policy, and witho
         };
     }
     try std.testing.expectError(error.UnknownPolicy, plan(a, try parseJson(a, "{\"policy\":\"famliy\"}"), .release));
+}
+
+test "a package's own job run within another of its runner is a step of that job, and takes no runner" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"jobs":[
+        \\ {"name":"suite","step":"verify","os":["ubuntu-latest"],"tiers":["nightly"],"setup":false},
+        \\ {"name":"sample","step":"ci","directory":"sample/bay","os":["ubuntu-latest"],"tiers":["nightly"],"args":["-Dx=1"],"within":"suite"},
+        \\ {"name":"zero","step":"ci","directory":"sample/zero","os":["macos-latest"],"tiers":["nightly"],"setup":false,"within":"test (macos-latest, ReleaseFast)"}]}
+    );
+    const nightly = try plan(a, config, .nightly);
+    try std.testing.expectEqual(@as(usize, 0), jobsNamed(nightly, "sample") + jobsNamed(nightly, "zero"));
+    const suite = for (nightly) |job| {
+        if (std.mem.eql(u8, job.name, "suite")) break job;
+    } else return error.TestExpectedSuite;
+    try std.testing.expectEqual(@as(usize, 1), suite.then.?.len);
+    try std.testing.expectEqualStrings("sample/bay", suite.then.?[0].directory);
+    try std.testing.expectEqualStrings("ci", suite.then.?[0].step);
+    try std.testing.expectEqualStrings("-Dx=1", suite.then.?[0].args);
+    try std.testing.expect(suite.then.?[0].setup);
+    // A standard job of the tier takes one too.
+    const fast = for (nightly) |job| {
+        if (std.mem.eql(u8, job.name, "test (macos-latest, ReleaseFast)")) break job;
+    } else return error.TestExpectedMacosJob;
+    try std.testing.expectEqualStrings("sample/zero", fast.then.?[0].directory);
+    try std.testing.expect(!fast.then.?[0].setup);
+    // The matrix carries them, and a job with none carries no field.
+    const written = try include(a, nightly);
+    try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true}]") != null);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, written, "\"then\""));
+    // A tier the job does not name folds nothing.
+    for (try plan(a, config, .release)) |job| try std.testing.expect(job.then == null);
+    // A job that names none of the tier on its runner, or keeps shards of its own, is refused by name.
+    problem = "";
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"os\":[\"windows-latest\"],\"tiers\":[\"nightly\"],\"within\":\"test (macos-latest, ReleaseFast)\"}]}"), .nightly));
+    try std.testing.expectEqualStrings("jobs: x: `within` names `test (macos-latest, ReleaseFast)`, which is no job of the nightly tier on windows-latest", problem);
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"shards\":2,\"within\":\"hardened\"}]}"), .nightly));
+    try std.testing.expectEqualStrings("jobs: x: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", problem);
 }
 
 test "a package's own jobs join the tiers they name, on the hosts they name, with the gate's setup" {

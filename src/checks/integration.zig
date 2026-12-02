@@ -3147,6 +3147,43 @@ test "toolchain hosted runner passes the SDK only to a build that declares it" {
     try std.testing.expect(command.succeeded(result));
 }
 
+test "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const plain = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.step(\"test\", \"nothing to run\");\n}\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = plain });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    // The folded job's build, of its own: its step fails by name, so its run shows.
+    try tmp.dir.createDirPath(std.testing.io, "folded");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "folded/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    b.step(\"mark\", \"the folded step\").dependOn(&b.addFail(\"the folded step ran in folded\").step);\n}\n" });
+    const fixture_root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const owner = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, root, a);
+    const build = try std.Io.Dir.path.join(a, &.{ owner, "build.zig" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("STEP", "test");
+    try env.put("BUILD_ARGS", "");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("GITHUB_WORKSPACE", fixture_root);
+    try env.put("PREFLIGHT_THEN", "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(result));
+    if (std.mem.find(u8, result.stderr, "the folded step ran in folded") == null) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "the folded step ran in folded") != null);
+    // The job's own step ran first, and passed.
+    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase zig build test: ") != null);
+    // With none folded, the job is its step alone.
+    try env.put("PREFLIGHT_THEN", "");
+    const alone = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(alone)) std.debug.print("{s}", .{alone.stderr});
+    try std.testing.expect(command.succeeded(alone));
+}
+
 test "toolchain hosted runner refuses a test that joined the tests after addCi read them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

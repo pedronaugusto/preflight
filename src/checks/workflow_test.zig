@@ -416,6 +416,8 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     // A dispatch's own minutes: the job holds GitHub's whole limit and the budget ends it.
     try contains(gate, "timeout-minutes: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}");
     try contains(gate, "PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}");
+    // The jobs of the package's own folded into a job reach its gate as JSON, empty for none.
+    try contains(gate, "PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}");
     const store = "${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/";
     // The corpora come back before the gate and are saved after it, whatever it found.
     const restore = std.mem.find(u8, gate, "uses: actions/cache/restore@").?;

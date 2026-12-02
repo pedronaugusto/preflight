@@ -681,6 +681,33 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     }
     if (std.mem.eql(u8, step, "preflight-link")) return linkTargets(c, env, log, config);
     try buildStep(c, env, log, step, env.get("BUILD_ARGS") orelse "");
+    try foldedSteps(c, env, log);
+}
+
+/// The jobs of the package's own folded into this one (`PREFLIGHT_THEN`, the matrix's `then`),
+/// each after the job's step, on its runner: built in its directory below the repository's
+/// root (`GITHUB_WORKSPACE`, the directory here outside a hosted job), its packages fetched
+/// first and its external tools installed where it takes them, timed as a phase.
+fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
+    const text = env.get("PREFLIGHT_THEN") orelse return;
+    if (text.len == 0 or std.mem.eql(u8, text, "null")) return;
+    const folded = try std.json.parseFromSliceLeaky([]const checks.matrix.Job.Folded, c.a, text, .{});
+    const root = env.get("GITHUB_WORKSPACE") orelse ".";
+    for (folded) |each| {
+        var dir: src.OwnedDir = .init(try c.directory().openDir(c.io, try std.Io.Dir.path.join(c.a, &.{ root, each.directory }), .{}));
+        defer dir.deinit(c.io);
+        var at = c;
+        at.dir = .of(dir.borrow().*);
+        // Developed with bay or not on its own account, as the gate's directory is.
+        at.bay = at.bayFor(env);
+        const timer = checks.phases.Timer.begin(c, try c.a.print("{s} in {s}", .{ each.step, each.directory }));
+        defer timer.end(c, log);
+        for (try checks.command.fetches(c.a, at.buildCommand(), each.args)) |argv| try checks.command.retry(at, "fetch", argv);
+        // Its own setup step, its directory's (`setup_step`), not the job's.
+        const own = if (each.setup) src.get(try at.options("ci/workflow.json"), "setup_step") else .null;
+        if (own == .string) try checks.command.retry(at, own.string, try std.mem.concat(c.a, []const u8, &.{ at.buildCommand(), &.{own.string} }));
+        try buildStep(at, env, log, each.step, each.args);
+    }
 }
 
 /// Links the targets this job covers, `PREFLIGHT_TARGETS` by name, on the runner whose SDK or

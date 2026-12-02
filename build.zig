@@ -162,6 +162,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "toolchain TSan executes a native consumer and detects an intentional race" },
     .{ .part = 1, .name = "toolchain hosted runner forwards its benchmark control exactly once" },
     .{ .part = 2, .name = "toolchain hosted runner passes the SDK only to a build that declares it" },
+    .{ .part = 2, .name = "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory" },
+    .{ .part = 3, .name = "a campaign longer than its budget ends before the job's deadline and passes with its run count" },
     .{ .part = 1, .name = "toolchain hosted runner refuses a test that joined the tests after addCi read them" },
     .{ .part = 2, .name = "lint fails a test artifact compiled and never run, and the files only it reaches, and passes a root compiled again beside the run that runs it" },
     .{ .part = 2, .name = "lint takes a test root kept beside the package, in ci, without shipping it" },

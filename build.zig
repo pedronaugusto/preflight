@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
         }) });
         probe.dependOn(&b.addRunArtifact(tests).step);
         const machine_tool = program(b, b, ci.ciTarget(b)) orelse return;
-        vm.add(b, probe, b, b, .{ .compiled = machine_tool }, b.graph.host, &.{});
+        vm.add(b, probe, b, b, .{ .compiled = machine_tool }, b.graph.host, &.{}, &.{});
     }
     if (controls.checks) |path| {
         if (!addToolchain(b, toolchain_runners)) return;

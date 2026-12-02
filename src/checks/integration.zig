@@ -5,6 +5,7 @@ const root = @import("test_options").root;
 /// The preflight the hosted job built of this commit (`-Dci-checks`), where the run holds it.
 const held_checks = @import("test_options").checks;
 const command = @import("command.zig");
+const campaign = @import("campaign.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const paths = @import("paths.zig");
@@ -2300,6 +2301,55 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
     if (std.mem.find(u8, twice.stderr, "preflight: fuzz test hardened.test.fuzzes twice runs twice in this campaign") == null) std.debug.print("{s}", .{twice.stderr});
     try std.testing.expect(std.mem.find(u8, twice.stderr, "preflight: fuzz test hardened.test.fuzzes twice runs twice in this campaign") != null);
     try std.testing.expect(std.mem.find(u8, twice.stderr, "is in use by another fuzzer") == null);
+}
+
+test "a campaign longer than its budget ends before the job's deadline and passes with its run count" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\test "fuzzes without end" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [8]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    // The campaign's build compiled first, within the fixture's own limit, so that the bounded
+    // campaign below spends its budget fuzzing.
+    const warm = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(warm)) std.debug.print("{s}", .{warm.stderr});
+    try std.testing.expect(command.succeeded(warm));
+    // Runs no budget reaches: the campaign ends at its deadline, not at its count.
+    try edit(a, tmp.dir, "build.zig", ".fuzz_iterations = 1000", ".fuzz_iterations = 1_000_000_000_000");
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    // The job's deadline: the campaign's end, and 10 s of fuzzing before it.
+    const fuzzing: i64 = 10;
+    const started = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
+    const deadline = started + @as(i64, @intCast(campaign.ending_margin.raw() / std.time.ms_per_s)) + fuzzing;
+    try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{deadline}));
+    const bounded = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const ended = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
+    if (!command.succeeded(bounded)) std.debug.print("{s}", .{bounded.stderr});
+    try std.testing.expect(command.succeeded(bounded));
+    const said = "fuzz campaign: ended at the job's deadline after ";
+    const at = std.mem.find(u8, bounded.stderr, said) orelse return error.TestExpectedDeadlineEnd;
+    const count = bounded.stderr[at + said.len ..];
+    const runs = try std.fmt.parseInt(u64, count[0 .. std.mem.findScalar(u8, count, ' ') orelse count.len], 10);
+    try std.testing.expect(runs > 0);
+    // Ended before the job's deadline, where the gate's bound would have killed it.
+    if (ended >= deadline) std.debug.print("the campaign ended {d} s past the job's deadline\n", .{ended - deadline});
+    try std.testing.expect(ended < deadline);
 }
 
 test "the fuzz job fails on an input the fuzzer finds failing, and keeps it" {

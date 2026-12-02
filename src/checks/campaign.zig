@@ -16,6 +16,15 @@ const Saved = aegis.units.Instant(std.Io.Clock.real, .nanosecond, i96);
 /// A hosted job's deadline, `PREFLIGHT_DEADLINE`: whole seconds of the real clock.
 const Deadline = aegis.units.Instant(std.Io.Clock.real, .second, i64);
 
+/// What a campaign leaves of the job's deadline for its own end: the fuzzers asked to end, and
+/// ended outright the budget's grace later (10 s at most), the build runner's exit, and the
+/// judging of what the fuzzers left, which reads their coverage files: under a second on the Mac
+/// (the integration test's campaign exited in the second its own deadline came). The gate's bound ends
+/// the job's build at the deadline itself, a hard stop for a hang: a campaign that ran to it
+/// was killed there with the build and failed as a job out of time, as warp's hardened fuzz
+/// campaign was on its nightly (46968648297), where it is meant to pass on what it fuzzed.
+pub const ending_margin: budget.Span = .literal("30s");
+
 /// What the fuzzer has left in a cache.
 pub const State = struct {
     /// The runs every coverage file counts, accumulated across campaigns.
@@ -80,14 +89,14 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, argv: []con
     var env = try (c.environ_map orelse return error.EnvironmentUnknown).clone(c.a);
     try env.put("PREFLIGHT_FUZZ_NAMES", try std.Io.Dir.path.join(c.a, &.{ absolute, names }));
     const build = try std.mem.concat(c.a, []const u8, &.{ argv, &.{ "--cache-dir", absolute } });
-    // `--fuzz` counts runs, never time: a hosted job's campaign ends at the job's deadline
-    // (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs cost, and is
-    // judged on what the fuzzer ran by then (warp's, chronicle's and strand's campaigns were
-    // cancelled at their 20 minutes, 43783174223, 43783866546).
-    const left = try untilDeadline(c, env.get("PREFLIGHT_DEADLINE"));
+    // `--fuzz` counts runs, never time: a hosted job's campaign ends `ending_margin` before the
+    // job's deadline (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs
+    // cost, and is judged on what the fuzzer ran by then (warp's, chronicle's and strand's
+    // campaigns were cancelled at their 20 minutes, 43783174223, 43783866546).
+    const left = if (try untilDeadline(c, env.get("PREFLIGHT_DEADLINE"))) |until| until.saturatingSub(ending_margin) else null;
     var expired = false;
     if (left != null and builtin.target.os.tag != .windows) {
-        if (left.?.compare(.literal("0s")) != .gt) return c.fail("fuzz campaign: the job's deadline (PREFLIGHT_DEADLINE) passed before the campaign began", .{});
+        if (left.?.compare(.literal("0s")) != .gt) return c.fail("fuzz campaign: the job's deadline (PREFLIGHT_DEADLINE), less the {f} its end takes, passed before the campaign began", .{ending_margin});
         switch (try budget.bounded(c, .{ .argv = build, .cwd = .{ .path = cwd }, .environ_map = &env }, left.?)) {
             .passed => {},
             .failed => return c.fail("fuzz campaign: the build failed", .{}),

@@ -5,13 +5,27 @@ runs format, gantry structure rules, [glint](https://github.com/pedronaugusto/gl
 code rules, namespace layout, documented snippets and test imports, then the package's tests.
 It is a build dependency; a consumer's module never imports it.
 
-**WIP:** the configured-build adapter supports Zig 0.17.0 and Zig 0.18.0-dev master builds. Neither test campaigns nor sanitizer runs prove raw-pointer lifetimes.
+preflight supports Zig 0.17.0 and 0.17.1, the releases its hosted jobs prove. A 0.18.0-dev
+master build is accepted by the configured-build adapter and run by the hosted Zig master leg,
+which never blocks a run: it is not a supported Zig. Neither test campaigns nor sanitizer runs
+prove raw-pointer lifetimes.
 
 ## Install
 
-Requires Zig 0.17.0. Add preflight as a development dependency with bay,
-`bay add --dev git+https://github.com/pedronaugusto/preflight#<commit>`, or as a lazy
-dependency without it; [Usage](#usage) shows both.
+Requires Zig 0.17. Add preflight as a development dependency with bay at a release tag,
+`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.20.0`, which pins the tag
+and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
+
+## Stability
+
+preflight is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release (0.19
+to 0.20): its CHANGELOG entry under `### Breaking` says what changed and lists the steps a
+package takes. A patch release never breaks. A key of `ci/preflight.json` or
+`ci/workflow.json` that the release does not read is refused by name, as an unknown key, with
+the nearest key it does read; no release keeps a table of keys an earlier one read. The hosted
+workflow a package commits is generated from its pinned preflight, and a run whose caller is
+older than the pin stops before it builds (`preflight pin`), so a re-pin is followed by
+`bay generate`.
 
 See [the design](docs/design.md) for ownership and invariants.
 
@@ -456,7 +470,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 This adapter reads the installed `lib/compiler/Maker.zig`, `configurer.zig`, `std/zig/{Server,Client}.zig` and `std/Build/Configuration.zig` contracts: `zig build --listen=-` sends build-system handshake version 1 and a serialized configuration-file path. Compiler `zig_version` messages are a different protocol. The file is read while the child lives, because poisoned configurations are deleted on clean exit; the adapter then sends the supported exit message. It requests no artifact execution. Zig configuration is a native serialized internal format, **not a stable external API**, and does not provide the compiler's analyzed source-level dependency graph. Gantry still owns source boundaries and their declarations. `ci-check` already projects the configured `std.Build` graph directly; that compiler-owned graph remains its source, and `ci-link` retains native SDK linking.
 
-Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` names the builds the adapter is verified on: the 0.17.0 release and master builds leading to 0.18.0 (`0.18.0-dev.<n>`), whose configuration format and protocol are the same today; any other Zig is refused with a message naming them. The protocol version must be 1. Unknown/version-mismatched messages, configuration failures, malformed lengths/indices/tags/reserved fields, truncation, child signals/nonzero exits, cancellation, capture/write failures and budget exhaustion are explicit failures. Limits are 64 frames, 8 MiB per frame, 32 KiB paths/strings, 64 MiB each for protocol accumulation, each capture stream and the configuration file, one million validation words/references and 64 nested decoding levels. No failure falls back to the previous guessed root list. Unsupported non-CLI build inputs are refused because their configuration cannot be faithfully replayed.
+Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` names the builds the adapter accepts: the 0.17.0 and 0.17.1 releases, which the hosted jobs prove, and master builds leading to 0.18.0 (`0.18.0-dev.<n>`), whose configuration format and protocol are the same today and which only the non-blocking master leg runs; any other Zig is refused with a message naming them. The protocol version must be 1. Unknown/version-mismatched messages, configuration failures, malformed lengths/indices/tags/reserved fields, truncation, child signals/nonzero exits, cancellation, capture/write failures and budget exhaustion are explicit failures. Limits are 64 frames, 8 MiB per frame, 32 KiB paths/strings, 64 MiB each for protocol accumulation, each capture stream and the configuration file, one million validation words/references and 64 nested decoding levels. No failure falls back to the previous guessed root list. Unsupported non-CLI build inputs are refused because their configuration cannot be faithfully replayed.
 
 ### Test runs
 

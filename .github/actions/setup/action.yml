@@ -10,6 +10,9 @@ inputs:
   build-args:
     description: The arguments the job builds with; the fetch configures that build and fetches what it asks for
     default: ''
+  compile-key:
+    description: What the job's compile is keyed on, the planner's `compile_key` (its arguments less those that change only how its steps run, its targets and directory); empty keys it on the build arguments
+    default: ''
   zig-version:
     description: The Zig to install, 0.17.0, a verified release a job names (0.17.1), or master; cache keys carry it
     default: 0.17.0
@@ -93,10 +96,17 @@ runs:
         esac
         echo "cpu=$(printf %s "$cpu" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
         echo "cpu_name=$cpu" >> "$GITHUB_OUTPUT"
-        # The job's build arguments, which decide the lazy packages its fetch asks for.
-        echo "args=$(printf %s "$BUILD_ARGS" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        # What the job's compile is keyed on: the planner's compile key, which leaves out the
+        # arguments that change only how the build's steps run, so a release run's source checks
+        # save the key a ci run's restore; a job with none, its build arguments.
+        if [ -n "$COMPILE_KEY" ]; then
+          echo "args=$COMPILE_KEY" >> "$GITHUB_OUTPUT"
+        else
+          echo "args=$(printf %s "$BUILD_ARGS" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        fi
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
+        COMPILE_KEY: ${{ inputs.compile-key }}
       id: global
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which

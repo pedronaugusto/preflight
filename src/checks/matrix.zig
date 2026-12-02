@@ -110,6 +110,12 @@ pub const Job = struct {
     setup: bool = false,
     job_timeout: usize = 15,
     cache_key: []const u8 = "",
+    /// What the job's compile cache is keyed on (the setup action's compile key, beside its
+    /// step): its arguments less those that change only how its steps run (`run_only_flags`),
+    /// the targets it builds and its directory. A release run's source checks, which run at the
+    /// release bar (`-Dci-release`), compile what a ci run's do, and save the key it restores.
+    /// Null only while `key` hashes the job, so that a job's `cache_key` is as it was.
+    compile_key: ?[]const u8 = null,
     operation: enum { execute, objects, link } = .execute,
     /// The cross targets a compile job covers, by name, space-separated.
     targets: []const u8 = "",
@@ -286,9 +292,39 @@ pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
 fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
     var plain = job;
     plain.cache_key = "";
+    plain.compile_key = null;
     const text = try std.json.Stringify.valueAlloc(a, plain, job_json);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &hash, .{});
+    return a.print("{x}", .{hash[0..8]});
+}
+
+/// The build options that change how a build's steps run and nothing it compiles:
+/// `-Dci-release` passes `--release` to the source checks' run (build.zig).
+const run_only_flags = [_][]const u8{"-Dci-release"};
+
+fn runOnly(word: []const u8) bool {
+    for (run_only_flags) |flag| {
+        if (std.mem.eql(u8, word, flag)) return true;
+        if (std.mem.startsWith(u8, word, flag) and word[flag.len] == '=') return true;
+    }
+    return false;
+}
+
+/// A job's compile key (`Job.compile_key`): its arguments less the run-only ones, its targets,
+/// its target and its directory, hashed.
+fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
+    var hasher: std.crypto.hash.sha2.Sha256 = .init(.{});
+    var words = std.mem.tokenizeAny(u8, job.args, " \t");
+    while (words.next()) |word| if (!runOnly(word)) {
+        hasher.update(word);
+        hasher.update(" ");
+    };
+    for ([_][]const u8{ job.targets, job.target orelse "", job.directory }) |part| {
+        hasher.update("\x00");
+        hasher.update(part);
+    }
+    const hash = hasher.finalResult();
     return a.print("{x}", .{hash[0..8]});
 }
 
@@ -325,7 +361,10 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (try fuzzJob(a, config, tier)) |job| try jobs.append(a, job);
     } else try tierJobs(a, config, tier, &jobs);
     try addSuiteArgs(a, config, tier, jobs.items);
-    for (jobs.items) |*job| job.cache_key = try key(a, job.*);
+    for (jobs.items) |*job| {
+        job.cache_key = try key(a, job.*);
+        job.compile_key = try compileKey(a, job.*);
+    }
     if (tier != .fuzz) try bounded(a, tier, jobs.items);
     return jobs.toOwnedSlice(a);
 }
@@ -1763,6 +1802,55 @@ test "only the release tier's source checks hold every aegis-pack finding to the
         } else return error.NoLintJob;
         try std.testing.expectEqual(tier == .release, std.mem.find(u8, lint.args, "-Dci-release") != null);
     }
+}
+
+test "a compile is keyed on what changes it: release's source checks save the key ci's restore, and a package's own flag, a target or a directory is a key of its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-windows-msvc\",\"aarch64-macos\"],\"cross_jobs\":2";
+    const plain = try parseJson(a, "{" ++ base ++ "}");
+    const quick = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{\"ci\":[\"-Dref-formats=files\"]}}");
+    const ci = try plan(a, plain, .ci);
+    const release = try plan(a, plain, .release);
+    // Every ci job's compile key is a release job's of the same step and name: a release run on
+    // main saves each key a landing's ci run restores, the source checks' though release's
+    // run them at its bar (`-Dci-release`, which only the checks' run takes).
+    for (ci) |job| {
+        try std.testing.expect(job.compile_key.?.len == 16);
+        const same = for (release) |other| {
+            if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.step, job.step)) break other;
+        } else return error.NoReleaseJob;
+        try std.testing.expectEqualStrings(job.compile_key.?, same.compile_key.?);
+        if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(!std.mem.eql(u8, job.args, same.args));
+    }
+    // A package's own flag changes what is compiled: ci's suites given suite_args are keys of
+    // their own, and the source checks, which take none, are not.
+    for (try plan(a, quick, .ci), ci) |given, none| {
+        const suite = std.mem.eql(u8, given.step, "ci-test");
+        try std.testing.expectEqual(suite, !std.mem.eql(u8, given.compile_key.?, none.compile_key.?));
+    }
+    // Each cross compile builds its own targets, and its key says which.
+    var cross: [2][]const u8 = undefined;
+    var found: usize = 0;
+    for (release) |job| if (job.operation == .objects) {
+        cross[found] = job.compile_key.?;
+        found += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 2), found);
+    try std.testing.expect(!std.mem.eql(u8, cross[0], cross[1]));
+    // The run-only flag goes in any spelling; a flag that only starts like it stays.
+    var job: Job = .{ .os = hosts[0], .name = "n", .args = "-Dfeature=true" };
+    const bare = try compileKey(a, job);
+    for ([_][]const u8{ "-Dfeature=true -Dci-release", "-Dci-release=true -Dfeature=true", "-Dfeature=true  -Dci-release=false" }) |args| {
+        job.args = args;
+        try std.testing.expectEqualStrings(bare, try compileKey(a, job));
+    }
+    job.args = "-Dfeature=true -Dci-releases";
+    try std.testing.expect(!std.mem.eql(u8, bare, try compileKey(a, job)));
+    job.args = "-Dfeature=true";
+    job.directory = "sub";
+    try std.testing.expect(!std.mem.eql(u8, bare, try compileKey(a, job)));
 }
 
 test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where the build has its step, within its tier's minutes" {

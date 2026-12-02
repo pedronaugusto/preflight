@@ -555,6 +555,32 @@ test "the tools are keyed by the package's ci directory alone, and no earlier se
     try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
 }
 
+test "the compile cache is keyed on the planner's compile key, which every gate job passes, and on the build arguments where a job has none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    const zig = try read(a, ".github/workflows/zig.yml");
+    try contains(setup, "  compile-key:\n");
+    try contains(setup, "        if [ -n \"$COMPILE_KEY\" ]; then\n          echo \"args=$COMPILE_KEY\" >> \"$GITHUB_OUTPUT\"\n        else\n          echo \"args=$(printf %s \"$BUILD_ARGS\" | cksum | cut -d' ' -f1)\" >> \"$GITHUB_OUTPUT\"\n        fi\n");
+    try contains(setup, "        COMPILE_KEY: ${{ inputs.compile-key }}\n");
+    try contains(zig, "          build-key: ${{ matrix.step }}\n          compile-key: ${{ matrix.compile_key }}\n");
+}
+
+test "a ci run dispatched on main runs the whole gate: only a branch other than main filters its paths against main" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const zig = try read(arena.allocator(), ".github/workflows/zig.yml");
+    const off_main = "github.ref != format('refs/heads/{0}', github.event.repository.default_branch)";
+    const filter = std.mem.find(u8, zig, "      - name: Filter paths and check documentation when it is the only change\n") orelse return error.MissingFilter;
+    const end = std.mem.findPos(u8, zig, filter + 1, "      - ") orelse zig.len;
+    try contains(zig[filter..end], "        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && " ++ off_main ++ "\n");
+    // The Zig the filter's documentation check runs, set up for the filter alone.
+    try contains(zig, "      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1\n        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && " ++ off_main ++ "\n");
+    // A filter that did not run says nothing of documentation: the gate runs.
+    try contains(zig, "    if: needs.pinned.outputs.docs-only != 'true' && ");
+}
+
 test "each job of the gate names its token's permissions, and none writes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

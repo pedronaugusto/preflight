@@ -123,7 +123,10 @@ too. The shared runner also gives each test build std.debug's `Io` with every
 operation under the calling task's cancel protection blocked, so a stack capture (one
 `std.testing.allocator` makes) never takes a test's pending cancel: on macOS std's unwinder
 takes a cancelable lock, and a cancel it took was lost. A test runner of its own keeps
-std's, and with it that loss. Every other child process preflight starts runs under one bound with its whole
+std's, and with it that loss. In a hosted job, `std.testing.allocator` records no stack
+trace per allocation (std's seven frames are a DWARF unwind each on macOS, most of some
+suites' time); it still finds leaks, double frees and damaged blocks, and a test that leaks
+runs again at once with the traces, so its failure says where each block was allocated. Every other child process preflight starts runs under one bound with its whole
 process tree: the runs of its steps that are no test, and the builds the gate runs (a
 cross-compile job's targets among them). Once the tree makes no progress (uses no CPU time)
 for its bound, or at the hosted job's deadline, the tree is ended and the run fails naming its

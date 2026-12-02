@@ -1477,6 +1477,44 @@ test "a dispatched test that crashes its worker fails alone, with what it wrote,
     for (names, 1..) |name, i| try std.testing.expectEqualStrings(try a.print("case-{d}", .{i}), name);
 }
 
+test "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\fn allocatesAndForgets() !void {
+        \\    _ = try std.testing.allocator.alloc(u8, 3);
+        \\}
+        \\test "leaks" { try allocatesAndForgets(); }
+        \\test "frees" {
+        \\    const block = try std.testing.allocator.alloc(u8, 3);
+        \\    std.testing.allocator.free(block);
+        \\}
+        \\
+    });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    // A hosted job's deadline, far off.
+    try env.put("PREFLIGHT_DEADLINE", "4102444800");
+    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const rerun = std.mem.find(u8, result.stderr, "leaks leaked; running it again to show where each block was allocated") != null;
+    if (command.succeeded(result) or !rerun) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(rerun);
+    // One trace names the function that allocated: the second run's. The first recorded none.
+    const traced = std.mem.count(u8, result.stderr, "in allocatesAndForgets");
+    if (traced != 1) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expectEqual(@as(usize, 1), traced);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "(empty stack trace)") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "frees leaked") == null);
+}
+
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -132,14 +132,15 @@ jobs:
         run: $GITHUB_WORKSPACE/.preflight-bin/linux/preflight pin --ref ${{ inputs.preflight-ref }}
       # A documentation generator may run zig.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci'
+        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
         with:
           version: 0.17.0
           use-cache: false
-      # A dispatched ci run compares its branch with main; a push, a pull request, a release and a nightly run keep the whole gate.
+      # A dispatched ci run compares its branch with main; a push, a pull request, a release and a nightly run keep the whole gate,
+      # as does a ci run dispatched on main itself (bay's, which warms the ci tier's caches), whose branch has nothing to compare.
       - name: Filter paths and check documentation when it is the only change
         id: paths
-        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci'
+        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
         working-directory: ${{ inputs.working-directory }}
         env:
           PREFLIGHT_TIER: ${{ inputs.tier }}
@@ -187,6 +188,7 @@ jobs:
           working-directory: ${{ matrix.directory || inputs.working-directory }}
           build-args: ${{ matrix.args }}
           build-key: ${{ matrix.step }}
+          compile-key: ${{ matrix.compile_key }}
           # The job's Zig: the hosted jobs' own, or the verified release a job of the package's
           # own names (`zig`), whose toolchain the planner names in its matrix entry.
           zig-version: ${{ matrix.zig || '0.17.0' }}

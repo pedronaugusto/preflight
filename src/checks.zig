@@ -21,6 +21,7 @@ pub const release = @import("checks/release.zig");
 pub const surface = @import("checks/surface.zig");
 pub const caller = @import("checks/caller.zig");
 pub const keys = @import("checks/keys.zig");
+pub const poisoned = @import("checks/poisoned.zig");
 pub const command = @import("checks/command.zig");
 pub const input = @import("checks/input.zig");
 pub const phases = @import("checks/phases.zig");
@@ -34,6 +35,7 @@ test {
     _ = @import("checks/attributes.zig");
     _ = @import("consumer.zig");
     _ = @import("nested.zig");
+    _ = @import("checks/poisoned.zig");
     _ = @import("library_path.zig");
     _ = @import("plain.zig");
     _ = @import("record.zig");

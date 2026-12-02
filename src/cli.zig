@@ -34,6 +34,7 @@ pub const Cli = struct {
         docs: Docs,
         snippets: Snippets,
         deprecations: Deprecations,
+        poisoned: Poisoned,
     },
 
     pub const spec: ensign.Spec(@This()) = .{
@@ -358,6 +359,20 @@ pub const Deprecations = struct {
     };
 };
 
+pub const Poisoned = struct {
+    out: []const u8,
+    depfile: []const u8,
+    roots: []const []const u8 = &.{},
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The declarations whose value is a bare @compileError in the modules rooted at each ROOT, which the generated API root (preflight-compiled-roots) leaves unnamed",
+        .options = .{
+            .out = .{ .value_name = "FILE", .hint = .file, .help = "Where their names are written, a Zig file the API root imports" },
+            .depfile = .{ .value_name = "FILE", .hint = .file, .help = "Where the files read are written, a Makefile rule the build's cache reads" },
+            .roots = .{ .positional = true, .value_name = "ROOT", .hint = .file, .help = "A module's root file, repeated" },
+        },
+    };
+};
+
 /// The command line `args` (after the program's name) as preflight reads it.
 fn parsed(arena: std.mem.Allocator, args: []const []const u8) !Cli {
     return switch (try ensign.parse(Cli, arena, args, .{})) {
@@ -447,4 +462,9 @@ test "the build's helper commands" {
     const deprecations = (try parsed(a, &.{ "deprecations", "--std", "/z/lib/std", "--write", "src" })).command.deprecations;
     try std.testing.expect(deprecations.write);
     try std.testing.expectEqualStrings("src", deprecations.paths[0]);
+    const poisoned = (try parsed(a, &.{ "poisoned", "--out=/o/poisoned.zig", "--depfile=/o/poisoned.d", "src/root.zig", "/d/lib.zig" })).command.poisoned;
+    try std.testing.expectEqualStrings("/o/poisoned.zig", poisoned.out);
+    try std.testing.expectEqualStrings("/o/poisoned.d", poisoned.depfile);
+    try std.testing.expectEqual(2, poisoned.roots.len);
+    try std.testing.expectEqualStrings("/d/lib.zig", poisoned.roots[1]);
 }

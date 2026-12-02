@@ -749,10 +749,30 @@ fn runsPreflight(c: *const C, compiled: C.Step.Compile) bool {
 /// it, so a root only compiled holds tests that never run, and reaches no file's tests.
 /// Compiler module IDs supply roots; generated roots remain explicit rather than being guessed
 /// from path spelling.
+/// Every step the root's top-level step `name` depends on, at any depth; none where there is no
+/// such step.
+fn reached(a: std.mem.Allocator, snapshot: Snapshot, name: []const u8) !std.AutoHashMapUnmanaged(C.Step.Index, void) {
+    const c = &snapshot.config;
+    var pending: std.ArrayList(C.Step.Index) = .empty;
+    for (c.steps, 0..) |step, index| {
+        if (step.owner != .root or step.extended.cast(c, C.Step.TopLevel) == null) continue;
+        if (std.mem.eql(u8, step.name.slice(c), name)) try pending.append(a, @fromBackingInt(@intCast(index)));
+    }
+    var found: std.AutoHashMapUnmanaged(C.Step.Index, void) = .empty;
+    while (pending.pop()) |index| {
+        if ((try found.getOrPut(a, index)).found_existing) continue;
+        try pending.appendSlice(a, index.ptr(c).deps.slice(c));
+    }
+    return found;
+}
+
 pub const TestRoots = struct { run: []const []const u8, unrun: []const Unrun };
 pub const Unrun = struct { root: []const u8, artifacts: []const []const u8 };
 
-pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []const u8) !TestRoots {
+/// The test roots the run steps `steps` run, and those compiled where none runs them. A compile
+/// the step `unowed` reaches owes no run: glint's compiled roots (`preflight-compiled-roots`),
+/// objects that are read and never run, the generated API root among them.
+pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []const u8, unowed: []const u8) !TestRoots {
     const c = &snapshot.config;
     var ran: std.array_hash_map.String(void) = .empty;
     var pending: std.ArrayList(C.Step.Index) = .empty;
@@ -760,6 +780,7 @@ pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []cons
         if (step.owner != .root or step.extended.cast(c, C.Step.TopLevel) == null) continue;
         for (steps) |name| if (std.mem.eql(u8, step.name.slice(c), name)) try pending.append(a, @fromBackingInt(@intCast(index)));
     }
+    const exempt = try reached(a, snapshot, unowed);
     var seen: std.AutoHashMapUnmanaged(C.Step.Index, void) = .empty;
     while (pending.pop()) |index| {
         if ((try seen.getOrPut(a, index)).found_existing) continue;
@@ -773,13 +794,13 @@ pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []cons
     }
     var unrun: std.array_hash_map.String(std.array_hash_map.String(void)) = .empty;
     var any = false;
-    for (c.steps) |step| {
+    for (c.steps, 0..) |step, index| {
         if (!snapshot.checks(step.owner)) continue;
         const compiled = step.extended.cast(c, C.Step.Compile) orelse continue;
         if (!isTest(compiled)) continue;
         const root = try testRoot(a, snapshot, compiled) orelse continue;
         any = true;
-        if (ran.contains(root)) continue;
+        if (ran.contains(root) or exempt.contains(@fromBackingInt(@intCast(index)))) continue;
         // A test compiled with a runner of its own is a harness: its runner is a program that
         // decides what runs and when (reactor's bench/v11, at bench time), so no run is owed here.
         switch (compiled.test_runner.u) {
@@ -818,11 +839,13 @@ fn generatedName(a: std.mem.Allocator, c: *const C, generated: C.LazyPath.Genera
 
 /// Embedded WriteFile content is already a compiler fact. Dynamic producer
 /// output is not available during configuration and must never be fabricated.
-pub fn generatedSources(a: std.mem.Allocator, snapshot: Snapshot) ![]const src.Source {
+pub fn generatedSources(a: std.mem.Allocator, snapshot: Snapshot, unowed: []const u8) ![]const src.Source {
     const c = &snapshot.config;
     var out: std.ArrayList(src.Source) = .empty;
-    for (c.steps) |step| {
-        if (!snapshot.checks(step.owner)) continue;
+    // The compiled roots' generated API root is preflight's, not the package's.
+    const exempt = try reached(a, snapshot, unowed);
+    for (c.steps, 0..) |step, index| {
+        if (!snapshot.checks(step.owner) or exempt.contains(@fromBackingInt(@intCast(index)))) continue;
         const artifact = step.extended.cast(c, C.Step.Compile) orelse continue;
         if (artifact.flags3.kind != .@"test" and artifact.flags3.kind != .test_obj) continue;
         const module = artifact.root_module.get(c);

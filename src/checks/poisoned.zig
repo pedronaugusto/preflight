@@ -1,0 +1,226 @@
+//! The declarations the generated API root (src/compiled.zig) leaves unnamed: one whose value
+//! is a bare `@compileError`, a constant initialized by one or a function whose body is one
+//! (`_ = x;` discards aside). Such a declaration exists to refuse its use (aegis's
+//! `Choice.format`), and naming it fails the root's compile. Read lexically, from each module's
+//! root file and the files it imports by path, and named as `@typeName` names a container (Zig
+//! 0.17): the file's path from its module root's directory, dotted, without `.zig`
+//! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each
+//! container declaration's name, then the declaration's.
+const std = @import("std");
+const Ast = std.zig.Ast;
+const path = std.Io.Dir.path;
+
+pub const Found = struct {
+    /// Each refusing declaration's full name, in the order read.
+    names: []const []const u8,
+    /// Each file read, as `dir` opened it: the generated root depends on each.
+    files: []const []const u8,
+};
+
+/// The refusing declarations of the modules rooted at `roots` (paths `dir` opens), each module
+/// its root file and every file reached from it by `@import("<path>.zig")`. A file that does
+/// not open is the compiler's to report, and left out.
+pub fn scan(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, roots: []const []const u8) !Found {
+    var s: Scan = .{ .a = a, .io = io, .dir = dir };
+    for (roots) |root| {
+        const base = path.dirname(root) orelse ".";
+        try s.file(base, try path.resolvePosix(a, &.{path.basename(root)}));
+    }
+    return .{ .names = s.names.items, .files = s.files.items };
+}
+
+const Scan = struct {
+    a: std.mem.Allocator,
+    io: std.Io,
+    dir: std.Io.Dir,
+    names: std.ArrayList([]const u8) = .empty,
+    files: std.ArrayList([]const u8) = .empty,
+    seen: std.StringHashMapUnmanaged(void) = .empty,
+
+    /// `relative`, a path from the module root's directory `base` with `/` separators.
+    fn file(s: *Scan, base: []const u8, relative: []const u8) !void {
+        // Out of its module's directory, an import is a compile error of its own.
+        if (std.mem.startsWith(u8, relative, "..") or !std.mem.endsWith(u8, relative, ".zig")) return;
+        const full = try path.join(s.a, &.{ base, relative });
+        const entry = try s.seen.getOrPut(s.a, full);
+        if (entry.found_existing) return;
+        const source = s.dir.readFileAllocOptions(s.io, full, s.a, .limited(64 << 20), .of(u8), 0) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.IsDir => return,
+            else => return err,
+        };
+        try s.files.append(s.a, full);
+        const tree = try Ast.parse(s.a, source, .{});
+        const stem = relative[0 .. relative.len - ".zig".len];
+        const prefix = try s.a.dupe(u8, stem);
+        std.mem.replaceScalar(u8, prefix, '/', '.');
+        try s.container(&tree, tree.rootDecls(), prefix);
+        const here = path.dirnamePosix(relative) orelse ".";
+        for (0..tree.nodes.len) |index| {
+            const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
+            const imported = importPath(&tree, node) orelse continue;
+            const literal = std.zig.string_literal.parseAlloc(s.a, imported) catch continue;
+            try s.file(base, try path.resolvePosix(s.a, &.{ here, literal }));
+        }
+    }
+
+    fn container(s: *Scan, tree: *const Ast, members: []const Ast.Node.Index, prefix: []const u8) !void {
+        for (members) |member| {
+            if (tree.nodeTag(member) == .fn_decl) {
+                var buffer: [1]Ast.Node.Index = undefined;
+                const name = (tree.fullFnProto(&buffer, member) orelse continue).name_token orelse continue;
+                _, const body = tree.nodeData(member).node_and_node;
+                if (refuses(tree, body)) try s.names.append(s.a, try std.mem.concat(s.a, u8, &.{ prefix, ".", tree.tokenSlice(name) }));
+                continue;
+            }
+            const declaration = tree.fullVarDecl(member) orelse continue;
+            const value = declaration.ast.init_node.unwrap() orelse continue;
+            const name = try std.mem.concat(s.a, u8, &.{ prefix, ".", tree.tokenSlice(declaration.ast.mut_token + 1) });
+            if (compileError(tree, value)) {
+                try s.names.append(s.a, name);
+                continue;
+            }
+            var buffer: [2]Ast.Node.Index = undefined;
+            if (tree.fullContainerDecl(&buffer, value)) |inner| try s.container(tree, inner.ast.members, name);
+        }
+    }
+};
+
+/// Whether the block `body` is a bare `@compileError`, its parameters discarded or not.
+fn refuses(tree: *const Ast, body: Ast.Node.Index) bool {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const statements = tree.blockStatements(&buffer, body) orelse return false;
+    var errors: usize = 0;
+    for (statements) |statement| {
+        if (compileError(tree, statement)) {
+            errors += 1;
+        } else if (!discard(tree, statement)) return false;
+    }
+    return errors == 1;
+}
+
+fn compileError(tree: *const Ast, node: Ast.Node.Index) bool {
+    var buffer: [2]Ast.Node.Index = undefined;
+    _ = tree.builtinCallParams(&buffer, node) orelse return false;
+    return std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@compileError");
+}
+
+/// `_ = x;`
+fn discard(tree: *const Ast, node: Ast.Node.Index) bool {
+    if (tree.nodeTag(node) != .assign) return false;
+    const target, _ = tree.nodeData(node).node_and_node;
+    return tree.nodeTag(target) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "_");
+}
+
+/// The string literal token of `@import("<x>")`, quotes and all.
+fn importPath(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const parameters = tree.builtinCallParams(&buffer, node) orelse return null;
+    if (parameters.len != 1 or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) return null;
+    if (tree.nodeTag(parameters[0]) != .string_literal) return null;
+    return tree.tokenSlice(tree.nodeMainToken(parameters[0]));
+}
+
+/// The generated root's list: `pub const names`, each a full declaration name.
+pub fn render(a: std.mem.Allocator, names: []const []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    try w.writeAll("//! The declarations whose value is a bare @compileError, which the API root leaves unnamed (preflight poisoned).\npub const names = [_][]const u8{\n");
+    for (names) |name| try w.print("    \"{f}\",\n", .{std.zig.fmtString(name)});
+    try w.writeAll("};\n");
+    return out.written();
+}
+
+/// A Makefile dependency rule: `target`'s prerequisites `files`, each space escaped.
+pub fn depfile(a: std.mem.Allocator, target: []const u8, files: []const []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    try escaped(w, target);
+    try w.writeByte(':');
+    for (files) |each| {
+        try w.writeAll(" \\\n  ");
+        try escaped(w, each);
+    }
+    try w.writeByte('\n');
+    return out.written();
+}
+
+fn escaped(w: *std.Io.Writer, text: []const u8) !void {
+    for (text) |byte| {
+        if (byte == ' ' or byte == '#') try w.writeByte('\\');
+        if (byte == '$') try w.writeByte('$');
+        try w.writeByte(byte);
+    }
+}
+
+test "a declaration whose value is a bare @compileError, named as @typeName names its container" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "src/secret");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/root.zig", .data =
+        \\pub const value = @import("secret/value.zig");
+        \\pub const again = @import("./secret/value.zig");
+        \\pub const missing = @import("gone.zig");
+        \\pub const outside = @import("../out.zig");
+        \\pub const std = @import("std");
+        \\pub const Refused = @compileError("no");
+        \\pub const Kept = struct {
+        \\    pub const Deeper = union { pub const refused = @compileError("deeper"); a: u8 };
+        \\    pub fn checked(x: u8) void { if (x == 0) @compileError("conditional"); }
+        \\    pub fn two() void { @compileError("one"); @compileError("two"); }
+        \\    pub fn empty() void {}
+        \\};
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/secret/value.zig", .data =
+        \\pub const Choice = struct {
+        \\    bit: u1,
+        \\    pub fn format(_: Choice, w: *anyopaque) !void {
+        \\        _ = w;
+        \\        @compileError("ChoiceNotFormattable");
+        \\    }
+        \\    pub fn real(self: Choice) u1 { return self.bit; }
+        \\};
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "out.zig", .data = "pub const x = @compileError(\"outside\");\n" });
+    const found = try scan(a, io, tmp.dir, &.{"src/root.zig"});
+    try std.testing.expectEqual(3, found.names.len);
+    try std.testing.expectEqualStrings("root.Refused", found.names[0]);
+    try std.testing.expectEqualStrings("root.Kept.Deeper.refused", found.names[1]);
+    try std.testing.expectEqualStrings("secret.value.Choice.format", found.names[2]);
+    // Each file once, the missing one and the one out of the module's directory unread.
+    try std.testing.expectEqual(2, found.files.len);
+    try std.testing.expectEqualStrings("src/root.zig", found.files[0]);
+    try std.testing.expectEqualStrings("src/secret/value.zig", found.files[1]);
+    try std.testing.expectEqualStrings(
+        \\//! The declarations whose value is a bare @compileError, which the API root leaves unnamed (preflight poisoned).
+        \\pub const names = [_][]const u8{
+        \\    "root.Refused",
+        \\    "root.Kept.Deeper.refused",
+        \\    "secret.value.Choice.format",
+        \\};
+        \\
+    , try render(a, found.names));
+    try std.testing.expectEqualStrings("out\\ dir/p.zig: \\\n  /a\\ b/root.zig \\\n  /c/$$x.zig\n", try depfile(a, "out dir/p.zig", &.{ "/a b/root.zig", "/c/$x.zig" }));
+}
+
+test "a module rooted at the package's top names its files from there" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "lib");
+    try tmp.dir.writeFile(io, .{ .sub_path = "main.zig", .data = "pub const lib = @import(\"lib/a.zig\");\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/a.zig", .data = "pub const b = @import(\"b.zig\");\npub fn no() void {\n    @compileError(\"no\");\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/b.zig", .data = "pub const A = enum { x, pub const no = @compileError(\"no\"); };\n" });
+    const found = try scan(a, io, tmp.dir, &.{"main.zig"});
+    try std.testing.expectEqual(2, found.names.len);
+    try std.testing.expectEqualStrings("lib.a.no", found.names[0]);
+    try std.testing.expectEqualStrings("lib.b.A.no", found.names[1]);
+}

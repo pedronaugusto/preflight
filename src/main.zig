@@ -78,6 +78,7 @@ pub fn main(init: std.process.Init) !void {
             try checks.docs.check(&c, try c.options(args.config));
         },
         .deprecations => |args| try deprecationsCommand(init.io, a, args),
+        .poisoned => |args| try poisonedCommand(&c, args),
         .lint => |args| {
             // A passing lint prints nothing; a failing one prints all it found, and a
             // hosted job keeps it in the summary either way.
@@ -105,6 +106,17 @@ fn deprecationsCommand(io: std.Io, a: std.mem.Allocator, args: @FieldType(Comman
     var out = std.Io.File.stdout().writerStreaming(io, &buffer);
     _ = try deprecations.run(a, io, .cwd(), .{ .std_dir = .of(std_dir.borrow().*), .write = args.write, .paths = args.paths }, &out.interface);
     try out.interface.flush();
+}
+
+/// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,
+/// absolute, for the build's cache.
+fn poisonedCommand(c: *src.Context, args: @FieldType(Command, "poisoned")) !void {
+    const found = try checks.poisoned.scan(c.a, c.io, .cwd(), args.roots);
+    const here = try std.process.currentPathAlloc(c.io, c.a);
+    const files = try c.a.alloc([]const u8, found.files.len);
+    for (found.files, files) |file, *absolute| absolute.* = try std.Io.Dir.path.resolve(c.a, &.{ here, file });
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = try checks.poisoned.render(c.a, found.names) });
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.depfile, .data = try checks.poisoned.depfile(c.a, args.out, files) });
 }
 
 /// `skip`: whether a pull request changes documentation alone, which its ci run does not test.
@@ -211,9 +223,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     try hostedRefusals(c, snapshot, args.build_option);
     const steps = try testSteps(c, config, args.test_step);
-    const roots = try facts.testRoots(a, snapshot, steps);
+    const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
     var root_values: std.ArrayList(src.Value) = .empty;
-    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(a, snapshot) });
+    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(a, snapshot, compiled_roots.step) });
     // A test root may be in what ships or in what the repository keeps beside it (its
     // checks under ci/, its benchmarks), which is linted and never shipped.
     const code = try src.collectCode(c.*, config);

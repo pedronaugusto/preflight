@@ -1382,7 +1382,44 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
 }
 
-test "a hosted job's tests run each binary in parts, one per core, and their counts add up; a local run runs it whole" {
+/// Five tests, each taking a while and marking the process it ran in: a file named by a number
+/// each process draws once, in the directory `SAMPLE_MARKS` names.
+const marking_sample =
+    \\const std = @import("std");
+    \\var drawn: ?u64 = null;
+    \\fn mark() !void {
+    \\    try std.testing.io.sleep(.fromMilliseconds(400), .awake);
+    \\    if (drawn == null) {
+    \\        var bytes: [8]u8 = undefined;
+    \\        std.testing.io.random(&bytes);
+    \\        drawn = std.mem.readInt(u64, &bytes, .little);
+    \\    }
+    \\    var env = try std.testing.environ.createMap(std.testing.allocator);
+    \\    defer env.deinit();
+    \\    var dir = try std.Io.Dir.openDirAbsolute(std.testing.io, env.get("SAMPLE_MARKS") orelse return error.NoMarks, .{});
+    \\    defer dir.close(std.testing.io);
+    \\    var name: [16]u8 = undefined;
+    \\    try dir.writeFile(std.testing.io, .{ .sub_path = try std.fmt.bufPrint(&name, "{x:0>16}", .{drawn.?}), .data = "" });
+    \\}
+    \\test "one" { try mark(); }
+    \\test "two" { try mark(); }
+    \\test "three" { try mark(); }
+    \\test "four" { try mark(); }
+    \\test "five" { try mark(); }
+    \\
+;
+
+/// The processes the marking sample's tests ran in: the marks in `dir`.
+fn marks(dir: std.Io.Dir, path: []const u8) !usize {
+    var marked = try dir.openDir(std.testing.io, path, .{ .iterate = true });
+    defer marked.close(std.testing.io);
+    var found: usize = 0;
+    var listing = marked.iterate();
+    while (try listing.next(std.testing.io)) |_| found += 1;
+    return found;
+}
+
+test "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1390,20 +1427,54 @@ test "a hosted job's tests run each binary in parts, one per core, and their cou
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test \"one\" {}\ntest \"two\" {}\ntest \"three\" {}\ntest \"four\" {}\ntest \"five\" {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = marking_sample });
     const cores = std.Thread.getCpuCount() catch 1;
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
     // Locally: one process, its one summary line.
-    const whole = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir } });
+    try tmp.dir.createDirPath(io, "whole");
+    try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "whole", a));
+    const whole = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(whole)) std.debug.print("{s}\n", .{whole.stderr});
     try std.testing.expect(command.succeeded(whole));
-    try std.testing.expect(std.mem.find(u8, whole.stderr, "(part ") == null);
     try std.testing.expect(std.mem.find(u8, whole.stderr, "5 pass (5 total)") != null);
-    // As `preflight run` asks in a hosted job: a part per core, each a run of its own, and the
-    // count check after them adds their records up to the binary's five.
-    const split = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir } });
-    if (!command.succeeded(split)) std.debug.print("{s}\n", .{split.stderr});
-    try std.testing.expect(command.succeeded(split));
-    if (cores > 1) try std.testing.expect(std.mem.find(u8, split.stderr, try a.print("(part {d}/{d})", .{ cores, cores })) != null);
+    try std.testing.expectEqual(@as(usize, 1), try marks(tmp.dir, "whole"));
+    // As `preflight run` asks in a hosted job: one run of the binary to the build, its five
+    // tests counted once, run in workers side by side.
+    try tmp.dir.createDirPath(io, "dispatched");
+    try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "dispatched", a));
+    const dispatched = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(dispatched)) std.debug.print("{s}\n", .{dispatched.stderr});
+    try std.testing.expect(command.succeeded(dispatched));
+    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "5 pass (5 total)") != null);
+    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "(part ") == null);
+    if (cores > 1) try std.testing.expect(try marks(tmp.dir, "dispatched") > 1);
+}
+
+test "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ "test \"case-0\" { @panic(\"case-0 crashes\"); }\n", try markedTests(a, "case", 1, 7) }) });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    try env.put("PREFLIGHT_TEST_SEED", "1");
+    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "case-0 crashes") != null);
+    if ((std.Thread.getCpuCount() catch 1) > 1) {
+        const said = std.mem.find(u8, result.stderr, "preflight: the worker running ") orelse return error.WorkerUnnamed;
+        try std.testing.expect(std.mem.find(u8, result.stderr[said..], "case-0 ended (") != null);
+    }
+    const names = try ranOrder(a, result.stderr);
+    std.mem.sort([]const u8, names, {}, lessThan);
+    try std.testing.expectEqual(@as(usize, 7), names.len);
+    for (names, 1..) |name, i| try std.testing.expectEqualStrings(try a.print("case-{d}", .{i}), name);
 }
 
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {

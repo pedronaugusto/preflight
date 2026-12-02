@@ -929,15 +929,20 @@ host's beside the run, is named in `Config.unsharded` and runs whole on shard 1/
 all on the others: split, one side waits on a side another shard holds (the sample's FreeBSD
 machine tests, whose host's side waits for a test's word and reads what it made). Its host
 steps act where the tests do, on shard 1/n or where `PREFLIGHT_SHARD` is unset.
-Within a hosted job, each test binary runs as one process per core of the runner, side by side,
-each its hash share of the job's shard (`--preflight-part=i/n`): Zig's build runner asks a
-binary for its tests one at a time, so one process would hold one core. `shards` counts jobs;
-the processes are the job's own, the host's CPU count read where the build configures, never
-recorded, and the build runner's `-j` bounds how many run at once, as it does any run. `preflight
-run` asks for them (`-Dci-parts`, its own option, not a package's); a local run runs each binary
-whole, one summary line a run. An unsharded binary, one with a test runner of its own, a run that
-captures or names an output, the machine legs and the fuzzing build run in one process. Tests
-that collide when they run at once on one machine are isolation bugs, fixed in their package. A package's own jobs are declared in `ci/workflow.json`
+Within a hosted job, each test binary's tests are dispatched to workers, one per core of the
+runner (`--preflight-workers=n`): Zig's build runner asks a binary for its tests one at a time,
+so one process would hold one core. The run the build talks to starts the workers, each the
+binary again as a supervised runner with its own watchdog, hands each the next test as it
+finishes one and answers the build in its order, each test with what it wrote, fenced so no
+output lands on another test; the cores stay busy until the last test, however long each takes,
+with no record of past times. A worker that ends mid-test, a crash or its watchdog, fails that
+test with what it wrote and is started again for the rest. `shards` counts jobs; the workers
+are the job's own, the host's CPU count read where the build configures, never recorded.
+`preflight run` asks for them (`-Dci-parts`, its own option, not a package's); a local run runs
+each binary in one process, one summary line a run. An unsharded binary, one with a test runner
+of its own, a run that captures or names an output, the machine legs and the fuzzing build run
+in one process. Tests that collide when they run at once on one machine are isolation bugs,
+fixed in their package. A package's own jobs are declared in `ci/workflow.json`
 `jobs` and run in the tiers they name (see the options below).
 In the release tier, the one cross job on Linux checks every configured target, each keeping its optional CPU and flags, by Zig's analysis alone (`ci-check -Dci-semantic=true`, which emits nothing: `-fno-emit-bin`), in Debug and in ReleaseSmall, and compiles to objects, in Debug, one target of each CPU no suite of the tier builds (the suites build x86_64 and aarch64; warp's powerpc64 is such a CPU). Analysis catches what a target's or a mode's branches hold, a Windows-only error and a ReleaseSmall-only one alike, but no instruction: inline assembly and C sources compile only in a build for their CPU, the suites' and the job's own. Full builds of every target took warp's job past its limit, their objects thrown away. The builds run side by side, as many at once as the runner's cores and memory hold (`PREFLIGHT_JOBS` where the plan sets it), each at its share of them as `-j`, each one's output written whole once it ends; one the system kills runs again alone once the others end. The checks run on their host's baseline CPU target, so a
 binary built once serves every runner model.

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A hosted job's test step dispatches each test binary's tests to workers instead of splitting them into parts: the run the build talks to starts one worker per core of the runner (`--preflight-workers=n`), each the binary again as a supervised runner with its own watchdog, hands each worker the next test as it finishes one, and answers Zig's build runner in its order, each test with the output its worker fenced for it. A hash split into parts gave each part the same count of tests, not the same time: warp's Windows Debug job (land/decompress-reset, run 46882778713) ended three parts at 293 to 309 s and ran out of its job's time with the fourth still running at 404 s. Dispatched, the cores stay busy until the last test, bounded by the longest one, with no record of past times. A worker that ends mid-test, a crash or its watchdog, fails that test with what it wrote and is started again for the tests after it; the build runner counts it as a failure, not a crash. The binary is one run and one record to the build again (`--preflight-part` stays the runner's, for a run by hand). Tests that collide when they run at once on one machine are isolation bugs of their package's, as across jobs.
+
 ## [0.20.0] - 2026-12-01
 
 ### Breaking

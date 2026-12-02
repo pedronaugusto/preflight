@@ -10,6 +10,7 @@ const options = @import("preflight_runner_options");
 const bound = @import("preflight_watchdog");
 const inbound = @import("runner/input.zig");
 const process_tree = @import("runner/tree.zig");
+const dispatch = @import("runner/dispatch.zig");
 const cpu_time = @import("preflight_cputime");
 const test_timeout: std.Io.Duration = .fromNanoseconds(options.test_timeout_ns);
 const testing = std.testing;
@@ -382,6 +383,9 @@ pub fn main(init: std.process.Init.Minimal) void {
     const args = init.args.toSlice(allocator.allocator()) catch @panic("test runner arguments");
     var listen = false;
     var lifeline: ?[]const u8 = null;
+    run_args = args;
+    worker_token = dispatch.token(args);
+    workers = dispatch.wanted(args) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ dispatch.workers_flag, err });
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) listen = true;
         if (std.mem.startsWith(u8, arg, "--cache-dir=")) build_cache = arg["--cache-dir=".len..];
@@ -499,14 +503,21 @@ fn serve(init: std.process.Init.Minimal) !void {
         const header = try server.receiveMessage();
         switch (header.tag) {
             .exit => {
+                if (dispatcher) |d| {
+                    d.finish();
+                    progress.line(io, "{d} tests across {d} workers in {d:.1}s", .{ order.len, d.workers.len, seconds(started.untilNow(io).raw.nanoseconds) });
+                    return;
+                }
                 progress.line(io, "{d} tests in {d:.1}s, the {d} under a second taking {d:.1}s of it", .{ tests_timed, seconds(started.untilNow(io).raw.nanoseconds), tests_timed - tests_slow, seconds(quick_ns) });
                 return;
             },
             .query_test_metadata => {
                 try metadata(&server);
-                try counted(init);
+                // A worker's tests are its dispatcher's, which counts them.
+                if (worker_token == null) try counted(init);
+                if (dispatching()) dispatcher = try startDispatch(init);
             },
-            .run_test => try runTest(&server, init),
+            .run_test => if (dispatcher) |d| try answer(&server, d) else try runTest(&server, init),
             else => return error.UnexpectedRunnerMessage,
         }
     }
@@ -1100,6 +1111,46 @@ fn seconds(ns: i96) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
 }
 
+/// The run's own command line, which a dispatcher's workers take.
+var run_args: []const [:0]const u8 = &.{};
+/// The fence token a worker writes after each test's output; null in a process that is no worker.
+var worker_token: ?[]const u8 = null;
+/// The workers the build asks this run to dispatch its tests to (`dispatch.workers_flag`).
+var workers: ?usize = null;
+/// The dispatch serving the build's requests, where this run dispatches.
+var dispatcher: ?*dispatch.Dispatch = null;
+/// The Io of the dispatcher's threads and workers.
+var dispatch_threaded: std.Io.Threaded = undefined;
+
+/// Whether this run hands its tests to workers: the build asked for more than one, there are
+/// more tests than one, and this process can start others.
+fn dispatching() bool {
+    if (!Supervisor.possible or worker_token != null) return false;
+    const count = workers orelse return false;
+    return count > 1 and order.len > 1;
+}
+
+fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
+    const gpa = std.heap.page_allocator;
+    dispatch_threaded = .init(gpa, .{ .environ = init.environ });
+    const names = try gpa.alloc([]const u8, order.len);
+    for (order, names) |index, *name| name.* = builtin.test_functions[index].name;
+    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, workers.?, testing.random_seed, &.{Supervisor.flag});
+}
+
+/// Answers the build's request for a test from the dispatch: what the test wrote, then its result.
+fn answer(server: *std.zig.Server, d: *dispatch.Dispatch) !void {
+    const index = try server.receiveBody_u32();
+    try server.serveStringMessage(.test_started, &.{});
+    const result = d.result(index);
+    if (result.output.len != 0) {
+        _ = std.debug.lockStderr(&.{});
+        defer std.debug.unlockStderr();
+        try std.Io.File.stderr().writeStreamingAll(io, result.output);
+    }
+    try server.serveTestResults(.{ .index = index, .flags = result.flags });
+}
+
 fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     const index = try server.receiveBody_u32();
     const test_fn = builtin.test_functions[order[index]];
@@ -1144,6 +1195,15 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
             // Not a fuzz test of this run: the build would still fuzz it here.
             fuzz_called = false;
         }
+    }
+    // A worker fences the test's output, the build's protocol after it: its dispatcher hands
+    // the build what came before the fence as the test's.
+    if (worker_token) |fence_token| {
+        var fence_buffer: [128]u8 = undefined;
+        const mark = try dispatch.fence(&fence_buffer, fence_token, index);
+        _ = std.debug.lockStderr(&.{});
+        defer std.debug.unlockStderr();
+        try diagnosticsFile().writeStreamingAll(io, mark);
     }
     try server.serveTestResults(.{ .index = index, .flags = .{
         .status = status,

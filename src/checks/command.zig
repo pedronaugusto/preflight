@@ -119,6 +119,11 @@ pub const SideBySide = struct {
     }
 };
 
+/// Runs `argv` as `execute` does, ended as a failure once its tree makes no progress for `limit`.
+pub fn within(c: src.Context, name: []const u8, argv: []const []const u8, limit: std.Io.Duration) !void {
+    if (!try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = limit })) return error.CommandFailed;
+}
+
 /// Whether a finished child exited with status 0.
 pub fn succeeded(result: std.process.RunResult) bool {
     return result.term == .exited and result.term.exited == 0;
@@ -130,13 +135,20 @@ const Wait = aegis.units.Duration(.second, u32);
 /// The waits between attempts: 5 s, then 10 s.
 pub const backoff = [_]std.Io.Duration{ Wait.literal("5s").toIoDuration(), Wait.literal("10s").toIoDuration() };
 
-/// Runs `argv` up to three times, waiting `backoff` on `c.io` between
-/// attempts, for a fetch the network may fail.
+/// How long an attempt of a fetch may make no progress (its tree uses no CPU time) before it is
+/// ended and tried again: a fetch stalled on the network waits, silent, until the job's time
+/// runs out (warp's documented snippets, run 46899732754: 588 s in its fetch, where every
+/// other job's took 15 to 33 s from the same packages).
+pub const stall = stall_wait.toIoDuration();
+const stall_wait = Wait.literal("60s");
+
+/// Runs `argv` up to three times, waiting `backoff` on `c.io` between attempts, for a fetch the
+/// network may fail or stall: an attempt that makes no progress for `stall` fails.
 pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
     for (0..backoff.len + 1) |attempt| {
-        execute(c, name, argv) catch |err| {
+        within(c, name, argv, stall) catch |err| {
             if (attempt == backoff.len) return err;
-            c.report("preflight: fetch failed; retry {d}/{d}\n", .{ attempt + 2, backoff.len + 1 });
+            c.report("preflight: fetch failed or made no progress for {d} s; retry {d}/{d}\n", .{ stall_wait.raw(), attempt + 2, backoff.len + 1 });
             try std.Io.sleep(c.io, backoff[attempt], .awake);
             continue;
         };
@@ -248,4 +260,39 @@ test "the fetch configures the job's build, first with no options, then with its
     try std.testing.expectEqual(@as(usize, 5), passes[1].len);
     try std.testing.expectEqualStrings("-Dci-lint=false", passes[1][4]);
     try std.testing.expectEqual(@as(usize, 1), (try fetches(arena.allocator(), &.{ "zig", "build" }, "")).len);
+}
+
+test "each attempt of a fetch is bounded by the stall limit, and one that ends there is tried again" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Bound = struct {
+        var limits: [8]?std.Io.Duration = undefined;
+        var calls: usize = 0;
+        /// The bound ending each attempt at its limit, as a stalled fetch is ended.
+        fn stalled(_: src.Context, child: src.Child) anyerror!bool {
+            limits[calls] = child.limit;
+            calls += 1;
+            return false;
+        }
+    };
+    Bound.calls = 0;
+    var clock: @import("shakedown").Clock = .init(std.testing.io, .{});
+    const c: src.Context = .{ .a = arena.allocator(), .io = clock.io(), .bound = Bound.stalled };
+    const Attempt = struct {
+        result: anyerror!void = {},
+        fn run(context: src.Context, attempt: *@This()) void {
+            attempt.result = retry(context, "fetch", &.{ "zig", "build", "--list-steps" });
+        }
+    };
+    var attempt: Attempt = .{};
+    const thread = try std.Thread.spawn(.{}, Attempt.run, .{ c, &attempt });
+    const barrier: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } };
+    for (backoff) |wait| {
+        try clock.awaitArmed(1, barrier);
+        clock.advance(wait);
+    }
+    thread.join();
+    try std.testing.expectError(error.CommandFailed, attempt.result);
+    try std.testing.expectEqual(backoff.len + 1, Bound.calls);
+    for (Bound.limits[0..Bound.calls]) |limit| try std.testing.expectEqual(stall.nanoseconds, limit.?.nanoseconds);
 }

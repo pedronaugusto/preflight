@@ -29,6 +29,10 @@ fn job(text: []const u8, name: []const u8) ![]const u8 {
 /// The first tools attempt's deadline: a build's on a tools-cache miss, a setup's on a hit.
 const first_attempt = "${{ steps.setup.outputs.tools-hit == 'true' && 5 || 30 }}";
 
+/// A step's condition that the run is on the default branch: a cache a run saves elsewhere
+/// is that branch's alone, which no landing after it restores.
+const on_main = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+
 fn contains(text: []const u8, expected: []const u8) !void {
     try std.testing.expect(std.mem.find(u8, text, expected) != null);
 }
@@ -419,7 +423,7 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     const save = std.mem.find(u8, gate, "uses: actions/cache/save@").?;
     try std.testing.expect(restore < run and run < save);
     try contains(gate, try a.print("path: {s}cache/f\n", .{store}));
-    try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && matrix.step == 'ci-fuzz'\n");
+    try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz'\n");
     // Findings, their tapes among them, and the corpora, an input that crashed the fuzzer too.
     try contains(gate, try a.print("            {s}findings\n            {s}cache/f\n", .{ store, store }));
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the
@@ -510,13 +514,43 @@ test "the setup restores the package, product, compile and tool caches, and the 
     for ([_][]const u8{ "gate", "master" }) |name| {
         const body = try job(text, name);
         const run = std.mem.find(u8, body, "        id: suite\n") orelse return error.MissingRun;
-        const step = std.mem.find(u8, body, "      - name: Save the caches\n        if: always() && steps.setup.outcome == 'success'\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n") orelse return error.MissingSave;
+        const step = std.mem.find(u8, body, "      - name: Save the caches\n        if: always() && " ++ on_main ++ " && steps.setup.outcome == 'success'\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n") orelse return error.MissingSave;
         try std.testing.expect(run < step);
         for ([_][]const u8{ "packages", "products", "compiled", "tools" }) |cache| {
             try contains(body[step..], try a.print("          {s}-key: ${{{{ steps.setup.outputs.{s}-key }}}}\n", .{ cache, cache }));
             try contains(body[step..], try a.print("          {s}-hit: ${{{{ steps.setup.outputs.{s}-hit }}}}\n", .{ cache, cache }));
         }
     }
+}
+
+test "only a run on main saves a cache: every save in the shared workflow is the default branch's alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try read(arena.allocator(), ".github/workflows/zig.yml");
+    var saves: usize = 0;
+    var at: usize = 0;
+    while (std.mem.findPos(u8, text, at, "      - name: ")) |start| {
+        const end = std.mem.findPos(u8, text, start + 1, "      - name: ") orelse text.len;
+        at = start + 1;
+        const step = text[start..end];
+        const saving = std.mem.find(u8, step, "uses: actions/cache/save@") != null or std.mem.find(u8, step, "uses: ./.preflight/.github/actions/save\n") != null;
+        if (!saving) continue;
+        saves += 1;
+        try contains(step, "        if: always() && " ++ on_main ++ " && ");
+    }
+    // The held git and the caches in the gate and the master job, and the fuzz corpora.
+    try std.testing.expectEqual(5, saves);
+}
+
+test "the tools are keyed by the package's ci directory alone, and no earlier set is restored" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const setup = try read(arena.allocator(), ".github/actions/setup/action.yml");
+    const line = "        key: preflight-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ hashFiles(format('{0}/ci/**', inputs.working-directory)) }}\n";
+    const key = std.mem.find(u8, setup, line) orelse return error.MissingToolsKey;
+    try std.testing.expectEqual(1, std.mem.count(u8, setup, "key: preflight-tools-"));
+    const next = std.mem.findPos(u8, setup, key, "    - name: ") orelse setup.len;
+    try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
 }
 
 test "each job of the gate names its token's permissions, and none writes" {

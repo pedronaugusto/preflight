@@ -20,6 +20,9 @@ pub const Child = struct {
     /// Its output whole once it ends, each stream's, as `bounded.Command.whole` writes it, where runs
     /// side by side would interleave their lines; the plain run (no bound) forwards it as it comes.
     whole: bool = false,
+    /// How long its process tree may make no progress (use no CPU time) before the bound ends
+    /// it, as a failure; null bounds it by the hosted job's deadline alone.
+    limit: ?std.Io.Duration = null,
 };
 
 /// A run's memory at its most, in bytes: its whole tree's, and any one process's of it.

@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The caches are saved by runs on main alone, the scheduled nightly and a dispatched release, and every branch restores main's: GitHub keeps a branch's caches for that branch alone, so what a `land/` run saved no landing after it restored, and it crowded main's out of the repository's 10 GB. The held git, the packages, what Zig builds for itself, the package's compile cache, the external tools and the fuzz corpora each save only where `github.ref` is the default branch.
 - The external tools' cache is keyed by the package's `ci/` directory alone, where its setup program names each tool's release (relic's `ci/setup.zig`), not by its build script and manifest too: every landing that touched either installed every tool again in every job.
 
+### Fixed
+
+- A fetch attempt that makes no progress for 60 s (its process tree uses no CPU time) is ended and tried again, as a failed one is: a fetch stalled on the network sat silent until the job's time ran out (warp's documented snippets, run 46899732754: 588 s in its fetch, where the other jobs' took 15 to 33 s from the same packages). A bounded child takes its own no-progress limit (`Child.limit`).
+
 ## [0.20.0] - 2026-12-01
 
 ### Breaking

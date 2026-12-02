@@ -115,14 +115,17 @@
             .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
         },
         // The machines' gzip (vm/gzip.zig) and FreeBSD's image layer (vm/freebsd.zig): the family's
-        // codecs, pinned as bay pins them, which bay requires of one version in one graph.
+        // codecs, pinned as bay pins them, which bay requires of one version in one graph; lazy,
+        // fetched by a build that boots a machine and by preflight's own.
         .warp = .{
             .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
             .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
+            .lazy = true,
         },
         .hold = .{
             .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.1#96c48907c004efecc5c9f1d79d38f9472a960501",
             .hash = "hold-0.2.1-jtBieqAABgDwckWwj0zxycUASQ5fvf_Px5aNR82Pio1Z",
+            .lazy = true,
         },
     },
     .dev_dependencies = .{

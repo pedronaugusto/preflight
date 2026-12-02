@@ -125,6 +125,7 @@ const Fuzzing = if (builtin.fuzz) struct {
         @disableInstrumentation();
         process = init;
         var fixed: std.heap.FixedBufferAllocator = .init(&arg_buffer);
+        // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
         const args = try init.args.toSlice(fixed.allocator());
         var cache_dir: ?[]const u8 = null;
         for (args[1..]) |arg| {
@@ -392,6 +393,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     takeDiagnostics();
     var arg_buffer: [8192]u8 = undefined;
     var allocator: std.heap.FixedBufferAllocator = .init(&arg_buffer);
+    // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
     const args = init.args.toSlice(allocator.allocator()) catch @panic("test runner arguments");
     var listen = false;
     var lifeline: ?[]const u8 = null;

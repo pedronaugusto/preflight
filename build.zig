@@ -196,8 +196,8 @@ pub fn dev(b: *std.Build, _: type) void {
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = .debug }).module("aegis");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = .debug }).module("almanac");
     // The machines' codecs (vm/gzip.zig, vm/freebsd.zig), which the suite tests.
-    const warp = package.dependency("warp", .{ .target = target, .optimize = .debug }).module("warp");
-    const hold = package.dependency("hold", .{ .target = target, .optimize = .debug }).module("hold");
+    const warp = (package.dependencyLazy("warp", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("warp");
+    const hold = (package.dependencyLazy("hold", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("hold");
     const test_step = b.step("test", "Run the shared check regression suite");
     // The integration tests run fixture packages the way their authors do: through bay; and
     // the checks read CHANGELOG.md with bay's reader of it.
@@ -374,8 +374,9 @@ pub fn dev(b: *std.Build, _: type) void {
     check.dependOn(&executable.step);
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
-    // linted, on every host. The test machines' programs join every `check` in addCi.
+    // linted, on every host. So are the test machines' programs, which no package's check builds.
     check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis).step);
+    vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.
     // A warm run's bound, each named for its run, which only a run with the fixtures has.

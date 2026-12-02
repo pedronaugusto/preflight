@@ -24,6 +24,7 @@ const Given = struct {
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
+    // The arguments the build writes before a run, not a command line: std, as the test runner's.
     const args = try init.minimal.args.toSlice(a);
     const given = parse(a, args) catch |err| fail("{s} ({t})\n", .{ usage, err });
     const environ = init.environ_map;

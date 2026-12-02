@@ -313,9 +313,6 @@ const Steps = struct {
         objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .targets = targets, .check = own_check, .semantic = steps.semantic });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
-        // After the projection too: the machines' programs are built for their own targets, in
-        // their own mode, never projected.
-        vm.addCheck(b, pkg, check);
         addCommandSteps(b, package, executable, config);
         // The steps CI runs tests under, whose runs make a file a test root: `ci` holds the
         // tests, and the fuzzer and the hardened profile run the steps they name.

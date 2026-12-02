@@ -143,22 +143,25 @@ fn guestPath(b: *std.Build, path: std.Build.Step.Run.DecoratedLazyPath, zig: std
 /// The machine a run's target needs.
 pub const Kind = enum { riscv64_linux, x86_64_freebsd };
 
-/// Compiles under `check`, running nothing, what only a `-Dci-vm` build would otherwise build:
-/// preflight-vm, the machines' host side, for x86_64 Linux, the one host that runs both
-/// machines, and each machine's first process. Those builds run on the hosted x86_64 Linux
-/// runner alone, so code no Mac compiles broke first in a consumer's release run (preflight
-/// 4b63ed1's preflight-vm did not compile there); compiled here, a gate on any host builds it.
-/// Neither needs a machine's pins or an image.
+/// Compiles under preflight's own `check`, running nothing, what only a `-Dci-vm` build would
+/// otherwise build: preflight-vm, the machines' host side, for x86_64 Linux, the one host that
+/// runs both machines, and each machine's first process. Those builds run on the hosted x86_64
+/// Linux runner alone, so code no Mac compiles broke first in a consumer's release run
+/// (preflight 4b63ed1's preflight-vm did not compile there); compiled in preflight's gate, on
+/// every host, it is built before any consumer runs it. A package's `check` compiles none of
+/// it: the programs are preflight's, and their codecs (warp, hold) are fetched only by a build
+/// that boots a machine. Neither needs a machine's pins or an image.
 pub fn addCheck(b: *std.Build, pkg: *std.Build, check: *std.Build.Step) void {
     const linux = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
-    check.dependOn(&b.addObject(.{ .name = "preflight-vm", .root_module = hostModule(b, pkg, linux) }).step);
-    for ([_]Kind{ .riscv64_linux, .x86_64_freebsd }) |kind| check.dependOn(&b.addObject(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, kind) }).step);
+    check.dependOn(&b.addObject(.{ .name = "preflight-vm", .root_module = hostModule(b, pkg, linux) orelse return }).step);
+    for ([_]Kind{ .riscv64_linux, .x86_64_freebsd }) |kind| check.dependOn(&b.addObject(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, kind) orelse return }).step);
 }
 
 /// A machine's first process, preflight's own (vm/guest.zig, vm/freebsd/guest.zig), for that
-/// machine's target. It needs no image to compile: `addCheck` compiles both, so the code a
-/// machine boots is built, and linted, on every host, not only under `-Dci-vm`.
-pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) *std.Build.Module {
+/// machine's target; null until warp, its gzip, is fetched. It needs no image to compile:
+/// `addCheck` compiles both, so the code a machine boots is built, and linted, on every host,
+/// not only under `-Dci-vm`.
+pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) ?*std.Build.Module {
     const target = switch (kind) {
         .riscv64_linux => b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .none }),
         .x86_64_freebsd => b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .freebsd }),
@@ -173,7 +176,7 @@ pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) *std.Build.Module
         .link_libc = kind == .x86_64_freebsd,
         .imports = &.{
             .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
-            .{ .name = "warp", .module = pkg.dependency("warp", .{ .target = target, .optimize = .safe }).module("warp") },
+            .{ .name = "warp", .module = (pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null).module("warp") },
         },
     });
 }
@@ -181,20 +184,21 @@ pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) *std.Build.Module
 /// The runs each machine takes.
 const Runs = std.EnumArray(Kind, std.ArrayList(*std.Build.Step.Run));
 
-fn runner(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) *std.Build.Step.Compile {
-    return b.addExecutable(.{ .name = "preflight-vm", .root_module = hostModule(b, pkg, host) });
+fn runner(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?*std.Build.Step.Compile {
+    return b.addExecutable(.{ .name = "preflight-vm", .root_module = hostModule(b, pkg, host) orelse return null });
 }
 
-/// preflight-vm's module, the machines' host side (vm/host.zig), for `target`.
-fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
+/// preflight-vm's module, the machines' host side (vm/host.zig), for `target`; null until warp
+/// and hold, its gzip and tar, are fetched.
+fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Module {
     return b.createModule(.{
         .root_source_file = pkg.path("src/vm/host.zig"),
         .target = target,
         .optimize = .safe,
         .imports = &.{
             .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
-            .{ .name = "warp", .module = pkg.dependency("warp", .{ .target = target, .optimize = .safe }).module("warp") },
-            .{ .name = "hold", .module = pkg.dependency("hold", .{ .target = target, .optimize = .safe }).module("hold") },
+            .{ .name = "warp", .module = (pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null).module("warp") },
+            .{ .name = "hold", .module = (pkg.dependencyLazy("hold", .{ .target = target, .optimize = .safe }) catch return null).module("hold") },
         },
     });
 }
@@ -206,8 +210,8 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
     // Fetched on first use: a build that asks for the machine configures again once they land.
     const alpine = pkg.dependencyLazy("alpine_riscv64", .{}) catch return null;
     const rootfs = pkg.dependencyLazy("alpine_riscv64_rootfs", .{}) catch return null;
-    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .riscv64_linux) });
-    const vm = runner(b, pkg, host);
+    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .riscv64_linux) orelse return null });
+    const vm = runner(b, pkg, host) orelse return null;
     const boot = b.addRunArtifact(vm);
     boot.addArg("image");
     boot.addDirectoryArg2(alpine.path("."), .{});
@@ -244,8 +248,8 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
 fn freebsdMachine(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?Machine {
     const kernel_set = pkg.dependencyLazy("freebsd_amd64_kernel", .{}) catch return null;
     const runtime = pkg.dependencyLazy("freebsd_amd64_runtime", .{}) catch return null;
-    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .x86_64_freebsd) });
-    const vm = runner(b, pkg, host);
+    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .x86_64_freebsd) orelse return null });
+    const vm = runner(b, pkg, host) orelse return null;
     const make = b.addRunArtifact(vm);
     make.addArg("freebsd-image");
     make.addDirectoryArg2(kernel_set.path("."), .{});

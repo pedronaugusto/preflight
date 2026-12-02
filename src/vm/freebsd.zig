@@ -5,7 +5,7 @@
 //! manifest: the kernel distribution set (`kernel.txz`) and the runtime OCI
 //! image, whose one layer is the base system a program needs (the run-time
 //! linker, libc, libthr, sh). The release's `base.txz` is not among them: Zig's
-//! package fetch refuses its hard links (the ustar.zig header), and the loader
+//! package fetch refuses its hard links (std.tar leaves them out), and the loader
 //! ships only there, so the machine has none: QEMU starts the kernel at its PVH
 //! entry (`-kernel`), with its environment on the command line. The kernel mounts
 //! as its root an ISO 9660 image with Rock Ridge (iso9660.zig) made here from the
@@ -17,7 +17,8 @@ const builtin = @import("builtin");
 const aegis = @import("aegis");
 const Io = std.Io;
 const iso9660 = @import("iso9660.zig");
-const ustar = @import("ustar.zig");
+const hold = @import("hold");
+const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
 const Ending = @import("ending.zig").Ending;
 
@@ -58,7 +59,7 @@ pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     defer root.deinit();
     var runtime = try cwd.openDir(io, paths.runtime, .{});
     defer runtime.close(io);
-    for (try layers(io, gpa, runtime)) |layer| try addLayer(&root, layer);
+    for (try layers(io, gpa, runtime)) |layer| try addLayer(gpa, &root, layer);
 
     var modules = try kernel_set.openDir(io, "boot/kernel", .{ .iterate = true });
     defer modules.close(io);
@@ -94,7 +95,7 @@ fn layers(io: Io, gpa: std.mem.Allocator, image_dir: Io.Dir) ![]const []const u8
     const out = try gpa.alloc([]const u8, manifest.layers.len);
     for (manifest.layers, out) |layer, *bytes| {
         const data = try blob(io, gpa, image_dir, layer.digest);
-        bytes.* = if (std.mem.endsWith(u8, layer.mediaType, "+gzip")) try gunzip(gpa, data) else if (std.mem.endsWith(u8, layer.mediaType, ".tar")) data else return error.OciLayerType;
+        bytes.* = if (std.mem.endsWith(u8, layer.mediaType, "+gzip")) try gzip.decompress(gpa, data, .limited(limit)) else if (std.mem.endsWith(u8, layer.mediaType, ".tar")) data else return error.OciLayerType;
     }
     return out;
 }
@@ -115,25 +116,39 @@ fn blob(io: Io, gpa: std.mem.Allocator, image_dir: Io.Dir, digest: []const u8) !
 
 /// A layer's members into the root image; a whiteout (a later layer removing
 /// what an earlier one holds) is refused, as the runtime image has one layer.
-fn addLayer(root: *iso9660.Writer, layer: []const u8) !void {
-    var r: ustar.Reader = .{ .bytes = layer };
+/// hold's tar reader reads the layer's ustar, pax and GNU long names and its hard links, which
+/// std.tar leaves out; a member the root image cannot hold (a device, a fifo) is refused. The
+/// image keeps each file's bytes and each link's target as given: they are `gpa`'s.
+fn addLayer(gpa: std.mem.Allocator, root: *iso9660.Writer, layer: []const u8) !void {
+    var input: Io.Reader = .fixed(layer);
+    var buffer: [4096]u8 = undefined;
+    var r: hold.tar.Reader = .init(gpa, &input, &buffer, .{});
+    defer r.deinit();
     while (try r.next()) |e| {
         const base = std.Io.Dir.path.basename(e.name);
         if (std.mem.startsWith(u8, base, ".wh.")) return error.OciWhiteout;
         switch (e.kind) {
-            .directory => try root.add(.{ .name = e.name, .kind = .directory, .mode = e.mode, .uid = e.uid, .gid = e.gid }),
-            .file => try root.add(.{ .name = e.name, .kind = .file, .mode = e.mode, .uid = e.uid, .gid = e.gid, .data = e.data }),
-            .symlink => try root.add(.{ .name = e.name, .kind = .symlink, .mode = e.mode, .uid = e.uid, .gid = e.gid, .data = e.link }),
-            .hard_link => try root.link(e.name, e.link),
+            .hardlink => try root.link(e.name, e.link),
+            .directory, .file, .symlink => try root.add(.{
+                .name = e.name,
+                .kind = switch (e.kind) {
+                    .directory => .directory,
+                    .file => .file,
+                    else => .symlink,
+                },
+                // A tar header always carries them; a member without is no layer's.
+                .mode = e.mode orelse return error.OciLayerMember,
+                .uid = std.math.cast(u32, e.uid orelse return error.OciLayerMember) orelse return error.OciLayerMember,
+                .gid = std.math.cast(u32, e.gid orelse return error.OciLayerMember) orelse return error.OciLayerMember,
+                .data = switch (e.kind) {
+                    .file => try r.contents().allocRemaining(gpa, .limited(limit)),
+                    .symlink => try gpa.dupe(u8, e.link),
+                    else => "",
+                },
+            }),
+            .character_device, .block_device, .fifo, .other => return error.OciLayerMember,
         }
     }
-}
-
-fn gunzip(gpa: std.mem.Allocator, compressed: []const u8) ![]u8 {
-    var input: Io.Reader = .fixed(compressed);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress: std.compress.flate.Decompress = .init(&input, .gzip, &window);
-    return decompress.reader.allocRemaining(gpa, .limited(limit));
 }
 
 /// Why the machine cannot run here, or null: it is x86_64 under KVM, which only an
@@ -324,6 +339,38 @@ const Deadline = struct {
         return d.state.swap(.done, .acq_rel) == .fired;
     }
 };
+
+test "a layer's members go into the root image as written: a hard link shares its file, a name past ustar's field and a symlink as given, a device refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const part: [60]u8 = @splat('x');
+    // Past ustar's 100-byte name field: a pax record carries it.
+    const long = "usr/share/" ++ part ++ "/" ++ part;
+    var out: std.Io.Writer.Allocating = .init(a);
+    var tar: hold.tar.Writer = .init(&out.writer, &.{}, .{});
+    try tar.add(.{ .entry = .{ .kind = .directory, .name = "bin/", .mode = 0o755, .uid = 0, .gid = 0 } }, "");
+    try tar.add(.{ .entry = .{ .name = "bin/test", .mode = 0o555, .uid = 0, .gid = 0 } }, "#!/bin/sh\n");
+    // FreeBSD's `/bin/[` is `/bin/test`: what std.tar leaves out.
+    try tar.add(.{ .entry = .{ .kind = .hardlink, .name = "bin/[", .link = "bin/test", .mode = 0o555, .uid = 0, .gid = 0 } }, "");
+    try tar.add(.{ .entry = .{ .kind = .symlink, .name = long, .link = "../../bin/test", .mode = 0o777, .uid = 0, .gid = 0 } }, "");
+    try tar.finish();
+    var root: iso9660.Writer = try .init(a);
+    defer root.deinit();
+    try addLayer(a, &root, out.written());
+    const file = root.nodes.items[root.paths.get("bin/test").?];
+    const linked = root.nodes.items[root.paths.get("bin/[").?];
+    try std.testing.expectEqualStrings("#!/bin/sh\n", linked.data);
+    try std.testing.expectEqual(file.extent_of, linked.extent_of);
+    try std.testing.expectEqual(@as(u32, 0o555), file.mode);
+    try std.testing.expectEqualStrings("../../bin/test", root.nodes.items[root.paths.get(long).?].data);
+    // A device is no member of a root image.
+    var devices: std.Io.Writer.Allocating = .init(a);
+    var with_device: hold.tar.Writer = .init(&devices.writer, &.{}, .{});
+    try with_device.add(.{ .entry = .{ .kind = .character_device, .name = "dev/null", .mode = 0o666, .uid = 0, .gid = 0 } }, "");
+    try with_device.finish();
+    try std.testing.expectError(error.OciLayerMember, addLayer(a, &root, devices.written()));
+}
 
 test "a run's ending is named from its status, a failure, a panic on the console, or the deadline" {
     try std.testing.expectEqual(Outcome{ .ending = .{ .exited = 0 } }, classify("started\nexited 0\n", "", false));

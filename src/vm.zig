@@ -171,7 +171,10 @@ pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) *std.Build.Module
         .target = target,
         .optimize = .safe,
         .link_libc = kind == .x86_64_freebsd,
-        .imports = &.{.{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") }},
+        .imports = &.{
+            .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
+            .{ .name = "warp", .module = pkg.dependency("warp", .{ .target = target, .optimize = .safe }).module("warp") },
+        },
     });
 }
 
@@ -188,7 +191,11 @@ fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) 
         .root_source_file = pkg.path("src/vm/host.zig"),
         .target = target,
         .optimize = .safe,
-        .imports = &.{.{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") }},
+        .imports = &.{
+            .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
+            .{ .name = "warp", .module = pkg.dependency("warp", .{ .target = target, .optimize = .safe }).module("warp") },
+            .{ .name = "hold", .module = pkg.dependency("hold", .{ .target = target, .optimize = .safe }).module("hold") },
+        },
     });
 }
 

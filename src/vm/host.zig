@@ -19,6 +19,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const cpio = @import("cpio.zig");
 const seam = @import("input.zig");
+const gzip = @import("gzip.zig");
 const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
 const Ending = @import("ending.zig").Ending;
@@ -74,7 +75,7 @@ fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     defer alpine.close(io);
 
     const kernel = try seam.file(io, alpine, "boot/vmlinuz-lts", gpa, .part);
-    const raw_kernel = if (std.mem.startsWith(u8, kernel, "\x1f\x8b")) try gunzip(gpa, kernel) else kernel;
+    const raw_kernel = if (std.mem.startsWith(u8, kernel, "\x1f\x8b")) try gzip.decompress(gpa, kernel, .limited(1024 * 1024 * 1024)) else kernel;
     try cwd.writeFile(io, .{ .sub_path = paths.kernel, .data = raw_kernel });
 
     const out = try cwd.createFile(io, paths.initrd, .{});
@@ -87,7 +88,7 @@ fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     defer rootfs.close(io);
     try addTree(io, gpa, &archive, rootfs, &.{}, null);
 
-    const initramfs = try gunzip(gpa, try seam.file(io, alpine, "boot/initramfs-lts", gpa, .part));
+    const initramfs = try gzip.decompress(gpa, try seam.file(io, alpine, "boot/initramfs-lts", gpa, .part), .limited(1024 * 1024 * 1024));
     var modules: cpio.Reader = .{ .bytes = initramfs };
     while (try modules.next()) |entry| {
         const name = std.mem.trimStart(u8, entry.name, "./");
@@ -174,13 +175,6 @@ fn overlay(io: Io, gpa: std.mem.Allocator, initrd: []const u8, tree: []const u8,
     try addTreeUnder(io, gpa, &archive, root, "usr/local", &.{}, null);
     try archive.finish();
     try file_writer.interface.flush();
-}
-
-fn gunzip(gpa: std.mem.Allocator, compressed: []const u8) ![]u8 {
-    var input: Io.Reader = .fixed(compressed);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress: std.compress.flate.Decompress = .init(&input, .gzip, &window);
-    return decompress.reader.allocRemaining(gpa, .limited(1024 * 1024 * 1024));
 }
 
 /// Runs `argv` on the machine and ends as it ended: its exit code, or its signal.

@@ -194,6 +194,9 @@ pub fn dev(b: *std.Build, _: type) void {
     // preflight's own aegis: bay selects one for the whole graph.
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = .debug }).module("aegis");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = .debug }).module("almanac");
+    // The machines' codecs (vm/gzip.zig, vm/freebsd.zig), which the suite tests.
+    const warp = package.dependency("warp", .{ .target = target, .optimize = .debug }).module("warp");
+    const hold = package.dependency("hold", .{ .target = target, .optimize = .debug }).module("hold");
     const test_step = b.step("test", "Run the shared check regression suite");
     // The integration tests run fixture packages the way their authors do: through bay; and
     // the checks read CHANGELOG.md with bay's reader of it.
@@ -204,7 +207,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
     const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes

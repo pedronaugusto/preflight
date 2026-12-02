@@ -17,6 +17,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const gzip = @import("gzip.zig");
 const linux = std.os.linux;
 const Io = std.Io;
 
@@ -264,7 +265,7 @@ fn findModule(deps: []const u8, name: []const u8) ?[]const u8 {
 fn insertModule(io: Io, gpa: std.mem.Allocator, tree: []const u8, relative: []const u8) !void {
     const path = try std.Io.Dir.path.join(gpa, &.{ tree, relative });
     const file = try readFile(io, path, gpa, .part);
-    const image = if (std.mem.endsWith(u8, relative, ".gz")) try gunzip(gpa, file) else file;
+    const image = if (std.mem.endsWith(u8, relative, ".gz")) try gzip.decompress(gpa, file, .limited(256 * 1024 * 1024)) else file;
     const rc = linux.syscall3(.init_module, @intFromPtr(image.ptr), image.len, @intFromPtr(""));
     switch (linux.errno(rc)) {
         .SUCCESS, .EXIST => {},
@@ -273,13 +274,6 @@ fn insertModule(io: Io, gpa: std.mem.Allocator, tree: []const u8, relative: []co
             return error.ModuleLoad;
         },
     }
-}
-
-fn gunzip(gpa: std.mem.Allocator, compressed: []const u8) ![]u8 {
-    var input: Io.Reader = .fixed(compressed);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress: std.compress.flate.Decompress = .init(&input, .gzip, &window);
-    return decompress.reader.allocRemaining(gpa, .limited(256 * 1024 * 1024));
 }
 
 /// The full module tree, read-only through a loop device.

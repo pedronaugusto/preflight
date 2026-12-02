@@ -359,7 +359,7 @@ test "lint reads each module shape a build makes: options naming paths, an embed
         \\    // ensign's second aegis: a dependency's sources copied to another path, a module of their own.
         \\    const copies = b.addWriteFiles();
         \\    const copied_dir = copies.addCopyDirectory(b.path("src"), "copy", .{ .include_extensions = &.{".zig"} });
-        \\    const copied_file = copies.addCopyFile(b.path("src/sample.zig"), "one/sample.zig");
+        \\    const copied_file = copies.addCopyFile(b.path("src/first.zig"), "one/first.zig");
         \\    const copy_reader = b.addObject(.{ .name = "copy-reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reads_copy.zig"), .target = module.resolved_target, .imports = &.{
         \\        .{ .name = "copied", .module = b.createModule(.{ .root_source_file = copied_dir.path(b, "sample.zig"), .target = module.resolved_target }) },
         \\        .{ .name = "single", .module = b.createModule(.{ .root_source_file = copied_file, .target = module.resolved_target }) },

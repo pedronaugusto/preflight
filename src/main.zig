@@ -133,7 +133,7 @@ fn poisonedCommand(c: *src.Context, args: @FieldType(Command, "poisoned")) !void
     const found = try checks.poisoned.scan(c.a, c.io, .cwd(), args.roots);
     const here = try std.process.currentPathAlloc(c.io, c.a);
     const files = try c.a.alloc([]const u8, found.files.len);
-    for (found.files, files) |file, *absolute| absolute.* = try std.Io.Dir.path.resolve(c.a, &.{ here, file });
+    for (found.files, files) |file, *absolute| absolute.* = try std.Io.Dir.path.resolveAlloc(c.a, &.{ here, file });
     try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = try checks.poisoned.render(c.a, found.names) });
     try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.depfile, .data = try checks.poisoned.depfile(c.a, args.out, files) });
 }

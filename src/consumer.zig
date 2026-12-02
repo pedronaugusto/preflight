@@ -564,7 +564,9 @@ test "the consumers' cache takes what the build's cache compiled and keeps its p
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "global/o/abc");
     try tmp.dir.writeFile(io, .{ .sub_path = "global/o/abc/maker", .data = "compiled" });
-    try tmp.dir.createDirPath(io, "global/p/pkg-0.0.0-x");
+    // A package as Zig 0.17 keeps one it fetched: its archive.
+    try tmp.dir.createDirPath(io, "global/p");
+    try tmp.dir.writeFile(io, .{ .sub_path = "global/p/pkg-0.0.0-x.tar.gz", .data = "" });
     // An earlier preflight's consumers' cache, with a `z` of its own.
     try tmp.dir.createDirPath(io, "consumers/z");
     try tmp.dir.writeFile(io, .{ .sub_path = "consumers/z/kept", .data = "" });

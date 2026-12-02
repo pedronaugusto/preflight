@@ -22,8 +22,9 @@ pub const FetchFailure = struct { url: []const u8, term: std.process.Child.Term,
 
 /// Where the walk finds each pinned package as published.
 pub const Packages = struct {
-    /// Zig's global cache, whose `p/<hash>` is the package as fetched: the caller's, which
-    /// opens and closes it.
+    /// Zig's global cache, whose `p/<hash>.tar.gz` is the package as fetched (Zig 0.17's
+    /// archive, its files under a top directory named by the hash): the caller's, which opens
+    /// and closes it.
     global: aegis.own.Unowned(std.Io.Dir),
     /// The Zig that fetches a pin the cache lacks, or null to fetch nothing.
     zig: ?[]const u8 = null,
@@ -86,21 +87,46 @@ const Published = union(enum) { manifest: []const u8, none, failed: FetchFailure
 /// The manifest of `pin` as published, fetched first when the cache lacks it and
 /// the pin is not lazy; none when it is not there.
 fn published(a: std.mem.Allocator, io: std.Io, packages: Packages, pin: nested.Pin) !Published {
-    const path = try std.Io.Dir.path.join(a, &.{ "p", pin.hash, "build.zig.zon" });
-    if (input.file(io, packages.global.get(), path, a, .manifest)) |text| return .{ .manifest = text } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => return err,
-    }
+    if (try cached(a, io, packages.global.get(), pin.hash)) |text| return .{ .manifest = text orelse return .none };
     const zig = packages.zig orelse return .none;
     if (pin.lazy) return .none;
     const fetched = try input.run(a, io, .{ .argv = &.{ zig, "fetch", pin.url } }, .report);
     if (fetched.term != .exited or fetched.term.exited != 0) return .{ .failed = .{ .url = pin.url, .term = fetched.term, .stderr = fetched.stderr } };
-    return if (input.file(io, packages.global.get(), path, a, .manifest)) |text| .{ .manifest = text } else |err| switch (err) {
-        // A package with no manifest pins nothing.
-        error.FileNotFound => .none,
-        else => err,
-    };
+    const text = try cached(a, io, packages.global.get(), pin.hash) orelse return error.FetchedPackageMissing;
+    return .{ .manifest = text orelse return .none };
 }
+
+/// The manifest of the package `hash` in Zig's global cache `global`: null when the cache
+/// lacks it, and a null manifest when its archive holds none (a package with no manifest pins
+/// nothing). Zig 0.17 keeps a fetched package as `p/<hash>.tar.gz`, its files under a top
+/// directory named `hash`, read here through the archive to the manifest alone.
+fn cached(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8) !??[]const u8 {
+    const path = try std.Io.Dir.path.join(a, &.{ "p", try a.print("{s}.tar.gz", .{hash}) });
+    const compressed = input.file(io, global, path, a, .package_archive) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    // std's gzip and tar, not warp's and hold's: this is build-script code, and Zig gives a build script no dependency's library modules.
+    var source: std.Io.Reader = .fixed(compressed);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var decompress: std.compress.flate.Decompress = .init(&source, .gzip, &window);
+    var file_name: [std.fs.max_path_bytes]u8 = undefined;
+    var link_name: [std.fs.max_path_bytes]u8 = undefined;
+    var members: std.tar.Iterator = .init(&decompress.reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
+    const wanted = try a.print("{s}/build.zig.zon", .{hash});
+    while (try members.next()) |member| {
+        if (member.kind != .file or !std.mem.eql(u8, member.name, wanted)) continue;
+        if (member.size > manifest_limit) return error.ManifestTooLarge;
+        var manifest: std.Io.Writer.Allocating = .init(a);
+        try members.streamRemaining(member, &manifest.writer);
+        return @as(?[]const u8, manifest.written());
+    }
+    return @as(?[]const u8, null);
+}
+
+/// The most a package's manifest in its archive holds that the walk reads, as a manifest on
+/// disk (input's `.manifest`).
+const manifest_limit = 1024 * 1024;
 
 /// A package's name, from its hash: `name-version-digest`, a name holding no `-`. A package
 /// whose manifest names none (a tarball with no `build.zig.zon`, as a grammar or a C library's
@@ -146,6 +172,23 @@ pub fn describe(w: *std.Io.Writer, found: []const Conflict) std.Io.Writer.Error!
     }
 }
 
+/// The package `hash` as Zig 0.17 keeps one it fetched in the global cache `global`:
+/// `p/<hash>.tar.gz`, a gzip of a tar whose files are under a top directory named `hash`, here
+/// its manifest alone.
+fn testArchive(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, manifest: []const u8) !void {
+    var tar: std.Io.Writer.Allocating = .init(a);
+    var archive: std.tar.Writer = .{ .underlying_writer = &tar.writer };
+    try archive.writeFileBytes(try a.print("{s}/build.zig.zon", .{hash}), manifest, .{});
+    try archive.finishPedantically();
+    var gzip: std.Io.Writer.Allocating = .init(a);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var raw: std.compress.flate.Compress.Raw = try .init(&gzip.writer, &window, .gzip);
+    try raw.writer.writeAll(tar.written());
+    try raw.finish();
+    try global.createDirPath(io, "p");
+    try global.writeFile(io, .{ .sub_path = try a.print("p/{s}.tar.gz", .{hash}), .data = gzip.written() });
+}
+
 test "two packages that pin a third at two revisions are a conflict; one revision, or two lines it names to coexist, are not" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -161,11 +204,9 @@ test "two packages that pin a third at two revisions are a conflict; one revisio
         .{ ensign, ".{ .name = .ensign, .dependencies = .{ .aegis = .{ .url = \"git+https://e.invalid/aegis#4\", .hash = \"" ++ aegis4 ++ "\" } } }" },
         .{ aegis4, ".{ .name = .aegis }" },
         .{ aegis5, ".{ .name = .aegis }" },
-    }) |package| {
-        const dir = try std.Io.Dir.path.join(a, &.{ "p", package[0] });
-        try tmp.dir.createDirPath(io, dir);
-        try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ dir, "build.zig.zon" }), .data = package[1] });
-    }
+    }) |package| try testArchive(a, io, tmp.dir, package[0], package[1]);
+    // As Zig 0.17 keeps them: archives alone, no package unpacked.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "p/" ++ ensign, .{}));
     const root = ".{ .name = .bay, .dependencies = .{ .aegis = .{ .url = \"git+https://e.invalid/aegis#5\", .hash = \"" ++ aegis5 ++ "\" }, .ensign = .{ .url = \"git+https://e.invalid/ensign#1\", .hash = \"" ++ ensign ++ "\" } } }";
     const found = (try conflicts(a, io, root, "bay", .{ .global = .of(tmp.dir) })).conflicts;
     try std.testing.expectEqual(@as(usize, 1), found.len);

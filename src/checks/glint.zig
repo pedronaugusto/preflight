@@ -637,7 +637,7 @@ test "an analysis glint did not finish is never a pass, whatever its findings" {
     // Source its lowering rejects.
     try f.file("src/root.zig", "pub fn twice() void {\n    const a = 1;\n    const a = 2;\n    _ = a;\n}\n");
     try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
-    // A budget glint.json writes, which preflight passes to nothing.
+    // A key glint's configuration does not hold, refused as glint refuses it.
     try f.file("src/root.zig", "pub const x = 1;\n");
     try f.file("glint.json", "{\"fact_budget\":4000000}");
     try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);

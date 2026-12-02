@@ -448,41 +448,37 @@ fn nameOf(rule: glint.Rule) []const u8 {
     return @tagName(rule);
 }
 
-/// The options the repository's glint.json sets, onto `base`: each key it writes, and none it
-/// leaves out, so preflight's defaults hold where it is silent. No glint.json sets none.
+/// The options the repository's glint.json sets, onto `base`, read as glint reads them
+/// (`glint.cli.configure`: a key it does not hold, a profile it does not have and a limit out
+/// of range are refused there). A key glint.json leaves out is glint's default, which is
+/// preflight's too, so preflight's defaults hold where it is silent. No glint.json sets none.
 fn glintOptions(c: *src.Context, base: *glint.Config) !void {
     const bytes = seam.document(c.io, c.directory(), "glint.json", c.a, .source) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
-    const written = std.json.parseFromSliceLeaky(src.Value, c.a, bytes, .{}) catch {
-        c.fail("glint.json: not JSON, so glint's options are not read", .{});
-        return;
-    };
-    const options = std.json.parseFromSliceLeaky(glint.cli.Configuration, c.a, bytes, .{}) catch |err| {
+    const configured = glint.cli.configure(c.a, bytes) catch |err| {
         c.fail("glint.json: not a configuration glint reads ({t})", .{err});
         return;
     };
-    if (written != .object) return;
-    const has = struct {
-        fn key(value: src.Value, name: []const u8) bool {
-            return value.object.get(name) != null;
-        }
-    }.key;
-    if (has(written, "max_line_length")) base.max_line_length = options.max_line_length;
-    if (has(written, "max_parameters")) base.max_parameters = options.max_parameters;
-    if (has(written, "max_nesting")) base.max_nesting = options.max_nesting;
-    if (has(written, "max_stack_array")) base.max_stack_array = options.max_stack_array;
-    if (has(written, "disallowed")) base.disallowed = options.disallowed;
-    // glint's analysis runs at its own budget, and glint 0.9 has none: a budget written here
-    // would be read by nothing.
-    if (has(written, "fact_budget")) c.fail("glint.json: `fact_budget` is not an option preflight passes: glint's analysis runs at its own budget", .{});
-    if (has(written, "seams")) base.seams = options.seams;
-    if (has(written, "test_inputs")) base.test_inputs = options.test_inputs;
+    if (configured.refused_profile) |profile| {
+        c.fail("glint.json: profile `{s}` is not one glint has: `core`, `none` or `reviewed`", .{profile});
+        return;
+    }
+    const options = configured.config;
+    base.max_line_length = options.max_line_length;
+    base.max_parameters = options.max_parameters;
+    base.max_nesting = options.max_nesting;
+    base.max_stack_array = options.max_stack_array;
+    base.disallowed = options.disallowed;
+    base.seams = options.seams;
+    base.test_inputs = options.test_inputs;
     // The function-length options are preflight's (`function_limit`, `function_exceptions`):
     // one home for each.
-    for ([_][]const u8{ "max_function_lines", "function_exceptions" }) |key| if (has(written, key)) c.fail("glint.json: `{s}` is set in ci/preflight.json (`function_limit`, `function_exceptions`), its one home under preflight", .{key});
-    if (has(written, "profile") or has(written, "rules")) {
+    const unset: glint.Config = .{};
+    if (options.max_function_lines != unset.max_function_lines) c.fail("glint.json: `max_function_lines` is set in ci/preflight.json (`function_limit`), its one home under preflight", .{});
+    if (options.function_exceptions.len != 0) c.fail("glint.json: `function_exceptions` is set in ci/preflight.json (`function_exceptions`), its one home under preflight", .{});
+    if (configured.settings.len != 0 or !configured.package_defaults or !std.meta.eql(options.enabled, unset.enabled)) {
         c.report("glint.json: its profile and rules are the glint command line's; preflight's policy sets the levels (`glint.rules` in ci/preflight.json)\n", .{});
         c.notes += 1;
     }

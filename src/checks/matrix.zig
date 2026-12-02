@@ -707,14 +707,9 @@ fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
 }
 
 /// The jobs a host's suites run in: `shards.<host>`, a count of at least one, or one where the
-/// package says none. preflight 0.20.0 removed the floor and cap objects, with the record that
-/// sized a count between them.
+/// package says none.
 fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8) !usize {
     const value = src.get(src.get(config, "shards"), host);
-    if (value == .object) {
-        problem = try a.print("shards.{s}: preflight 0.20.0 removed the floor and cap objects (CHANGELOG): the count is a number of jobs, `\"{s}\": 2`", .{ host, host });
-        return error.InvalidShardCount;
-    }
     return shardCount(value) catch {
         problem = try a.print("shards.{s}: a number of jobs, at least 1", .{host});
         return error.InvalidShardCount;
@@ -978,10 +973,6 @@ fn validatedArgs(a: std.mem.Allocator, value: src.Value) ![]const []const u8 {
     if (value != .array) return error.InvalidBuildArgs;
     const args = try src.strings(a, value);
     for (args) |arg| {
-        if (std.mem.eql(u8, arg, "-Dci-timings") or std.mem.startsWith(u8, arg, "-Dci-timings=")) {
-            problem = "-Dci-timings: preflight 0.20.0 removed it (CHANGELOG): a hosted job asks its tests' timings itself (`PREFLIGHT_TIMINGS`), and a build that is passed it refuses it; drop it";
-            return error.InvalidBuildArgs;
-        }
         if (!std.mem.startsWith(u8, arg, "-D") or std.mem.startsWith(u8, arg, "-Dtarget=") or std.mem.startsWith(u8, arg, "-Dcpu=")) return error.InvalidBuildArgs;
         for (arg) |byte| if (std.ascii.isWhitespace(byte) or byte < 32) return error.InvalidBuildArgs;
     }
@@ -1262,7 +1253,7 @@ test "a host's suites run in the jobs `shards` gives it, and a floor or cap obje
     };
     problem = "";
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"shards\":{\"windows\":{\"max\":4}}}"), .ci));
-    try std.testing.expect(std.mem.find(u8, problem, "shards.windows: preflight 0.20.0 removed the floor and cap objects") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "shards.windows: a number of jobs, at least 1") != null);
     for ([_][]const u8{ "{\"shards\":{\"windows\":0}}", "{\"shards\":{\"plan9\":2}}", "{\"shards\":2}" }) |text| {
         try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, text), .ci));
     }
@@ -1355,9 +1346,9 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expect(std.mem.find(u8, try include(a, jobs.items[suites..]), "\"built\"") == null);
     try crossJobs(a, &jobs, .release, &.{});
     try std.testing.expectEqual(suites + 1, jobs.items.len);
-    // `cross_jobs` is no key any more: refused by name, with what replaced it.
+    // `cross_jobs` is no key: refused by name, as any key the file does not hold.
     try std.testing.expectError(error.UnknownWorkflowOption, validate(a, try parseJson(a, "{\"cross_jobs\":2,\"targets\":[\"aarch64-linux-gnu\"]}")));
-    try std.testing.expect(std.mem.find(u8, problem, "`cross_jobs`") != null and std.mem.find(u8, problem, "drop it") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "`cross_jobs`") != null);
 }
 
 test "the cross job shares its runner's cores and memory among its builds: never more at once than the cores, the memory's compiles or the builds, and their jobs never past either" {
@@ -1472,8 +1463,6 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     try std.testing.expectEqualStrings("-Dcpu=baseline", options[2]);
     try std.testing.expectEqualStrings("-Dtrust-store=true", options[4]);
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"build_args\":[\"-Dtarget=x86_64-macos\"]}"), .ci));
-    try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"tsan\",\"step\":\"test\",\"args\":[\"-Dci-tsan=true\",\"-Dci-timings=true\"],\"tiers\":[\"release\"]}]}"), .release));
-    try std.testing.expect(std.mem.find(u8, problem, "-Dci-timings: preflight 0.20.0 removed it") != null);
 }
 
 test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is refused, and none declared changes nothing" {
@@ -1747,16 +1736,18 @@ test "an advisory job runs as declared, alone, says non-blocking in its name and
     try std.testing.expectEqualStrings("jobs: git master: advisory is true or false", problem);
 }
 
-test "an option the planner does not know, one 0.20.0 removed, or a malformed step, is refused rather than ignored" {
+test "an option the planner does not know, or a malformed step, is refused rather than ignored" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "{\"lnad\":true}", "{\"package\":\"x\"}", "{\"portable_tests\":true}", "{\"compile_step\":3}", "{\"setup_step\":\"a b\"}" }) |bad|
         try std.testing.expect(std.meta.isError(plan(a, try parseJson(a, bad), .ci)));
-    for ([_][]const u8{ "test_job_timeout", "windows_job_timeout", "source_job_timeout", "cross_job_timeout", "riscv64_seconds", "portable_hosts" }) |gone| {
+    // A key no release of the planner reads is refused as unknown, by name, with no table of
+    // keys an earlier preflight read.
+    for ([_][]const u8{ "test_job_timeout", "portable_hosts" }) |unknown| {
         problem = "";
-        try std.testing.expectError(error.UnknownWorkflowOption, plan(a, try parseJson(a, try a.print("{{\"{s}\":30}}", .{gone})), .ci));
-        try std.testing.expect(std.mem.find(u8, problem, "preflight 0.20.0 removed it") != null);
+        try std.testing.expectError(error.UnknownWorkflowOption, plan(a, try parseJson(a, try a.print("{{\"{s}\":30}}", .{unknown})), .ci));
+        try std.testing.expect(std.mem.find(u8, problem, unknown) != null);
     }
 }
 

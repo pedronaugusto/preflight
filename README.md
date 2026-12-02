@@ -722,12 +722,6 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
 - `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
-  `windows_git_latest` is refused: it took whatever release was newest that day.
-- `test_job_timeout`, `windows_job_timeout`, `source_job_timeout`, `cross_job_timeout`,
-  `riscv64_seconds`, `portable_hosts`, `cross_seconds` and `cross_jobs` were removed in 0.20.0
-  and are refused by name: a job's limit is its tier's, its work is what `shards` gives it,
-  and the release tier has one cross job, which shares its runner's cores among its builds. So are `ci/durations.json` and `ci/costs.json` beside the configuration, and a
-  `shards` floor or cap object: the count is a number of jobs.
 - `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
   fuzz job. A dispatched fuzz run (tier `fuzz`) can give its own.
 

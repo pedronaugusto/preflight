@@ -28,31 +28,11 @@ const written = [_][]const u8{
 /// Added as the planner reads the file, never written in it.
 const planned = [_][]const u8{ "sdk_targets", "policy", "fuzzed" };
 
-/// What replaced the job limits 0.20.0 removed.
-const tier_limits = ": preflight 0.20.0 removed it (CHANGELOG): a job's limit is its tier's, 10 minutes in ci and 15 in release and nightly";
-
-/// What replaced the cross jobs' sizing 0.20.0 removed.
-const one_cross = ": preflight 0.20.0 removed it (CHANGELOG): the release tier has one cross job, which checks every target and builds one per CPU no suite builds, side by side on its runner's cores; drop it";
-
-/// The options 0.20.0 removed from `ci/workflow.json`, each refused by name with what replaced
-/// it.
-const removed = [_]struct { []const u8, []const u8 }{
-    .{ "test_job_timeout", tier_limits },
-    .{ "windows_job_timeout", tier_limits },
-    .{ "source_job_timeout", tier_limits },
-    .{ "cross_job_timeout", tier_limits },
-    .{ "riscv64_seconds", tier_limits },
-    .{ "portable_hosts", ": preflight 0.20.0 removed it (CHANGELOG): each runner builds the tests it runs" },
-    .{ "cross_seconds", one_cross },
-    .{ "cross_jobs", one_cross },
-};
-
 pub const File = enum { preflight, workflow };
 
 /// What to say of `key`, unknown to `file`: the file it belongs in, or the nearest key of
 /// this one, or nothing.
 pub fn hint(a: std.mem.Allocator, file: File, key: []const u8) ![]const u8 {
-    if (file == .workflow) for (removed) |entry| if (std.mem.eql(u8, entry[0], key)) return entry[1];
     const other: []const []const u8 = switch (file) {
         .preflight => &workflow,
         .workflow => &preflight,
@@ -141,7 +121,4 @@ test "a key of the other file is told where it belongs; a misspelt one its neare
     for (workflow) |key| try std.testing.expect(known(.workflow, key));
     try std.testing.expect(!known(.preflight, "hardened"));
     try std.testing.expectEqual(@as(usize, 3), distance("kitten", "sitting"));
-    // A key 0.20.0 removed says what replaced it; the hint is the table's own text.
-    try std.testing.expectEqualStrings(one_cross, try hint(a, .workflow, "cross_seconds"));
-    try std.testing.expectEqualStrings(one_cross, try hint(a, .workflow, "cross_jobs"));
 }

@@ -152,19 +152,10 @@ pub fn checkPin(c: *src.Context, manifest_path: []const u8, ref: []const u8) !vo
     return error.StaleCaller;
 }
 
-/// The configuration at `path`, with the policy of the `preflight.json` beside it. A record
-/// beside it (`costs.json`, `durations.json`) is refused by name: preflight 0.20.0 plans a fixed
-/// matrix, and a record left behind would read as though it sized one.
+/// The configuration at `path`, with the policy of the `preflight.json` beside it.
 pub fn configuration(c: src.Context, path: []const u8) !src.Value {
     var config = try c.options(path);
     const directory = std.Io.Dir.path.dirname(path) orelse ".";
-    for ([_][]const u8{ "costs.json", "durations.json" }) |file| {
-        const recorded = try std.Io.Dir.path.join(c.a, &.{ directory, file });
-        if (try c.exists(recorded)) {
-            c.report("{s}: preflight 0.20.0 removed the record (CHANGELOG): the matrix is fixed, each host's suites in the jobs `shards` gives it; delete the file\n", .{recorded});
-            return error.RecordRemoved;
-        }
-    }
     // The project's policy, which the planner holds the hardened jobs to, is the source checks'
     // configuration's, beside this one: one key, read by the build and the checks alike.
     if (config == .object) {
@@ -409,10 +400,10 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     try std.testing.expectError(error.StaleCaller, checkPin(&checked, "build.zig.zon", next_pin));
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dependencies = .{ .preflight = .{ .path = \"..\" } } }" });
     try checkPin(&checked, "build.zig.zon", next_pin);
-    // A key 0.20.0 removed is refused by name, never read as nothing.
-    const removed = (try std.json.parseFromSlice(src.Value, a, "{\"test_job_timeout\":30}", .{})).value;
-    try std.testing.expectError(error.UnknownWorkflowOption, render(a, removed, first_pin, ".", false, "ci.yml", 0));
-    try std.testing.expect(std.mem.find(u8, matrix.problem, "0.20.0 removed it") != null);
+    // A key the file does not hold is refused by name, never read as nothing.
+    const unknown = (try std.json.parseFromSlice(src.Value, a, "{\"test_job_timeout\":30}", .{})).value;
+    try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, first_pin, ".", false, "ci.yml", 0));
+    try std.testing.expect(std.mem.find(u8, matrix.problem, "test_job_timeout") != null);
 }
 
 test "caller output refuses symlink files and directories and propagates write failures" {

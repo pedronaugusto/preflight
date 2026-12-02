@@ -105,6 +105,14 @@
             .hash = "ensign-0.4.1-6eMTDzO-BQCAFlVHXFEpPg2KC6_871srsftzdW34kbQc",
             .lazy = true,
         },
+        // The child processes preflight runs: conduit's Child kills the tree it started, waits
+        // under a deadline and bounds what it collects. Pinned at its main's commit until its
+        // release, as the bootstrap rule allows.
+        .conduit = .{
+            .url = "git+https://github.com/pedronaugusto/conduit#cf3c7f5ea3b32d86136e9ba9ac42cb285fe7ce72",
+            .hash = "conduit-0.10.6-4rIA733oFgBi37NYDTJJBuPlqxPMZoT30YrMXRENSrxy",
+            .lazy = true,
+        },
 
         .aegis = .{
             .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",

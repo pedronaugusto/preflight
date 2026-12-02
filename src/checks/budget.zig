@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const conduit = @import("conduit");
 const matrix = @import("matrix.zig");
 
 /// The runs the first session asks for: few, so that its build and a slow property's pace are
@@ -32,9 +33,7 @@ const least_left: Span = .literal("30s");
 /// The shortest a session counts as having taken, so that a pace is never a division by zero.
 const least_took: Span = .literal("1s");
 /// How long a session asked to end at the deadline has before it is ended outright.
-const ending_grace: Span = .literal("10s");
-/// How often the watch on a session looks at the clock.
-const watch_step: Span = .literal("200ms");
+const ending_grace: conduit.Duration = .literal("10s");
 
 /// The minutes the job fuzzes for: `given` (`--minutes`), else `PREFLIGHT_FUZZ_MINUTES` (a
 /// dispatched run's `fuzz-minutes`) when set and not empty, else `fuzz_minutes` in the
@@ -82,49 +81,6 @@ fn elapsed(c: *src.Context, since: std.Io.Clock.Timestamp) Span {
 /// How a bounded run ended: of itself, passing or failing, or at the deadline.
 pub const Ended = enum { passed, failed, expired };
 
-/// The watch on a session: at `until` it asks the session's process group to end, and ends it
-/// outright `ending_grace` later, unless the session ended first (`done`).
-const Watch = struct {
-    io: std.Io,
-    group: std.posix.pid_t,
-    until: std.Io.Clock.Timestamp,
-    /// Whether the session has ended of itself, which the session's thread says.
-    session: aegis.Atomic(enum(u8) { running, ended }) = .init(.running),
-    /// Whether the watch ended it, which the watch says.
-    deadline: aegis.Atomic(enum(u8) { ahead, passed }) = .init(.ahead),
-
-    fn run(w: *Watch) void {
-        while (w.session.load(.acquire) != .ended) {
-            if (std.Io.Clock.Timestamp.compare(.now(w.io, .awake), .gte, w.until)) {
-                w.deadline.store(.passed, .release);
-                end(w.group, .TERM);
-                const grace: std.Io.Clock.Timestamp = .fromNow(w.io, .{ .raw = ending_grace.toIoDuration(), .clock = .awake });
-                while (w.session.load(.acquire) != .ended) {
-                    if (std.Io.Clock.Timestamp.compare(.now(w.io, .awake), .gte, grace)) return end(w.group, .KILL);
-                    // A cancel ends this program: the group ends with it.
-                    std.Io.sleep(w.io, watch_step.toIoDuration(), .awake) catch |err| switch (err) {
-                        error.Canceled => return end(w.group, .KILL),
-                    };
-                }
-                return;
-            }
-            // A cancel ends this program: the session's group ends with it.
-            std.Io.sleep(w.io, watch_step.toIoDuration(), .awake) catch |err| switch (err) {
-                error.Canceled => return end(w.group, .KILL),
-            };
-        }
-    }
-
-    /// Sends `signal` to every process of the group: the session, its build, the build's fuzzers.
-    fn end(group: std.posix.pid_t, signal: std.posix.SIG) void {
-        std.posix.kill(-group, signal) catch |err| switch (err) {
-            // A group already gone has nothing left to end: the session's own wait says how it ended.
-            error.ProcessNotFound => {},
-            else => |e| std.log.err("ci-fuzz: the session's process group {d} was not sent SIG{t}: {t}", .{ group, signal, e }),
-        };
-    }
-};
-
 /// Runs one session, `argv`, in a process group of its own, ended when `left` is spent.
 fn session(c: *src.Context, argv: []const []const u8, left: Span) !Ended {
     if (builtin.target.os.tag == .windows) {
@@ -142,20 +98,19 @@ pub const Bounded = struct {
     environ_map: ?*const std.process.Environ.Map,
 };
 
-/// Runs `command` in a process group of its own, asked to end when `left` is spent and ended
-/// outright `ending_grace` later, its build and the build's fuzzers with it. Linux and macOS:
-/// a process group is theirs.
+/// Runs `command` contained, its build and the build's fuzzers with it, asked to end when `left`
+/// is spent and ended outright `ending_grace` later: conduit's tree, a process group of its own
+/// (or a cgroup) on Linux and macOS.
 pub fn bounded(c: *src.Context, command: Bounded, left: Span) !Ended {
     if (builtin.target.os.tag == .windows) return error.Unsupported;
-    var child = try std.process.spawn(c.io, .{ .argv = command.argv, .cwd = command.cwd, .environ_map = command.environ_map, .pgid = 0 });
-    var watch: Watch = .{ .io = c.io, .group = child.id.?, .until = .fromNow(c.io, .{ .raw = left.toIoDuration(), .clock = .awake }) };
-    const watcher = try std.Thread.spawn(.{}, Watch.run, .{&watch});
-    const term = child.wait(c.io);
-    watch.session.store(.ended, .release);
-    watcher.join();
-    const ended = try term;
-    if (watch.deadline.load(.acquire) == .passed) return .expired;
-    return if (ended == .exited and ended.exited == 0) .passed else .failed;
+    var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = command.argv, .cwd = try c.cwdPath(command.cwd), .environ = command.environ_map, .descendants = .contain });
+    defer child.deinit(c.io);
+    const term = try child.waitTimeout(c.io, .{ .duration = .{ .raw = left.toIoDuration(), .clock = .awake } }) orelse {
+        // The budget's end: the session's whole tree, asked and then made to end.
+        _ = try child.killWait(c.io, ending_grace);
+        return .expired;
+    };
+    return if (conduit.succeeded(term)) .passed else .failed;
 }
 
 /// Runs `fuzzer` (shakedown-fuzz and the package, build and step it fuzzes) in sessions for

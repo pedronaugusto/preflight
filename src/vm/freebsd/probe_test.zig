@@ -8,6 +8,7 @@
 //! calls: they say what FreeBSD's machine is.
 const std = @import("std");
 const builtin = @import("builtin");
+const conduit = @import("conduit");
 
 fn sysctl(comptime T: type, name: [*:0]const u8) !T {
     var value: T = undefined;
@@ -43,10 +44,12 @@ test "scratch files are the machine's own" {
 test "a child's exit code and signal reach its parent" {
     if (builtin.os.tag != .freebsd) return error.SkipZigTest;
     const io = std.testing.io;
-    var exited = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "exit 3" } });
-    try std.testing.expectEqual(std.process.Child.Term{ .exited = 3 }, try exited.wait(io));
-    var killed = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "kill -SEGV $$" } });
-    try std.testing.expectEqual(std.process.Child.Term{ .signal = .SEGV }, try killed.wait(io));
+    var exited = try conduit.Child.spawn(std.testing.allocator, io, .{ .argv = &.{ "/bin/sh", "-c", "exit 3" } });
+    defer exited.deinit(io);
+    try std.testing.expectEqual(conduit.Term{ .exited = 3 }, try exited.wait(io));
+    var killed = try conduit.Child.spawn(std.testing.allocator, io, .{ .argv = &.{ "/bin/sh", "-c", "kill -SEGV $$" } });
+    defer killed.deinit(io);
+    try std.testing.expectEqual(conduit.Term{ .signal = .SEGV }, try killed.wait(io));
 }
 
 test "the loopback interface takes connections on 127.0.0.1 and ::1" {

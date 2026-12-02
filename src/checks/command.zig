@@ -3,8 +3,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
+const conduit = @import("conduit");
 const src = @import("source.zig");
 const phases = @import("phases.zig");
+const seam = @import("input.zig");
 
 /// Runs `argv` in the context's directory under preflight's bound (`Context.runChild`), named
 /// `name` should the job's time run out, and fails unless it exits 0. Its output reaches this
@@ -96,7 +98,7 @@ pub const SideBySide = struct {
     fn one(side: *SideBySide, c: src.Context, build: Build) std.Io.Cancelable!enum { done, killed } {
         // The build's tree at its most, with the jobs it ran at once, in the job's summary.
         var peak: ?src.Peak = null;
-        var ended: ?std.process.Child.Term = null;
+        var ended: ?conduit.Term = null;
         var measured = c;
         measured.peak = &peak;
         measured.ended = &ended;
@@ -125,8 +127,8 @@ pub fn within(c: src.Context, name: []const u8, argv: []const []const u8, limit:
 }
 
 /// Whether a finished child exited with status 0.
-pub fn succeeded(result: std.process.RunResult) bool {
-    return result.term == .exited and result.term.exited == 0;
+pub fn succeeded(result: seam.Ran) bool {
+    return conduit.succeeded(result.term);
 }
 
 /// A wait between attempts, in whole seconds.
@@ -225,13 +227,18 @@ test "a fetch is retried twice, after 5 s and then 10 s, on the context's clock"
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var clock: Clock = .init(std.testing.io, .{});
-    const c: src.Context = .{ .a = arena.allocator(), .io = clock.io() };
+    // Every attempt fails at once, run by no process: the clock is the waits' alone.
+    const Failing = struct {
+        fn run(_: src.Context, _: src.Child) anyerror!bool {
+            return false;
+        }
+    };
+    const c: src.Context = .{ .a = arena.allocator(), .io = clock.io(), .bound = &Failing.run };
     const start = clock.read(.awake);
     const Attempt = struct {
         result: anyerror!void = {},
         const Self = @This();
         fn run(context: src.Context, attempt: *Self) void {
-            // A fetch of nothing: zig says so in one line and exits nonzero.
             attempt.result = retry(context, "fetch", &.{ "zig", "fetch" });
         }
     };

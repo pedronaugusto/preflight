@@ -5,6 +5,7 @@
 //! gets PATH (on Windows, PATHEXT and SystemRoot beside it) and what the test sets, nothing
 //! else of the user's.
 const std = @import("std");
+const seam = @import("input.zig");
 const test_options = @import("test_options");
 const workflow = @import("workflow.zig");
 const attributes = @import("attributes.zig");
@@ -69,7 +70,7 @@ const Package = struct {
     }
 
     fn git(p: *Package, args: []const []const u8) !void {
-        const result = try std.process.run(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{"git"}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
+        const result = try seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{"git"}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
         if (result.term != .exited or result.term.exited != 0) {
             std.debug.print("git {s}: {s}\n", .{ args[0], result.stderr });
             return error.FixtureCommandFailed;
@@ -77,19 +78,19 @@ const Package = struct {
     }
 
     /// `preflight gate` as the package's build runs it, with the module it exports.
-    fn gate(p: *Package) !std.process.RunResult {
+    fn gate(p: *Package) !seam.Ran {
         return p.preflight(&.{ "gate", "--module", "build.zig=build.zig", "--module", "pkg=src/a.zig" });
     }
 
     /// The preflight program run in the package with `args`.
-    fn preflight(p: *Package, args: []const []const u8) !std.process.RunResult {
+    fn preflight(p: *Package, args: []const []const u8) !seam.Ran {
         const program = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.preflight, p.arena.allocator());
-        return std.process.run(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
+        return seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
     }
 };
 
 /// The gate refused, saying `said`, and passed nothing.
-fn refused(result: std.process.RunResult, said: []const u8) !void {
+fn refused(result: seam.Ran, said: []const u8) !void {
     if (result.term != .exited or result.term.exited != 1 or std.mem.find(u8, result.stderr, said) == null) {
         std.debug.print("expected a refusal saying:\n{s}\nstdout:\n{s}\nstderr:\n{s}\n", .{ said, result.stdout, result.stderr });
         return error.TestUnexpectedResult;

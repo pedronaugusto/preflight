@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const src = @import("checks/source.zig");
 const seam = @import("checks/input.zig");
+const conduit = @import("conduit");
 const zig_version = @import("zig_version.zig");
 const configure = @import("configure.zig");
 pub const configuration = @import("facts/configuration.zig");
@@ -125,15 +126,22 @@ pub fn developmentRoot(c: src.Context, bay: []const u8) ![]const u8 {
 }
 
 fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
-    var child = try std.process.spawn(c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe });
+    // Contained: the build and what it started end with the read, however it ends.
+    var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv, .cwd = try c.cwdPath(c.childCwd()), .environ = c.environ_map, .stdio = .{ .pipes = .{} }, .descendants = .contain });
+    var stdin = child.takeStdin() orelse return error.BuildProtocolPipe;
+    defer stdin.deinit(c.io);
+    var stdout = child.takeStdout() orelse return error.BuildProtocolPipe;
+    defer stdout.deinit(c.io);
+    var stderr = child.takeStderr() orelse return error.BuildProtocolPipe;
+    defer stderr.deinit(c.io);
     var streams: Io.File.MultiReader.Buffer(2) = undefined;
     var multi: Io.File.MultiReader = undefined;
-    seam.pipes(&multi, c.a, c.io, streams.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    seam.pipes(&multi, c.a, c.io, streams.toStreams(), &.{ stdout.borrow().*, stderr.borrow().* });
     defer multi.deinit();
     // The child ends before its readers do: on Windows, deinit waits for every pending read,
-    // and a build left waiting for its next message on stdin never ends one. Killing it
+    // and a build left waiting for its next message on stdin never ends one. Ending its tree
     // closes the pipes, which ends them; it is a no-op once `wait` has reaped it.
-    defer child.kill(c.io);
+    defer child.deinit(c.io);
     var protocol: Io.Writer.Allocating = .init(c.a);
     var frame_count: usize = 0;
     while (true) {
@@ -172,7 +180,7 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         const bytes = try seam.document(c.io, c.directory(), config_path, c.a, .whole);
         const config = try configuration.load(c.a, bytes);
         var buffer: [16]u8 = undefined;
-        var writer = child.stdin.?.writerStreaming(c.io, &buffer);
+        var writer = stdin.borrow().writerStreaming(c.io, &buffer);
         try writer.interface.writeStruct(std.zig.Client.Message.Header{ .tag = .exit, .bytes_len = 0 }, .little);
         try writer.interface.flush();
         while (multi.fill(4096, .none)) |_| {
@@ -203,7 +211,7 @@ fn available(c: src.Context, multi: *Io.File.MultiReader, count: usize) !void {
         try multi.checkAnyError();
     }
 }
-fn successful(term: std.process.Child.Term) !void {
+fn successful(term: conduit.Term) !void {
     if (term != .exited) return error.BuildProtocolChildSignal;
     if (term.exited != 0) return error.BuildProtocolChildFailed;
 }
@@ -887,11 +895,9 @@ test "build protocol chunked transport cancellation child status and output faul
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
+    // A build that cannot start fails the read with why.
+    try std.testing.expectError(error.FileNotFound, capture(.{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) }, &.{ "preflight-no-such-program", "build", "--listen=-" }));
     const FaultIo = @import("shakedown").FaultIo;
-    const faults = try FaultIo.init(std.testing.allocator, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .processSpawn, .n = 1 } }, .fault = .{ .fail = error.Canceled } }} });
-    defer faults.deinit();
-    try std.testing.expectError(error.Canceled, capture(.{ .a = a, .io = faults.io(), .dir = .of(tmp.dir) }, &.{ "zig", "build", "--listen=-" }));
-    try std.testing.expectEqual(@as(u64, 1), faults.count(.processSpawn));
     const write_fault = try FaultIo.init(std.testing.allocator, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .file_write_streaming, .n = 1 } }, .fault = .{ .fail = error.InputOutput } }} });
     defer write_fault.deinit();
     try std.testing.expectError(error.WriteFailed, capture(.{ .a = a, .io = write_fault.io(), .dir = .of(tmp.dir) }, &.{ "zig", "build", "--listen=-" }));

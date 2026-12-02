@@ -248,11 +248,11 @@ fn listed(a: std.mem.Allocator, lines: []const []const u8) ![]const u8 {
     return out.written();
 }
 
-fn git(c: src.Context, argv: []const []const u8) !std.process.RunResult {
+fn git(c: src.Context, argv: []const []const u8) !seam.Ran {
     return seam.runReport(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
 }
 
-fn succeeded(result: std.process.RunResult) bool {
+fn succeeded(result: seam.Ran) bool {
     return result.term == .exited and result.term.exited == 0;
 }
 

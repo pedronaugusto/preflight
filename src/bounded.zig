@@ -72,6 +72,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, command: Command) !Ended {
         try say(command, .not_started, wait, "");
         return .expired;
     };
+    // std, not conduit: preflight-bound is built in every package's build, which must not take conduit and reactor with it.
     var child = try std.process.spawn(io, .{
         .argv = command.argv,
         .cwd = command.cwd,

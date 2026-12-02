@@ -18,6 +18,7 @@ const aegis = @import("aegis");
 const Io = std.Io;
 const iso9660 = @import("iso9660.zig");
 const hold = @import("hold");
+const conduit = @import("conduit");
 const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
 const Ending = @import("ending.zig").Ending;
@@ -203,15 +204,21 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
         "-device",                                "virtserialport,chardev=status,name=status", "-fsdev",                                   try gpa.print("local,id=run,path={s},security_model=none", .{run_path}),   "-device",
         "virtio-9p-pci,fsdev=run,mount_tag=run",  "-fsdev",                                    "local,id=host,path=/,security_model=none", "-device",                                                                 "virtio-9p-pci,fsdev=host,mount_tag=host",
     };
-    var child = std.process.spawn(io, .{ .argv = &argv, .stdin = .pipe, .stdout = .inherit, .stderr = .inherit }) catch |err| {
+    var child = conduit.Child.spawn(gpa, io, .{ .argv = &argv, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .inherit, .stderr = .inherit } } }) catch |err| {
         try Io.File.stderr().writeStreamingAll(io, try gpa.print("preflight-vm: starting {s}: {t}\n", .{ qemu, err }));
         return err;
     };
-    var deadline: Deadline = .{ .pid = child.id.?, .status_path = status_path };
+    defer child.deinit(io);
+    // The input pipe is the feed's to the end of this program, as a port whose host end
+    // closes stalls the machine's writes to it.
+    var owned_input = child.takeStdin() orelse return error.MachineInput;
+    var input: Io.File = undefined;
+    owned_input.take(&input);
+    var deadline: Deadline = .{ .child = &child, .status_path = status_path };
     const watch = try std.Thread.spawn(.{}, Deadline.watch, .{ &deadline, io });
     // The input waits for the first process's ports; the pipe stays open after it, as
     // a port whose host end closes stalls the machine's writes to it.
-    const feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, child.stdin.?, forward });
+    const feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, input, forward });
     feed.detach();
     const term = try child.wait(io);
     const fired = deadline.finish();
@@ -287,7 +294,7 @@ pub fn linuxSignal(freebsd_signal: u32) ?u32 {
 /// not started the program by the deadline, and lets the host's input through once
 /// it has. Once started, the program is the test runner's watchdog's to bound.
 const Deadline = struct {
-    pid: std.posix.pid_t,
+    child: *conduit.Child,
     status_path: []const u8,
     state: aegis.Atomic(State) = .init(.booting),
 
@@ -314,12 +321,12 @@ const Deadline = struct {
             try io.sleep(watch_step.toIoDuration(), .awake);
         }
         if (d.state.cmpxchgStrong(.booting, .fired, .acq_rel, .acquire) != null) return;
-        std.posix.kill(d.pid, .KILL) catch |err| switch (err) {
-            // QEMU ended between the check and the signal: its wait reports how.
-            error.ProcessNotFound => {},
+        // conduit holds QEMU's identity through the signal: one that ended meanwhile is not
+        // signalled, and its wait reports how it ended.
+        d.child.kill(io, .kill) catch |err| {
             // A machine past its deadline that cannot be stopped leaves the run waiting on it
             // without end: this program ends instead, naming why.
-            error.PermissionDenied, error.Unexpected => |e| std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ boot_deadline_seconds, e }),
+            std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ boot_deadline_seconds, err });
         };
     }
 

@@ -6,6 +6,7 @@
 //! build. The build runs this file as a program to assemble and run the nested build.
 const std = @import("std");
 const ensign = @import("ensign");
+const conduit = @import("conduit");
 const configure = @import("configure.zig");
 const input = @import("build/input.zig");
 const zon = @import("zon.zig");
@@ -49,6 +50,7 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) *std.Build.Step
     // Fetched lazily: until it is, this configure pass ends and the step is never run.
     const pkg = b.dependencyLazy("preflight", .{}) catch return &b.addWriteFiles().step;
     const ensign_dep = pkg.builder.dependencyLazy("ensign", .{ .target = b.graph.host, .optimize = .debug }) catch return &b.addWriteFiles().step;
+    const conduit_dep = pkg.builder.dependencyLazy("conduit", .{ .target = b.graph.host, .optimize = .debug }) catch return &b.addWriteFiles().step;
     const program = b.addExecutable(.{ .name = "preflight-nested", .root_module = b.createModule(.{
         .root_source_file = pkg.builder.path("src/nested.zig"),
         .target = b.graph.host,
@@ -56,6 +58,7 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) *std.Build.Step
         .imports = &.{
             .{ .name = "aegis", .module = pkg.builder.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") },
             .{ .name = "ensign", .module = ensign_dep.module("ensign") },
+            .{ .name = "conduit", .module = conduit_dep.module("conduit") },
         },
     }) });
     const run = b.addRunArtifact(program);
@@ -113,9 +116,10 @@ pub fn main(init: std.process.Init) !void {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ args.zig, "build" });
     try argv.appendSlice(a, args.build);
-    var child = try std.process.spawn(io, .{ .argv = argv.items, .cwd = .{ .path = out } });
+    var child = try conduit.Child.spawn(a, io, .{ .argv = argv.items, .cwd = out });
     const term = try child.wait(io);
-    std.process.exit(if (term == .exited) term.exited else 1);
+    child.deinit(io);
+    std.process.exit(if (conduit.exitCode(term)) |code| std.math.cast(u8, code) orelse 1 else 1);
 }
 
 /// Copies `path`, a file or a directory, from `from` to `to`.

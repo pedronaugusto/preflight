@@ -58,5 +58,6 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, 
     var held = options;
     held.stdout_limit = output.limit();
     held.stderr_limit = output.limit();
+    // std, not conduit: the build helper runs in every package's build runner, which must not take conduit and reactor with it.
     return std.process.run(gpa, io, held);
 }

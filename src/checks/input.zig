@@ -4,6 +4,42 @@
 //! as the input they are.
 const std = @import("std");
 const aegis = @import("aegis");
+const conduit = @import("conduit");
+
+/// A program a run starts: its arguments, where it runs and its environment (null: this
+/// process's own).
+pub const Command = struct {
+    argv: []const []const u8,
+    cwd: std.process.Child.Cwd = .inherit,
+    environ_map: ?*const std.process.Environ.Map = null,
+};
+
+/// A program run to its end: how it ended, and its output and error output, `gpa`'s.
+pub const Ran = struct {
+    term: conduit.Term,
+    stdout: []u8,
+    stderr: []u8,
+};
+
+pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || std.Io.Dir.RealPathFileAllocError || error{StreamTooLong};
+
+/// `command` run to its end through conduit, which kills what it started if the run is
+/// abandoned, each stream held to `limit`; a program that writes more fails the run
+/// (`error.StreamTooLong`), as std's run did.
+fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) RunError!Ran {
+    const cwd: ?[]const u8 = switch (command.cwd) {
+        .inherit => null,
+        .path => |path| path,
+        .dir => |dir| try dir.realPathFileAlloc(io, ".", gpa),
+    };
+    var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = cwd, .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = .ignore, .stdout = .pipe, .stderr = .pipe } } });
+    defer child.deinit(io);
+    // One byte past the limit says whether a stream wrote more than it.
+    var output = try child.output(gpa, io, .{ .max_bytes = .fromRaw(limit + 1) });
+    defer output.deinit();
+    if (output.stdout().len > limit or output.stderr().len > limit or output.stdoutTruncated() or output.stderrTruncated()) return error.StreamTooLong;
+    return .{ .term = output.term(), .stdout = output.takeStdout(), .stderr = output.takeStderr() };
+}
 
 /// How much of a file a read takes: each read names the kind of file it is.
 pub const Limit = enum {
@@ -31,20 +67,17 @@ pub const Output = enum {
     /// A line or a few (`git --version`, `xcrun --show-sdk-path`).
     line,
 
-    fn limit(output: Output) std.Io.Limit {
-        return .limited(switch (output) {
+    fn limit(output: Output) usize {
+        return switch (output) {
             .line => 64 * 1024,
-        });
+        };
     }
 };
 
-/// `options`' program run to its end, its output and error output held to `output`'s
-/// limit; a program that writes more fails the run (`error.StreamTooLong`).
-pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, output: Output) std.process.RunError!std.process.RunResult {
-    var held = options;
-    held.stdout_limit = output.limit();
-    held.stderr_limit = output.limit();
-    return std.process.run(gpa, io, held);
+/// `command` run to its end, its output and error output held to `output`'s limit; a
+/// program that writes more fails the run (`error.StreamTooLong`).
+pub fn run(gpa: std.mem.Allocator, io: std.Io, command: Command, output: Output) RunError!Ran {
+    return collect(gpa, io, command, output.limit());
 }
 
 test "a read past its limit fails, and one within it is the file's bytes" {
@@ -95,16 +128,12 @@ pub fn header(comptime T: type, io: std.Io, dir: std.Io.Dir, path: []const u8) (
 /// The most of a build's output, and of its error output, a run takes: `zig build` of a step,
 /// `zig fmt`, `git` in a fixture. What the compiler, the tests and the checks print is a few MB
 /// at the most.
-pub const build_output_limit: std.Io.Limit = .limited(16 * 1024 * 1024);
+pub const build_output_limit: usize = 16 * 1024 * 1024;
 
-/// `options`' program, a build or a tool run on a package, run to its end, its output and error
-/// output held to `build_output_limit`; one that writes more fails the run
-/// (`error.StreamTooLong`).
-pub fn build(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions) std.process.RunError!std.process.RunResult {
-    var held = options;
-    held.stdout_limit = build_output_limit;
-    held.stderr_limit = build_output_limit;
-    return std.process.run(gpa, io, held);
+/// `command`, a build or a tool run on a package, run to its end, its output and error output
+/// held to `build_output_limit`; one that writes more fails the run (`error.StreamTooLong`).
+pub fn build(gpa: std.mem.Allocator, io: std.Io, command: Command) RunError!Ran {
+    return collect(gpa, io, command, build_output_limit);
 }
 
 test "a header is the file's first bytes, and a file shorter than one has none" {
@@ -155,20 +184,17 @@ pub const Report = enum {
     /// text, `zig env`'s settings: 16 MiB.
     text,
 
-    fn limit(report: Report) std.Io.Limit {
-        return .limited(switch (report) {
+    fn limit(report: Report) usize {
+        return switch (report) {
             .text => 16 * 1024 * 1024,
-        });
+        };
     }
 };
 
-/// `options`' program run to its end, its output and error output held to `report`'s limit;
-/// a program that writes more fails the run (`error.StreamTooLong`).
-pub fn runReport(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, report: Report) std.process.RunError!std.process.RunResult {
-    var held = options;
-    held.stdout_limit = report.limit();
-    held.stderr_limit = report.limit();
-    return std.process.run(gpa, io, held);
+/// `command` run to its end, its output and error output held to `report`'s limit; a program
+/// that writes more fails the run (`error.StreamTooLong`).
+pub fn runReport(gpa: std.mem.Allocator, io: std.Io, command: Command, report: Report) RunError!Ran {
+    return collect(gpa, io, command, report.limit());
 }
 
 /// Readers over `files`, a child's pipes, made into `multi` over `streams`: what they take is

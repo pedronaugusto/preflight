@@ -127,6 +127,7 @@ fn unbounded(a: std.mem.Allocator, io: Io, cwd: []const u8, argv: []const []cons
 }
 
 fn runWithin(a: std.mem.Allocator, io: Io, cwd: []const u8, argv: []const []const u8, timeout: Io.Timeout) !std.process.RunResult {
+    // std, not conduit: this compile root is built into every package's bench build, which must not take conduit and reactor with it.
     const result = try std.process.run(a, io, .{ .argv = argv, .cwd = .{ .path = cwd }, .stdout_limit = limit, .stderr_limit = limit, .timeout = timeout });
     if (successful(result.term)) |_| {} else |err| {
         var buffer: [4096]u8 = undefined;

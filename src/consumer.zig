@@ -5,6 +5,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const ensign = @import("ensign");
+const conduit = @import("conduit");
 const configure = @import("configure.zig");
 const run_bound = @import("runs.zig");
 const input = @import("build/input.zig");
@@ -121,6 +122,7 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
     const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
     // Its command line is ensign's, fetched with the checks' own.
     const ensign_module = (configure.lazy(pkg, "ensign", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("ensign");
+    const conduit_module = (configure.lazy(pkg, "conduit", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("conduit");
     const consumer = b.addExecutable(.{ .name = "preflight-consumer", .root_module = b.createModule(.{
         .root_source_file = pkg.path("src/consumer.zig"),
         .target = b.graph.host,
@@ -128,6 +130,7 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
         .imports = &.{
             .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = b.graph.host, .optimize = .debug }).module("aegis") },
             .{ .name = "ensign", .module = ensign_module },
+            .{ .name = "conduit", .module = conduit_module },
         },
     }) });
     var closure: std.array_hash_map.String(void) = .empty;
@@ -358,9 +361,9 @@ pub fn main(init: std.process.Init) !void {
     }
     try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.consumers_cache, a));
     const packages = try cwd.realPathFileAlloc(io, args.packages, a);
-    var child = try std.process.spawn(io, .{ .argv = &.{ args.zig, "build", "--system", packages }, .cwd = .{ .path = directory }, .environ_map = &env });
-    const term = try child.wait(io);
-    if (term != .exited or term.exited != 0) {
+    var child = try conduit.Child.spawn(a, io, .{ .argv = &.{ args.zig, "build", "--system", packages }, .cwd = directory, .environ = &env });
+    defer child.deinit(io);
+    if (!conduit.succeeded(try child.wait(io))) {
         // Which configuration failed: its options, as the dependency took them.
         var buffer: [1024]u8 = undefined;
         var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);

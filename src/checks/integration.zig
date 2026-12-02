@@ -160,7 +160,7 @@ fn shakedownPin(a: std.mem.Allocator) !Pin {
     return manifest.dev_dependencies.shakedown;
 }
 
-fn run(a: std.mem.Allocator, dir: std.Io.Dir) !std.process.RunResult {
+fn run(a: std.mem.Allocator, dir: std.Io.Dir) !seam.Ran {
     return seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"check-imports"}), .cwd = .{ .dir = dir } });
 }
 
@@ -213,7 +213,7 @@ test "an option the build passes a dependency that the dependency does not decla
     const build = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
     try std.testing.expect(std.mem.find(u8, build, "    preflight.addCi(b, b, .{") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{", "    _ = b.dependency(\"dep\", .{ .declared = true, .gone = true });\n    preflight.addCi(b, b, .{") });
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     const said = "the build passes the dependency dep the option `gone`, which dep does not declare (Zig only logs it, and builds on): drop it";
     if (result.term != .exited or result.term.exited == 0 or std.mem.find(u8, result.stderr, said) == null) {
         std.debug.print("expected the tests' step to fail, saying:\n{s}\nstderr:\n{s}\n", .{ said, result.stderr });
@@ -234,9 +234,9 @@ test "-Dci-lint=false leaves out glint's lint alone: an import of the tests from
     // It compiles, so only the declared structure catches it: production reaching a test file.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub const cases = @import(\"testing/cases.zig\");\ntest {}\n" });
     // Formatted, so the formatting check passes and the structure check is the one to answer.
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, result.stderr, "production reaches tests: src/sample.zig -> src/testing/cases.zig") != null);
 }
@@ -250,7 +250,7 @@ test "arguments after `--` to the tests are refused by name, never a whole run i
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     for ([_][]const u8{ "test", "ci-test" }) |step| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ step, "-Dci-lint=false", "--", "--test-filter", "one" }), .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ step, "-Dci-lint=false", "--", "--test-filter", "one" }), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(result.term == .exited and result.term.exited != 0);
         const refusal = "the tests take no arguments after `--` (given: --test-filter one): Zig filters tests as it compiles them; name them with -Dtest-filter=NAME";
         if (std.mem.find(u8, result.stderr, refusal) == null) std.debug.print("{s}\n", .{result.stderr});
@@ -296,7 +296,7 @@ test "format checks owned sources and ignores extracted dependency packages" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
     try tmp.dir.createDirPath(io, "zig-pkg/third-party");
@@ -313,12 +313,12 @@ test "format checks owned sources and ignores extracted dependency packages" {
     // is P007's site, which the family's gate test fails).
     try tmp.dir.createDir(io, "examples", .default_dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "examples/value.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\n" });
-    const valid = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const valid = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     if (valid.term != .exited or valid.term.exited != 0) std.debug.print("{s}", .{valid.stderr});
     try std.testing.expect(valid.term == .exited and valid.term.exited == 0);
     try bareConsumer(tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test {}\nconst value=1;\n" });
-    const invalid = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const invalid = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(invalid.term == .exited and invalid.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, invalid.stderr, "non-conforming formatting") != null);
 }
@@ -414,14 +414,14 @@ test "lint reads each module shape a build makes: options naming paths, an embed
     // dependencies, and the two bound files as its sources.
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"options\", \"listing\", \"dep\" }");
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/first.zig\", \"src/second.zig\" } }");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     // The build holds the negative fixture's error as the one it expects. The other shapes are
     // read, never built, as their packages' lints read them.
-    const built = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"negative"}), .cwd = .{ .dir = tmp.dir } });
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"negative"}), .cwd = .{ .dir = tmp.dir } });
     if (built.term != .exited or built.term.exited != 0) std.debug.print("{s}", .{built.stderr});
     try std.testing.expect(built.term == .exited and built.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     if (linted.term != .exited or linted.term.exited != 0) std.debug.print("{s}", .{linted.stderr});
     try std.testing.expect(linted.term == .exited and linted.term.exited == 0);
     for ([_][]const u8{ "names no module", "no module of this build compiles it", "never run" }) |refusal| {
@@ -444,9 +444,9 @@ test "glint reads the public surface from the package's exported roots: a type r
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nconst helper = @import(\"helper.zig\");\nconst Private = struct { x: u8 };\npub const Leak = struct { inner: Private };\npub fn shown() u8 {\n    const kept: helper.Shown = .{ .inner = .{ .y = 1 } };\n    return kept.inner.y;\n}\n" }) });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/helper.zig", .data = "const Hidden = struct { y: u8 };\npub const Shown = struct { inner: Hidden };\n" });
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/helper.zig\" } }");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const leak = std.mem.find(u8, linted.stderr, "src/sample.zig") != null and std.mem.find(u8, linted.stderr, "private type 'Private'") != null;
     if (!leak or std.mem.find(u8, linted.stderr, "private type 'Hidden'") != null) std.debug.print("{s}", .{linted.stderr});
     try std.testing.expect(leak);
@@ -465,9 +465,9 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     // A pointer conversion the public surface reaches: the roots the build compiles hold it, so
     // P007 decides it, a finding the family's policy fails.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const reached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const reached = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const decided = std.mem.find(u8, reached.stderr, "P007: src/sample.zig:") != null;
     if (!decided or std.mem.find(u8, reached.stderr, "not reached") != null) std.debug.print("{s}", .{reached.stderr});
     try std.testing.expect(decided);
@@ -477,9 +477,9 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     // The same conversion in a function nothing calls: no root holds it, so the lint counts it
     // and judges nothing of it.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nfn unused(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
-    const reformatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const reformatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(reformatted.term == .exited and reformatted.term.exited == 0);
-    const unreached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const unreached = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const counted = notReached(unreached.stderr, "P007") == before + 1;
     if (!counted or std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:") != null) std.debug.print("{s}", .{unreached.stderr});
     try std.testing.expect(counted);
@@ -510,9 +510,9 @@ test "lint refuses by name a build with no target option, which cannot compile t
     try fixture(a, tmp.dir);
     // The build compiles for the host alone: no -Dtarget configures it for x86_64-linux.
     try edit(a, tmp.dir, "build.zig", "b.standardTargetOptions(.{})", "b.graph.host");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
     if (!refused) std.debug.print("{s}", .{linted.stderr});
     try std.testing.expect(refused);
@@ -532,9 +532,9 @@ test "lint names once a selected file no module of the build compiles, where it 
     // Declared to the layer check, which runs first, so what fails is glint's reading of it.
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"other\", \"more\" }");
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/elsewhere.zig\" } }");
-    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(linted.term == .exited and linted.term.exited != 0);
     const said = "src/elsewhere.zig: no module of this build compiles it, so `other` and every module it imports have no binding to read";
     if (std.mem.find(u8, linted.stderr, said) == null) std.debug.print("{s}", .{linted.stderr});
@@ -605,7 +605,7 @@ test "a run of the tests that is no test and never ends is ended at its bound, f
         \\
     });
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
-    const hung = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const hung = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     const took = started.untilNow(io).raw;
     // 2000 ms, or that times a sanitizer's or an emulator's slowdown, as the tests' bound.
     const named = "preflight: watchdog: `run exe hang` made no progress for ";
@@ -627,7 +627,7 @@ test "a run of the tests that is no test and never ends is ended at its bound, f
     // A bound that names no run would change nothing, silently: it is refused by name.
     try edit(a, tmp.dir, "build.zig", ".step = \"run exe hang\"", ".step = \"run exe gone\"");
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&spins.step);\n", "");
-    const stale = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const stale = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     const refused = "run_bounds: `run exe gone` names no run of the tests step that is no test";
     if (command.succeeded(stale) or std.mem.find(u8, stale.stderr, refused) == null) std.debug.print("{s}", .{stale.stderr});
     try std.testing.expect(!command.succeeded(stale));
@@ -653,7 +653,7 @@ test "lint reads the configured graph as the build wrote it: identical to the gr
     var read: [3][]const u8 = undefined;
     for ([_][]const []const u8{ &.{}, &.{"-Dci-bound=false"}, &.{"-Dci-bound=true"} }, &read) |options, *graph| {
         const argv = try std.mem.concat(a, []const u8, &.{ try fixtureBuild(a, &.{ "facts", "--" }), options });
-        const result = try std.process.run(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir } });
         if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(command.succeeded(result));
         // The graph, without the options the reading was asked for, which it records first.
@@ -692,12 +692,12 @@ fn fixtureBuild(a: std.mem.Allocator, args: []const []const u8) ![]const []const
     return argv.items;
 }
 
-fn lintFixture(a: std.mem.Allocator, dir: std.Io.Dir) !std.process.RunResult {
+fn lintFixture(a: std.mem.Allocator, dir: std.Io.Dir) !seam.Ran {
     return lintFixtureWith(a, dir, &.{});
 }
 
 /// The fixture's lint with build options `options` after the step.
-fn lintFixtureWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []const u8) !std.process.RunResult {
+fn lintFixtureWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []const u8) !seam.Ran {
     const format = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = dir } });
     if (!command.succeeded(format)) return error.FixtureFormatFailed;
     var env = try std.testing.environ.createMap(a);
@@ -747,7 +747,7 @@ test "the sample's tests shuffle reproducibly with an explicit seed" {
     var orders: [3][]const u8 = undefined;
     for (&orders, [_][]const u8{ "42", "42", "43" }) |*order, seed| {
         try env.put("PREFLIGHT_TEST_SEED", seed);
-        const result = try std.process.run(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        const result = try seam.build(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
         if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
         try std.testing.expect(command.succeeded(result));
         const ran = try ranOrder(a, result.stderr);
@@ -783,12 +783,12 @@ test "a red lint and a failing unit test are each reported: the suite runs whate
     try fixture(a, tmp.dir);
     // A debug print the lint gates (P005), and a unit test that fails.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\npub fn work() void {\n    std.debug.print(\"hi\", .{});\n}\ntest \"the sample's own check\" {\n    try std.testing.expect(false);\n}\n" });
-    const format = try std.process.run(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const format = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(format)) return error.FixtureFormatFailed;
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"test"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"test"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (std.mem.find(u8, result.stderr, "P005") == null or std.mem.find(u8, result.stderr, "the sample's own check") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, result.stderr, "P005") != null);
@@ -1057,7 +1057,7 @@ test "hosted output appends to existing records" {
     // The held checks, as every fixture build takes them: the claim is the program's, and
     // preflight's root build compiled it from cold in the fixtures' cache for it, two minutes
     // of a hosted shard (nightly 46124664981).
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"setup"}), .cwd = .{ .path = root }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"setup"}), .cwd = .{ .path = root }, .environ_map = &env });
     if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(result.term == .exited and result.term.exited == 0);
     const text = try tmp.dir.readFileAlloc(io, "output", a, .limited(1024 * 1024));
@@ -1087,10 +1087,10 @@ test "compiled caches never skip a second CI execution" {
         \\}
         \\
     });
-    const format = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const format = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(format.term == .exited and format.term.exited == 0);
     for (0..2) |_| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"ci"}), .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci"}), .cwd = .{ .dir = tmp.dir } });
         if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(result.term == .exited and result.term.exited == 0);
         if (tmp.dir.access(io, "executions", .{})) |_| {} else |_| std.debug.print("{s}", .{result.stderr});
@@ -1106,7 +1106,7 @@ test "compile-only test graph builds foreign binaries without executing failing 
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = "test \"must not run\" { return error.ExecutedCompileOnlyTest; }\n" });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu" }), .cwd = .{ .dir = tmp.dir } });
     if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(result.term == .exited and result.term.exited == 0);
 }
@@ -1151,7 +1151,7 @@ test "the semantic check catches an error only a target's or a mode's analysis r
         .{ .target = "x86_64-windows-gnu", .optimize = "debug", .err = "src/sample.zig:4:28: error: expected type 'u32'" },
         .{ .target = "x86_64-linux-gnu", .optimize = "small", .err = "src/sample.zig:11:27: error: type 'u8' cannot represent integer value '300'" },
     }) |case| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{case.target}), try a.print("-Doptimize={s}", .{case.optimize}), "-Dci-lint=false", "-Dci-semantic=true", "--verbose" }), .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{case.target}), try a.print("-Doptimize={s}", .{case.optimize}), "-Dci-lint=false", "-Dci-semantic=true", "--verbose" }), .cwd = .{ .dir = tmp.dir } });
         if (case.err) |expected| {
             if (command.succeeded(result) or std.mem.find(u8, result.stderr, expected) == null) std.debug.print("{s} {s}:\n{s}\n", .{ case.target, case.optimize, result.stderr });
             try std.testing.expect(!command.succeeded(result));
@@ -1194,7 +1194,7 @@ test "the compile check reaches the code a consumer's libc build selects, where 
         \\}
         \\
     });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "use of undeclared identifier 'undefined_in_libc_builds'") != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "-libc") != null);
@@ -1227,7 +1227,7 @@ test "the compile check compiles a module's assembly sources for COFF, each to a
         try tmp.dir.writeFile(io, .{ .sub_path = source[0], .data = try a.print("#include \"names.h\"\n    .data\n    .globl {s}\n{s}:\n    .long WINDOWS_ABI\n", .{ source[1], source[1] }) });
     }
     try tmp.dir.writeFile(io, .{ .sub_path = "src/user.zig", .data = "const sample = @import(\"sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -1253,7 +1253,7 @@ test "the compile check compiles a C library of several sources and no Zig root 
     try tmp.dir.createDirPath(io, "src/c");
     try tmp.dir.writeFile(io, .{ .sub_path = "src/c/parser.c", .data = "int grammar_parse(int x) { return x + 1; }\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/c/scanner.c", .data = "int grammar_scan(int x) { return x * 2; }\n" });
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -1279,7 +1279,7 @@ test "the compile check compiles an installed C library of several sources and n
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = sourced });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/one.c", .data = "int one(int x) { return x + 1; }\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/two.c", .data = "int two(int x) { return x * 2; }\n" });
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -1304,7 +1304,7 @@ test "check compiles the tests for every target of the ci tier, where a test beh
         \\}
         \\
     });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "check", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "check", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "a body only Windows compiles") != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "x86_64-windows") != null);
@@ -1327,7 +1327,7 @@ test "shards split the tests once between them by name" {
     defer env.deinit();
     _ = env.swapRemove("PREFLIGHT_SHARD");
     const argv: []const []const u8 = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" });
-    const whole = try std.process.run(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const whole = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(whole)) std.debug.print("{s}\n", .{whole.stderr});
     try std.testing.expect(command.succeeded(whole));
     const all = try ranOrder(a, whole.stderr);
@@ -1339,7 +1339,7 @@ test "shards split the tests once between them by name" {
         // The same shard twice runs the same tests: the split is the names', not the run's.
         var runs: [2][]const u8 = undefined;
         for (&runs) |*run_names| {
-            const result = try std.process.run(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+            const result = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
             if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
             try std.testing.expect(command.succeeded(result));
             const names = try ranOrder(a, result.stderr);
@@ -1367,7 +1367,7 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_PROGRESS", try tmp.dir.realPathFileAlloc(io, "progress", a));
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     var progress = try tmp.dir.openDir(io, "progress", .{ .iterate = true });
@@ -1434,7 +1434,7 @@ test "a hosted job's tests are dispatched to a worker per core, each the next te
     // Locally: one process, its one summary line.
     try tmp.dir.createDirPath(io, "whole");
     try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "whole", a));
-    const whole = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const whole = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(whole)) std.debug.print("{s}\n", .{whole.stderr});
     try std.testing.expect(command.succeeded(whole));
     try std.testing.expect(std.mem.find(u8, whole.stderr, "5 pass (5 total)") != null);
@@ -1443,7 +1443,7 @@ test "a hosted job's tests are dispatched to a worker per core, each the next te
     // tests counted once, run in workers side by side.
     try tmp.dir.createDirPath(io, "dispatched");
     try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "dispatched", a));
-    const dispatched = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const dispatched = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(dispatched)) std.debug.print("{s}\n", .{dispatched.stderr});
     try std.testing.expect(command.succeeded(dispatched));
     try std.testing.expect(std.mem.find(u8, dispatched.stderr, "5 pass (5 total)") != null);
@@ -1464,7 +1464,7 @@ test "a dispatched test that crashes its worker fails alone, with what it wrote,
     defer env.deinit();
     _ = env.swapRemove("PREFLIGHT_SHARD");
     try env.put("PREFLIGHT_TEST_SEED", "1");
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "case-0 crashes") != null);
     if ((std.Thread.getCpuCount() catch 1) > 1) {
@@ -1502,7 +1502,7 @@ test "a hosted run records no stack trace per allocation, still fails a leak, an
     _ = env.swapRemove("PREFLIGHT_SHARD");
     // A hosted job's deadline, far off.
     try env.put("PREFLIGHT_DEADLINE", "4102444800");
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     const rerun = std.mem.find(u8, result.stderr, "leaks leaked; running it again to show where each block was allocated") != null;
     if (command.succeeded(result) or !rerun) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
@@ -1530,7 +1530,7 @@ test "a crash fails its test alone, and the process the build starts again runs 
     // An order that runs the crash after other tests, which the process the
     // build starts again after it must not run twice or drop.
     try env.put("PREFLIGHT_TEST_SEED", "1");
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "case-0 crashes") != null);
     const names = try ranOrder(a, result.stderr);
@@ -1558,7 +1558,7 @@ test "a test's environment holds none of preflight's controls, so a build it sta
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_SHARD", "1/1");
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -1576,13 +1576,13 @@ test "the watchdog fails a stalled test by name and phase" {
     try std.testing.expect(!std.mem.eql(u8, script, bounded));
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = bounded });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\ntest \"stalls\" {\n    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);\n}\n" });
-    const stalled = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const stalled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (std.mem.find(u8, stalled.stderr, "stalls made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body") == null) std.debug.print("{s}", .{stalled.stderr});
     try std.testing.expect(!command.succeeded(stalled));
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "preflight: watchdog: ") != null);
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "stalls made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test \"quick\" {}\n" });
-    const quick = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const quick = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(quick)) std.debug.print("{s}\n", .{quick.stderr});
     try std.testing.expect(command.succeeded(quick));
 }
@@ -1605,7 +1605,7 @@ test "the watchdog names a stalled test that holds the stderr lock, as a hung cr
         \\}
         \\
     });
-    const stalled = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const stalled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (std.mem.find(u8, stalled.stderr, "stalls holding stderr made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body") == null) std.debug.print("{s}", .{stalled.stderr});
     try std.testing.expect(!command.succeeded(stalled));
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "stalls holding stderr made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body") != null);
@@ -1635,7 +1635,7 @@ test "the watchdog names a stalled test that has put a file at its process's std
         \\}
         \\
     });
-    const stalled = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const stalled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     const named = "stalls with a file at stderr made no progress for 300ms: its processes used under 50ms of CPU time in it; phase body";
     if (std.mem.find(u8, stalled.stderr, named) == null) std.debug.print("{s}", .{stalled.stderr});
     try std.testing.expect(!command.succeeded(stalled));
@@ -1689,7 +1689,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
         \\}
         \\
     });
-    const counted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const counted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(counted)) std.debug.print("{s}", .{counted.stderr});
     try std.testing.expect(command.succeeded(counted));
 }
@@ -1943,11 +1943,11 @@ test "the consumer check builds the package as a dependency with nothing fetched
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const built = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\npub fn main() void {\n    _ = sample.missing;\n}\n" });
-    const broken = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    const broken = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(broken));
     try std.testing.expect(std.mem.find(u8, broken.stderr, "no member named 'missing'") != null);
 }
@@ -1970,12 +1970,12 @@ test "a package wired without bay, as sample/zero is, asks its consumers to fetc
     try tmp.dir.writeFile(io, .{ .sub_path = "app/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.dependency(\"zero\", .{}).module(\"zero\");\n}\n" });
     var app = try tmp.dir.openDir(io, "app", .{});
     defer app.close(io);
-    const built = try std.process.run(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
+    const built = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // Unguarded, the dependency's build asks for its lazy preflight, and the consumer fetches it.
     try edit(a, tmp.dir, "zero/build.zig", "if (b.pkg_hash.len == 0) ", "");
-    const fetching = try std.process.run(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
+    const fetching = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
     try std.testing.expect(!command.succeeded(fetching));
     try std.testing.expect(std.mem.find(u8, fetching.stderr, "invalid.invalid") != null);
 }
@@ -1988,7 +1988,7 @@ fn edit(a: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, from: []const u
     try dir.writeFile(io, .{ .sub_path = path, .data = changed });
 }
 
-fn gate(a: std.mem.Allocator, dir: std.Io.Dir, extra: []const []const u8) !std.process.RunResult {
+fn gate(a: std.mem.Allocator, dir: std.Io.Dir, extra: []const []const u8) !seam.Ran {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }));
     try argv.appendSlice(a, extra);
@@ -2029,7 +2029,7 @@ test "a test runner of its own runs with the watchdog off, and fails by name whe
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_SHARD", "1/2");
-    const sharded = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const sharded = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(sharded));
     try std.testing.expect(std.mem.find(u8, sharded.stderr, "test: a test runner of its own runs every shard's tests") != null);
 }
@@ -2215,7 +2215,7 @@ fn errorLogRun(a: std.mem.Allocator, dir: std.Io.Dir, env: *std.process.Environ.
 
 /// Whether Zig's fuzzer runs on this host, as `hardened-fuzz` decides it. Where it does not,
 /// the campaign `result` is the step's refusal, by name.
-fn fuzzerRan(result: std.process.RunResult) !bool {
+fn fuzzerRan(result: seam.Ran) !bool {
     if (builtin.target.os.tag != .windows and @bitSizeOf(usize) == 64) return true;
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "hardened-fuzz: needs native 64-bit non-Windows Zig fuzzer support") != null);
@@ -2242,7 +2242,7 @@ test "a fuzz test that skips in the fuzzing build fails the campaign by name ins
         \\
     ;
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data = fuzzes });
-    const good = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    const good = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
     if (!try fuzzerRan(good)) return;
     if (!command.succeeded(good)) std.debug.print("{s}", .{good.stderr});
     try std.testing.expect(command.succeeded(good));
@@ -2259,7 +2259,7 @@ test "a fuzz test that skips in the fuzzing build fails the campaign by name ins
         \\}
         \\
     });
-    const bad = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    const bad = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(bad));
     if (std.mem.find(u8, bad.stderr, "preflight: fuzz test hardened.test.skips when fuzzing skipped without calling std.testing.fuzz in the fuzzing build") == null) std.debug.print("{s}", .{bad.stderr});
     try std.testing.expect(std.mem.find(u8, bad.stderr, "preflight: fuzz test hardened.test.skips when fuzzing skipped without calling std.testing.fuzz in the fuzzing build") != null);
@@ -2288,7 +2288,7 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
     });
     const run_line = "profile_step.dependOn(&b.addRunArtifact(profile).step);\n";
     try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    profile_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = profile.root_module, .name = \"again\" })).step);\n");
-    const twice = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    const twice = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
     if (!try fuzzerRan(twice)) return;
     try std.testing.expect(!command.succeeded(twice));
     if (std.mem.find(u8, twice.stderr, "preflight: fuzz test hardened.test.fuzzes twice runs twice in this campaign") == null) std.debug.print("{s}", .{twice.stderr});
@@ -2320,7 +2320,7 @@ test "the fuzz job fails on an input the fuzzer finds failing, and keeps it" {
     });
     var env = try std.testing.environ.createMap(a);
     try env.put("PREFLIGHT_FUZZ_MINUTES", "1");
-    const bad = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const bad = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(bad));
     // shakedown-fuzz writes the failing input of a std.testing.fuzz test as a finding, as it
     // does a property's (since b168f3a), and the job prints it.
@@ -2359,7 +2359,7 @@ test "a test that breaks only under a configuration's option fails the package's
         try argv.appendSlice(a, try fixtureBuild(a, &.{job.step}));
         var words = std.mem.tokenizeScalar(u8, job.args, ' ');
         while (words.next()) |word| try argv.append(a, word);
-        const result = try std.process.run(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });
         if (std.mem.eql(u8, name, "default")) {
             if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
             try std.testing.expect(command.succeeded(result));
@@ -2378,13 +2378,13 @@ test "a configuration naming an option the package does not declare fails its ch
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try featureFixture(a, tmp.dir, "{\"configurations\": [{\"name\": \"typo\", \"options\": {\"featur\": false}}]}");
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"check"}), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"check"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(result));
     if (std.mem.find(u8, result.stderr, "configuration typo: the package declares no option featur") == null) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(std.mem.find(u8, result.stderr, "configuration typo: the package declares no option featur") != null);
     // A value of another type than its option's, named likewise.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"wrong\", \"options\": {\"feature\": \"no\"}}]}" });
-    const wrong = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"check"}), .cwd = .{ .dir = tmp.dir } });
+    const wrong = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"check"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(wrong));
     try std.testing.expect(std.mem.find(u8, wrong.stderr, "configuration wrong: option feature is a bool") != null);
 }
@@ -2406,18 +2406,18 @@ test "a configuration's modules are its options' own: one the default build does
     try tmp.dir.writeFile(io, .{ .sub_path = "src/schema.zig", .data = "pub const fields: u32 = 3;\n" });
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/schema.zig\" } }");
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"plain\"}, {\"name\": \"schema\", \"options\": {\"schema\": true}, \"modules\": [\"preflight_sample\", \"sample_schema\"]}]}" });
-    const built = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // A module the configuration's own build lacks fails there, by name.
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"plain\"}, {\"name\": \"schema\", \"options\": {\"schema\": true}, \"modules\": [\"preflight_sample\", \"sample_shcema\"]}]}" });
-    const misspelt = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    const misspelt = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(misspelt));
     if (std.mem.find(u8, misspelt.stderr, "sample_shcema") == null) std.debug.print("{s}\n", .{misspelt.stderr});
     try std.testing.expect(std.mem.find(u8, misspelt.stderr, "sample_shcema") != null);
     // A configuration of no options is this build: a module it does not export fails as it configures.
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"plain\", \"modules\": [\"sample_schema\"]}]}" });
-    const plain = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    const plain = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(plain));
     try std.testing.expect(std.mem.find(u8, plain.stderr, "configuration plain: the package exports no module \"sample_schema\"") != null);
 }
@@ -2509,21 +2509,21 @@ test "the bench contract: ReleaseFast under zig-out/bench, and each program run 
     try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data = program });
     // A bench/ directory the build gives no programs fails the tests by name.
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", "null") });
-    const missing = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const missing = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(missing));
     try std.testing.expect(std.mem.find(u8, missing.stderr, "bench/: give addCi its .bench") != null);
     const given = ".{ .programs = &.{.{ .name = \"tick\", .source = \"bench/tick.zig\" }}, .imports = &imports_hook, .target = target, .optimize = optimize }";
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
-    const tested = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const tested = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(tested)) std.debug.print("{s}\n", .{tested.stderr});
     try std.testing.expect(command.succeeded(tested));
-    const timed = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"bench"}), .cwd = .{ .dir = tmp.dir } });
+    const timed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"bench"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(timed)) std.debug.print("{s}\n", .{timed.stderr});
     try std.testing.expect(command.succeeded(timed));
     try tmp.dir.access(io, if (builtin.target.os.tag == .windows) "zig-out/bench/tick.exe" else "zig-out/bench/tick", .{});
     // The tests run the program: one that fails fails them.
     try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data = "pub fn main() !void {\n    return error.Broken;\n}\n" });
-    const broken = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const broken = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(broken));
 }
 
@@ -2546,7 +2546,7 @@ test "a package with benchmarks configures on a branch git keeps packed, its dir
     try fixtureGit(a, tmp.dir, &.{ "switch", "--quiet", "-c", "wip/x" });
     try fixtureGit(a, tmp.dir, &.{ "pack-refs", "--all" });
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".git/refs/heads/wip", .{}));
-    const listed = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
+    const listed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(listed)) std.debug.print("{s}\n", .{listed.stderr});
     try std.testing.expect(command.succeeded(listed));
     try std.testing.expect(std.mem.find(u8, listed.stdout, "bench-build") != null);
@@ -2555,7 +2555,7 @@ test "a package with benchmarks configures on a branch git keeps packed, its dir
     try fixtureGit(a, tmp.dir, &.{ "add", "NOTES.md" });
     try fixtureGit(a, tmp.dir, &.{ "commit", "--quiet", "-m", "Notes" });
     try tmp.dir.access(io, ".git/refs/heads/wip/x", .{});
-    const again = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
+    const again = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(again)) std.debug.print("{s}\n", .{again.stderr});
     try std.testing.expect(command.succeeded(again));
 }
@@ -2573,19 +2573,19 @@ test "without shakedown a stranger's benchmarks are built, smoke-run and run, wi
     try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data = "const sample = @import(\"preflight_sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
     const given = ".{ .programs = &.{.{ .name = \"tick\", .source = \"bench/tick.zig\" }}, .imports = &imports_hook, .target = target, .optimize = optimize }";
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
-    const refused = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const refused = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(refused));
     try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy benchmarks measure through shakedown.bench") != null);
     try adapting(a, tmp.dir);
-    const tested = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const tested = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(tested)) std.debug.print("{s}\n", .{tested.stderr});
     try std.testing.expect(command.succeeded(tested));
-    const timed = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"bench"}), .cwd = .{ .dir = tmp.dir } });
+    const timed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"bench"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(timed)) std.debug.print("{s}\n", .{timed.stderr});
     try std.testing.expect(command.succeeded(timed));
     try tmp.dir.access(io, if (builtin.target.os.tag == .windows) "zig-out/bench/tick.exe" else "zig-out/bench/tick", .{});
     // Two revisions compared is shakedown's: there is no comparison step to run.
-    const listed = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
+    const listed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"-l"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(listed));
     try std.testing.expect(std.mem.find(u8, listed.stdout, "bench-build") != null);
     try std.testing.expect(std.mem.find(u8, listed.stdout, "bench-ab") == null);
@@ -2677,7 +2677,7 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         // One macOS target holds the SDK's declarations as another does: aarch64-macos proved
         // nothing x86_64-macos, built here and again below, does not.
         for ([_][]const u8{ "x86_64-macos", "x86_64-windows-gnu" }) |target| {
-            const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+            const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
             if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
             try std.testing.expect(result.term == .exited and result.term.exited == 0);
         }
@@ -2694,9 +2694,9 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
         // objects of a target together.
         const good_bench = try tmp.dir.readFileAlloc(io, "bench/main.zig", a, .limited(4096));
         try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = "const sample = @import(\"sample\");\nconst builtin = @import(\"builtin\");\npub fn main() void { if (builtin.mode == .fast) @compileError(\"broken fast benchmark\"); _ = sample.value(\"bench\"); }\n" });
-        const debug_only = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        const debug_only = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-macos", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(debug_only.term == .exited and debug_only.term.exited == 0);
-        const fast_bench = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Doptimize=fast", "-Dci-bench-smoke=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        const fast_bench = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Doptimize=fast", "-Dci-bench-smoke=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(fast_bench.term == .exited and fast_bench.term.exited != 0);
         try std.testing.expect(std.mem.find(u8, fast_bench.stderr, "broken fast benchmark") != null);
         try tmp.dir.writeFile(io, .{ .sub_path = "bench/main.zig", .data = good_bench });
@@ -2704,23 +2704,23 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
     // `check` compiles what `ci-check` does here, running none of it: a benchmark and a program
     // the tests run (as an example is) fail it broken, where a benchmark failed only `test`'s smoke run.
     try expectBroken(a, tmp.dir, &.{ "check", "-Dci-lint=false" }, &.{ "helper", "bench" });
-    const native = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const native = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (native.term != .exited or native.term.exited != 0) std.debug.print("{s}", .{native.stderr});
     try std.testing.expect(native.term == .exited and native.term.exited == 0);
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     if (builtin.target.os.tag == .macos) {
         if (env.get("SDKROOT")) |sdk| {
-            const timed = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "bench", try a.print("-Dci-sdk={s}", .{sdk}), "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+            const timed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "bench", try a.print("-Dci-sdk={s}", .{sdk}), "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
             if (timed.term != .exited or timed.term.exited != 0) std.debug.print("{s}", .{timed.stderr});
             try std.testing.expect(timed.term == .exited and timed.term.exited == 0);
-            const explicit = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dtarget=x86_64-macos", "-Dcpu=baseline", try a.print("-Dci-sdk={s}", .{sdk}), "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+            const explicit = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dtarget=x86_64-macos", "-Dcpu=baseline", try a.print("-Dci-sdk={s}", .{sdk}), "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
             if (explicit.term != .exited or explicit.term.exited != 0) std.debug.print("{s}", .{explicit.stderr});
             try std.testing.expect(explicit.term == .exited and explicit.term.exited == 0);
         }
     }
     try tmp.dir.writeFile(io, .{ .sub_path = "src/native.zig", .data = "export fn wrongNativeSymbol() u32 { return 7; }\n" });
-    const unlinked = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const unlinked = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(unlinked.term == .exited and unlinked.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, unlinked.stderr, "nativeValue") != null);
 }
@@ -2757,7 +2757,7 @@ test "a helper program a test names by path is compiled to an object, not linked
     try tmp.dir.writeFile(io, .{ .sub_path = "src/helper.zig", .data = "pub fn main() void {}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "const options = @import(\"options\");\ntest \"names its helper\" { _ = options.helper_path; }\n" });
     for ([_][]const u8{ "x86_64-macos", "aarch64-macos", "x86_64-windows-gnu" }) |target| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
         if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(result.term == .exited and result.term.exited == 0);
     }
@@ -2781,7 +2781,7 @@ test "owner caller regeneration replaces stale pin without a consumer planner" {
     try fixtureGit(a, tmp.dir, &.{ "init", "--quiet" });
     // Made where no generated caller is, then found and made again, the same.
     for (0..2) |index| {
-        const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "generate", "--", "--manifest", "pin.zon" }), .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "generate", "--", "--manifest", "pin.zon" }), .cwd = .{ .dir = tmp.dir } });
         if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(result.term == .exited and result.term.exited == 0);
         const text = try tmp.dir.readFileAlloc(io, ".github/workflows/ci.yml", a, .limited(1024 * 1024));
@@ -2809,7 +2809,7 @@ test "the plan links the macOS targets on a Mac when one of their builds links a
     // A hosted run sets GITHUB_OUTPUT, where the plan would write in place of stdout.
     var env = try std.testing.environ.createMap(a);
     _ = env.swapRemove("GITHUB_OUTPUT");
-    const result = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "plan", "--", "--tier", "release" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "plan", "--", "--tier", "release" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     const matrix = (try std.json.parseFromSlice(src.Value, a, result.stdout, .{})).value;
@@ -2850,10 +2850,10 @@ test "toolchain measuring builds without executing and injects shakedown for a c
         \\const probe_hook: preflight.Bench.Imports = .{ .make = probeImports };
         \\fn probeImports(_: *const preflight.Bench.Imports, _: *std.Build, _: std.Build.ResolvedTarget, _: std.lang.Optimize) []const std.Build.Module.Import { return &.{}; }
     }) });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"bench-build"}), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"bench-build"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
-    const smoke = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const smoke = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(smoke)) std.debug.print("{s}", .{smoke.stderr});
     try std.testing.expect(command.succeeded(smoke));
 }
@@ -2883,16 +2883,16 @@ test "a package developed with bay runs the gate from dev, and its consumers fet
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ bay, "dev", "ci-test", "bench-build", "-Dci-lint=false" });
     if (held_checks) |path| try argv.append(a, try a.print("-Dci-checks={s}", .{path}));
-    const built = try std.process.run(a, io, .{ .argv = argv.items, .cwd = .{ .dir = developed }, .environ_map = &env });
+    const built = try seam.build(a, io, .{ .argv = argv.items, .cwd = .{ .dir = developed }, .environ_map = &env });
     if (!command.succeeded(built)) std.debug.print("bay dev:\n{s}", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // The consumer check is wired from dev too; building one is its own test's work.
-    const steps = try std.process.run(a, io, .{ .argv = &.{ bay, "dev", "-l" }, .cwd = .{ .dir = developed }, .environ_map = &env });
+    const steps = try seam.build(a, io, .{ .argv = &.{ bay, "dev", "-l" }, .cwd = .{ .dir = developed }, .environ_map = &env });
     try std.testing.expect(command.succeeded(steps));
     try std.testing.expect(std.mem.find(u8, steps.stdout, "\n  check-consumer ") != null);
     // The package's own build knows nothing of the gate, and builds with nothing fetched.
     const none = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const listed = try std.process.run(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-l", "--system", none }, .cwd = .{ .dir = developed } });
+    const listed = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-l", "--system", none }, .cwd = .{ .dir = developed } });
     try std.testing.expect(command.succeeded(listed));
     try std.testing.expect(std.mem.find(u8, listed.stdout, "\n  ci ") == null);
 }
@@ -2906,7 +2906,7 @@ test "toolchain hardened preserves test allocator ownership and detects write af
     try fixture(a, tmp.dir);
     const build = try tmp.dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1024 * 1024));
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = build });
-    const good = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
+    const good = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(good)) std.debug.print("{s}", .{good.stderr});
     try std.testing.expect(command.succeeded(good));
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
@@ -2918,7 +2918,7 @@ test "toolchain hardened preserves test allocator ownership and detects write af
         \\    ptr.* = 42;
         \\}
     });
-    const bad = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
+    const bad = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(bad));
     try std.testing.expect(std.mem.find(u8, bad.stderr, "write after free") != null or std.mem.find(u8, bad.stderr, "use after free") != null);
 }
@@ -2944,7 +2944,7 @@ test "the hardened run backs the test allocator with shakedown's quarantine: a r
         \\}
     });
     for (0..2) |_| {
-        const bad = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
+        const bad = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(!command.succeeded(bad));
         // Linux says a segmentation fault, macOS a bus error, of an inaccessible page.
         const faulted = std.mem.find(u8, bad.stderr, "Segmentation fault") != null or std.mem.find(u8, bad.stderr, "Bus error") != null;
@@ -2962,11 +2962,11 @@ test "without shakedown a stranger's hardened run is on std's allocator; the fam
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try withoutShakedown(a, tmp.dir);
-    const refused = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
+    const refused = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(refused));
     try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy the hardened run backs std.testing.allocator with shakedown's quarantine") != null);
     try adapting(a, tmp.dir);
-    const ran = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
+    const ran = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(ran)) std.debug.print("{s}", .{ran.stderr});
     try std.testing.expect(command.succeeded(ran));
 }
@@ -2985,7 +2985,7 @@ test "toolchain facts come from the configured build including options and gener
         \\const tests = b.addTest(.{ .root_module = generated_module });
     );
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = generated });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "facts", "--", "-Doptimize=safe" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "facts", "--", "-Doptimize=safe" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stdout, "src/sample.zig") != null);
@@ -3011,7 +3011,7 @@ test "toolchain TSan executes a native consumer and detects an intentional race"
     // race-free leg compiles the sample's whole suite under TSan, its own minute and more on
     // a hosted Mac.
     if (builtin.target.os.tag == .linux) {
-        const sanitized = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-tsan=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        const sanitized = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-tsan=true", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
         if (!command.succeeded(sanitized)) std.debug.print("{s}", .{sanitized.stderr});
         try std.testing.expect(command.succeeded(sanitized));
     }
@@ -3034,7 +3034,7 @@ test "toolchain TSan executes a native consumer and detects an intentional race"
         \\    second.join();
         \\}
     });
-    const bad = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-tsan"}), .cwd = .{ .dir = tmp.dir } });
+    const bad = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-tsan"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(bad));
     try std.testing.expect(std.mem.find(u8, bad.stderr, "data race") != null);
 }
@@ -3058,7 +3058,7 @@ test "toolchain hosted runner forwards its benchmark control exactly once" {
     // The builds the gate starts take the job's cache, which its workflow names, as the
     // fixtures' build does: in the fixture's own they compiled from cold what it had compiled.
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3086,7 +3086,7 @@ test "toolchain hosted runner passes the SDK only to a build that declares it" {
     try env.put("SDKROOT", fixture_root);
     // The job's cache, as the fixtures' build has it (the test above).
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3125,7 +3125,7 @@ test "toolchain hosted runner refuses a test that joined the tests after addCi r
     try env.put("PREFLIGHT_SETUP", "false");
     // The job's cache, as the fixtures' build has it.
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "late-tests: `ci` runs it without preflight's runner") != null);
 }
@@ -3225,7 +3225,7 @@ test "the tests step fails a run root that holds no test" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try rootsFixture(a, tmp.dir, roots_build, &.{ .{ "src/run.zig", "pub const value = 1;\n" }, .{ "src/compiled.zig", "test \"compiled\" {}\n" } });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (std.mem.find(u8, result.stderr, "src/run.zig") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/run.zig (run-tests): the binary holds no test") != null);
@@ -3252,7 +3252,7 @@ test "a test artifact two runs run takes preflight's runner in both" {
         \\}
         \\
     , &.{});
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3277,7 +3277,7 @@ test "toolchain hosted runner prints the tests counted per root" {
     // (`ZIG_LOCAL_CACHE_DIR` names the workspace's), and the counts are still printed.
     try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ owner, ".zig-cache", "fixtures" }));
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     const output = try std.mem.concat(a, u8, &.{ result.stdout, result.stderr });
@@ -3291,7 +3291,7 @@ test "toolchain canonical sample declares its benchmark artifacts" {
     defer arena.deinit();
     const a = arena.allocator();
     const sample = try std.Io.Dir.path.join(a, &.{ root, "sample" });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "bench-build" }, .cwd = .{ .path = sample } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "bench-build" }, .cwd = .{ .path = sample } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3311,7 +3311,7 @@ test "toolchain hardened selects LLVM for the native fuzz rebuild" {
     ;
     const modified = try std.mem.replaceOwned(u8, a, build, "preflight.addConsumerCheck(b, b,", replacement);
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "backend-proof", "-Dci-hardened=true" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "backend-proof", "-Dci-hardened=true" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3331,11 +3331,11 @@ test "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only
         \\preflight.addConsumerCheck(b, b,
     );
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
-    const fuzzing = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "backend-proof", "-Dci-fuzzing=true" }), .cwd = .{ .dir = tmp.dir } });
+    const fuzzing = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "backend-proof", "-Dci-fuzzing=true" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(fuzzing)) std.debug.print("{s}", .{fuzzing.stderr});
     try std.testing.expect(command.succeeded(fuzzing));
     // Without it the backend stays the package's: the ci tier's test jobs build as they did.
-    const plain = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"backend-proof"}), .cwd = .{ .dir = tmp.dir } });
+    const plain = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"backend-proof"}), .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(plain));
     try std.testing.expect(std.mem.find(u8, plain.stderr, "the fuzz step's tests are not built with LLVM") != null);
 }
@@ -3360,7 +3360,7 @@ test "toolchain hardened leaves a module that takes its artifact's mode taking i
         \\preflight.addConsumerCheck(b, b,
     );
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "modes-proof", "-Dci-hardened=true" }), .cwd = .{ .dir = tmp.dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "modes-proof", "-Dci-hardened=true" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -3405,7 +3405,7 @@ test "toolchain cold root declares CI controls before lazy discovery returns" {
     }
     // The actual first configurer pass must accept controls before returning
     // for the missing lazy dependency; its subsequent local fetch must fail.
-    const result = try std.process.run(a, io, .{
+    const result = try seam.build(a, io, .{
         .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-Dci-bench-smoke=false", "-Dci-hardened=false", "-Dci-tsan=false", "-Dci-lint=false" },
         .cwd = .{ .dir = tmp.dir },
     });
@@ -3461,18 +3461,18 @@ test "owner cross objects preserve expected compile failure diagnostics without 
     try tmp.dir.writeFile(io, .{ .sub_path = "src/positive.zig", .data = "export fn positive() u32 { return 7; }\n" });
     for ([_][]const u8{ "aarch64-linux-musl", "x86_64-macos", "aarch64-macos", "x86_64-windows-gnu", "aarch64-windows-gnu" }) |target| {
         const target_arg = try a.print("-Dtarget={s}", .{target});
-        const good = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+        const good = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
         if (!command.succeeded(good)) std.debug.print("{s}", .{good.stderr});
         try std.testing.expect(command.succeeded(good));
-        const wrong = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false", "-Dwrong=true" }), .cwd = .{ .dir = tmp.dir } });
+        const wrong = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false", "-Dwrong=true" }), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(!command.succeeded(wrong));
         try std.testing.expect(std.mem.find(u8, wrong.stderr, "wrong projection diagnostic") != null);
         try std.testing.expect(std.mem.find(u8, wrong.stderr, "should contain") != null);
-        const accepted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false", "-Daccept=true" }), .cwd = .{ .dir = tmp.dir } });
+        const accepted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", target_arg, "-Dcpu=baseline", "-Dci-lint=false", "-Daccept=true" }), .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(!command.succeeded(accepted));
         try std.testing.expect(std.mem.find(u8, accepted.stderr, "should contain") != null);
     }
-    const native = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const native = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-link", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(native)) std.debug.print("{s}", .{native.stderr});
     try std.testing.expect(command.succeeded(native));
 }

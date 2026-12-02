@@ -1,6 +1,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const conduit = @import("conduit");
 const Io = std.Io;
 const gantry = @import("gantry");
 const configure = @import("../configure.zig");
@@ -57,7 +58,7 @@ pub const Context = struct {
     /// (`bounded.zig`'s `measure`), for a phase that records it; null asks for none.
     peak: ?*?Peak = null,
     /// Where a run puts how it ended: its exit or signal, null where its bound ended it first.
-    ended: ?*?std.process.Child.Term = null,
+    ended: ?*?conduit.Term = null,
 
     /// The command that runs the package's steps: under bay, `bay dev`, the
     /// development build that holds the package and the gate. Never bare `bay
@@ -107,10 +108,20 @@ pub const Context = struct {
     /// Runs `child` under the bound, or plainly where there is none; whether it exited 0.
     pub fn runChild(c: Context, child: Child) !bool {
         if (c.bound) |bound| return bound(c, child);
-        var process = try std.process.spawn(c.io, .{ .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map });
+        var process = try conduit.Child.spawn(c.a, c.io, .{ .argv = child.argv, .cwd = try c.cwdPath(child.cwd), .environ = child.environ_map });
+        defer process.deinit(c.io);
         const term = try process.wait(c.io);
         if (c.ended) |slot| slot.* = term;
-        return term == .exited and term.exited == 0;
+        return conduit.succeeded(term);
+    }
+
+    /// Where a child runs as conduit takes it: a path, or null for this process's own directory.
+    pub fn cwdPath(c: Context, cwd: std.process.Child.Cwd) !?[]const u8 {
+        return switch (cwd) {
+            .inherit => null,
+            .path => |path| path,
+            .dir => |dir| try dir.realPathFileAlloc(c.io, ".", c.a),
+        };
     }
 
     pub fn childCwd(c: Context) std.process.Child.Cwd {

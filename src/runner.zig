@@ -604,6 +604,7 @@ const Supervisor = struct {
             defer lifeline.read.close(sio);
             defer questions.write.close(sio);
             defer answers.read.close(sio);
+            // std, not conduit: the test runner is built into every package's tests, which must not take conduit and reactor with them.
             break :spawn try std.process.spawn(sio, .{
                 .argv = argv,
                 .stderr = .pipe,

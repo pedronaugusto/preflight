@@ -11,6 +11,7 @@
 //! and built here, the test finds every compile of it done.
 const std = @import("std");
 const ensign = @import("ensign");
+const conduit = @import("conduit");
 
 const Arguments = struct {
     directory: []const u8,
@@ -86,12 +87,10 @@ pub fn main(init: std.process.Init) !u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ try cwd.realPathFileAlloc(io, args.bay, a), "dev", "ci-test", "bench-build", "-Dci-lint=false" });
     if (args.checks.len != 0) try argv.append(a, try a.print("-Dci-checks={s}", .{args.checks}));
-    var child = try std.process.spawn(io, .{ .argv = argv.items, .cwd = .{ .path = directory }, .environ_map = &env });
-    const term = try child.wait(io);
-    return switch (term) {
-        .exited => |code| code,
-        else => 1,
-    };
+    var child = try conduit.Child.spawn(a, io, .{ .argv = argv.items, .cwd = directory, .environ = &env });
+    defer child.deinit(io);
+    const code = conduit.exitCode(try child.wait(io)) orelse return 1;
+    return std.math.cast(u8, code) orelse 1;
 }
 
 /// Writes `data` at `path` unless it holds it already: an unchanged file keeps its time, and

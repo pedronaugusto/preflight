@@ -980,7 +980,7 @@ test "git keeps its assert()s, which zig cc's -O2 alone compiles out" {
             try argv.appendSlice(a, &.{ "zig", "cc", "-target", p.zig, "-c", "probe.c", "-o", "probe.o" });
             var flags = std.mem.tokenizeScalar(u8, case[0], ' ');
             while (flags.next()) |flag| try argv.append(a, flag);
-            const compiled = try std.process.run(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });
+            const compiled = try seam.build(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });
             const kept = compiled.term == .exited and compiled.term.exited == 0;
             if (kept != case[1]) std.debug.print("{s} with {s}: {s}\n", .{ name, case[0], compiled.stderr });
             try std.testing.expectEqual(case[1], kept);

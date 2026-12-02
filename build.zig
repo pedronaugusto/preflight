@@ -44,10 +44,13 @@ pub fn build(b: *std.Build) void {
     // Fetched only by a build that asks for the machine.
     if (b.option(bool, "vm-freebsd-probe", "Add vm-freebsd-probe: run the FreeBSD test machine's own tests on it (qemu-system-x86_64 and KVM on a Linux host)") orelse false) {
         const probe = b.step("vm-freebsd-probe", "Run the FreeBSD test machine's own tests on it, through -Dci-vm's path");
+        const freebsd = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .freebsd });
+        const conduit_dep = b.dependencyLazy("conduit", .{ .target = freebsd, .optimize = .debug }) catch return pending(b);
         const tests = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path("src/vm/freebsd/probe_test.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .freebsd }),
+            .target = freebsd,
             .link_libc = true,
+            .imports = &.{.{ .name = "conduit", .module = conduit_dep.module("conduit") }},
         }) });
         probe.dependOn(&b.addRunArtifact(tests).step);
         const machine_tool = program(b, b, ci.ciTarget(b)) orelse return;
@@ -192,6 +195,8 @@ pub fn dev(b: *std.Build, _: type) void {
     const glint = (package.dependencyLazy("glint", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("glint");
     // The command line's tests hold the forms the build and the workflows call it with.
     const ensign = (package.dependencyLazy("ensign", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("ensign");
+    // The child processes the checks and their tests run.
+    const conduit = (package.dependencyLazy("conduit", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("conduit");
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = .debug }).module("shakedown");
     // preflight's own aegis: bay selects one for the whole graph.
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = .debug }).module("aegis");
@@ -209,7 +214,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
     const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
@@ -303,7 +308,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // temporary directory, compiled preflight's checks, its build runner and the benchmarks from
     // cold inside its bound (200 to 290 s at rest; past 300 s under load). Written at one place
     // and built here, the test finds them compiled.
-    const warm_developed = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-developed", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/developed.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "ensign", .module = ensign }} }) }));
+    const warm_developed = b.addRunArtifact(b.addExecutable(.{ .name = "preflight-developed", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/developed.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit } } }) }));
     warm_developed.step.name = "warm the fixtures' cache with a package developed with bay";
     warm_developed.addDirectoryArg2(developed, .{});
     warm_developed.addDirectoryArg2(package.path("."), .{});
@@ -356,7 +361,7 @@ pub fn dev(b: *std.Build, _: type) void {
         .root_source_file = package.path("src/vm/zig_argument.zig"),
         .target = target,
         .optimize = .debug,
-        .imports = &.{.{ .name = "ensign", .module = ensign }},
+        .imports = &.{ .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit } },
     }) }));
     zig_argument.addFileArg2(.zig_exe, .{});
     zig_argument.addDirectoryArg2(.zig_lib, .{});
@@ -377,7 +382,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
     // linted, on every host. So are the test machines' programs, which no package's check builds.
-    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign).step);
+    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit).step);
     vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.
@@ -471,10 +476,12 @@ fn pendingNull(b: *std.Build) ?*std.Build.Step.Compile {
     return null;
 }
 
-/// The hosted runners the checks are built for.
+/// The hosted runners the toolchain builds for. Linux's are musl, linked statically: conduit
+/// links libc, and a static build runs on every runner model, where a glibc one needs the
+/// runner's own.
 const runners = [_]struct { name: []const u8, query: std.Target.Query }{
-    .{ .name = "linux", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .cpu_model = .baseline } },
-    .{ .name = "linux-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu, .cpu_model = .baseline } },
+    .{ .name = "linux", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
+    .{ .name = "linux-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
     .{ .name = "macos", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .cpu_model = .baseline } },
     .{ .name = "windows", .query = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
     .{ .name = "windows-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
@@ -552,7 +559,8 @@ fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.Resolv
     const changelog = package.dependency("bay", .{ .target = target, .optimize = optimize }).module("changelog");
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
+    const conduit = package.dependency("conduit", .{ .target = target, .optimize = optimize }).module("conduit");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },

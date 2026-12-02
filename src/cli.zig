@@ -32,6 +32,7 @@ pub const Cli = struct {
         counts: Counts,
         cache: Cache,
         docs: Docs,
+        extra_checks: ExtraChecks,
         snippets: Snippets,
         deprecations: Deprecations,
         poisoned: Poisoned,
@@ -201,6 +202,15 @@ pub const Pin = struct {
             .ref = .{ .value_name = "COMMIT", .help = "The preflight commit the caller runs (its preflight-ref)" },
             .manifest = .{ .value_name = "FILE", .hint = .file, .help = "The manifest whose preflight pin is compared" },
         },
+    };
+};
+
+pub const ExtraChecks = struct {
+    config: []const u8 = "ci/preflight.json",
+    zig_exe: ?[]const u8 = null,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Run the configuration's extra checks after the lint: one build of every check's steps that share their options",
+        .options = .{ .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `extra_checks` names the checks" }, .zig_exe = zig_exe },
     };
 };
 
@@ -396,6 +406,14 @@ test "plan and generate as the build's steps call them" {
     try std.testing.expectEqual(.nightly, plan.tier);
     // The caller is generate's alone.
     try std.testing.expectError(error.UnknownOption, parsed(arena.allocator(), &.{ "plan", "--workflow", ".github/workflows/ci.yml" }));
+}
+
+test "extra-checks as the lint's step calls it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const extra = (try parsed(arena.allocator(), &.{ "extra-checks", "--config", "ci/preflight.json", "--zig-exe", "/z/zig" })).command.extra_checks;
+    try std.testing.expectEqualStrings("ci/preflight.json", extra.config);
+    try std.testing.expectEqualStrings("/z/zig", extra.zig_exe.?);
 }
 
 test "facts and lint take the build's configuration, the options keeping their dashes" {

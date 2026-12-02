@@ -899,8 +899,8 @@ test "an extra check that runs a step the lint sits under is refused by name bef
     const recursing = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(recursing));
     try std.testing.expect(std.mem.find(u8, recursing.stderr, "the extra check `zig build test -Dci-bench-smoke=false` runs the step `test`, which runs the lint") != null);
-    // The refusal comes before the lint, which never reaches its extra checks.
-    try std.testing.expect(std.mem.find(u8, recursing.stderr, "build test -Dci-bench-smoke=false\n") == null);
+    // The refusal comes before the extra checks, which never run.
+    try std.testing.expect(std.mem.find(u8, recursing.stderr, "build test -Dci-bench-smoke=false: ") == null);
 }
 
 test "an extra check beside the lint runs and passes" {
@@ -914,10 +914,16 @@ test "an extra check beside the lint runs and passes" {
     // passes. Not `check`, which starts a build for each of the ci tier's seven targets, each
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"]]}\n" });
+    // Named twice, it is one build's step: the checks sharing their options are one build.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"], [\"zig\", \"build\", \"check-imports\"]]}\n" });
     const beside = try lintFixture(a, tmp.dir);
     if (!command.succeeded(beside)) std.debug.print("{s}\n", .{beside.stderr});
     try std.testing.expect(command.succeeded(beside));
+    // A passing lint prints each stage's phase, and the extra checks' build its own, after it.
+    const glint = std.mem.find(u8, beside.stderr, "preflight: phase glint: ") orelse return error.TestExpectedGlintPhase;
+    const extra = std.mem.find(u8, beside.stderr, " build check-imports: ") orelse return error.TestExpectedExtraPhase;
+    try std.testing.expect(glint < extra);
+    try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports: "));
 }
 
 test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, and a step it has none of" {

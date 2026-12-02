@@ -395,7 +395,8 @@ const Steps = struct {
         configurationOptions(b, checks);
         checks.setCwd(package.path("."));
         checks.step.dependOn(&lint_structure.step);
-        steps.lint.dependOn(&checks.step);
+        const lint_extras = extraChecks(b, package, config, executable, &checks.step);
+        steps.lint.dependOn(&lint_extras.step);
         // The same checks less glint's lint, for a build with `-Dci-lint=false`: formatting,
         // the declared structure, test imports, namespace layout and package paths still run.
         const source = executable.run(b);
@@ -407,6 +408,7 @@ const Steps = struct {
         configurationOptions(b, source);
         source.setCwd(package.path("."));
         source.step.dependOn(&lint_structure.step);
+        const source_extras = extraChecks(b, package, config, executable, &source.step);
         // `fix`: glint's deterministic fixes written into the sources, then the lint's report.
         const fixing = executable.run(b);
         fixing.addArgs(&.{ "lint", "--fix", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
@@ -426,7 +428,18 @@ const Steps = struct {
         snippets.setCwd(package.path("."));
         const snippets_step = configure.claim(b, "snippets", "Check the documented snippets, each region as zig build docs renders it");
         snippets_step.dependOn(&snippets.step);
-        return .{ .checks = .{ if (steps.lint_enabled) steps.lint else &source.step, snippets_step }, .runs = .{ &checks.step, &source.step, &fixing.step } };
+        return .{ .checks = .{ if (steps.lint_enabled) steps.lint else &source_extras.step, snippets_step }, .runs = .{ &lint_extras.step, &source_extras.step } };
+    }
+
+    /// The configuration's `extra_checks`, run after `lint`, the lint's run, as a step of their
+    /// own: one build of every check's steps that share their options, which Zig's build runner
+    /// runs side by side, never one after another inside the lint.
+    fn extraChecks(b: *std.Build, package: *std.Build, config: Config, executable: Tool, lint: *std.Build.Step) *std.Build.Step.Run {
+        const extras = executable.run(b);
+        extras.addArgs(&.{ "extra-checks", "--config", config.config, "--zig-exe", b.graph.zig_exe });
+        extras.setCwd(package.path("."));
+        extras.step.dependOn(lint);
+        return extras;
     }
 };
 
@@ -488,9 +501,9 @@ fn addCommandSteps(b: *std.Build, package: *std.Build, executable: Tool, config:
     configure.claim(b, "deprecations", "List what this Zig release deprecated, rewritten; -- --write applies it").dependOn(&deprecations.step);
 }
 
-/// The source checks' steps, and the runs of the lint that run the configuration's
-/// `extra_checks`: the lint, the lint less glint's, and `fix`'s.
-const Lint = struct { checks: [2]*std.Build.Step, runs: [3]*std.Build.Step };
+/// The source checks' steps, and the runs of the configuration's `extra_checks`: after the
+/// lint, and after the lint less glint's.
+const Lint = struct { checks: [2]*std.Build.Step, runs: [2]*std.Build.Step };
 
 /// Each of the configuration's `extra_checks` that runs a step of this build reaching `runs`,
 /// the lint's runs that run the extra checks, fails them, naming the check and the step: the

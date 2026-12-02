@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
             if (generator == .null) return error.UnknownDocumentationRegion;
             try stdout(c, try checks.docs.generate(c, generator));
         },
+        .extra_checks => |args| try extraChecksCommand(&c, init, args),
         .snippets => |args| {
             if (args.zig_exe) |zig| c.zig = zig;
             try checks.docs.check(&c, try c.options(args.config));
@@ -242,7 +243,11 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // A caller other than generate makes would have the hosted runs check other jobs than
     // ci/workflow.json declares: refused here, before a push, not first at a release's gate.
     try checks.caller.lintCaller(c, sdkTargets);
+    // Each stage that runs a build is a phase, as the source checks are (`lint`).
+    const log = checks.phases.Log.init(init.environ_map);
+    var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
+    timer.end(c.*, log);
     try hostedRefusals(c, snapshot, args.build_option);
     const steps = try testSteps(c, config, args.test_step);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
@@ -284,6 +289,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // Zig's library, where std is: `--zig-std` names its `std`.
     const zig_lib = if (args.zig_std) |dir| std.Io.Dir.path.dirname(dir) else null;
     try per_target.append(a, try facts.buildModules(a, snapshot, zig_lib));
+    timer = .begin(c.*, "each target's configured build");
     for (try src.items(src.get(try c.options("ci/workflow.json"), "targets"))) |target| {
         const name = checks.matrix.targetName(target) catch |err| {
             c.fail("lint: a target in ci/workflow.json names no target ({t}), so its build's modules are not mapped", .{err});
@@ -296,13 +302,18 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
     }
+    timer.end(c.*, log);
     const configured = try facts.unionModules(a, per_target.items);
     const build_modules = if (args.build_scripts) |path| try facts.withBuildScripts(a, configured, try checks.input.document(c.io, std.Io.Dir.cwd(), path, a, .list)) else configured;
     const exported = try modules(a, args.module);
     const exported_roots = try a.alloc([]const u8, exported.len);
     for (exported_roots, exported) |*root, module| root.* = module.root;
-    const compiled = if (args.skip_glint) args.compiled else try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
-    try lint(c, init.gpa, config, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, checks.phases.Log.init(init.environ_map));
+    const compiled = if (args.skip_glint) args.compiled else built: {
+        timer = .begin(c.*, "compiled roots");
+        defer timer.end(c.*, log);
+        break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
+    };
+    try lint(c, init.gpa, config, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, log);
     try facts.revisions.check(c, &snapshot.config, snapshot.package, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
@@ -553,11 +564,21 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []c
         timer.end(c.*, log);
         if (c.errors != 0) return;
     }
-    for (try src.items(src.get(config, "extra_checks"))) |command| {
-        const argv = try checks.docs.zigCommand(c.a, c.buildCommand(), command);
-        timer = stage(c, try std.mem.join(c.a, " ", argv));
-        try checks.command.execute(c.*, try std.mem.join(c.a, " ", argv), argv);
-        timer.end(c.*, log);
+}
+
+/// `extra-checks`: the configuration's `extra_checks`, after the lint and never inside it: one
+/// build of every check's step that shares its options, which Zig's build runner runs side by
+/// side, each build timed as a phase.
+fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "extra_checks")) !void {
+    if (args.zig_exe) |zig| c.zig = zig;
+    const config = try c.options(args.config);
+    const log = checks.phases.Log.init(init.environ_map);
+    for (try checks.command.Extra.merged(c.a, try src.items(src.get(config, "extra_checks")))) |extra| {
+        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, extra.options });
+        const label = try std.mem.join(c.a, " ", argv);
+        const timer = checks.phases.Timer.begin(c.*, label);
+        defer timer.end(c.*, log);
+        try checks.command.execute(c.*, label, argv);
     }
 }
 

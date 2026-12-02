@@ -686,7 +686,8 @@ fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const environ = child.environ_map orelse c.environ_map;
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
-    const ended = try bounded.run(c.io, c.a, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = null, .deadline = deadline, .measure = c.peak != null });
+    const ended = try bounded.run(c.io, c.a, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = null, .deadline = deadline, .measure = c.peak != null, .whole = child.whole });
+    if (c.ended) |slot| slot.* = if (ended == .exited) ended.exited.term else null;
     if (c.peak) |slot| slot.* = if (ended == .exited) if (ended.exited.peak) |p| .{ .tree = p.tree, .single = p.single } else null else null;
     return ended.passed();
 }
@@ -793,33 +794,65 @@ fn heldBay(c: src.Context) !?[]const u8 {
     return bay;
 }
 
-/// The release tier's cross job: compiles the targets it covers, `PREFLIGHT_TARGETS` by
-/// name, to objects: one build each in Debug, and the ReleaseSmall objects in a build of
-/// their own, each timed. The benchmarks' optimizing compile is the Linux ReleaseFast
-/// suite's, which runs them. A name the configuration lacks
-/// fails the job, since the generated workflow no longer matches `ci/workflow.json`.
+/// The release tier's cross job: checks each target it covers, `PREFLIGHT_TARGETS` by name, by
+/// Zig's analysis alone (`-Dci-semantic`), in Debug and in ReleaseSmall, and compiles each of
+/// `PREFLIGHT_BUILT`, one a CPU no suite builds, to objects in Debug. The builds run side by side
+/// and share the runner's cores (`PREFLIGHT_JOBS`, else its CPUs) and memory as
+/// `matrix.crossShares` deals them: as many at once as both hold, each with its share as its
+/// `-j`. A name the configuration lacks fails the job, since the generated workflow no longer
+/// matches `ci/workflow.json`. A build that fails is named and fails the job once every build
+/// has ended.
 fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
-    const log = checks.phases.Log.init(env);
-    const jobs = checks.matrix.jobsFrom(env) catch return error.InvalidJobs;
-    const wanted = env.get("PREFLIGHT_TARGETS") orelse "";
-    var names = std.mem.tokenizeScalar(u8, wanted, ' ');
-    var covered: usize = 0;
+    const cores = (checks.matrix.jobsFrom(env) catch return error.InvalidJobs) orelse checks.phases.cpus();
     const targets = try checks.matrix.fastTargets(c.a, config);
+    const checked = try namedTargets(c, targets, env.get("PREFLIGHT_TARGETS") orelse "");
+    if (checked.len == 0) return error.MissingCrossTargets;
+    const built = try namedTargets(c, targets, env.get("PREFLIGHT_BUILT") orelse "");
+    var kinds: std.ArrayList(struct { target: src.Value, kind: CrossBuild }) = .empty;
+    for (checked) |target| for (cross_checks) |kind| try kinds.append(c.a, .{ .target = target, .kind = kind });
+    for (built) |target| try kinds.append(c.a, .{ .target = target, .kind = cross_object });
+    // Memory unread runs as many at once as the cores; a build the system kills runs again alone.
+    const memory = std.process.totalSystemMemory() catch null;
+    const shares = checks.matrix.crossShares(cores, memory, kinds.items.len);
+    var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
+    for (kinds.items) |each| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target, "ci-check", each.kind.optimize, shares.jobs));
+        if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
+        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, try checks.matrix.targetName(each.target) }), .argv = argv.items });
+    }
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs };
+    try side.run(shares.at_once);
+}
+
+/// The targets of `targets` that `text` names, space-separated; a name none is fails the job.
+fn namedTargets(c: src.Context, targets: []const src.Value, text: []const u8) ![]const src.Value {
+    var names = std.mem.tokenizeScalar(u8, text, ' ');
+    var chosen: std.ArrayList(src.Value) = .empty;
     while (names.next()) |name| {
-        var found = false;
-        for (targets) |target| {
-            if (!std.mem.eql(u8, try checks.matrix.targetName(target), name)) continue;
-            found = true;
-            covered += 1;
-            try compileTarget(c, log, config, target, true, jobs);
-        }
-        if (!found) {
+        const target = for (targets) |target| {
+            if (std.mem.eql(u8, try checks.matrix.targetName(target), name)) break target;
+        } else {
             c.report("preflight: {s} is no target of ci/workflow.json; regenerate the workflow\n", .{name});
             return error.UnknownCrossTarget;
-        }
+        };
+        try chosen.append(c.a, target);
     }
-    if (covered == 0) return error.MissingCrossTargets;
+    return chosen.items;
 }
+
+/// A build of the cross job: its mode, its phase's name, and whether Zig only analyzes it.
+const CrossBuild = struct { optimize: []const u8, label: []const u8, semantic: bool };
+
+/// Each target's analysis: in Debug, and in ReleaseSmall, its one optimized mode.
+const cross_checks = [_]CrossBuild{
+    .{ .optimize = "debug", .label = "check", .semantic = true },
+    .{ .optimize = "small", .label = "check ReleaseSmall", .semantic = true },
+};
+
+/// A CPU's one build to objects, which alone compiles its instructions: inline assembly, and
+/// the C sources.
+const cross_object: CrossBuild = .{ .optimize = "debug", .label = "compile", .semantic = false };
 
 /// `zig build check`'s other targets: what the release tier's cross-compile jobs compile, for
 /// every configured target, so that a test behind a target's branch (a Linux-only body on a
@@ -835,28 +868,21 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         c.report("targets: PREFLIGHT_JOBS is a count of jobs, at least 1, not {s}\n", .{environ.get("PREFLIGHT_JOBS").?}); // safe: only a value set and unreadable is refused
         return error.CheckFailed;
     };
-    for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, false, jobs);
+    for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, jobs);
 }
 
-/// One target's objects in Debug, and with `release` its ReleaseSmall objects in a build of
-/// their own, each timed.
-fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: src.Value, release: bool, jobs: ?u32) !void {
+/// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
+fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: src.Value, jobs: ?u32) !void {
     const name = try checks.matrix.targetName(target);
-    for ([_]struct { step: []const u8, optimize: []const u8, label: []const u8 }{
-        .{ .step = "ci-check", .optimize = "debug", .label = "compile" },
-        .{ .step = "ci-check", .optimize = "small", .label = "compile ReleaseSmall" },
-    }, 0..) |kind, index| {
-        if (index != 0 and !release) break;
-        const argv = try checks.matrix.crossArgs(c.a, c.buildCommand(), config, target, kind.step, kind.optimize, jobs);
-        // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
-        // Zig's default is a job per CPU.
-        var peak: ?src.Peak = null;
-        var measured = c;
-        measured.peak = &peak;
-        const timer = checks.phases.Timer.begin(c, try c.a.print("{s} {s}", .{ kind.label, name }));
-        defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, jobs orelse checks.phases.cpus()) else null);
-        try checks.command.execute(measured, try c.a.print("{s} {s}", .{ kind.label, name }), argv);
-    }
+    const argv = try checks.matrix.crossArgs(c.a, c.buildCommand(), config, target, "ci-check", "debug", jobs);
+    // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
+    // Zig's default is a job per CPU.
+    var peak: ?src.Peak = null;
+    var measured = c;
+    measured.peak = &peak;
+    const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{name}));
+    defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, jobs orelse checks.phases.cpus()) else null);
+    try checks.command.execute(measured, try c.a.print("compile {s}", .{name}), argv);
 }
 
 /// `held-git`: the held git the configuration names, installed (Windows) or built into the

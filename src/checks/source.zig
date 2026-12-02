@@ -17,6 +17,9 @@ pub const Child = struct {
     argv: []const []const u8,
     cwd: std.process.Child.Cwd = .inherit,
     environ_map: ?*const std.process.Environ.Map = null,
+    /// Its output whole once it ends, each stream's, as `bounded.Command.whole` writes it, where runs
+    /// side by side would interleave their lines; the plain run (no bound) forwards it as it comes.
+    whole: bool = false,
 };
 
 /// A run's memory at its most, in bytes: its whole tree's, and any one process's of it.
@@ -50,6 +53,8 @@ pub const Context = struct {
     /// Where the bound puts the most memory a child's tree held, and any one process of it
     /// (`bounded.zig`'s `measure`), for a phase that records it; null asks for none.
     peak: ?*?Peak = null,
+    /// Where a run puts how it ended: its exit or signal, null where its bound ended it first.
+    ended: ?*?std.process.Child.Term = null,
 
     /// The command that runs the package's steps: under bay, `bay dev`, the
     /// development build that holds the package and the gate. Never bare `bay
@@ -101,6 +106,7 @@ pub const Context = struct {
         if (c.bound) |bound| return bound(c, child);
         var process = try std.process.spawn(c.io, .{ .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map });
         const term = try process.wait(c.io);
+        if (c.ended) |slot| slot.* = term;
         return term == .exited and term.exited == 0;
     }
 

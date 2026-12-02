@@ -15,6 +15,7 @@ const process_tree = @import("runner/tree.zig");
 const cpu_time = @import("runner/cputime.zig");
 const inbound = @import("runner/input.zig");
 const proc_stat = @import("runner/proc_stat.zig");
+const whole_output = @import("whole.zig");
 
 /// What to run, and the name its timeout gives it.
 pub const Command = struct {
@@ -33,6 +34,10 @@ pub const Command = struct {
     /// Whether to keep the peak of the memory the run's tree holds (`Tree.memory`), sampled
     /// while it runs: what a plan sizes the jobs a build runs at once by.
     measure: bool = false,
+    /// Whether each stream of the run's output goes whole to its own once it ends,
+    /// under stderr's lock: builds run side by side write each its own block, where their
+    /// lines would interleave. False forwards the output as it comes.
+    whole: bool = false,
 };
 
 /// How a run ended: of itself, or at its bound, named.
@@ -78,7 +83,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, command: Command) !Ended {
     });
     const tree = try process_tree.Tree.hold(&child);
     const output = try gpa.create(Output);
-    output.* = .{ .io = io };
+    output.* = .{ .io = io, .gpa = gpa, .whole = command.whole };
     // The pipes are the forwarding's: `wait` closes what the child still names.
     const streams = [2]std.Io.File{ child.stdout.?, child.stderr.? };
     child.stdout = null;
@@ -215,6 +220,9 @@ const Output = struct {
     /// Set once both streams have ended.
     ended: std.Io.Event = .unset,
     open: std.atomic.Value(u8) = .init(2),
+    /// Holds each stream's output for its forwarder until it ends (`Command.whole`).
+    gpa: std.mem.Allocator,
+    whole: bool,
 
     const tail_len = 4096;
 
@@ -223,15 +231,22 @@ const Output = struct {
         var buffer: [4096]u8 = undefined;
         // A stream this process can no longer write loses only the copy: the tail keeps the rest.
         var copying = true;
+        var held: whole_output.Held = .init(output.gpa, output.whole);
+        defer held.deinit();
         while (true) {
             // The stream's end and a read that fails alike end the forwarding.
             const n = inbound.chunk(output.io, from, &buffer) catch 0;
-            if (n == 0) return;
+            if (n == 0) break;
+            output.keep(buffer[0..n]);
+            if (held.keep(buffer[0..n])) continue;
             if (copying) to.writeStreamingAll(output.io, buffer[0..n]) catch {
                 copying = false;
             };
-            output.keep(buffer[0..n]);
         }
+        // Before the stream counts as ended, so the run returns with its output written.
+        held.release(output.io, to) catch {
+            copying = false;
+        };
     }
 
     fn keep(output: *Output, bytes: []const u8) void {

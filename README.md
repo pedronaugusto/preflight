@@ -61,8 +61,8 @@ the gate runs are a step of `b`, complete when `addCi` is called: it gives each 
 finds there preflight's runner, and the gate refuses one added after, by name.
 
 Every push to main and every pull request then runs the ci tier on that commit (the source
-checks, the Debug suite on Linux, macOS and Windows, and a compile of every configured
-target, each job within ten minutes), save a push that changes documentation alone
+checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, and the
+package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
 (`docs/**`, top-level Markdown); a push to a `land/` branch runs it too, so a landing
 fast-forwards main only from a green head. The release tier, the release modes and links,
 and the nightly tier, the heavy legs, run on the head a release is cut from, the nightly tier
@@ -497,8 +497,8 @@ of the cache the build names to the tests are tmpfs: the host's directories reac
 machine over 9p, which drops a shared mapping's write a read should see, FIFOs and a
 directory's sync), and ends as the program ended: its exit code, or its signal, or 128 +
 a signal no process can catch (SIGKILL, SIGSTOP), named. Its standard streams are pipes, as on any host. The watchdog's
-bound is ten times as long there. The nightly tier's riscv64 job runs its Debug suite
-this way.
+bound is ten times as long there. The nightly tier's riscv64 job runs its ReleaseSafe suite
+this way: emulated, warp's and xenoglyph's Debug suites ran out of the job's twenty minutes.
 
 What a build makes for x86_64 FreeBSD runs the same way on FreeBSD's own kernel and
 runtime image under KVM (`ci-vm=freebsd`): `qemu-system-x86_64` on the PATH and
@@ -608,26 +608,28 @@ these bounds by name.
 
 - **ci**: what every push to main and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken
-  snippet), the Debug suites on Linux, macOS and Windows, the
-  package's compile in each of its `configurations`, and its own jobs that name the tier. It has
-  no cross compile: its suites compile the package for each system a landing can break, and
+  snippet), the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the
+  package's compile in each of its `configurations`, and its own jobs that name the tier.
+  ReleaseSafe keeps every safety check and runs a suite in about half Debug's time there:
+  warp's macOS Debug suite outran the ten minutes by runner speed, while Linux compiles its
+  Debug suite fastest. It has no cross compile: its suites compile the package for each system a landing can break, and
   every configured target compiles in the release tier alone, which a tag cannot skip. Main is
   kept green: a red push is fixed forward at once.
 - **release**: dispatched on the head a release is cut from: the ci tier's jobs (its source
-  checks at the release bar), the ReleaseSafe suite on Linux, macOS and Windows, the ReleaseFast
-  suite on Linux, which runs each benchmark once as it is built to run, the cross jobs compiling
-  every configured target, in as many jobs as `cross_jobs` asks for, in Debug (its test, helper
-  and public-module objects and its benchmarks) and in ReleaseSmall, its one optimized mode
-  (this proves compilation, not linking), one link job per system whose SDK a target needs
+  checks at the release bar), the ReleaseSafe suite on Linux (macOS's and Windows' are the ci
+  tier's), the ReleaseFast suite on Linux, which runs each benchmark once as it is built to
+  run, the one cross job, one link job per system whose
+  SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
   and the package's own jobs that name the tier.
 - **nightly**: the heavy legs, nightly at the package's own minute and on the head a release
-  is cut from: the ReleaseFast suite on macOS and Windows, the Debug suite on the ARM runners
-  (Linux and Windows on aarch64), the Debug suite of each configured target a runner executes
-  on an ABI not its own (msvc on the Windows runners, musl on the Linux ones), the Debug suite
-  on a riscv64 Linux kernel under QEMU and on FreeBSD's kernel under KVM, the hardened
-  ThreadSanitizer run and fuzz campaign, the fuzz job (`fuzz_minutes` of the package's
+  is cut from: the ReleaseFast suite on macOS and Windows, the suites of the ARM runners (Linux
+  on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
+  target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
+  Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
+  on FreeBSD's kernel under KVM, the hardened ThreadSanitizer run and the fuzz campaign (in
+  ReleaseSafe), the fuzz job (`fuzz_minutes` of the package's
   properties, where it declares shakedown), the package's own jobs that name the tier, and the
   Debug suite on Linux with Zig master.
 
@@ -707,7 +709,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   at most 245 minutes; its job has that and 115 more for its other steps, and it runs on a
   runner of its own, counted among the run's jobs. Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
-- `targets`, `build_args`, `shards`, `cross_jobs`, `hardened`: what the tiers build and run,
+- `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.
 - `suite_args`: flags one tier's standard suite jobs take after `build_args`, keyed by tier
   (`ci`, `release` or `nightly`), as `{"ci": ["-Dref-formats=files"]}`: a quick form of the
@@ -722,9 +724,9 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
   `windows_git_latest` is refused: it took whatever release was newest that day.
 - `test_job_timeout`, `windows_job_timeout`, `source_job_timeout`, `cross_job_timeout`,
-  `riscv64_seconds`, `portable_hosts` and `cross_seconds` were removed in 0.20.0 and are
-  refused by name: a job's limit is its tier's, and its work is what `shards` and `cross_jobs`
-  give it. So are `ci/durations.json` and `ci/costs.json` beside the configuration, and a
+  `riscv64_seconds`, `portable_hosts`, `cross_seconds` and `cross_jobs` were removed in 0.20.0
+  and are refused by name: a job's limit is its tier's, its work is what `shards` gives it,
+  and the release tier has one cross job, which shares its runner's cores among its builds. So are `ci/durations.json` and `ci/costs.json` beside the configuration, and a
   `shards` floor or cap object: the count is a number of jobs.
 - `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
   fuzz job. A dispatched fuzz run (tier `fuzz`) can give its own.
@@ -887,7 +889,7 @@ These flags must be individual whitespace-free `-D` arguments. Malformed
 triples, arrays, CPUs, shard counts and booleans are refused, and so is `windows_git_latest` (the held git replaces it). A
 workflow-level `test_timeout` is refused: `Config.test_timeout` bounds each test.
 The source checks and the cross compile are jobs of their own. The cross compile is the release
-tier's alone; `cross_jobs` sets how many jobs share every target there, one by default. Static jobs explicitly distinguish `execute`, `objects` and
+tier's alone, one job. Static jobs explicitly distinguish `execute`, `objects` and
 `link` operations; SDK links stay on their system's runner.
 
 `ci-check` emits objects for the configured test graph, installed artifacts,
@@ -937,7 +939,7 @@ whole, one summary line a run. An unsharded binary, one with a test runner of it
 captures or names an output, the machine legs and the fuzzing build run in one process. Tests
 that collide when they run at once on one machine are isolation bugs, fixed in their package. A package's own jobs are declared in `ci/workflow.json`
 `jobs` and run in the tiers they name (see the options below).
-In the release tier, cross targets are dealt out to the Linux jobs `cross_jobs` asks for, one by default, in their order, each target keeping its optional CPU and flags. The checks run on their host's baseline CPU target, so a
+In the release tier, the one cross job on Linux checks every configured target, each keeping its optional CPU and flags, by Zig's analysis alone (`ci-check -Dci-semantic=true`, which emits nothing: `-fno-emit-bin`), in Debug and in ReleaseSmall, and compiles to objects, in Debug, one target of each CPU no suite of the tier builds (the suites build x86_64 and aarch64; warp's powerpc64 is such a CPU). Analysis catches what a target's or a mode's branches hold, a Windows-only error and a ReleaseSmall-only one alike, but no instruction: inline assembly and C sources compile only in a build for their CPU, the suites' and the job's own. Full builds of every target took warp's job past its limit, their objects thrown away. The builds run side by side, as many at once as the runner's cores and memory hold (`PREFLIGHT_JOBS` where the plan sets it), each at its share of them as `-j`, each one's output written whole once it ends; one the system kills runs again alone once the others end. The checks run on their host's baseline CPU target, so a
 binary built once serves every runner model.
 
 Every job takes the checks as a binary, and none compiles them. The first jobs of a

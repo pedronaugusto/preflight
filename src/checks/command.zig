@@ -1,8 +1,10 @@
 //! Running the commands a gate is made of: once, or retried with backoff
 //! where the network may fail them.
 const std = @import("std");
+const builtin = @import("builtin");
 const aegis = @import("aegis");
 const src = @import("source.zig");
+const phases = @import("phases.zig");
 
 /// Runs `argv` in the context's directory under preflight's bound (`Context.runChild`), named
 /// `name` should the job's time run out, and fails unless it exits 0. Its output reaches this
@@ -10,6 +12,112 @@ const src = @import("source.zig");
 pub fn execute(c: src.Context, name: []const u8, argv: []const []const u8) !void {
     if (!try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map })) return error.CommandFailed;
 }
+
+/// Builds run side by side (the release tier's cross job's): each worker takes the next build
+/// until none is left, each with an allocator of its own, the caller's arena being one task's.
+/// Each build runs in the context's directory under preflight's bound, timed as a phase; its
+/// output reaches stderr whole once it ends (`Child.whole`), where the builds' lines would
+/// interleave, and a build's failure is named once it ends. A build the system ended by KILL,
+/// as Linux's out-of-memory killer ends the largest process, runs again alone once the others
+/// have ended, with the machine's memory to itself. The workers report at once, so the context
+/// holds no `held` writer, which is one task's.
+pub const SideBySide = struct {
+    /// A build: what its phase line names it, and its command.
+    pub const Build = struct { label: []const u8, argv: []const []const u8 };
+
+    c: src.Context,
+    log: phases.Log,
+    builds: []const Build,
+    /// Each build's `-j`, for its phase's line.
+    jobs: u32,
+    /// The next build a worker takes, by index, and how many failed.
+    next: aegis.Atomic(Builds) = .init(.fromRaw(0)),
+    failed: aegis.Atomic(Builds) = .init(.fromRaw(0)),
+    /// The builds the system killed, by index, `killed` of them: each runs again alone.
+    again: []usize = &.{},
+    killed: aegis.Atomic(Builds) = .init(.fromRaw(0)),
+
+    /// A count of builds, or a build's index.
+    pub const Builds = aegis.units.Count(enum { builds }, usize);
+
+    /// Runs the builds on `at_once` workers, this task one of them; fewer where the `Io` has no
+    /// more to run at once. Then each build the system killed, one at a time. Fails once every
+    /// build has ended, if any failed.
+    pub fn run(side: *SideBySide, at_once: u32) !void {
+        const io = side.c.io;
+        side.again = try side.c.a.alloc(usize, side.builds.len);
+        var group: std.Io.Group = .init;
+        var workers: usize = 1;
+        while (workers < at_once) : (workers += 1) group.concurrent(io, work, .{side}) catch |err| {
+            // The builds still all run, on the workers there are.
+            side.c.report("preflight: {d} builds at once of the {d} asked for ({t})\n", .{ workers, at_once, err });
+            break;
+        };
+        work(side) catch |err| {
+            group.cancel(io);
+            return err;
+        };
+        try group.await(io);
+        for (side.again[0..side.killed.load(.monotonic).raw()]) |index| {
+            if (try side.one(side.c, side.builds[index]) == .done) continue;
+            _ = taken(&side.failed);
+            side.c.report("preflight: {s}: the system killed it alone too\n", .{side.builds[index].label});
+        }
+        const failed = side.failed.load(.monotonic);
+        if (!failed.eql(.fromRaw(0))) {
+            side.c.report("preflight: {d} of {d} builds failed\n", .{ failed.raw(), side.builds.len });
+            return error.CommandFailed;
+        }
+    }
+
+    fn work(side: *SideBySide) std.Io.Cancelable!void {
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        var c = side.c;
+        c.a = arena.allocator();
+        while (true) {
+            const index = taken(&side.next);
+            if (index >= side.builds.len) return;
+            if (try side.one(c, side.builds[index]) == .killed) {
+                side.again[taken(&side.killed)] = index;
+                c.report("preflight: {s}: the system killed it beside other builds (out of memory); it runs again alone once they end\n", .{side.builds[index].label});
+            }
+        }
+    }
+
+    /// Adds one to `cell`, and returns what it held: a build's index, or the count before.
+    fn taken(cell: *aegis.Atomic(Builds)) usize {
+        const before = cell.fetchAdd(.fromRaw(1), .monotonic) catch aegis.assert.never("no more builds than a usize counts");
+        return before.raw();
+    }
+
+    /// Runs `build` as a phase: its failure is counted, but for a kill by the system, which the
+    /// caller decides on.
+    fn one(side: *SideBySide, c: src.Context, build: Build) std.Io.Cancelable!enum { done, killed } {
+        // The build's tree at its most, with the jobs it ran at once, in the job's summary.
+        var peak: ?src.Peak = null;
+        var ended: ?std.process.Child.Term = null;
+        var measured = c;
+        measured.peak = &peak;
+        measured.ended = &ended;
+        const timer = phases.Timer.begin(c, build.label);
+        defer timer.endWith(c, side.log, if (peak) |p| phases.Memory.sampled(p.tree, p.single, side.jobs) else null);
+        const passed = measured.runChild(.{ .name = build.label, .argv = build.argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .whole = true }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => {
+                _ = taken(&side.failed);
+                c.report("preflight: {s}: failed ({t})\n", .{ build.label, err });
+                return .done;
+            },
+        };
+        if (passed) return .done;
+        // Windows' runs end by status, never by a signal.
+        if (builtin.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;
+        _ = taken(&side.failed);
+        c.report("preflight: {s}: failed\n", .{build.label});
+        return .done;
+    }
+};
 
 /// Whether a finished child exited with status 0.
 pub fn succeeded(result: std.process.RunResult) bool {
@@ -53,6 +161,51 @@ pub fn fetches(a: std.mem.Allocator, whole: []const []const u8, build_args: []co
     while (tokens.next()) |token| try argv.append(a, token);
     if (argv.items.len == bare) return a.dupe([]const []const u8, &.{argv.items});
     return a.dupe([]const []const u8, &.{ argv.items[0..bare], argv.items });
+}
+
+test "builds side by side each run, never more at once than the workers; a failure fails the run once every build has ended, and a build the system kills runs again alone" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Each build says how many builds were running as it started, holds a moment, and ends.
+    const counted = [_][]const u8{ "/bin/sh", "-c", "touch running.$$; ls running.* | wc -l >> seen; sleep 0.2; rm running.$$; echo >> done" };
+    var builds: [6]SideBySide.Build = @splat(.{ .label = "a build", .argv = &counted });
+    var side: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1 };
+    try side.run(2);
+    const seen = try tmp.dir.readFileAlloc(io, "seen", a, .limited(1 << 10));
+    var lines = std.mem.tokenizeScalar(u8, seen, '\n');
+    var starts: usize = 0;
+    while (lines.next()) |line| : (starts += 1) {
+        const running = try std.fmt.parseUnsigned(usize, std.mem.trim(u8, line, " \t"), 10);
+        try std.testing.expect(running >= 1 and running <= 2);
+    }
+    try std.testing.expectEqual(builds.len, starts);
+    // One build fails: the others still run, and the run fails with one counted.
+    try tmp.dir.deleteFile(io, "done");
+    builds[1].argv = &.{ "/bin/sh", "-c", "exit 1" };
+    var failing: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1 };
+    try std.testing.expectError(error.CommandFailed, failing.run(2));
+    try std.testing.expectEqual(@as(usize, 1), failing.failed.load(.monotonic).raw());
+    try std.testing.expectEqual(builds.len - 1, std.mem.count(u8, try tmp.dir.readFileAlloc(io, "done", a, .limited(1 << 10)), "\n"));
+    // One build the system kills, as its out-of-memory killer would: it runs again alone, after
+    // the others, and passing then, the run passes.
+    try tmp.dir.deleteFile(io, "done");
+    builds[1].argv = &.{ "/bin/sh", "-c", "if [ -e killed ]; then ls running.* 2> /dev/null | wc -l > alone; echo >> done; else touch killed; kill -KILL $$; fi" };
+    var killed: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1 };
+    try killed.run(2);
+    try std.testing.expectEqual(@as(usize, 1), killed.killed.load(.monotonic).raw());
+    try std.testing.expectEqual(@as(usize, 0), killed.failed.load(.monotonic).raw());
+    try std.testing.expectEqual(builds.len, std.mem.count(u8, try tmp.dir.readFileAlloc(io, "done", a, .limited(1 << 10)), "\n"));
+    try std.testing.expectEqualStrings("0", std.mem.trim(u8, try tmp.dir.readFileAlloc(io, "alone", a, .limited(64)), " \t\n"));
+    // Killed alone too, it fails the run.
+    builds[1].argv = &.{ "/bin/sh", "-c", "kill -KILL $$" };
+    var again: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1 };
+    try std.testing.expectError(error.CommandFailed, again.run(2));
+    try std.testing.expectEqual(@as(usize, 1), again.failed.load(.monotonic).raw());
 }
 
 test "a fetch is retried twice, after 5 s and then 10 s, on the context's clock" {

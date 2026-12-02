@@ -304,6 +304,7 @@ jobs:
           PREFLIGHT_PREPARED: 'true'
           PREFLIGHT_SETUP: ${{ matrix.setup }}
           PREFLIGHT_TARGETS: ${{ matrix.targets }}
+          PREFLIGHT_BUILT: ${{ matrix.built }}
           PREFLIGHT_JOB: ${{ matrix.cache_key }}
           # With the job's start, its deadline: a test running then ends named.
           PREFLIGHT_JOB_TIMEOUT: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}

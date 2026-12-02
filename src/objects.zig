@@ -16,29 +16,33 @@ const std = @import("std");
 /// release tier's Linux ReleaseFast suite compiles and runs each once.
 /// `targets` is `check`'s compile of the other targets, which runs builds of its own: no
 /// projection reaches into it. `check` is the development build's own, null where preflight's is the step.
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, targets: ?*std.Build.Step, check: ?*std.Build.Step };
+/// `semantic` (`-Dci-semantic`) analyzes each object without emitting it (`-fno-emit-bin`): the
+/// release tier's cross job checks every target so, in Debug and in ReleaseSmall, and builds
+/// one per CPU no suite builds, which alone compiles inline assembly and C sources. An object
+/// whose file a module reads (a helper program a test names by path) is still emitted.
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, targets: ?*std.Build.Step, check: ?*std.Build.Step, semantic: bool = false };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
     const links = steps.links;
-    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .skip = steps.targets };
+    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .skip = steps.targets, .semantic = steps.semantic };
     projection.collect(tests, links);
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .debug = true };
+        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .debug = true, .semantic = steps.semantic };
         debug.collect(bench, links);
     }
-    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .libc = true };
+    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .libc = true, .semantic = steps.semantic };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
         const object = b.addObject(.{ .name = "ci-root", .root_module = projection.module(module) });
-        _ = object.getEmittedBin();
+        if (!steps.semantic) _ = object.getEmittedBin();
         objects.dependOn(&object.step);
         if (!Projection.libcApplies(module)) continue;
         const with_libc = b.addObject(.{ .name = "ci-root-libc", .root_module = libc.module(module) });
-        _ = with_libc.getEmittedBin();
+        if (!steps.semantic) _ = with_libc.getEmittedBin();
         objects.dependOn(&with_libc.step);
     }
 }
@@ -54,6 +58,9 @@ const Projection = struct {
     /// Link libc in every module: the tests alone, each where Zig ships the
     /// target's libc and the test does not link it already.
     libc: bool = false,
+    /// Analyze each object without emitting it (`Steps.semantic`): Zig passes `-fno-emit-bin`
+    /// to a compile whose output no step asks for.
+    semantic: bool = false,
     steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     modules: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
     sdks: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
@@ -114,7 +121,8 @@ const Projection = struct {
         // Deliberate semantic failures cannot produce a generated binary.
         object.expect_errors = original.expect_errors;
         object.error_limit = original.error_limit;
-        if (object.expect_errors == null) _ = object.getEmittedBin();
+        // A C library's object has no Zig to analyze: its compile is clang's, and is emitted.
+        if (object.expect_errors == null and (!p.semantic or original.root_module.root_source_file == null)) _ = object.getEmittedBin();
         p.artifacts.put(p.b.allocator, original, object) catch @panic("OOM");
         return object;
     }
@@ -205,7 +213,8 @@ const Projection = struct {
         // paths and macros (cloak's `.S` files on x86_64-windows-gnu). A module with no Zig root
         // keeps its first source as its own object's, which otherwise has nothing to compile
         // (a C library's: ztreesitter's grammars with a scanner).
-        const apart = coff(copy) and sources(original) + @intFromBool(original.root_source_file != null) > 1;
+        // Analyzed alone, no object is emitted for a source to be merged into.
+        const apart = !p.semantic and coff(copy) and sources(original) + @intFromBool(original.root_source_file != null) > 1;
         var holds = original.root_source_file != null;
         for (original.link_objects.items) |link| {
             const projected: std.Build.Module.LinkObject = projected: switch (link) {

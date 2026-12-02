@@ -26,11 +26,25 @@ pub fn build(b: *std.Build) void {
         .bench = sampleBench(target, optimize),
         .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 },
         .vm_packages = &.{"tree"},
+        .vm_trees = &.{machineTree(b, target)},
         // The machine's tests answer the host's side through the channel: one run holds both.
         .unsharded = if (handshake) |sides| b.allocator.dupe(*std.Build.Step.Compile, &.{sides.tests}) catch @panic("OOM") else &.{},
     });
     preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
     if (handshake) |sides| sides.afterMachine();
+}
+
+/// A tree for the riscv64 machine (`vm_trees`): a program of the sample's own, built for the
+/// target, at `bin/preflight-sample-tree`, which a test runs there.
+fn machineTree(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
+    const program = b.addExecutable(.{ .name = "preflight-sample-tree", .root_module = b.createModule(.{
+        .root_source_file = b.path("ci/tree_program.zig"),
+        .target = target,
+        .optimize = .safe,
+    }) });
+    const tree = b.addWriteFiles();
+    _ = tree.addCopyFile(program.getEmittedBin(), "bin/preflight-sample-tree");
+    return tree.getDirectory();
 }
 
 /// The FreeBSD run's two sides: the tests' run and the host's `change`, which waits for a

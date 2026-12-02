@@ -193,6 +193,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = .debug }).module("shakedown");
     // preflight's own aegis: bay selects one for the whole graph.
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = .debug }).module("aegis");
+    const almanac = package.dependency("almanac", .{ .target = target, .optimize = .debug }).module("almanac");
     const test_step = b.step("test", "Run the shared check regression suite");
     // The integration tests run fixture packages the way their authors do: through bay; and
     // the checks read CHANGELOG.md with bay's reader of it.
@@ -203,7 +204,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
     const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
@@ -543,7 +544,8 @@ fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.Resolv
     const glint = package.dependency("glint", .{ .target = target, .optimize = optimize }).module("glint");
     const changelog = package.dependency("bay", .{ .target = target, .optimize = optimize }).module("changelog");
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
+    const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },

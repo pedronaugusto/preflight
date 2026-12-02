@@ -8,6 +8,8 @@
 //! `actions: read`) and fails on each such job, with the minutes it was queued. Nothing is
 //! retried: a run is dispatched again by a person, who sees why.
 const std = @import("std");
+const aegis = @import("aegis");
+const almanac = @import("almanac");
 const src = @import("source.zig");
 
 /// A job GitHub cancelled before any runner took it.
@@ -57,38 +59,23 @@ pub fn check(c: *src.Context, path: []const u8) !void {
     if (listed.len == 0) c.report("runners: every job of the run that was queued had a runner\n", .{});
 }
 
-/// Seconds since the epoch of a UTC timestamp as the API writes one, `2026-11-16T15:25:14Z`.
+/// Seconds since the epoch of a timestamp as the API writes one, `2026-11-16T15:25:14Z`: exactly
+/// RFC 3339's date-time (almanac's `text.strict`), read by almanac's calendar, so a day the month
+/// does not have (February 31) is refused, never carried into the next month.
 pub fn seconds(text: []const u8) error{InvalidTimestamp}!i64 {
-    if (text.len != 20 or text[4] != '-' or text[7] != '-' or text[10] != 'T' or text[13] != ':' or text[16] != ':' or text[19] != 'Z') return error.InvalidTimestamp;
-    const year = try field(text[0..4]);
-    const month = try field(text[5..7]);
-    const day = try field(text[8..10]);
-    const hour = try field(text[11..13]);
-    const minute = try field(text[14..16]);
-    const second = try field(text[17..19]);
-    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return error.InvalidTimestamp;
-    return days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
-}
-
-fn field(digits: []const u8) error{InvalidTimestamp}!i64 {
-    return std.fmt.parseInt(u16, digits, 10) catch error.InvalidTimestamp;
-}
-
-/// Days from 1970-01-01 to the civil date, proleptic Gregorian (Howard Hinnant's days_from_civil).
-fn days(year: i64, month: i64, day: i64) i64 {
-    const y = if (month <= 2) year - 1 else year;
-    const era = @divFloor(y, 400);
-    const yoe = y - era * 400;
-    const doy = @divFloor(153 * (if (month > 2) month - 3 else month + 9) + 2, 5) + day - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    return era * 146097 + doe - 719468;
+    if (!almanac.text.strict.isDateTime(text)) return error.InvalidTimestamp;
+    const at = almanac.text.parseTimestamp(.init(text), .{}) catch return error.InvalidTimestamp;
+    const whole = almanac.instant.convert(aegis.units.Instant(.real, .second, i64), at, .floor) catch return error.InvalidTimestamp;
+    return whole.raw();
 }
 
 test "a timestamp the API writes reads as seconds since the epoch" {
     try std.testing.expectEqual(@as(i64, 0), try seconds("1970-01-01T00:00:00Z"));
     try std.testing.expectEqual(@as(i64, 951782400), try seconds("2000-02-29T00:00:00Z"));
     try std.testing.expectEqual(@as(i64, 1794842714), try seconds("2026-11-16T15:25:14Z"));
-    for ([_][]const u8{ "", "2026-11-16 15:25:14Z", "2026-13-01T00:00:00Z", "2026-11-16T15:25:14+00:00", "2026-1x-16T15:25:14Z" }) |bad| {
+    // An offset names the same instant; RFC 3339 writes either.
+    try std.testing.expectEqual(@as(i64, 1794842714), try seconds("2026-11-16T16:25:14+01:00"));
+    for ([_][]const u8{ "", "2026-11-16 15:25:14Z", "2026-13-01T00:00:00Z", "2026-02-31T00:00:00Z", "2025-02-29T00:00:00Z", "2026-11-16T15:25:14", "2026-1x-16T15:25:14Z" }) |bad| {
         try std.testing.expectError(error.InvalidTimestamp, seconds(bad));
     }
 }

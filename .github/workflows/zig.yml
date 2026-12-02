@@ -312,7 +312,7 @@ jobs:
           PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}
         run: preflight run
       - name: Save the held git
-        if: always() && matrix.setup && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.setup && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 2
         continue-on-error: ${{ matrix.advisory == true }}
@@ -323,7 +323,7 @@ jobs:
       # of its minutes cold warms the next run's. The gate's deadline (the watchdog's
       # after_tests_s) leaves this step its minutes before the job's bound.
       - name: Save the caches
-        if: always() && steps.setup.outcome == 'success'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.setup.outcome == 'success'
         uses: ./.preflight/.github/actions/save
         timeout-minutes: 2
         continue-on-error: ${{ matrix.advisory == true }}
@@ -347,7 +347,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save the fuzz corpora
-        if: always() && matrix.step == 'ci-fuzz'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.step == 'ci-fuzz'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
@@ -508,7 +508,7 @@ jobs:
           PREFLIGHT_SETUP: 'true'
         run: zig build --build-file .preflight/build.zig -Drepo-root="${{ github.workspace }}/${{ inputs.working-directory }}" run
       - name: Save the held git
-        if: always() && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 2
         continue-on-error: true
@@ -516,7 +516,7 @@ jobs:
           path: ${{ runner.temp }}/preflight-git
           key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-none
       - name: Save the caches
-        if: always() && steps.setup.outcome == 'success'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.setup.outcome == 'success'
         uses: ./.preflight/.github/actions/save
         timeout-minutes: 2
         continue-on-error: true

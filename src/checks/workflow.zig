@@ -469,13 +469,15 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     try keepsEveryJob(declared, declared, &.{});
 }
 
-test "every caller runs the ci tier on each push to main or a land/ branch and pull request, and the nightly tier daily at its own minute" {
+test "every caller runs the ci tier on each push to a land/ branch and pull request, not on main, and the nightly tier daily at its own minute" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     const plain = try render(a, (try std.json.parseFromSlice(src.Value, a, "{}", .{})).value, pin, ".", false, "ci.yml", 0x1234);
-    try std.testing.expect(std.mem.find(u8, plain, "  push:\n    # main, and a `land/` branch, which fast-forwards main only when its ci tier is green.\n    branches: [main, 'land/**']\n") != null);
+    try std.testing.expect(std.mem.find(u8, plain, "    branches: ['land/**']\n") != null);
+    // main takes only fast-forwards of green land/ heads: a push there would run their commits again.
+    try std.testing.expect(std.mem.find(u8, plain, "branches: [main") == null);
     // A push of documentation alone runs nothing; the release tier and a dispatch are unchanged.
     try std.testing.expect(std.mem.find(u8, plain, "    paths-ignore: ['docs/**', '*.md']\n  pull_request:\n") != null);
     try std.testing.expect(std.mem.find(u8, plain, "  pull_request:\n") != null);

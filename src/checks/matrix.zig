@@ -37,10 +37,11 @@ pub threadlocal var problem: []const u8 = "";
 /// tier's minutes (`jobMinutes`), and each run within its tier's share of the account's runners
 /// (`limits`): a plan past it is refused by name.
 pub const Tier = enum {
-    /// Every push to main and to a `land/` branch and every pull request, on that exact commit:
-    /// the source checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe,
-    /// the package's compile in each configuration and the package's own jobs that name it, each
-    /// job within ten minutes. A `land/` branch fast-forwards main only when it is green.
+    /// Every push to a `land/` branch and every pull request, on that exact commit (main takes
+    /// only the fast-forwards of green `land/` heads, and runs no ci of its own): the source
+    /// checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the package's
+    /// compile in each configuration and the package's own jobs that name it, each job within ten
+    /// minutes. A `land/` branch fast-forwards main only when it is green.
     ci,
     /// The release tier, on a head a release is cut from, by dispatch: the ci tier's jobs, the
     /// cross job checking every configured target in Debug and ReleaseSmall and building one per

@@ -74,11 +74,11 @@ they are the development build and the package; without it, one builder is both.
 the gate runs are a step of `b`, complete when `addCi` is called: it gives each test it
 finds there preflight's runner, and the gate refuses one added after, by name.
 
-Every push to main and every pull request then runs the ci tier on that commit (the source
-checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, and the
+Every push to a `land/` branch and every pull request then runs the ci tier on that commit
+(the source checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, and the
 package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
-(`docs/**`, top-level Markdown); a push to a `land/` branch runs it too, so a landing
-fast-forwards main only from a green head. The release tier, the release modes and links,
+(`docs/**`, top-level Markdown), and a landing fast-forwards main only from a green head. main
+runs no ci of its own: it takes those fast-forwards, whose commits ran it already. The release tier, the release modes and links,
 and the nightly tier, the heavy legs, run on the head a release is cut from, the nightly tier
 nightly too, and a tag needs both green on its commit. Locally, `bay ci` (`zig build ci`) is the ci tier's checks
 on the machine at hand: the source checks and its tests.
@@ -620,7 +620,7 @@ runs within them. The plan sizes each job's work to its tier from what the last 
 (below), deals a runner's work into as few jobs as hold it, and refuses a plan past any of
 these bounds by name.
 
-- **ci**: what every push to main and every pull request runs, on that commit: the source
+- **ci**: what every push to a `land/` branch and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken
   snippet), the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the
   package's compile in each of its `configurations`, and its own jobs that name the tier.
@@ -682,8 +682,9 @@ holds a repository's own workflows to the same: a `uses:` under `.github` that n
 or a branch, which the action's owners can move, fails it by file and line. The sample caller in this
 repository shows the trigger and concurrency policy:
 
-- Each push to main and to a `land/` branch runs the ci tier on its own commit, so every
-  commit on main has its status and a landing fast-forwards main only from a green head; a
+- Each push to a `land/` branch runs the ci tier on its own commit, and a landing
+  fast-forwards main only from a green head, so every commit on main has the status its
+  landing's run gave it; a push to main runs nothing, which would run the same commit twice. A
   push that changes only `docs/**` and top-level Markdown (`paths-ignore`) runs nothing, and
   other branches' pushes start no run.
 - Pull requests run the ci tier, the status check to require; a newer push to a pull
@@ -921,8 +922,8 @@ jobs do not require an Apple SDK.
 The first job of a dispatched ci run filters changes. A dispatched branch whose commits
 since it left `origin/main` touch only Markdown outside `src`, LICENSE or images runs the
 documented-snippet check alone. Mixed changes, source Markdown and an unavailable base
-keep the test gate. A push to main that changes only `docs/**` and top-level Markdown starts
-no run; a pull request and the release and nightly tiers always run the whole gate, documentation or
+keep the test gate. A push to a `land/` branch that changes only `docs/**` and top-level
+Markdown starts no run; a pull request and the release and nightly tiers always run the whole gate, documentation or
 not, so what a landing passes does not depend on a path filter.
 
 Each host's suites run in the jobs `"shards"` gives it, a number per host, one by default:
@@ -984,10 +985,14 @@ built on one is of no use on another, so the cache is keyed by the model), each 
 own and renewed weekly. The package's own compile (`.zig-cache`'s `o`, `h` and `z`) is each
 kind of job's with its arguments, weekly, falling back to the newest earlier entry of its
 kind; before its save the job deletes what no run made in 14 days and saves nothing past
-2 GiB, named in its summary. These and the package's external tools: the ci run of
-each push to main saves them, and a branch sees the caches of main and its own, so a pull
-request's jobs restore the runner instead of compiling it, and the tools instead of
-building them. The setup restores each cache, and the job saves it after its run whatever
+2 GiB, named in its summary. These, the held git and the package's external tools are saved
+by runs on main alone, the scheduled nightly and a dispatched release, whose jobs build the
+ci tier's kinds on each system, and every branch restores main's: a `land/` branch's and a
+pull request's jobs restore the runner instead of compiling it, and the tools instead of
+building them. A run elsewhere saves nothing, since GitHub keeps a branch's caches for that
+branch alone and they crowded main's out of the repository's 10 GB. The tools are keyed by
+the package's `ci/` directory, where its setup program names each tool's release, and no
+other change renews them. The setup restores each cache, and the job saves it after its run whatever
 the run's outcome (`.github/actions/save`), where it did not come back whole under its own
 key: a job that ran out of its minutes cold still warms the next run, since Zig's caches are
 addressed by content and what a job ended early had made is whole. The gate ends a job's

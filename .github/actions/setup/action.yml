@@ -98,8 +98,8 @@ runs:
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
       id: global
-    # Each cache is restored here and saved after the gate (the save action), whatever the
-    # gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
+    # Each cache is restored here and, in a run on main, saved after the gate (the save
+    # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
     # a save only on success never did (a member's first run under a new pin is cold, and one
     # that cannot fit cold never got warm). Zig's caches are addressed by content, so what a
     # job ended early had made is whole where it is there at all.
@@ -124,10 +124,12 @@ runs:
     # its own, renewed weekly: one key for every kind let the first job of a week save
     # what it alone had built, and every other kind lost the race to save its own
     # ("Unable to reserve cache", cloak's ci 46517243697). A new kind falls back to the
-    # newest of any kind. A job saves it on a miss, whatever its outcome, and a branch
-    # sees the caches of main and its own: the ci run of each push to main saves the
-    # hosted Zig's, and the scheduled nightly run on main a verified release's that only
-    # its jobs build with (a run on a land/ branch saves for that branch alone).
+    # newest of any kind. A job of a run on main saves it on a miss, whatever its outcome,
+    # and every branch restores main's: the scheduled nightly run and a dispatched release
+    # run, whose jobs build the ci tier's kinds on each system (`ci-test`). A run on a land/
+    # branch or a pull request saves nothing: GitHub keeps a branch's caches for that branch
+    # alone, so what it saved no landing after it could restore, and it crowded main's out
+    # of the repository's 10 GB.
     - name: Restore what Zig builds for itself
       id: products
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -164,9 +166,12 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/preflight-tools
-        # The tools are what the package's setup step installs, which its build script and
-        # manifest say: any change to either renews them.
-        key: preflight-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ hashFiles(format('{0}/build.zig', inputs.working-directory), format('{0}/build.zig.zon', inputs.working-directory), format('{0}/ci/**', inputs.working-directory)) }}
+        # The tools are what the package's setup step installs, a program of its `ci/`
+        # directory that names each tool's release (relic's ci/setup.zig): a change there
+        # renews them, and no other. Keyed on the build script and the manifest too, every
+        # landing that touched either installed every tool again, in every job. No earlier
+        # entry is restored: a tool set the setup step no longer names stays out.
+        key: preflight-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ hashFiles(format('{0}/ci/**', inputs.working-directory)) }}
     # A fallback restore holds the packages an earlier pin named. Zig compiles the build
     # script of every package it finds in the store, so before the fetch the store keeps only
     # those the dependency tree names: each `.hash` of the package's manifests and

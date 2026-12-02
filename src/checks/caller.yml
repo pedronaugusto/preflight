@@ -2,8 +2,11 @@
 name: CI
 on:
   push:
-    # main, and a `land/` branch, which fast-forwards main only when its ci tier is green.
-    branches: [main, 'land/**']
+    # A `land/` branch, which fast-forwards main only when its ci tier is green. main itself
+    # runs no ci: it takes only those fast-forwards (and documentation), whose commits ran
+    # it already, so a push there would run the same commit twice. Its scheduled nightly
+    # and its dispatched release runs save the caches every branch restores from.
+    branches: ['land/**']
     # A commit that changes documentation alone runs nothing: the next commit's run, a pull
     # request and the release tier check it.
     paths-ignore: ['docs/**', '*.md']

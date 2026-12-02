@@ -581,9 +581,9 @@ test "a package's rules join the policy at its weights once the run's table is r
     const hygiene: glint.Rule = @fromBackingInt(@intCast(2001));
     const opt_in: glint.Rule = @fromBackingInt(@intCast(2002));
     const table = [_]glint.RuleDefinition{
-        .{ .id = ban, .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true } },
-        .{ .id = hygiene, .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true } },
-        .{ .id = opt_in, .name = "A012", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = false } },
+        .{ .id = ban, .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
+        .{ .id = hygiene, .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true, .root = 0 } },
+        .{ .id = opt_in, .name = "A012", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
     var policy = (try parse(&c, try parsed(c.a,
         \\{"glint":{"rules":[{"id":"A004","level":"gate"}]}}

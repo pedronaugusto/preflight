@@ -558,7 +558,7 @@ fn budget(c: *src.Context) ?Assembly {
 }
 
 fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return (try std.json.parseFromSlice(src.Value, a, text, .{ .allocate = .alloc_always })).value;
+    return try src.parseValue(a, text);
 }
 
 fn write(dir: std.Io.Dir, path: []const u8, data: []const u8) !void {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const strand = @import("strand");
 const builtin = @import("builtin");
 const C = std.Build.Configuration;
 const shakedown = @import("shakedown");
@@ -56,7 +57,7 @@ test "the exported facts name the Zig that produced them" {
     const loaded = try configuration.load(a, try seed(a));
     var out: std.Io.Writer.Allocating = .init(a);
     try facts.write(a, .{ .config = loaded, .path = "path" }, &out.writer);
-    const parsed = try std.json.parseFromSliceLeaky(struct { protocol: u32, zig: []const u8 }, a, out.written(), .{ .ignore_unknown_fields = true });
+    const parsed = try strand.json.parseLeaky(struct { protocol: u32, zig: []const u8 }, a, out.written(), .{ .ignore_unknown_fields = true });
     try std.testing.expectEqual(@as(u32, 1), parsed.protocol);
     try std.testing.expectEqualStrings(builtin.zig_version_string, parsed.zig);
 }

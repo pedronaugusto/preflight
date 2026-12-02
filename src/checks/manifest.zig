@@ -195,7 +195,7 @@ test "a package ships its build, its sources and what a user reads, and nothing 
     try check(&c, &.{ "build.zig", "build.zig.zon", "LICENSE", "README.md", "src", "bench", ".github" }, &.{"src"}, .null);
     try std.testing.expectEqual(@as(usize, 3), c.errors);
     c.errors = 0;
-    const data = (try std.json.parseFromSlice(src.Value, a, "{\"data\":\"the tables the module embeds\",\"fixtures\":\"\"}", .{})).value;
+    const data = try src.parseValue(a, "{\"data\":\"the tables the module embeds\",\"fixtures\":\"\"}");
     try check(&c, &(exact ++ [_][]const u8{ "data", "fixtures" }), &.{"src"}, data);
     try std.testing.expectEqual(@as(usize, 1), c.errors);
 }

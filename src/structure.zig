@@ -1,6 +1,7 @@
 //! Source boundaries. Layer data belongs to this package; graph rules belong to gantry.
 const std = @import("std");
 const ensign = @import("ensign");
+const strand = @import("strand");
 const gantry = @import("gantry");
 const declared = @import("layers");
 const source = @import("checks/source.zig");
@@ -56,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
         error.FileNotFound => "{}",
         else => return err,
     };
-    const config = try std.json.parseFromSliceLeaky(source.Value, a, text, .{});
+    const config = try source.parseValue(a, text);
     const d: structure.Declared = .{
         .layers = declared.layers,
         .required = &declared.required,
@@ -83,7 +84,7 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [4096]u8 = undefined;
     if (audit) {
         var out = std.Io.File.stdout().writerStreaming(init.io, &buffer);
-        try std.json.Stringify.value(.{ .paths = graph.paths(), .edges = graph.edges(), .references = graph.references() }, .{}, &out.interface);
+        try strand.json.write(&out.interface, .{ .paths = graph.paths(), .edges = graph.edges(), .references = graph.references() }, .{});
         try out.interface.writeByte('\n');
         try out.interface.flush();
         return;

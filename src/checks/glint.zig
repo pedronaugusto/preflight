@@ -320,7 +320,7 @@ fn appendTo(c: src.Context, dir: std.Io.Dir, path: []const u8, text: []const u8)
 }
 
 fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return (try std.json.parseFromSlice(src.Value, a, text, .{ .allocate = .alloc_always })).value;
+    return try src.parseValue(a, text);
 }
 
 const Fixture = struct {

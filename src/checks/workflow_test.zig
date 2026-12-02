@@ -1,6 +1,7 @@
 //! Hosted setup deadlines and the generated caller's contract.
 const std = @import("std");
 const seam = @import("input.zig");
+const src = @import("source.zig");
 const conduit = @import("conduit");
 const builtin = @import("builtin");
 const root = @import("test_options").root;
@@ -264,7 +265,7 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
     try contains(caller, "uses: ./.github/workflows/zig.yml");
     try contains(caller, "preflight-ref: ${{ github.sha }}");
     try contains(caller, "working-directory: \"sample\"");
-    var config = (try std.json.parseFromSlice(std.json.Value, a, try read(a, "sample/ci/workflow.json"), .{})).value;
+    var config = try src.parseValue(a, try read(a, "sample/ci/workflow.json"));
     // `plan` reads the macOS targets that link a framework from the sample's build (none
     // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
     try config.object.put(a, "sdk_targets", .{ .array = .init(a) });

@@ -54,7 +54,7 @@ fn get(c: src.Context, client: *std.http.Client, token: []const u8, url: []const
         .privileged_headers = &.{.{ .name = "Authorization", .value = try c.a.print("Bearer {s}", .{token}) }},
     });
     if (result.status != .ok) return error.GithubRequestFailed;
-    return (try std.json.parseFromSlice(src.Value, c.a, output.written(), .{ .allocate = .alloc_always })).value;
+    return try src.parseValue(c.a, output.written());
 }
 
 test "a tag requires the release and nightly tiers' proofs, each named for its exact commit" {

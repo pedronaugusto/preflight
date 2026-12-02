@@ -97,6 +97,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
     const glint = pkg.dependencyLazy("glint", .{ .target = target, .optimize = .safe }) catch return null;
     const ensign = pkg.dependencyLazy("ensign", .{ .target = target, .optimize = .safe }) catch return null;
     const conduit = pkg.dependencyLazy("conduit", .{ .target = target, .optimize = .safe }) catch return null;
+    const strand = pkg.dependencyLazy("strand", .{ .target = target, .optimize = .safe }) catch return null;
     // CHANGELOG.md read as bay, which releases from it, reads it.
     const bay = pkg.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch return null;
     // preflight's own aegis (its whole-file read): bay selects one for the whole graph.
@@ -107,7 +108,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         .target = target,
         .optimize = .safe,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) } },
     });
 }
 
@@ -253,7 +254,9 @@ const Steps = struct {
         // command line with ensign, and runs what the checks' context runs with conduit.
         const aegis = pkg.dependency("aegis", .{ .target = host, .optimize = .debug }).module("aegis");
         const ensign = (configure.lazy(pkg, "ensign", .{ .target = host, .optimize = .debug }) orelse return).module("ensign");
+        // Its configuration's checks run their children with conduit and read JSON with strand.
         const conduit = (configure.lazy(pkg, "conduit", .{ .target = host, .optimize = .debug }) orelse return).module("conduit");
+        const strand = (configure.lazy(pkg, "strand", .{ .target = host, .optimize = .debug }) orelse return).module("strand");
         const executable = steps.checksTool(b, pkg, host) orelse return;
         // What the project holds itself to, from its configuration: a policy misspelt is refused,
         // and held to the family's meanwhile, so nothing it would have caught passes.
@@ -326,7 +329,7 @@ const Steps = struct {
         for (named) |name| if (b.top_level_steps.contains(name)) for (test_steps.items) |kept| {
             if (std.mem.eql(u8, kept, name)) break;
         } else test_steps.append(b.allocator, name) catch @panic("OOM");
-        const lint = steps.addLint(b, package, pkg, config, executable, gantry, gantry_zig, aegis, ensign, conduit, test_steps.items);
+        const lint = steps.addLint(b, package, pkg, config, executable, gantry, gantry_zig, aegis, ensign, conduit, strand, test_steps.items);
         const source = lint.checks;
         if (policy == .family) releaseModes(b, config);
         record.counts(b, config.tests, executable, counted);
@@ -361,9 +364,9 @@ const Steps = struct {
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
     /// the lint (glint's and the rest), or the rest alone with `-Dci-lint=false`, and the snippets.
-    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, test_steps: []const []const u8) Lint {
+    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8) Lint {
         // A package that declares no structure is held to none.
-        const checker = structureChecker(b, pkg, if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, gantry_zig, aegis, ensign, conduit);
+        const checker = structureChecker(b, pkg, if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand);
         var format_paths: std.ArrayList([]const u8) = .empty;
         var format_excluded: std.ArrayList(std.Build.LazyPath) = .empty;
         for ([_][]const u8{ "build.zig", "build.zig.zon" }) |path| {
@@ -500,6 +503,7 @@ const Lint = struct { checks: [2]*std.Build.Step, runs: [3]*std.Build.Step };
 /// (cloak's `zig build test`, the step its tests and its lint both sit under).
 fn refuseReentry(b: *std.Build, package: *std.Build, config_path: []const u8, runs: []const *std.Build.Step) void {
     const text = configure.read(package, config_path, 64 * 1024 * 1024) orelse return;
+    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const config = std.json.parseFromSliceLeaky(std.json.Value, b.allocator, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => @panic("OOM"),
         // A configuration that is no JSON object is the lint's to refuse, by name.
@@ -602,6 +606,7 @@ fn buildScripts(b: *std.Build, package: *std.Build, run: *std.Build.Step.Run) vo
         }
         scripts.append(b.allocator, .{ .script = scriptPath(b, own, at.root), .imports = imports.items }) catch @panic("OOM");
     }
+    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const text = std.json.Stringify.valueAlloc(b.allocator, scripts.items, .{}) catch @panic("OOM");
     run.addArg("--build-scripts");
     run.addFileArg(b.addWriteFiles().add("build-scripts.json", text));
@@ -652,7 +657,7 @@ pub const default_layers = "src/layers_default.zig";
 /// The structure check, for the layers declared at `layers` (a package's own, or
 /// `default_layers`). preflight's own `check` compiles it over the default, which its own
 /// gate never takes, so the structure every consumer without layers gets is built and linted.
-pub fn structureChecker(b: *std.Build, pkg: *std.Build, layers: std.Build.LazyPath, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module) *std.Build.Step.Compile {
+pub fn structureChecker(b: *std.Build, pkg: *std.Build, layers: std.Build.LazyPath, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module) *std.Build.Step.Compile {
     const host = ciTarget(b);
     const declared = b.createModule(.{
         .root_source_file = layers,
@@ -665,7 +670,7 @@ pub fn structureChecker(b: *std.Build, pkg: *std.Build, layers: std.Build.LazyPa
             .root_source_file = pkg.path("src/structure.zig"),
             .target = host,
             .optimize = .debug,
-            .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "layers", .module = declared }, .{ .name = "aegis", .module = aegis }, .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit } },
+            .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "layers", .module = declared }, .{ .name = "aegis", .module = aegis }, .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand } },
         }),
     });
 }

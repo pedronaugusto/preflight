@@ -2,12 +2,35 @@ const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
 const conduit = @import("conduit");
+const strand = @import("strand");
 const Io = std.Io;
 const gantry = @import("gantry");
 const configure = @import("../configure.zig");
 const family = @import("../family.zig");
 
 pub const Value = std.json.Value;
+
+/// The JSON `text` holds, as std's dynamic value, read by strand's parser: bounded in depth,
+/// items and memory, each number converted from its digits, a key given twice refused, and
+/// every string copied, so the value outlives `text`. Its memory is `a`'s, an arena's.
+pub fn parseValue(a: std.mem.Allocator, text: []const u8) !Value {
+    return (try parsedValue(a, text)).value;
+}
+
+/// `parseValue`, owning its memory: `deinit` frees it.
+pub fn parsedValue(gpa: std.mem.Allocator, text: []const u8) !std.json.Parsed(Value) {
+    return strand.json.parseStdValue(gpa, text, .{});
+}
+
+/// `value` written as JSON by strand's checked writer (a string that is no UTF-8 is refused),
+/// into memory of `a`'s. A dynamic value is converted through scratch of `a`'s.
+pub fn writeJson(a: std.mem.Allocator, value: anytype, options: strand.json.WriteOptions) ![]u8 {
+    var given = options;
+    if (@TypeOf(value) == Value and given.scratch.len == 0) given.scratch = try a.alloc(u8, 1 << 20);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try strand.json.write(&out.writer, value, given);
+    return out.written();
+}
 /// What a context is lent is owned where it is opened (`owned.zig`).
 pub const OwnedDir = @import("../owned.zig").OwnedDir;
 pub const OwnedFile = @import("../owned.zig").OwnedFile;
@@ -164,11 +187,10 @@ pub const Context = struct {
 
     /// The JSON in the file at `path`; a file that holds none is named.
     pub fn json(c: Context, path: []const u8) !Value {
-        const parsed = std.json.parseFromSlice(Value, c.a, try c.read(path), .{ .allocate = .alloc_always }) catch |err| {
+        return parseValue(c.a, try c.read(path)) catch |err| {
             if (err != error.OutOfMemory) c.report("{s}: not JSON ({s})\n", .{ path, @errorName(err) });
             return err;
         };
-        return parsed.value;
     }
 
     /// Whether `path` is there. Only its absence is false: a file that is
@@ -419,7 +441,7 @@ test "one dialect: a component star stays in its directory, test code has one de
     try std.testing.expect(try testCode(a, "src/testing/lfs/transfer.zig", defaults));
     try std.testing.expect(!try testCode(a, "src/testing.zig", defaults));
     try std.testing.expect(!try testCode(a, "src/contest.zig", defaults));
-    const flat = (try std.json.parseFromSlice(Value, a, "{\"test_support\":[\"src/testing/*\"]}", .{})).value;
+    const flat = (try parseValue(a, "{\"test_support\":[\"src/testing/*\"]}"));
     try std.testing.expect(try testCode(a, "src/testing/clock.zig", flat));
     try std.testing.expect(!try testCode(a, "src/testing/lfs/transfer.zig", flat));
     const patterns = try testPaths(a, flat);
@@ -435,7 +457,7 @@ test "malformed test support fails even after a matching pattern or with no sour
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(Value, a, "{\"test_support\":[\"**\",\"[\"]}", .{})).value;
+    const config = (try parseValue(a, "{\"test_support\":[\"**\",\"[\"]}"));
     try std.testing.expectError(error.InvalidPattern, testCode(a, "src/a.zig", config));
 }
 
@@ -469,9 +491,9 @@ test "a test root matches its source whichever separator either path uses" {
 }
 
 test "a configuration value of the wrong type is refused; only an absent one takes the default" {
-    const parsed = try std.json.parseFromSlice(Value, std.testing.allocator,
+    const parsed = try parsedValue(std.testing.allocator,
         \\{"compile_step": 3, "name": "x", "count": -1, "list": "a", "none": null}
-    , .{});
+    );
     defer parsed.deinit();
     const config = parsed.value;
     // Before, `3` ran the default step, `check`.

@@ -130,7 +130,7 @@ test "dedent preserves relative indentation and excludes marker whitespace" {
 
 test "configured generators cannot call other runtimes" {
     const a = std.testing.allocator;
-    const value = try std.json.parseFromSlice(src.Value, a, "[\"python3\",\"ci/docs.py\"]", .{});
+    const value = try src.parsedValue(a, "[\"python3\",\"ci/docs.py\"]");
     defer value.deinit();
     try std.testing.expectError(error.CheckMustUseZigBuild, zigCommand(a, &.{ "zig", "build" }, value.value));
 }
@@ -143,7 +143,7 @@ test "documentation matches examples and refuses drift and missing markers" {
     defer tmp.cleanup();
     var c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };
     try tmp.dir.writeFile(c.io, .{ .sub_path = "usage.zig", .data = "const example = @import(\"example\");\nfn main() void {\n // --- README:usage ---\n const x = 1;\n // --- README:usage ---\n}\n" });
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"example\"}}}", .{})).value;
+    const config = try src.parseValue(a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"example\"}}}");
     const wanted = try snippet(c, src.get(src.get(config, "docs"), "usage"));
     const readme = try a.print("<!-- BEGIN GENERATED usage -->\n{s}<!-- END GENERATED -->\n", .{wanted});
     try tmp.dir.writeFile(c.io, .{ .sub_path = "README.md", .data = readme });

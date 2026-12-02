@@ -43,6 +43,7 @@ const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named depen
     "hold",
     "ensign",
     "conduit",
+    "strand",
     "changelog",
     "layers",
     "test_options",

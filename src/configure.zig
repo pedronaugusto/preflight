@@ -43,6 +43,7 @@ pub fn read(b: *std.Build, sub_path: []const u8, limit: u64) ?[]const u8 {
 /// is no JSON object, which the caller refuses.
 pub fn policy(b: *std.Build, sub_path: []const u8) ?family.Policy {
     const text = read(b, sub_path, 64 * 1024 * 1024) orelse return .adapt;
+    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const config = std.json.parseFromSliceLeaky(std.json.Value, b.allocator, text, .{}) catch return null;
     if (config != .object) return null;
     return family.of(config.object.get(family.key) orelse .null) catch null;

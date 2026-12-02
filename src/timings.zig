@@ -48,6 +48,7 @@ pub fn count(io: std.Io, environ: std.process.Environ, stem: []const u8, part: [
     if (std.Io.Dir.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
     var with_shard = record;
     with_shard.shard = shard.name;
+    // std.json, not strand: the test runner is a compile root built into every package's tests, and imports nothing but std.
     const json = try std.json.Stringify.valueAlloc(a, with_shard, .{});
     defer a.free(json);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });

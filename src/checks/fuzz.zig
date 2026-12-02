@@ -271,9 +271,9 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
             \\test "frame, by hand" { try codec.decodeFrame(undefined); }
         ),
     };
-    const config = (try std.json.parseFromSlice(src.Value, a,
+    const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["read"],"trusted":{"parseOwnCache":"the package's own cache file"}}}
-    , .{})).value;
+    );
     const r = try report(a, &sources, &.{}, config);
     try std.testing.expectEqual(@as(usize, 3), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
@@ -356,9 +356,9 @@ test "parsers of one name are told apart by their container, in the configuratio
         ),
     };
     // `config.parse` is named by its container; `Trailer.parse` is the package's own input.
-    const config = (try std.json.parseFromSlice(src.Value, a,
+    const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["config.parse"],"trusted":{"Trailer.parse":"the package's own trailer"}}}
-    , .{})).value;
+    );
     const r = try report(a, &sources, &.{}, config);
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     // The property's `Header.parse` reaches Header's alone: config's stays unfuzzed.

@@ -98,7 +98,7 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
         \\ {"name":"gate / execute","conclusion":"skipped","runner_id":0,"runner_name":"","steps":[],"created_at":"2026-11-16T16:45:38Z","completed_at":"2026-11-16T16:45:38Z"}
         \\]}]
     ;
-    const pages = try std.json.parseFromSliceLeaky(src.Value, a, listing, .{});
+    const pages = try src.parseValue(a, listing);
     const found = try unserved(a, pages);
     try std.testing.expectEqual(@as(usize, 3), found.len);
     try std.testing.expectEqualStrings("gate / test (macos-latest, Debug)", found[0].name);
@@ -109,5 +109,5 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     try std.testing.expectEqualStrings("gate / Zig master (Linux Debug, non-blocking)", found[2].name);
     try std.testing.expectEqual(@as(i64, 6), found[2].minutes);
     try std.testing.expect(!found[2].blocking);
-    try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try std.json.parseFromSliceLeaky(src.Value, a, "[{\"jobs\":[]}]", .{}))).len);
+    try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try src.parseValue(a, "[{\"jobs\":[]}]"))).len);
 }

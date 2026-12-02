@@ -739,10 +739,8 @@ pub fn pin(c: *src.Context, path: []const u8, version: []const u8) !void {
     try git.put(c.a, "sha256", .{ .string = &hashes[0] });
     try git.put(c.a, "windows", .{ .object = windows });
     try config.object.put(c.a, "git", .{ .object = git });
-    var text: std.Io.Writer.Allocating = .init(c.a);
-    try std.json.Stringify.value(config, .{ .whitespace = .indent_2 }, &text.writer);
-    try text.writer.writeByte('\n');
-    try c.directory().writeFile(c.io, .{ .sub_path = path, .data = text.written() });
+    const text = try src.writeJson(c.a, config, .{ .whitespace = .indent_2 });
+    try c.directory().writeFile(c.io, .{ .sub_path = path, .data = try std.mem.concat(c.a, u8, &.{ text, "\n" }) });
     c.report("held-git-pin: {s} holds git {s}\n", .{ path, version });
 }
 
@@ -751,12 +749,12 @@ test "a held git is a release and three sha256s, each refused by name" {
     const tarball_sha = "26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3";
     const good = try a.print("{{\"git\": {{\"version\": \"2.56.0\", \"sha256\": \"{s}\", \"windows\": {{\"x86_64\": \"{s}\", \"aarch64\": \"{s}\"}}}}}}", .{ tarball_sha, tarball_sha, tarball_sha });
     defer a.free(good);
-    const parsed = try std.json.parseFromSlice(std.json.Value, a, good, .{});
+    const parsed = try src.parsedValue(a, good);
     defer parsed.deinit();
     const held = (try parse(parsed.value)).?;
     try std.testing.expectEqualStrings("2.56.0", held.version);
     try std.testing.expectEqualStrings(tarball_sha, held.windows_aarch64);
-    const none = try std.json.parseFromSlice(std.json.Value, a, "{\"targets\": []}", .{});
+    const none = try src.parsedValue(a, "{\"targets\": []}");
     defer none.deinit();
     try std.testing.expectEqual(null, try parse(none.value));
     for ([_][]const u8{
@@ -765,7 +763,7 @@ test "a held git is a release and three sha256s, each refused by name" {
         "{\"git\": {\"version\": \"2.56.0\", \"sha256\": \"ABC\", \"windows\": {}}}",
         "{\"git\": {\"version\": \"2.56.0\", \"latest\": true}}",
     }) |text| {
-        const bad = try std.json.parseFromSlice(std.json.Value, a, text, .{});
+        const bad = try src.parsedValue(a, text);
         defer bad.deinit();
         try std.testing.expectError(error.InvalidHeldGit, parse(bad.value));
         try std.testing.expect(problem.len != 0);

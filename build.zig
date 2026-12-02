@@ -197,6 +197,8 @@ pub fn dev(b: *std.Build, _: type) void {
     const ensign = (package.dependencyLazy("ensign", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("ensign");
     // The child processes the checks and their tests run.
     const conduit = (package.dependencyLazy("conduit", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("conduit");
+    // The JSON and YAML the checks and their tests read and write.
+    const strand = (package.dependencyLazy("strand", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("strand");
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = .debug }).module("shakedown");
     // preflight's own aegis: bay selects one for the whole graph.
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = .debug }).module("aegis");
@@ -214,7 +216,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
     const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
@@ -382,7 +384,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
     // linted, on every host. So are the test machines' programs, which no package's check builds.
-    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit).step);
+    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand).step);
     vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.
@@ -560,7 +562,8 @@ fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.Resolv
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
     const conduit = package.dependency("conduit", .{ .target = target, .optimize = optimize }).module("conduit");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
+    const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },

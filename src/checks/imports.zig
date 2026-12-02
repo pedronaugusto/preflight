@@ -105,7 +105,7 @@ test "reachability follows imports and aliases only from named or unnamed test b
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"test_roots\":[\"src/root.zig\"]}", .{})).value;
+    const config = try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}");
     const value = try src.Source.parse(a, "src/value.zig", "test \"covered\" {}\n");
     const root = try src.Source.parse(a, "src/root.zig", "const value = @import(\"value.zig\");\n\ntest \"root\" { _ = value; }\n");
     var c: src.Context = .{ .a = a, .io = std.testing.io };
@@ -120,7 +120,7 @@ test "fixtures inside strings are not imports" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"test_roots\":[\"root.zig\"]}", .{})).value;
+    const config = try src.parseValue(a, "{\"test_roots\":[\"root.zig\"]}");
     var c: src.Context = .{ .a = a, .io = std.testing.io };
     const root = try src.Source.parse(a, "root.zig", "\n\ntest { const fixture = \"@import(\\\"fake.zig\\\")\"; }\n");
     try check(&c, &.{root}, &.{}, config);
@@ -131,7 +131,7 @@ test "a file only a member of reaches from a test is not named, so its tests are
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"test_roots\":[\"src/root.zig\"]}", .{})).value;
+    const config = try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}");
     const corpus = try src.Source.parse(a, "src/corpus.zig", "pub fn seed() u8 { return 1; }\ntest \"seeded\" {}\n");
     const event = try src.Source.parse(a, "src/event.zig", "pub const Key = enum { a };\ntest \"keys\" {}\n");
     var c: src.Context = .{ .a = a, .io = std.testing.io };
@@ -165,7 +165,7 @@ test "a root only compiled is named, and reaches no file's tests" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"test_roots\":[\"src/root.zig\"],\"unrun_test_roots\":[{\"root\":\"src/json.zig\",\"artifacts\":\"json-tests\",\"steps\":\"ci\"}]}", .{})).value;
+    const config = try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"],\"unrun_test_roots\":[{\"root\":\"src/json.zig\",\"artifacts\":\"json-tests\",\"steps\":\"ci\"}]}");
     const root = try src.Source.parse(a, "src/root.zig", "test \"root\" {}\n");
     const json = try src.Source.parse(a, "src/json.zig", "test \"json\" {}\n");
     var c: src.Context = .{ .a = a, .io = std.testing.io };
@@ -177,7 +177,7 @@ test "a root kept beside the shipped sources is followed, and only shipped tests
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"test_roots\":[\"ci/check.zig\"]}", .{})).value;
+    const config = try src.parseValue(a, "{\"test_roots\":[\"ci/check.zig\"]}");
     const rule = try src.Source.parse(a, "ci/rule.zig", "test \"rule\" {}\n");
     const check_root = try src.Source.parse(a, "ci/check.zig", "const rule = @import(\"rule.zig\");\ntest \"check\" { _ = rule; }\n");
     var c: src.Context = .{ .a = a, .io = std.testing.io };

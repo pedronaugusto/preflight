@@ -201,6 +201,7 @@ fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) 
             .{ .name = "hold", .module = (pkg.dependencyLazy("hold", .{ .target = target, .optimize = .safe }) catch return null).module("hold") },
             .{ .name = "ensign", .module = (pkg.dependencyLazy("ensign", .{ .target = target, .optimize = .safe }) catch return null).module("ensign") },
             .{ .name = "conduit", .module = (pkg.dependencyLazy("conduit", .{ .target = target, .optimize = .safe }) catch return null).module("conduit") },
+            .{ .name = "strand", .module = (pkg.dependencyLazy("strand", .{ .target = target, .optimize = .safe }) catch return null).module("strand") },
         },
     });
 }

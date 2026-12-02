@@ -269,7 +269,7 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: []const u8, di
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin});
     const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@MATRICES@", "@HELD_GIT@" };
-    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin, try std.json.Stringify.valueAlloc(a, directory, .{}), try nightly(a, seed), matrices.written(), try heldGit(a, config) };
+    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin, try src.writeJson(a, directory, .{}), try nightly(a, seed), matrices.written(), try heldGit(a, config) };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -349,7 +349,7 @@ test "caller generation validates pins and output paths before replacing files" 
     try tmp.dir.writeFile(c.io, .{ .sub_path = "kept.yml", .data = "kept\n" });
     for ([_][]const u8{ "../kept.yml", "/kept.yml", ".git/kept.yml", "kept.txt", "sub//kept.yml" }) |path| try std.testing.expectError(error.InvalidWorkflowPath, write(c, path, "changed"));
     try std.testing.expectEqualStrings("kept\n", try c.read("kept.yml"));
-    const config = (try std.json.parseFromSlice(src.Value, a, "{}", .{})).value;
+    const config = try src.parseValue(a, "{}");
     try std.testing.expectError(error.InvalidPreflightPin, render(a, config, "main", ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null, "", ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d", "../escape", false, "ci.yml", 0));
@@ -359,7 +359,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"targets\":[\"x86_64-macos\",\"aarch64-macos\"],\"shards\":{\"windows\":2}}", .{})).value;
+    const config = try src.parseValue(a, "{\"targets\":[\"x86_64-macos\",\"aarch64-macos\"],\"shards\":{\"windows\":2}}");
     const first_pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     const next_pin = "76b1366323da4700bc0dcd3e24f2d7c4ee0e0ce9";
     const first = try render(a, config, first_pin, ".", false, "ci.yml", 0);
@@ -401,7 +401,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dependencies = .{ .preflight = .{ .path = \"..\" } } }" });
     try checkPin(&checked, "build.zig.zon", next_pin);
     // A key the file does not hold is refused by name, never read as nothing.
-    const unknown = (try std.json.parseFromSlice(src.Value, a, "{\"test_job_timeout\":30}", .{})).value;
+    const unknown = try src.parseValue(a, "{\"test_job_timeout\":30}");
     try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, first_pin, ".", false, "ci.yml", 0));
     try std.testing.expect(std.mem.find(u8, matrix.problem, "test_job_timeout") != null);
 }
@@ -432,7 +432,7 @@ test "caller output refuses symlink files and directories and propagates write f
 }
 
 fn allocationRender(a: std.mem.Allocator) !void {
-    const parsed = try std.json.parseFromSlice(src.Value, a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}", .{});
+    const parsed = try src.parsedValue(a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}");
     defer parsed.deinit();
     // Rendering uses an arena by contract. Exercise each allocation in the
     // arena's growth, and verify its error cleanup against the leak checker.
@@ -453,7 +453,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const base = try render(a, (try std.json.parseFromSlice(src.Value, a, "{}", .{})).value, pin, ".", false, "ci.yml", 0);
+    const base = try render(a, try src.parseValue(a, "{}"), pin, ".", false, "ci.yml", 0);
     try keepsEveryJob("", base, &.{});
     try keepsEveryJob(base, base, &.{});
     // What an earlier generator wrote goes with it.
@@ -461,7 +461,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     const own = try std.mem.concat(a, u8, &.{ base, "  sizes:  # kept\n    needs: gate\n    runs-on: ubuntu-latest\n" });
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, base, &.{}));
     // Declared, the job is a gate job: in the matrices, with no job of its own to keep.
-    const declared = try render(a, (try std.json.parseFromSlice(src.Value, a, "{\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}", .{})).value, pin, ".", false, "ci.yml", 0);
+    const declared = try render(a, try src.parseValue(a, "{\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), pin, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, declared, "\"step\":\"check-sizes\"") != null);
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, declared, &.{}));
     // Named to go, it goes.
@@ -474,7 +474,7 @@ test "every caller runs the ci tier on each push to a land/ branch and pull requ
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const plain = try render(a, (try std.json.parseFromSlice(src.Value, a, "{}", .{})).value, pin, ".", false, "ci.yml", 0x1234);
+    const plain = try render(a, try src.parseValue(a, "{}"), pin, ".", false, "ci.yml", 0x1234);
     try std.testing.expect(std.mem.find(u8, plain, "    branches: ['land/**']\n") != null);
     // main takes only fast-forwards of green land/ heads: a push there would run their commits again.
     try std.testing.expect(std.mem.find(u8, plain, "branches: [main") == null);

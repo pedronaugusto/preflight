@@ -538,7 +538,7 @@ fn parsePaths(c: *src.Context, value: src.Value) !?[]const []const u8 {
 }
 
 fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return (try std.json.parseFromSlice(src.Value, a, text, .{ .allocate = .alloc_always })).value;
+    return try src.parseValue(a, text);
 }
 
 /// What a package of the tests ships, as most do: its build files and its sources.

@@ -1,5 +1,6 @@
 const std = @import("std");
 const src = @import("source.zig");
+const strand = @import("strand");
 const keys = @import("keys.zig");
 const heldgit = @import("heldgit.zig");
 const family = @import("../family.zig");
@@ -210,7 +211,7 @@ fn shardName(a: std.mem.Allocator, index: usize, count: usize) ![]const u8 {
 
 /// A field left at null is no field, so a job that sets none is written, and keyed, as it
 /// was before the field was.
-const job_json: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
+const job_json: strand.json.WriteOptions = .{ .nulls = .omit };
 
 /// A declared job's `zig`: a Zig release `zig_version.zig` verifies other than `hosted_zig`,
 /// which a job that names none builds with; null when it names none.
@@ -237,7 +238,7 @@ fn declaredZig(a: std.mem.Allocator, name: []const u8, given: src.Value) !?[]con
 pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     const named = try a.dupe(Job, jobs);
     for (named) |*job| job.toolchain = try toolchainName(a, job.*);
-    return std.json.Stringify.valueAlloc(a, .{ .include = named }, job_json);
+    return src.writeJson(a, .{ .include = named }, job_json);
 }
 
 /// The toolchain's names for the hosted runners (`zig build toolchain`'s), in its order.
@@ -279,14 +280,14 @@ pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
             } else try names.append(a, name);
         };
     }
-    return std.json.Stringify.valueAlloc(a, names.items, .{});
+    return src.writeJson(a, names.items, .{});
 }
 
 /// A job's cache scope: everything that changes what it builds and runs.
 fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
     var plain = job;
     plain.cache_key = "";
-    const text = try std.json.Stringify.valueAlloc(a, plain, job_json);
+    const text = try src.writeJson(a, plain, job_json);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &hash, .{});
     return a.print("{x}", .{hash[0..8]});
@@ -1035,7 +1036,7 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
 }
 
 fn parseJson(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return (try std.json.parseFromSlice(src.Value, a, text, .{})).value;
+    return try src.parseValue(a, text);
 }
 
 /// A job's name without its shard.

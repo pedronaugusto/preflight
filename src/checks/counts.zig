@@ -3,6 +3,7 @@
 //! (`timings.zig`), read after the runs (`record.zig`).
 const std = @import("std");
 const src = @import("source.zig");
+const strand = @import("strand");
 const seam = @import("input.zig");
 
 /// The counts of the last run, beside the records, unless the gate names the file it prints
@@ -29,7 +30,7 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
             },
             else => return err,
         };
-        const record = std.json.parseFromSliceLeaky(Record, c.a, text, .{}) catch {
+        const record = strand.json.parseLeaky(Record, c.a, text, .{}) catch {
             c.fail("{s}: its count of tests is not the runner's record", .{name});
             return null;
         };

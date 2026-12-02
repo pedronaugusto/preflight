@@ -465,20 +465,39 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     // A pointer conversion the public surface reaches: the roots the build compiles hold it, so
     // P007 decides it, a finding the family's policy fails.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
+    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const reached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const decided = std.mem.find(u8, reached.stderr, "P007: src/sample.zig:") != null;
     if (!decided or std.mem.find(u8, reached.stderr, "not reached") != null) std.debug.print("{s}", .{reached.stderr});
     try std.testing.expect(decided);
     try std.testing.expect(reached.term != .exited or reached.term.exited != 0);
-    try std.testing.expectEqual(null, std.mem.find(u8, reached.stderr, "not reached"));
+    // The program's other files hold sites no root reaches: the count before the next edit.
+    const before = notReached(reached.stderr, "P007");
     // The same conversion in a function nothing calls: no root holds it, so the lint counts it
     // and judges nothing of it.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nfn unused(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
+    const reformatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(reformatted.term == .exited and reformatted.term.exited == 0);
     const unreached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
-    const counted = std.mem.find(u8, unreached.stderr, "preflight: glint: not reached (no compiled root holds them): P007 1") != null;
+    const counted = notReached(unreached.stderr, "P007") == before + 1;
     if (!counted or std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:") != null) std.debug.print("{s}", .{unreached.stderr});
     try std.testing.expect(counted);
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
+}
+
+/// How many sites of `rule` the lint said no compiled root holds, 0 where it named none.
+fn notReached(stderr: []const u8, rule: []const u8) usize {
+    const said = "preflight: glint: not reached (no compiled root holds them): ";
+    const start = (std.mem.find(u8, stderr, said) orelse return 0) + said.len;
+    const line = stderr[start .. std.mem.findScalarPos(u8, stderr, start, '\n') orelse stderr.len];
+    var counts = std.mem.splitSequence(u8, line, ", ");
+    while (counts.next()) |count| {
+        var parts = std.mem.splitScalar(u8, count, ' ');
+        if (!std.mem.eql(u8, parts.first(), rule)) continue;
+        return std.fmt.parseInt(usize, parts.rest(), 10) catch 0;
+    }
+    return 0;
 }
 
 test "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" {
@@ -491,6 +510,8 @@ test "lint refuses by name a build with no target option, which cannot compile t
     try fixture(a, tmp.dir);
     // The build compiles for the host alone: no -Dtarget configures it for x86_64-linux.
     try edit(a, tmp.dir, "build.zig", "b.standardTargetOptions(.{})", "b.graph.host");
+    const formatted = try std.process.run(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
     const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
     if (!refused) std.debug.print("{s}", .{linted.stderr});

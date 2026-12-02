@@ -117,6 +117,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" },
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
     .{ .part = 2, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
+    .{ .part = 3, .name = "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" },
     .{ .part = 3, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
     .{ .part = 2, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 1, .name = "the watchdog fails a stalled test by name and phase" },

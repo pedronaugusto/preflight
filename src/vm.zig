@@ -25,9 +25,9 @@ pub const slowdown = 10;
 /// other than x86_64 Linux. `pkg` is the preflight whose sources and pins the machines
 /// come from, each fetched only when a run needs it; `packages` are the Alpine
 /// packages installed on the riscv64 machine beside its minimal system; the package's held
-/// git (`git` in its ci/workflow.json), built for the machine, joins them. Called after every
-/// other part of the gate has added its runs.
-pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8) void {
+/// git (`git` in its ci/workflow.json), built for the machine, joins them, and `trees` go
+/// under its `/usr/local` after it. Called after every other part of the gate has added its runs.
+pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath) void {
     const holds_git = held.named(package);
     for (packages) |entry| if (refusal(entry, holds_git)) |reason| {
         tests.dependOn(&b.addFail(b.fmt("vm_packages: {s}: {s}", .{ entry, reason })).step);
@@ -37,7 +37,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     visit(b, tests, &runs, &seen);
     if (runs.get(.riscv64_linux).items.len > 0) {
-        const machine = riscv64Machine(b, package, pkg, tool, host, packages, holds_git) orelse return;
+        const machine = riscv64Machine(b, package, pkg, tool, host, packages, holds_git, trees) orelse return;
         const zig = guestZig(b, tests, pkg, .riscv64_linux, runs.get(.riscv64_linux).items);
         if (zig == .unavailable) return;
         for (runs.get(.riscv64_linux).items) |run| machine.wrap(b, run, zig.given());
@@ -208,7 +208,7 @@ fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) 
 /// The riscv64 Linux machine: Alpine's kernel and root file system with preflight's
 /// first process, the packages installed on it and the package's held git; null until its
 /// pins are fetched.
-fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, holds_git: bool) ?Machine {
+fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, holds_git: bool, trees: []const std.Build.LazyPath) ?Machine {
     // Fetched on first use: a build that asks for the machine configures again once they land.
     const alpine = pkg.dependencyLazy("alpine_riscv64", .{}) catch return null;
     const rootfs = pkg.dependencyLazy("alpine_riscv64_rootfs", .{}) catch return null;
@@ -242,7 +242,16 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
         add_git.addDirectoryArg2(tree, .{});
         break :with_git add_git.addOutputFileArg2("initrd-git.cpio", .{});
     };
-    return .{ .runner = vm, .command = "run", .kernel = kernel, .image = image };
+    // The package's own trees, each over what came before it: one put later wins a path two share.
+    var with_trees = image;
+    for (trees, 0..) |tree, i| {
+        const add_tree = b.addRunArtifact(vm);
+        add_tree.addArg("overlay");
+        add_tree.addFileArg(with_trees);
+        add_tree.addDirectoryArg2(tree, .{});
+        with_trees = add_tree.addOutputFileArg2(b.fmt("initrd-tree{d}.cpio", .{i}), .{});
+    }
+    return .{ .runner = vm, .command = "run", .kernel = kernel, .image = with_trees };
 }
 
 /// The x86_64 FreeBSD machine: FreeBSD's kernel set and runtime image with

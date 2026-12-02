@@ -128,6 +128,7 @@ pub const Lint = struct {
     skip_glint: bool = false,
     module: []const []const u8 = &.{},
     build_scripts: ?[]const u8 = null,
+    compiled: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "The caller workflow as generate makes it, the source checks over the repository's files, then the check on the configured build's revisions",
         .options = .{
@@ -141,6 +142,7 @@ pub const Lint = struct {
             .fix = .{ .negatable = false, .help = "Apply glint's deterministic fixes to the sources first (zig build fix): the report is the run before them" },
             .release = .{ .negatable = false, .help = "The full tier's bar: every shipped ban's finding fails (P007, P008, P009 and the rules the packages declare), those the default policy reports included" },
             .skip_glint = .{ .negatable = false, .help = "Every source check but glint's lint: what a build with -Dci-lint=false runs beside its tests" },
+            .compiled = .{ .value_name = "BINARY", .hint = .file, .help = "A compiled root the build made with Zig's self-hosted x86_64 backend (a test root, or the root of the exported modules' public declarations), repeated: glint decides a site by a type where one holds its function" },
         },
     };
 };

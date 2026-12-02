@@ -25,6 +25,11 @@ pub const Inputs = struct {
     /// The release tier's bar: every shipped ban's finding fails, the reported ones too,
     /// which the default policy only reports while a landing reads them.
     release: bool = false,
+    /// The package's compiled roots (`--compiled`): binaries its build compiled with Zig's
+    /// self-hosted x86_64 backend, its test roots and the root that references its exported
+    /// modules' public declarations. A site a ban decides by a type is decided where a root
+    /// holds its function, and counted not reached where none does.
+    compiled: []const []const u8 = &.{},
 };
 
 /// How many lines of one kind a run prints before it counts the rest.
@@ -63,10 +68,15 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     for (assembled.selected, 0..) |file, index| {
         try files.append(c.a, .{ .file = try assembled.project.fileAt(index), .config = try chosen.forFile(c.a, file.path) });
     }
+    const roots = (try loadCompiled(c, inputs.gpa, inputs.compiled)) orelse return;
+    defer for (roots) |*root| root.deinit();
+    const compiled: []*const glint.Compiled = try c.a.alloc(*const glint.Compiled, roots.len);
+    for (compiled, roots) |*one, *root| one.* = root;
     var report = glint.run(inputs.gpa, &assembled.project, .{
         .config = chosen.base,
         .files = files.items,
         .io = c.io,
+        .compiled = compiled,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
@@ -198,7 +208,36 @@ fn judge(c: *src.Context, chosen: policy.Policy, project: *const glint.Project, 
         c.fail("glint: the run did not complete ({d} run errors, malformed or stale suppressions, {d} of them suppressions that suppress nothing): an incomplete run is not a pass", .{ unfinished, report.stale_suppressions });
     }
     c.report("preflight: glint: {d} files, {d} findings fail, {d} reported, {d} suppressed, {d} incomplete\n", .{ project.count(), failing, warned, report.suppressed, unfinished });
+    notReached(c, report.not_reached);
     byRule(c, chosen, shown);
+}
+
+/// The compiled roots at `paths`, each read by glint's one loader with its files named under
+/// the package's directory, as the build compiled them there. One that is not such a root fails
+/// the run, named: the build made it, so it must load. Null when one failed.
+fn loadCompiled(c: *src.Context, gpa: std.mem.Allocator, paths: []const []const u8) !?[]glint.Compiled {
+    if (paths.len == 0) return &.{};
+    const root = try c.directory().realPathFileAlloc(c.io, ".", c.a);
+    const roots = try c.a.alloc(glint.Compiled, paths.len);
+    for (paths, roots, 0..) |path, *loaded, at| loaded.* = glint.Compiled.load(gpa, c.io, path, root) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        else => {
+            for (roots[0..at]) |*made| made.deinit();
+            c.fail("glint: compiled root {s}: not read ({t}): it is no x86_64 binary of Zig's self-hosted backend with its DWARF", .{ path, err });
+            return null;
+        },
+    };
+    return roots;
+}
+
+/// The sites each ban read in code no compiled root holds, said by rule: never a finding and
+/// never a pass, counted, so a run whose ban sites went undecided says so.
+fn notReached(c: *src.Context, rules: []const glint.Report.RuleSites) void {
+    if (rules.len == 0) return;
+    var line: std.Io.Writer.Allocating = .init(c.a);
+    for (rules, 0..) |rule, i| line.writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
+    c.report("preflight: glint: not reached (no compiled root holds them): {s}\n", .{line.written()});
 }
 
 /// The vendored files that are still their upstream's copy, by the SHA-256 their entries record.

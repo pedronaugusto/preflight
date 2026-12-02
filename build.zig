@@ -176,7 +176,8 @@ const suite_parts = [_]SuitePart{
 pub fn dev(b: *std.Build, _: type) void {
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
     const package = b.dependency("preflight", .{}).builder;
-    const target = ci.ciTarget(b);
+    // The tests' target: this machine's, or x86_64 Linux for the lint's compiled roots.
+    const target = b.standardTargetOptions(.{ .default_target = ci.ciTarget(b).query });
     const gantry_dep = package.dependencyLazy("gantry", .{ .target = target, .optimize = .debug }) catch return pending(b);
     const gantry = ci.dependencyModule(gantry_dep, "gantry") orelse return pending(b);
     const gantry_zig = ci.dependencyModule(gantry_dep, "gantry.zig") orelse return pending(b);

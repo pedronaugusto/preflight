@@ -2,6 +2,7 @@
 const std = @import("std");
 const configure = @import("configure.zig");
 const objects = @import("objects.zig");
+const compiled = @import("compiled.zig");
 const record = @import("record.zig");
 const run_bound = @import("runs.zig");
 pub const consumer = @import("consumer.zig");
@@ -293,11 +294,12 @@ const Steps = struct {
         // `test`; and what the release tier's cross-compile jobs do, for each configured target, so a
         // test behind a target's branch (a Linux-only body, compiled nowhere on a Mac) fails on
         // the machine at hand, not first in the hosted run. The build's own `check` takes it
-        // where it has one, else preflight's is the step. A build that takes no `-Dtarget`
-        // (preflight's own, whose jobs run in its sample) has no other target.
+        // where it has one, else preflight's is the step. A build that takes no `-Dtarget` and
+        // `-Doptimize`, both of which each target's compile passes (preflight's own takes only
+        // the target, for glint's compiled roots; its jobs run in its sample), has no other target.
         const own_check: ?*std.Build.Step = if (b.top_level_steps.get("check")) |own| &own.step else null;
         const check = own_check orelse configure.claim(b, "check", "Compile, without linking or running, the tests, the programs they run, the benchmarks and the public modules, and the package for every configured target");
-        const targets: ?*std.Build.Step = if (b.available_options_map.contains("target")) step: {
+        const targets: ?*std.Build.Step = if (b.available_options_map.contains("target") and b.available_options_map.contains("optimize")) step: {
             const run = executable.run(b);
             run.addArgs(&.{ "targets", "--zig-exe", b.graph.zig_exe });
             run.setCwd(package.path("."));
@@ -412,6 +414,8 @@ const Steps = struct {
         configurationOptions(b, fixing);
         fixing.setCwd(package.path("."));
         fixing.has_side_effects = true;
+        // What glint takes its types from: the tests and the exported API, compiled for it.
+        compiled.add(b, package, config.tests);
         configure.claim(b, "fix", "Apply glint's deterministic fixes to the sources, then report what is left").dependOn(&fixing.step);
         // The documented snippets alone: a lint that fails, or refuses its configuration,
         // never hides a broken one, and the hosted plan runs them as a job of their own.

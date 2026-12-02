@@ -267,10 +267,52 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const exported = try modules(a, args.module);
     const exported_roots = try a.alloc([]const u8, exported.len);
     for (exported_roots, exported) |*root, module| root.* = module.root;
-    try lint(c, init.gpa, config, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint }, checks.phases.Log.init(init.environ_map));
+    const compiled = if (args.skip_glint) args.compiled else try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
+    try lint(c, init.gpa, config, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, checks.phases.Log.init(init.environ_map));
     try facts.revisions.check(c, &snapshot.config, snapshot.package, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
+}
+
+/// The step of the build that compiles glint's roots, and where under its prefix it installs
+/// them (src/compiled.zig's `step_name` and `directory`).
+const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots" };
+
+/// The package's compiled roots, what glint takes its types from: the build's
+/// `preflight-compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
+/// package picks its modules for that target itself and every host decides what CI decides. A
+/// build that declares no target option is refused: its graph is this machine's only.
+fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8) ![]const []const u8 {
+    if (!declares(snapshot, "-Dtarget")) {
+        c.fail("lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
+        return &.{};
+    }
+    const package = try c.directory().realPathFileAlloc(c.io, ".", c.a);
+    const prefix = try std.Io.Dir.path.join(c.a, &.{ package, ".zig-cache", compiled_roots.step });
+    // This run's roots alone: a test since removed leaves no object behind.
+    try std.Io.Dir.cwd().deleteTree(c.io, prefix);
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(c.a, c.buildCommand());
+    try argv.append(c.a, compiled_roots.step);
+    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{"-Dtarget=x86_64-linux"}));
+    try argv.appendSlice(c.a, &.{ "--prefix", prefix });
+    try checks.command.execute(c.*, compiled_roots.step, argv.items);
+    const installed = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.directory });
+    var dir = std.Io.Dir.cwd().openDir(c.io, installed, .{ .iterate = true }) catch |err| switch (err) {
+        // A build with no test for x86_64 Linux and no exported module has no root.
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer dir.close(c.io);
+    var paths: std.ArrayList([]const u8) = .empty;
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| if (entry.kind == .file) try paths.append(c.a, try std.Io.Dir.path.join(c.a, &.{ installed, entry.name }));
+    std.mem.sort([]const u8, paths.items, {}, lessThan);
+    return paths.items;
+}
+
+fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.order(u8, left, right) == .lt;
 }
 
 /// What a hosted run would refuse of each tier's jobs before they ran, met before the push: the
@@ -439,7 +481,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, skip_glint: bool = false }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, skip_glint: bool = false, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
@@ -448,7 +490,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []c
     // Without glint (`-Dci-lint=false`) the rest of the source checks still run.
     if (!mode.skip_glint) {
         const timer = stage(c, "glint");
-        try checks.glint.check(c, .{ .gpa = gpa, .config = config, .build = build, .fix = mode.fix, .release = mode.release });
+        try checks.glint.check(c, .{ .gpa = gpa, .config = config, .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled });
         timer.end(c.*, log);
         if (c.errors != 0) return;
     }

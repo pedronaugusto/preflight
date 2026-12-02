@@ -339,7 +339,7 @@ under whatever name the build gives it, at any revision that keeps its public na
 | P003 function length, Z012, Z016, Z001, Z005, Z006, Z009, Z014, Z031, Z032 | report, until a package is clean under them and gates them itself |
 | Z024 line length | off |
 | D001 dead declarations | report |
-| P006 disallowed declarations | gate: what `disallowed` adds, and under the family's policy the durability door (airlock's: std's raw syncs, its `Io` atomic files and `File.sync`) and the whole-file read (aegis's) |
+| P006 disallowed declarations | gate: what `disallowed` adds. A package's own doors (airlock's durability, aegis's whole-file read) are its declared rules, which bind where it is imported |
 
 `gate` is glint's: a finding fails the run. A *finding* rule fails on what glint finds; a
 *report* prints and never fails. glint leaves no site undecided: a site is a finding, a

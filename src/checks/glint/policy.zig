@@ -8,48 +8,6 @@ const src = @import("../source.zig");
 const seam = @import("../input.zig");
 const family = @import("../../family.zig");
 
-/// The family's one door for durability: only airlock makes a file durable, because only
-/// airlock says what a sync reached (its levels, the refusals std turns into panics). Under the
-/// family's policy every package's production code is held to it by what a reference resolves
-/// to (P006, gated): std's raw sync declarations and the symbols every `extern` declaration of
-/// them binds, and std's `Io` publish and sync, an atomic file's creation, its link or replace
-/// and a file's `sync`, which say nothing of what reached the disk. The entries name their
-/// owners, which carry no suppression for them: airlock, the door itself, and reactor, whose
-/// `Io` backends implement `fileSync`. Any other site that must make the call says why with
-/// `// glint-ignore: P006 -- <reason>`; a governed name that does not resolve is undecided, and
-/// an undecided site does not pass a gate. A project outside the family is held to neither
-/// door: airlock and aegis are the family's.
-pub const durability = blk: {
-    const reason = "durability belongs to airlock: only it says what a sync reached";
-    const replacement = "airlock.syncFile, airlock.syncDir or an airlock commit";
-    const owners: []const []const u8 = &.{ "airlock", "reactor" };
-    const std_paths = [_][]const u8{
-        "posix.syncfs",            "posix.fdatasync",        "os.linux.syncfs",     "os.linux.fsync",
-        "os.linux.fdatasync",      "os.linux.IoUring.fsync", "c.F.FULLFSYNC",       "c.F.BARRIERFSYNC",
-        "Io.Dir.createFileAtomic", "Io.File.sync",           "Io.File.Atomic.link", "Io.File.Atomic.replace",
-    };
-    // A whole-system `sync` is no file's durability, and is not governed.
-    const symbols = [_][]const u8{ "fsync", "fdatasync", "syncfs", "FlushFileBuffers", "NtFlushBuffersFile", "NtFlushBuffersFileEx" };
-    var out: [std_paths.len + symbols.len]glint.Config.Disallowed = undefined;
-    for (std_paths, out[0..std_paths.len]) |path, *entry| entry.* = .{ .source = "std", .declaration = path, .reason = reason, .replacement = replacement, .scope = .production, .owners = owners };
-    for (symbols, out[std_paths.len..]) |symbol, *entry| entry.* = .{ .declaration = symbol, .reason = reason, .replacement = replacement, .scope = .production, .owners = owners };
-    break :blk out;
-};
-
-/// The family's whole-file read: std 0.17's `Dir.readFileAlloc` and `readFileAllocOptions` lose a
-/// cancel that lands on the file's length (its writer takes the failed length as a guess and
-/// reads on), so production code reads a whole file through `aegis.own.readFile`, which returns
-/// it, bounded by a limit the caller gives. aegis owns the entry, as airlock owns durability's.
-pub const whole_reads = blk: {
-    const reason = "std's whole-file read loses a cancel that lands on the file's length";
-    const replacement = "aegis.own.readFile, with the limit the caller gives";
-    const owners: []const []const u8 = &.{"aegis"};
-    const std_paths = [_][]const u8{ "Io.Dir.readFileAlloc", "Io.Dir.readFileAllocOptions" };
-    var out: [std_paths.len]glint.Config.Disallowed = undefined;
-    for (std_paths, &out) |path, *entry| entry.* = .{ .source = "std", .declaration = path, .reason = reason, .replacement = replacement, .scope = .production, .owners = owners };
-    break :blk out;
-};
-
 /// How a rule weighs on the gate.
 ///
 /// `gate` is glint's: its findings fail the run, and so does any site it
@@ -372,9 +330,6 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
         for (defaults) |entry| named = named or entry.rule == amendment.rule;
         if (!named) try all.append(a, amendment);
     }
-    // The family's durability door and its whole-file read hold under the family's policy,
-    // before what the repository disallows itself.
-    if (policy_kind == .family) base.disallowed = try std.mem.concat(a, glint.Config.Disallowed, &.{ &durability, &whole_reads, base.disallowed });
     base.selections = try all.toOwnedSlice(a);
     base.validate() catch {
         c.fail("glint: the `glint` setting is not valid: a rule is listed twice, or a disallowed declaration lacks its reason or replacement, or names a symbol with dots", .{});
@@ -600,13 +555,14 @@ test "the default policy gates correctness, weighs the shipped bans as findings 
     for ([_]glint.Rule{ .P003, .Z011, .P005, .Z012, .Z016, .Z001, .Z006, .Z032, .D001 }) |rule| try std.testing.expectEqual(.report, policy.base.level(rule));
     try std.testing.expectEqual(.off, policy.base.level(.Z024));
     try std.testing.expect(policy.base.metrics);
-    // The durability door and the whole-file read are the family's, and gate under its policy
-    // alone; the shipped bans are findings under it and reports elsewhere.
+    // What a package declares is its own (airlock's durability, aegis's whole-file read, each in
+    // its lint_rules): preflight disallows nothing itself, under any policy. The shipped bans
+    // are findings under the family's policy and reports elsewhere.
     try std.testing.expectEqual(.gate, policy.base.level(.P006));
     try std.testing.expectEqual(@as(usize, 0), policy.base.disallowed.len);
     try std.testing.expect(!policy.family);
     const family_policy = (try parse(&c, try parsed(c.a, "{\"policy\":\"family\"}"), test_shipped)).?;
-    try std.testing.expectEqual(durability.len + whole_reads.len, family_policy.base.disallowed.len);
+    try std.testing.expectEqual(@as(usize, 0), family_policy.base.disallowed.len);
     try std.testing.expect(family_policy.family);
     try std.testing.expect(policy.fails(.Z011) and policy.fails(.P005));
     try std.testing.expect(!policy.fails(.Z012) and !policy.fails(.Z001));

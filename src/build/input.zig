@@ -11,6 +11,8 @@ const aegis = @import("aegis");
 pub const Limit = union(enum) {
     /// A package's manifest, build.zig.zon, its own or a dependency's as published.
     manifest,
+    /// A package as Zig's global cache keeps it, `p/<hash>.tar.gz`, read for its manifest.
+    package_archive,
     /// A consumer's program, the source the consumer check builds.
     program,
     /// A git directory's HEAD: a commit or the ref it names.
@@ -22,6 +24,7 @@ pub const Limit = union(enum) {
     fn bytes(limit: Limit) u64 {
         return switch (limit) {
             .manifest => 1024 * 1024,
+            .package_archive => 256 * 1024 * 1024,
             .program => 16 * 1024 * 1024,
             .head => 32 * 1024,
             .configured => |stated| stated,

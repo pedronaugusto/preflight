@@ -147,7 +147,7 @@ const Pax = struct {
 };
 
 /// A ustar header for the tests, its checksum filled in.
-fn testHeader(name: []const u8, kind: u8, size: usize, link: []const u8) std.mem.PrintError![header_len]u8 {
+pub fn testHeader(name: []const u8, kind: u8, size: usize, link: []const u8) std.mem.PrintError![header_len]u8 {
     var h: [header_len]u8 = @splat(0);
     @memcpy(h[0..name.len], name);
     _ = try std.mem.print(h[100..107], "{o:0>7}", .{@as(u32, 0o755)});

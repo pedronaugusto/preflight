@@ -327,12 +327,15 @@ const Fixture = struct {
     arena: std.heap.ArenaAllocator,
     tmp: std.testing.TmpDir,
     c: src.Context,
+    /// The files each run compiles as compiled roots (`compile`).
+    roots: std.ArrayList([]const u8),
 
     fn init() !*Fixture {
         const self = try std.testing.allocator.create(Fixture);
         self.arena = .init(std.testing.allocator);
         self.tmp = std.testing.tmpDir(.{});
         self.c = .{ .a = self.arena.allocator(), .io = std.testing.io, .dir = .of(self.tmp.dir) };
+        self.roots = .empty;
         // What a package of the tests ships: the danger rules' scope.
         try self.tmp.dir.writeFile(self.c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ \"build.zig\", \"build.zig.zon\", \"src\" } }\n" });
         return self;
@@ -346,10 +349,59 @@ const Fixture = struct {
         if (std.Io.Dir.path.dirname(path)) |parent| try self.tmp.dir.createDirPath(self.c.io, parent);
         try self.tmp.dir.writeFile(self.c.io, .{ .sub_path = path, .data = text });
     }
-    /// Runs the check on the files written so far; the errors it counted.
+    /// Each run from now on compiles `path`, as it then reads, as the build compiles a compiled
+    /// root: a test object for x86_64 Linux on Zig's own backend (no LLVM, no LLD), every
+    /// public declaration of the file referenced, never linked or run. A site glint decides only
+    /// from a compiled root is decided where one holds it, and not reached where none does.
+    fn compile(self: *Fixture, path: []const u8) !void {
+        try self.roots.append(self.c.a, path);
+    }
+    /// Runs from now on compile `path` no more: a file no build could compile is no root.
+    fn uncompile(self: *Fixture, path: []const u8) void {
+        for (self.roots.items, 0..) |root, i| if (std.mem.eql(u8, root, path)) {
+            _ = self.roots.orderedRemove(i);
+            return;
+        };
+    }
+    /// The objects of the roots `compile` named, each as its file reads now; a root whose file
+    /// is gone is none. Compiled in the fixture's directory as it resolves, so the objects name
+    /// its files as the lint, run there, names them.
+    fn compiled(self: *Fixture) ![]const []const u8 {
+        const a = self.c.a;
+        const io = self.c.io;
+        const here = try self.tmp.dir.realPathFileAlloc(io, ".", a);
+        var objects: std.ArrayList([]const u8) = .empty;
+        for (self.roots.items, 0..) |path, i| {
+            self.tmp.dir.access(io, path, .{}) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            // The root lives apart from the sources the lint reads, and references the file as
+            // a module of its own, so the file is compiled exactly as written.
+            try self.tmp.dir.createDirPath(io, ".compiled");
+            const refs = try a.print(".compiled/root{d}.zig", .{i});
+            try self.tmp.dir.writeFile(io, .{ .sub_path = refs, .data = "test {\n    @import(\"std\").testing.refAllDecls(@import(\"fixture\"));\n}\n" });
+            const object = try std.Io.Dir.path.join(a, &.{ here, try a.print(".compiled/root{d}.o", .{i}) });
+            const argv = [_][]const u8{
+                @import("test_options").zig, "test-obj",                               "--test-no-exec",
+                "-fno-llvm",                 "-fno-lld",                               "-target",
+                "x86_64-linux",              try a.print("-femit-bin={s}", .{object}), "--dep",
+                "fixture",                   try a.print("-Mroot={s}", .{refs}),       try a.print("-Mfixture={s}", .{path}),
+            };
+            const result = try std.process.run(a, io, .{ .argv = &argv, .cwd = .{ .path = here } });
+            if (result.term != .exited or result.term.exited != 0) {
+                std.debug.print("the compiled root of {s} did not compile:\n{s}\n", .{ path, result.stderr });
+                return error.FixtureRootFailed;
+            }
+            try objects.append(a, object);
+        }
+        return objects.items;
+    }
+    /// Runs the check on the files written so far, with the roots `compile` named compiled from
+    /// them; the errors it counted.
     fn run(self: *Fixture, config: []const u8, build: assembly.Build) !usize {
         self.c.errors = 0;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .config = try parsed(self.c.a, config), .build = build });
+        try check(&self.c, .{ .gpa = std.testing.allocator, .config = try parsed(self.c.a, config), .build = build, .compiled = try self.compiled() });
         return self.c.errors;
     }
 };
@@ -357,6 +409,7 @@ const Fixture = struct {
 test "a clean repository passes and one finding of the policy's gate fails it" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
     try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}));
     // A pointer conversion is P007's site: a suppression names it.
@@ -378,6 +431,7 @@ test "a clean repository passes and one finding of the policy's gate fails it" {
 test "the shipped bans are findings under the family's policy and reports elsewhere" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
     try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
     try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
@@ -388,6 +442,7 @@ test "the shipped bans are findings under the family's policy and reports elsewh
 test "a clean run leaves its lists empty, not as the run before it wrote them" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
     // More findings than the run prints, a suppression, and one that suppresses nothing.
     var dirty: std.Io.Writer.Allocating = .init(f.c.a);
     for (0..printed + 1) |i| try dirty.writer.print("pub fn view{d}(p: *u8) *u32 {{\n    return @ptrCast(@alignCast(p));\n}}\n", .{i});
@@ -412,6 +467,10 @@ test "style is reported and does not fail; a repository may gate it" {
 test "a shipped ban's site fails in production unless a suppression names it; tests are not shipped, a vendored file is" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
+    try f.compile("src/root_test.zig");
+    try f.compile("src/testing/harness.zig");
+    try f.compile("src/vendor/fiat.zig");
     const cast = "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
     const paths = "{\"policy\":\"family\",\"glint_paths\":[\"src\"]}";
     try f.file("src/root.zig", cast);
@@ -441,6 +500,9 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     try f.file("src/vendor/fiat.zig", cast ++ "pub const edited = 1;\n");
     try std.testing.expect(try f.run(vendored.buffered(), .{}) != 0);
     const unsure = "const flags = struct { var checked: bool = true; };\npub fn f() void {\n    @setRuntimeSafety(flags.checked);\n}\n";
+    // Zig wants `@setRuntimeSafety`'s operand known at compile time, so no build compiles this
+    // copy: no root holds it.
+    f.uncompile("src/vendor/fiat.zig");
     std.crypto.hash.sha2.Sha256.hash(unsure, &digest, .{});
     try f.file("src/vendor/fiat.zig", unsure);
     vendored = .fixed(&buffer);
@@ -451,6 +513,8 @@ test "a shipped ban's site fails in production unless a suppression names it; te
 test "the list of every finding names a vendored file's carried sites as carried" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
+    try f.compile("src/vendor/fiat.zig");
     const cast = "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(cast, &digest, .{});
@@ -488,6 +552,25 @@ test "a site a ban cannot decide is a finding" {
     try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
 }
 
+test "a typed ban's site no compiled root holds is counted and not judged; where a root holds it, it is decided" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    var held: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &held;
+    const family = "{\"policy\":\"family\",\"glint_paths\":[\"src\"]}";
+    try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
+    // No root holds the conversion: the run counts it, says so, and finds nothing of it.
+    try std.testing.expectEqual(@as(usize, 0), try f.run(family, .{}));
+    try std.testing.expect(std.mem.find(u8, held.written(), "preflight: glint: not reached (no compiled root holds them): P007 1") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "P007: src/root.zig:"));
+    // Its file compiled as a root: P007 decides the site, a finding the family's policy fails.
+    held.clearRetainingCapacity();
+    try f.compile("src/root.zig");
+    try std.testing.expect(try f.run(family, .{}) != 0);
+    try std.testing.expect(std.mem.find(u8, held.written(), "P007: src/root.zig:2:") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "not reached"));
+}
+
 test "function length: the limit, a per-path ceiling and a reasoned exception that cannot grow or go stale" {
     const f = try Fixture.init();
     defer f.deinit();
@@ -512,6 +595,9 @@ test "function length: the limit, a per-path ceiling and a reasoned exception th
 test "a debug print, a deprecated call and, under the family's policy, a file's sync are findings the standard library's declarations decide" {
     const f = try Fixture.init();
     defer f.deinit();
+    try f.compile("src/root.zig");
+    try f.compile("src/deprecated.zig");
+    try f.compile("src/sync.zig");
     // The standard library of the Zig that builds these tests: the debug print, the deprecated
     // calls and, under the family's policy, the durability door name its declarations. Each
     // run maps it whole, so the files share runs, and each finding is told by its file.

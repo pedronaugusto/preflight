@@ -453,6 +453,51 @@ test "glint reads the public surface from the package's exported roots: a type r
     try std.testing.expectEqual(null, std.mem.find(u8, linted.stderr, "private type 'Hidden'"));
 }
 
+test "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
+    // A pointer conversion the public surface reaches: the roots the build compiles hold it, so
+    // P007 decides it, a finding the family's policy fails.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
+    const reached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const decided = std.mem.find(u8, reached.stderr, "P007: src/sample.zig:") != null;
+    if (!decided or std.mem.find(u8, reached.stderr, "not reached") != null) std.debug.print("{s}", .{reached.stderr});
+    try std.testing.expect(decided);
+    try std.testing.expect(reached.term != .exited or reached.term.exited != 0);
+    try std.testing.expectEqual(null, std.mem.find(u8, reached.stderr, "not reached"));
+    // The same conversion in a function nothing calls: no root holds it, so the lint counts it
+    // and judges nothing of it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nfn unused(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
+    const unreached = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const counted = std.mem.find(u8, unreached.stderr, "preflight: glint: not reached (no compiled root holds them): P007 1") != null;
+    if (!counted or std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:") != null) std.debug.print("{s}", .{unreached.stderr});
+    try std.testing.expect(counted);
+    try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
+}
+
+test "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The build compiles for the host alone: no -Dtarget configures it for x86_64-linux.
+    try edit(a, tmp.dir, "build.zig", "b.standardTargetOptions(.{})", "b.graph.host");
+    const linted = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"lint"}), .cwd = .{ .dir = tmp.dir } });
+    const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
+    if (!refused) std.debug.print("{s}", .{linted.stderr});
+    try std.testing.expect(refused);
+    try std.testing.expect(linted.term != .exited or linted.term.exited != 0);
+}
+
 test "lint names once a selected file no module of the build compiles, where it imports a module" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

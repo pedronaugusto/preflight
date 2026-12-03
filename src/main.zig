@@ -3,7 +3,6 @@ const builtin = @import("builtin");
 const ensign = @import("ensign");
 const strand = @import("strand");
 const checks = @import("checks.zig");
-const deprecations = @import("deprecations.zig");
 const src = checks.source;
 const facts = @import("facts.zig");
 const watchdog = @import("watchdog.zig");
@@ -102,7 +101,6 @@ pub fn main(init: std.process.Init) !void {
             if (args.zig_exe) |zig| c.zig = zig;
             try checks.docs.check(&c, try c.options(args.config));
         },
-        .deprecations => |args| try deprecationsCommand(init.io, a, args),
         .poisoned => |args| try poisonedCommand(&c, args),
         .lint => |args| {
             // A passing lint prints nothing; a failing one prints all it found, and a
@@ -121,16 +119,6 @@ pub fn main(init: std.process.Init) !void {
         },
     }
     if (c.errors != 0) return error.CheckFailed;
-}
-
-/// `deprecations`: what this Zig release deprecated, rewritten, or with `--write` applied.
-fn deprecationsCommand(io: std.Io, a: std.mem.Allocator, args: @FieldType(Command, "deprecations")) !void {
-    var std_dir: src.OwnedDir = .init(try std.Io.Dir.cwd().openDir(io, args.std, .{}));
-    defer std_dir.deinit(io);
-    var buffer: [4096]u8 = undefined;
-    var out = std.Io.File.stdout().writerStreaming(io, &buffer);
-    _ = try deprecations.run(a, io, .cwd(), .{ .std_dir = .of(std_dir.borrow().*), .write = args.write, .paths = args.paths }, &out.interface);
-    try out.interface.flush();
 }
 
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,
@@ -235,6 +223,16 @@ fn planCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     } else try stdout(c.*, value);
 }
 
+/// What `fix` rewrites before any build reads it: the package's sources, what the repository
+/// keeps beside them, and its build script.
+fn fixedSources(c: *src.Context, config: src.Value) ![]const src.Source {
+    var all: std.ArrayList(src.Source) = .empty;
+    try all.appendSlice(c.a, try src.collect(c.*, config));
+    try all.appendSlice(c.a, try src.collectCode(c.*, config));
+    if (try c.exists("build.zig")) try all.append(c.a, try src.Source.parse(c.a, "build.zig", try c.read("build.zig")));
+    return all.items;
+}
+
 /// `lint`: the source checks over the repository's files, then the check on the configured build's revisions.
 fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     const a = c.a;
@@ -247,6 +245,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     try checks.caller.lintCaller(c, sdkTargets);
     // Each stage that runs a build is a phase, as the source checks are (`lint`).
     const log = checks.phases.Log.init(init.environ_map);
+    // `fix`: a form this Zig took out of the language does not parse, so neither the configured
+    // build nor the compiled roots would read its file; glint's rewrite of it goes first.
+    if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, config));
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);

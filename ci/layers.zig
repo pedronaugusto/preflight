@@ -10,7 +10,6 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "test machine", .patterns = &.{ "src/vm/input.zig", "src/vm/freebsd/input.zig", "src/vm/identity.zig", "src/vm/cpio.zig", "src/vm/iso9660.zig", "src/vm/gzip.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/freebsd.zig", "src/vm/ending.zig", "src/vm/host.zig" } },
     .{ .name = "build helper", .patterns = &.{ "src/build/input.zig", "src/vm.zig", "src/held.zig", "src/configure.zig", "src/bench.zig", "src/fuzz.zig", "src/hardened.zig", "src/record.zig", "src/parts.zig", "src/objects.zig", "src/compiled.zig", "src/consumer.zig", "src/plain.zig", "src/owned.zig", "src/nested.zig", "src/tool.zig", "src/runs.zig", "src/build.zig" } },
     .{ .name = "checks", .patterns = &.{ "src/checks/*.zig", "src/checks/glint/*.zig" } },
-    .{ .name = "deprecation codemod", .patterns = &.{ "src/deprecations/*.zig", "src/deprecations.zig" } },
     .{ .name = "configuration validation", .patterns = &.{"src/facts/*.zig"} },
     .{ .name = "configured build facts", .patterns = &.{"src/facts.zig"} },
     .{ .name = "structure rules", .patterns = &.{"src/structure/check.zig"} },

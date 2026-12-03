@@ -161,6 +161,31 @@ fn applyFixes(c: *src.Context, project: *const glint.Project, report: *const gli
     c.report("preflight: glint: fixed {d} sites in {d} files; what follows is the run before them\n", .{ made, changed.len });
 }
 
+/// `zig build fix`'s first act: each source in a form this Zig release took out of the language
+/// (`a ** n`), which does not parse, rewritten by glint (`glint.Dropped`) and written, before the
+/// configured build or the compiled roots read it, as neither could. A site glint does not
+/// rewrite is named; the lint after it reports the file as Zig's parser does.
+pub fn repairDropped(c: *src.Context, sources: []const src.Source) !void {
+    var rewritten: usize = 0;
+    var files: usize = 0;
+    for (sources) |source| {
+        if (source.tree.errors.len == 0) continue;
+        const repaired = try glint.Dropped.repair(c.a, source.text);
+        for (repaired.left) |site| {
+            const line = 1 + std.mem.count(u8, source.text[0..site.offset], "\n");
+            c.report("preflight: fix: {s}:{d}: {s}\n", .{ source.path, line, site.form.byHand() });
+        }
+        if (repaired.rewritten == 0) continue;
+        c.directory().writeFile(c.io, .{ .sub_path = source.path, .data = repaired.text }) catch |err| {
+            c.fail("fix: {s}: the rewritten source was not written ({t})", .{ source.path, err });
+            continue;
+        };
+        rewritten += repaired.rewritten;
+        files += 1;
+    }
+    if (rewritten != 0) c.report("preflight: fix: rewrote {d} sites of forms this Zig took out of the language in {d} files\n", .{ rewritten, files });
+}
+
 /// glint's assertion counts, each call by the declaration it resolves to
 /// (std's `debug.assert`, and what a package names in its place), never by its
 /// spelling: a report, never a gate, since a count says nothing of what an
@@ -459,6 +484,21 @@ const Fixture = struct {
         return self.c.errors;
     }
 };
+
+test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const old = "const a = [_]u8{0} ** 4;\nconst b = [_]u8{ 1, 2 } ** 2;\n";
+    try f.file("src/root.zig", old);
+    const sources = [_]src.Source{
+        try .parse(f.c.a, "src/root.zig", old),
+        try .parse(f.c.a, "src/clean.zig", "const c = 1;\n"),
+    };
+    try repairDropped(&f.c, &sources);
+    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst b = [_]u8{ 1, 2 } ** 2;\n", try f.tmp.dir.readFileAlloc(f.c.io, "src/root.zig", f.c.a, .limited(1 << 16)));
+    // src/clean.zig parses: it is not written, and does not exist.
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.c.io, "src/clean.zig", .{}));
+}
 
 test "a clean repository passes and one finding of the policy's gate fails it" {
     const f = try Fixture.init();

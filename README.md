@@ -88,7 +88,7 @@ to enforce; a project needs none of them to start. [sample/zero](sample/zero) is
 project, and preflight's own gate runs it on every host.
 
 `addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
-`ci-link`, `plan`, `facts`, `cache`, `docs`, `deprecations`,
+`ci-link`, `plan`, `facts`, `cache`, `docs`, `fix`,
 `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`,
 `hardened`, `hardened-fuzz`, `hardened-tsan`, `check-consumer`). A package that already has a
 step by one of those names keeps it, and its tests fail with a message naming the step to
@@ -1027,54 +1027,23 @@ into the cached runner temp directory.
 The design uses GitHub's standard [reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows):
 repository facts stay with the caller and common mechanics have one owner.
 
-### Following std's deprecations
+### Following a Zig release
 
-`zig build deprecations` lists every reference to something the Zig release
-that builds the package deprecated, with the rewrite that replaces it, and
-`zig build deprecations -- --write` applies them and formats the files it
-changed. It reads std's source from that Zig. A deprecated alias, such as
-`pub const indexOf = find;`, needs nothing more: `std.mem.indexOf` becomes
-`std.mem.find`. The rest are in a table per release, checked against that std
-before anything is rewritten:
+`zig build fix` writes glint's deterministic fixes into the sources, then reports what is
+left; `bay fix` runs it again until a pass changes nothing, as each pass compiles its types
+from the code the one before wrote. What the Zig release that builds the package deprecated
+is among them, as glint's Z011 reads it from std's own source: a deprecated alias becomes the
+declaration it stands for (`std.fs.path` becomes `std.Io.Dir.path`), a deprecated function
+whose body only calls the replacement its doc names becomes that call
+(`std.fmt.allocPrint(a, ...)` becomes `a.print(...)`, `run.addArtifactArg(exe)`
+`run.addArtifactArg2(exe, .{})`, `b.lazyDependency(...) orelse x` `b.dependencyLazy(...)
+catch x`), and the release's own set covers what no source says how to follow
+(`std.mem.copyForwards` becomes `@memmove`, `@import("builtin").os` `builtin.target.os`).
 
-- `std.fmt.allocPrint(a, ...)` becomes `a.print(...)`, its sentinel variant
-  `a.printSentinel(...)`. A first argument that is not a plain name or call
-  keeps the function form, `std.mem.Allocator.print(...)`.
-- `std.fmt.bufPrint` becomes `std.mem.print`, `bufPrintSentinel`
-  `std.mem.printSentinel`, and `std.fs.path` becomes `std.Io.Dir.path`.
-- `std.mem.copyForwards(T, dest, source)` and `copyBackwards` become
-  `@memmove(dest[0..source.len], source)` when `source` is a name.
-- `b.lazyDependency(...) orelse x` becomes `b.dependencyLazy(...) catch x` for
-  `b` declared as `*std.Build`.
-- A deprecated `std.Build.Step.Run` method whose body only calls its
-  replacement becomes that call: `run.addArtifactArg(exe)` becomes
-  `run.addArtifactArg2(exe, .{})`, `run.addPrefixedDirectoryArg(p, dir)`
-  `run.addDirectoryArg2(dir, .{ .prefix = p })`. Arguments that would run in
-  another order are left for a person unless all but one are names or
-  literals.
-- `@import("builtin")`'s `os`, `cpu`, `abi` and `object_format` become
-  `target.os`, `target.cpu`, `target.abi` and `target.ofmt`, and `mode`
-  becomes `optimize`. The compiler writes that module, so these are checked
-  against the compiler that built preflight.
-- A form the language dropped is in the table too, and is checked against the
-  parser that built preflight, which must refuse it. A file in such a form
-  does not parse, so it is repaired over its tokens before anything else is
-  read: `[_]T{e} ** n`, array repetition, which 0.17 took out, becomes
-  `@as([n]T, @splat(e))`. A repetition of anything but a one-element array
-  literal is listed for a person, line by line, and what could be rewritten
-  still is.
-
-Names resolve through the file's own aliases (`const mem = std.mem;`) and
-through the types of values: a parameter or variable declared with a std type,
-`std.ArrayList(u8)` included, or initialized by a std method,
-`const run = b.addRunArtifact(exe);`. A method std aliases on such a value
-moves with it: `list.getLastOrNull()` becomes `list.last()`. A deprecated
-`pub const Debug: @This() = .debug;` is followed to `.debug`. An
-alias the rewrites leave unused is removed. A rewrite that would delete a
-comment is left for a person, as is any deprecated reference the table cannot
-move; both are listed as `by hand`. Files that do not parse are skipped and
-named. Build output, `zig-pkg` and hidden directories are not read; name files
-or directories after `--` to read only those.
+A form the release took out of the language does not parse, so before the build is read
+`fix` rewrites it over the file's tokens (`glint.Dropped`): `[_]T{e} ** n`, array
+repetition, which 0.17 took out, becomes `@as([n]T, @splat(e))`. A repetition of anything
+but a one-element array literal is named, line by line, for a person.
 
 ## API
 
@@ -1082,7 +1051,7 @@ or directories after `--` to read only those.
 
 | Declaration | What it does |
 |---|---|
-| `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `deprecations`; optional bench and hardened steps |
+| `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
 | `Config`, `TestTimeout`, `Bench`, `Hardened` | The gate's paths, unsharded binaries, watchdog, test log level and benchmarks |
 | `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer` |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
@@ -1107,7 +1076,7 @@ counted.
 - It is a build dependency only: no module a consumer compiles imports it.
 - It does not format code: `zig fmt` does, and the gate checks the result.
 - It starts no containers and schedules no runs.
-- It rewrites code only when asked, with `zig build deprecations -- --write`.
+- It rewrites code only when asked, with `zig build fix` (`bay fix`).
 - It does not pick the files a gate checks: `ci/preflight.json` names them.
 
 ## Built with
@@ -1138,10 +1107,9 @@ next to its layers; packages that only tests may import are `test_dependencies` 
 Gantry owns path syntax, compilation and matching. Preflight compiles configured
 patterns through `gantry.rules.Globs`, returning malformed-pattern errors even for
 empty sources or after an earlier pattern matches. It has no direct sweep dependency.
-Generic Zig lint rules belong to glint: Z009 owns file-name case, Z011 gates
-deprecations and Z013 dead private imports. Gantry's declaration liveness still
-reports an import in a declaration nothing reaches. The `deprecations` command remains
-a separately invoked codemod and does not run as a lint gate.
+Generic Zig lint rules belong to glint: Z009 owns file-name case, Z011 deprecations
+and their fixes, and Z013 dead private imports. Gantry's declaration liveness still
+reports an import in a declaration nothing reaches.
 
 ## Licence
 

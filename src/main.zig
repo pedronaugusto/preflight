@@ -889,7 +889,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
 /// The bay the toolchain put beside this program, where it is there: the hosted runner's.
 fn heldBay(c: src.Context) !?[]const u8 {
     const self = try std.process.executablePathAlloc(c.io, c.a);
-    const bay = try std.fs.path.join(c.a, &.{ std.fs.path.dirname(self) orelse ".", if (builtin.os.tag == .windows) "bay.exe" else "bay" });
+    const bay = try std.Io.Dir.path.join(c.a, &.{ std.Io.Dir.path.dirname(self) orelse ".", if (builtin.os.tag == .windows) "bay.exe" else "bay" });
     std.Io.Dir.cwd().access(c.io, bay, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
@@ -1050,7 +1050,7 @@ fn heldGitCommand(c: *src.Context, environ: *const std.process.Environ.Map, args
             return error.CheckFailed;
         }
         const dir = try heldgit.installWindows(c, environ, held, builtin.target.cpu.arch, store);
-        return firstOnPath(c, environ, try std.fs.path.join(c.a, &.{ dir, "cmd" }), "git.exe");
+        return firstOnPath(c, environ, try std.Io.Dir.path.join(c.a, &.{ dir, "cmd" }), "git.exe");
     }
     const p = heldgit.platform(target) orelse {
         c.fail("held-git: no held git is built for {s}-{s}-{s}", .{ @tagName(target.cpu.arch), @tagName(target.os.tag), @tagName(target.abi) });
@@ -1077,13 +1077,13 @@ fn heldGitCommand(c: *src.Context, environ: *const std.process.Environ.Map, args
         try checks.command.execute(c.*, "copy the held git", &.{ "cp", "-R", try c.a.print("{s}/.", .{out}), to });
     }
     if (args.target != null) return;
-    return firstOnPath(c, environ, try std.fs.path.join(c.a, &.{ out, "bin" }), "git");
+    return firstOnPath(c, environ, try std.Io.Dir.path.join(c.a, &.{ out, "bin" }), "git");
 }
 
 /// On a hosted job, puts `bin` first on the path of the steps after this one, its `program`
 /// named by PREFLIGHT_GIT.
 fn firstOnPath(c: *src.Context, environ: *const std.process.Environ.Map, bin: []const u8, program: []const u8) !void {
     if (environ.get("GITHUB_PATH")) |path_file| try append(c.*, path_file, try c.a.print("{s}\n", .{bin}));
-    if (environ.get("GITHUB_ENV")) |env_file| try append(c.*, env_file, try c.a.print("PREFLIGHT_GIT={s}\n", .{try std.fs.path.join(c.a, &.{ bin, program })}));
+    if (environ.get("GITHUB_ENV")) |env_file| try append(c.*, env_file, try c.a.print("PREFLIGHT_GIT={s}\n", .{try std.Io.Dir.path.join(c.a, &.{ bin, program })}));
     c.report("held-git: {s} first on the path\n", .{bin});
 }

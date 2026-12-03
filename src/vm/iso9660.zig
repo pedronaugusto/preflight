@@ -304,7 +304,7 @@ fn writeDescriptors(out: *std.Io.Writer, nodes: []const Node, layout: Layout) st
 
 /// The path tables, little-endian then big-endian.
 fn writePathTables(out: *std.Io.Writer, nodes: []const Node, layout: Layout) std.Io.Writer.Error!void {
-    for ([_]std.builtin.Endian{ .little, .big }) |endian| {
+    for ([_]std.lang.Endian{ .little, .big }) |endian| {
         var written: usize = 0;
         for (layout.dirs) |d| {
             const id = nodes[d].id;
@@ -442,7 +442,7 @@ fn both32Bytes(value: u32) [8]u8 {
 }
 
 /// `value`'s bytes in `endian` order.
-fn bytesIn(comptime T: type, value: T, endian: std.builtin.Endian) [@sizeOf(T)]u8 {
+fn bytesIn(comptime T: type, value: T, endian: std.lang.Endian) [@sizeOf(T)]u8 {
     return std.mem.toBytes(std.mem.nativeTo(T, value, endian));
 }
 

@@ -379,7 +379,10 @@ fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPa
             left.owner.root.eql(y.src_path.owner.root),
         .generated => |left| y == .generated and left.up == y.generated.up and std.mem.eql(u8, left.sub_path, y.generated.sub_path) and
             generatedAlike(graph, left.index, y.generated.index),
-        .cwd_relative => |left| y == .cwd_relative and std.mem.eql(u8, left, y.cwd_relative),
+        .cwd_relative => |left| switch (y) {
+            .cwd_relative => |right| std.mem.eql(u8, left, right),
+            else => false,
+        },
         .dependency => |left| y == .dependency and left.dependency == y.dependency.dependency and std.mem.eql(u8, left.sub_path, y.dependency.sub_path),
         .relative => |left| y == .relative and left.eql(y.relative),
     };

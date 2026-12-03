@@ -128,9 +128,9 @@ pub const MachineGit = struct {
 pub fn machineGit(c: *src.Context, environ: *const std.process.Environ.Map, floor: []const u8) !?MachineGit {
     const name = if (builtin.target.os.tag == .windows) "git.exe" else "git";
     const search = environ.get("PATH") orelse return null;
-    var dirs = std.mem.tokenizeScalar(u8, search, std.fs.path.delimiter);
+    var dirs = std.mem.tokenizeScalar(u8, search, std.Io.Dir.path.delimiter);
     while (dirs.next()) |dir| {
-        const path = try std.fs.path.join(c.a, &.{ dir, name });
+        const path = try std.Io.Dir.path.join(c.a, &.{ dir, name });
         // As a shell searches the path: a directory with no git, or a git that is no program this
         // machine runs, is passed over for the next.
         std.Io.Dir.cwd().access(c.io, path, .{}) catch |err| switch (err) {
@@ -267,11 +267,11 @@ pub const Step = struct { cwd: []const u8, argv: []const []const u8 };
 /// each source copied to `work` first (a pinned source is never written to).
 pub fn steps(a: std.mem.Allocator, p: Platform, in: Inputs, work: []const u8, prefix: []const u8, out: []const u8) ![]const Step {
     const jobs = try a.print("-j{d}", .{in.jobs});
-    const zlib = try std.fs.path.join(a, &.{ work, "zlib" });
-    const libressl = try std.fs.path.join(a, &.{ work, "libressl" });
-    const nghttp2 = try std.fs.path.join(a, &.{ work, "nghttp2" });
-    const curl = try std.fs.path.join(a, &.{ work, "curl" });
-    const git = try std.fs.path.join(a, &.{ work, "git" });
+    const zlib = try std.Io.Dir.path.join(a, &.{ work, "zlib" });
+    const libressl = try std.Io.Dir.path.join(a, &.{ work, "libressl" });
+    const nghttp2 = try std.Io.Dir.path.join(a, &.{ work, "nghttp2" });
+    const curl = try std.Io.Dir.path.join(a, &.{ work, "curl" });
+    const git = try std.Io.Dir.path.join(a, &.{ work, "git" });
     var list: std.ArrayList(Step) = .empty;
     try list.appendSlice(a, &.{
         // zlib's configure picks its archiver by system name, the host's unless told: on a Mac
@@ -535,9 +535,9 @@ fn digest(bytes: []const u8) [64]u8 {
 /// `preflight-git` in Zig's global cache.
 pub fn defaultStore(c: *src.Context, environ: *const std.process.Environ.Map) ![]const u8 {
     if (environ.get("PREFLIGHT_GIT_STORE")) |store| if (store.len != 0) return store;
-    if (environ.get("ZIG_GLOBAL_CACHE_DIR")) |cache| if (cache.len != 0) return std.fs.path.join(c.a, &.{ cache, "preflight-git" });
+    if (environ.get("ZIG_GLOBAL_CACHE_DIR")) |cache| if (cache.len != 0) return std.Io.Dir.path.join(c.a, &.{ cache, "preflight-git" });
     const home = environ.get("HOME") orelse environ.get("USERPROFILE") orelse return error.NoStore;
-    return std.fs.path.join(c.a, &.{ home, ".cache", "zig", "preflight-git" });
+    return std.Io.Dir.path.join(c.a, &.{ home, ".cache", "zig", "preflight-git" });
 }
 
 /// The held git for `p` in `store`, built there from the release tarball and the pinned
@@ -545,20 +545,20 @@ pub fn defaultStore(c: *src.Context, environ: *const std.process.Environ.Map) ![
 pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, p: Platform, in: Inputs, store: []const u8) ![]const u8 {
     const io = c.io;
     const name = try buildName(c.a, held, p);
-    const out = try std.fs.path.join(c.a, &.{ store, name });
-    const git = try std.fs.path.join(c.a, &.{ out, "bin", "git" });
+    const out = try std.Io.Dir.path.join(c.a, &.{ store, name });
+    const git = try std.Io.Dir.path.join(c.a, &.{ out, "bin", "git" });
     if (try exists(io, git)) {
         c.report("held git: {s}, kept in {s}\n", .{ name, store });
         return out;
     }
-    const work = try std.fs.path.join(c.a, &.{ store, try c.a.print("{s}.work", .{name}) });
-    const partial = try std.fs.path.join(c.a, &.{ store, try c.a.print("{s}.partial", .{name}) });
+    const work = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.work", .{name}) });
+    const partial = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.partial", .{name}) });
     try std.Io.Dir.cwd().deleteTree(io, work);
     try std.Io.Dir.cwd().deleteTree(io, partial);
-    try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(c.a, &.{ work, "git" }));
+    try std.Io.Dir.cwd().createDirPath(io, try std.Io.Dir.path.join(c.a, &.{ work, "git" }));
     c.report("held git: building {s} (zlib {s}, LibreSSL {s}, nghttp2 {s}, curl {s}, zig cc -target {s})\n", .{ name, sources.zlib, sources.libressl, sources.nghttp2, sources.curl, p.zig });
     const tarball = try fetchChecked(c, try tarballUrl(c.a, held.version), held.sha256);
-    const archive = try std.fs.path.join(c.a, &.{ work, "git.tar.xz" });
+    const archive = try std.Io.Dir.path.join(c.a, &.{ work, "git.tar.xz" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = tarball });
     try run(c, environ, work, &.{ "tar", "-xf", archive, "-C", "git", "--strip-components=1" });
     // The pinned sources are read-only: each is copied to be built. A build names them as they
@@ -574,7 +574,7 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
         // (LibreSSL's make, exit 127, on every Linux and macOS job of run 43773076157).
         try run(c, environ, work, &.{ "find", to, "-exec", "touch", "-h", "-t", "200001010000", "{}", "+" });
     }
-    const prefix = try std.fs.path.join(c.a, &.{ work, "prefix" });
+    const prefix = try std.Io.Dir.path.join(c.a, &.{ work, "prefix" });
     var env = try environment(c.a, environ, p, in, prefix);
     for (try steps(c.a, p, in, work, prefix, partial)) |step| try run(c, &env, step.cwd, step.argv);
     try speaksHttp2(c, prefix);
@@ -596,13 +596,13 @@ pub const OnPath = struct { bin: []const u8, program: []const u8 };
 /// to name the pinned sources, and its build runner compiled cold in every job that held a
 /// git, whatever its store held.
 pub fn withoutBuild(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, target: std.Target, store: []const u8) !?OnPath {
-    if (target.os.tag == .windows) return .{ .bin = try std.fs.path.join(c.a, &.{ try installWindows(c, environ, held, target.cpu.arch, store), "cmd" }), .program = "git.exe" };
+    if (target.os.tag == .windows) return .{ .bin = try std.Io.Dir.path.join(c.a, &.{ try installWindows(c, environ, held, target.cpu.arch, store), "cmd" }), .program = "git.exe" };
     const p = platform(target) orelse return null;
     const name = try buildName(c.a, held, p);
-    const out = try std.fs.path.join(c.a, &.{ store, name });
-    if (!try exists(c.io, try std.fs.path.join(c.a, &.{ out, "bin", "git" }))) return null;
+    const out = try std.Io.Dir.path.join(c.a, &.{ store, name });
+    if (!try exists(c.io, try std.Io.Dir.path.join(c.a, &.{ out, "bin", "git" }))) return null;
     c.report("held git: {s}, kept in {s}\n", .{ name, store });
-    return .{ .bin = try std.fs.path.join(c.a, &.{ out, "bin" }), .program = "git" };
+    return .{ .bin = try std.Io.Dir.path.join(c.a, &.{ out, "bin" }), .program = "git" };
 }
 
 fn exists(io: std.Io, path: []const u8) !bool {
@@ -625,7 +625,7 @@ fn run(c: *src.Context, environ: *const std.process.Environ.Map, cwd: []const u8
 /// curl configured without nghttp2 builds and links all the same, and git's
 /// `http.version=HTTP/2` then falls back to HTTP/1.1 (relic's HTTP/2 fetch, run 43807094616).
 fn speaksHttp2(c: *src.Context, prefix: []const u8) !void {
-    const config = try std.fs.path.join(c.a, &.{ prefix, "bin", "curl-config" });
+    const config = try std.Io.Dir.path.join(c.a, &.{ prefix, "bin", "curl-config" });
     const said = try seam.run(c.a, c.io, .{ .argv = &.{ "sh", config, "--features" } }, .line);
     var features = std.mem.tokenizeAny(u8, said.stdout, " \r\n");
     while (features.next()) |feature| if (std.mem.eql(u8, feature, "HTTP2")) return;
@@ -638,7 +638,7 @@ fn check(c: *src.Context, held: Held, p: Platform, out: []const u8) !void {
     // A build for another machine (the riscv64 one) is run there, not here.
     const here = platform(builtin.target);
     if (here != null and std.mem.eql(u8, here.?.name, p.name)) {
-        const said = try seam.run(c.a, io, .{ .argv = &.{ try std.fs.path.join(c.a, &.{ out, "bin", "git" }), "--version" } }, .line);
+        const said = try seam.run(c.a, io, .{ .argv = &.{ try std.Io.Dir.path.join(c.a, &.{ out, "bin", "git" }), "--version" } }, .line);
         const want = try c.a.print("git version {s}", .{held.version});
         if (!command.succeeded(said) or !std.mem.eql(u8, std.mem.trimEnd(u8, said.stdout, "\r\n"), want)) {
             c.fail("held git: the build says {s}, not {s}", .{ std.mem.trimEnd(u8, said.stdout, "\r\n"), want });
@@ -646,7 +646,7 @@ fn check(c: *src.Context, held: Held, p: Platform, out: []const u8) !void {
         }
     }
     for ([_][]const u8{ "bin", "libexec/git-core" }) |sub| {
-        const path = try std.fs.path.join(c.a, &.{ out, sub });
+        const path = try std.Io.Dir.path.join(c.a, &.{ out, sub });
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
         defer dir.close(io);
         var it = dir.iterate();
@@ -676,9 +676,9 @@ pub fn installWindows(c: *src.Context, environ: *const std.process.Environ.Map, 
     const io = c.io;
     const portable = try windowsPortable(c.a, held.version, arch);
     const sha256 = if (arch == .aarch64) held.windows_aarch64 else held.windows_x86_64;
-    const kept = try std.fs.path.join(c.a, &.{ store, portable.name });
-    const dir = try std.fs.path.join(c.a, &.{ store, try c.a.print("Git-{s}-{t}", .{ held.version, arch }) });
-    const git = try std.fs.path.join(c.a, &.{ dir, "cmd", "git.exe" });
+    const kept = try std.Io.Dir.path.join(c.a, &.{ store, portable.name });
+    const dir = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("Git-{s}-{t}", .{ held.version, arch }) });
+    const git = try std.Io.Dir.path.join(c.a, &.{ dir, "cmd", "git.exe" });
     const want = try c.a.print("git version {s}.windows.1", .{held.version});
     if (try exists(io, git)) if (try saysOther(c, git, want) == null) {
         c.report("held git: {s}, kept in {s}\n", .{ want, dir });

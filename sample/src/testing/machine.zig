@@ -42,7 +42,7 @@ test "what a test makes beside the FreeBSD machine's scratch reaches the host" {
         error.FileNotFound => {},
         else => |e| return e,
     };
-    try cwd.symLink(io, std.fs.path.basename(made_file), made_link, .{});
+    try cwd.symLink(io, std.Io.Dir.path.basename(made_file), made_link, .{});
 }
 
 test "the FreeBSD machine's scratch holds while the host changes the share's directory under it" {

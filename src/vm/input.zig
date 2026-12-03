@@ -26,6 +26,9 @@ pub const Limit = enum {
     text,
     /// The machine's console, kept for a run that ended without its program's status.
     console,
+    /// The machine's own user database and groups (/etc/passwd, /etc/master.passwd,
+    /// /etc/group), which a first process gives the run user's account: at most 1 MiB.
+    account,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
@@ -34,6 +37,7 @@ pub const Limit = enum {
             .record => 1024 * 1024,
             .description => 16 * 1024 * 1024,
             .text => 64 * 1024,
+            .account => 1024 * 1024,
             .console => 16 * 1024 * 1024,
         });
     }

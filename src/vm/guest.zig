@@ -7,7 +7,8 @@
 //!
 //! The program runs as the host's user (the `user` file: uid and gid), as a build
 //! runs it on the host, with the machine's own PATH and SHELL and an empty home
-//! at the host's HOME path.
+//! at the host's HOME path, and an account in /etc/passwd and /etc/group naming
+//! that home (account.zig).
 //!
 //! The run is described by the host (vm/host.zig) in files on the `run` share:
 //! `argv`, `environ`, `binds` (each machine path, then the host's resolved
@@ -17,6 +18,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const account = @import("account");
 const gzip = @import("gzip.zig");
 const linux = std.os.linux;
 const Io = std.Io;
@@ -86,6 +88,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     // Made before the host's directories are bound, so that it is the machine's own
     // even when the host's HOME holds one of them.
     const home = try makeHome(io, gpa, environ, user);
+    try writeAccount(io, gpa, environ, user, home);
     try mount9p("host", host_mount);
     if (binds.len % 2 != 0) return error.UnpairedBind;
     var pair: usize = 0;
@@ -525,6 +528,17 @@ fn makeHome(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, user:
     const path = try gpa.dupeSentinel(u8, home, 0);
     try check(linux.chown(path, user.uid, user.gid), error.HomeOwner);
     return home;
+}
+
+/// The user's account and group (account.zig) in the machine's /etc, which musl reads as
+/// text: the root is the initramfs, in memory, which the first process writes.
+fn writeAccount(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, user: User, home: []const u8) !void {
+    const name = account.nameIn(environ);
+    const dir = Io.Dir.cwd();
+    const passwd = try account.withUser(gpa, .passwd, try readFile(io, "/etc/passwd", gpa, .account), .{ .uid = user.uid, .gid = user.gid }, name, home);
+    try dir.writeFile(io, .{ .sub_path = "/etc/passwd", .data = passwd });
+    const group = try account.withGroup(gpa, .passwd, try readFile(io, "/etc/group", gpa, .account), user.gid, name);
+    try dir.writeFile(io, .{ .sub_path = "/etc/group", .data = group });
 }
 
 /// The host's input in frames, a little-endian u32 length and that many bytes,

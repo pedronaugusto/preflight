@@ -569,5 +569,7 @@ fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.Resolv
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },
+        // The configuration loader the benchmark measures is gantry's.
+        .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") },
     }) catch @panic("OOM");
 }

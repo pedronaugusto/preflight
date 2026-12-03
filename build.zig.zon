@@ -12,8 +12,8 @@
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.0#54cc134284a6310d14d3df587b1d874ef144f18b",
-            .hash = "gantry-0.5.0-1iNrkQ5sDQBkyB9TuGQWH-ch9gCTXktOIuwNrQBJV2c1",
+            .url = "git+https://github.com/pedronaugusto/gantry#758f7e78c941f57cdb3b0d8674caec1114bc5702",
+            .hash = "gantry-0.5.0-1iNrkYYGDgBvn_WovSJkwS3zzSCedux1oZ9DoVDvWZV-",
             .lazy = true,
         },
 

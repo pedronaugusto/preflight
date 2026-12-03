@@ -1,7 +1,7 @@
 //! Cost of the compiler's trusted loader and the bounded adapter on the same real graph.
 const std = @import("std");
 const facts = @import("facts");
-const configuration = facts.configuration;
+const configuration = @import("gantry.zig").build;
 const measuring = @import("shakedown").bench;
 const metadata = @import("preflight_bench_options");
 const WorkloadError = error{ EndOfStream, OutOfMemory, ReadFailed, ConfigurationBudget, MalformedConfiguration, EmptyConfiguration };

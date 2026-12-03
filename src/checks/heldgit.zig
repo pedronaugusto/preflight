@@ -585,7 +585,7 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
     const archive = try std.Io.Dir.path.join(c.a, &.{ work, "git.tar.xz" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = tarball });
     try run(c, environ, work, &.{ "tar", "-xf", archive, "-C", "git", "--strip-components=1" });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.a, &.{ work, "git", "config.mak" }), .data = git_config });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ work, "git", "config.mak" }), .data = git_config });
     // The pinned sources are read-only: each is copied to be built. A build names them as they
     // sit in the package (`./zig-pkg/<hash>`), and the copy runs in the work directory, so each
     // is made absolute first (every hosted job's held git failed at the first copy).

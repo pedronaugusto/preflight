@@ -14,11 +14,15 @@ pub const Limit = enum {
     description,
     /// A line the host writes (the run's directory, its user).
     text,
+    /// The machine's own user database and groups (/etc/passwd, /etc/master.passwd,
+    /// /etc/group), which a first process gives the run user's account: at most 1 MiB.
+    account,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
             .description => 16 * 1024 * 1024,
             .text => 64 * 1024,
+            .account => 1024 * 1024,
         });
     }
 };

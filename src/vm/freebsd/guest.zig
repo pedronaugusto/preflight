@@ -24,6 +24,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const account = @import("account");
 const c = std.c;
 const Io = std.Io;
 
@@ -52,8 +53,11 @@ const wait_step: aegis.units.Duration(.millisecond, u32) = .literal("10ms");
 const modules = [_][*:0]const u8{ "virtio_console", "virtio_p9fs", "nullfs", "fdescfs" };
 /// The directories of FreeBSD's system the program sees, read-only: every other path
 /// in its root is the machine's memory, so that the host's directories can be made
-/// at their paths.
-const system_dirs = [_][]const u8{ "bin", "boot", "etc", "lib", "libexec", "sbin", "usr" };
+/// at their paths. /etc is a copy in that memory (`makeRoot`), which takes the run
+/// user's account.
+const system_dirs = [_][]const u8{ "bin", "boot", "lib", "libexec", "sbin", "usr" };
+/// FreeBSD's tool that makes the user databases its libc reads of /etc/master.passwd.
+const pwd_mkdb = "/usr/sbin/pwd_mkdb";
 const new_root = "/preflight/root";
 /// The run's description and the host's file system, at directories of the ISO image
 /// outside the program's root: it reaches only what is bound into that root.
@@ -101,6 +105,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     // Made before the host's directories are bound, so that it is the machine's own
     // even when the host's HOME holds one of them.
     const home = try makeHome(io, gpa, environ, user);
+    try writeAccount(io, gpa, environ, user, home);
     try mount("host", host_mount, "p9fs", &.{}, 0);
     if (binds.len % 2 != 0) return error.UnpairedBind;
     var pair: usize = 0;
@@ -193,8 +198,8 @@ fn interfaceName(comptime text: []const u8) [16]u8 {
 }
 
 /// The program's root in the machine's memory, at `new_root` (a directory of the
-/// ISO image): the system's directories read-only, its own devices, a /tmp and a
-/// /var/tmp anyone writes. Its /dev/fd is fdescfs, as a FreeBSD system's fstab
+/// ISO image): the system's directories read-only, a copy of its /etc, its own
+/// devices, a /tmp and a /var/tmp anyone writes. Its /dev/fd is fdescfs, as a FreeBSD system's fstab
 /// mounts it: devfs alone lists descriptors 0, 1 and 2 there, so a test that reads
 /// a process's open descriptors from it (conduit's close_all) saw no others.
 fn makeRoot(io: Io, gpa: std.mem.Allocator) !void {
@@ -205,11 +210,56 @@ fn makeRoot(io: Io, gpa: std.mem.Allocator) !void {
         try dir.createDirPath(io, target);
         try mount(try gpa.printSentinel("/{s}", .{name}, 0), target, "nullfs", &.{}, read_only);
     }
-    for ([_][:0]const u8{ new_root ++ "/dev", new_root ++ "/tmp", new_root ++ "/var/tmp" }) |path| try dir.createDirPath(io, path);
+    for ([_][:0]const u8{ new_root ++ "/dev", new_root ++ "/tmp", new_root ++ "/var/tmp", new_root ++ "/etc" }) |path| try dir.createDirPath(io, path);
+    try copyTree(io, gpa, "/etc", new_root ++ "/etc");
     try mount("devfs", new_root ++ "/dev", "devfs", &.{}, 0);
     try mount("fdescfs", new_root ++ "/dev/fd", "fdescfs", &.{}, 0);
     try mount("tmpfs", new_root ++ "/tmp", "tmpfs", &.{.{ "mode", "1777" }}, 0);
     try mount("tmpfs", new_root ++ "/var/tmp", "tmpfs", &.{.{ "mode", "1777" }}, 0);
+}
+
+/// A copy of the machine's directory `from` at the directory `to`: its files, each with
+/// its mode, its links and its directories.
+fn copyTree(io: Io, gpa: std.mem.Allocator, from: []const u8, to: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    var source = try cwd.openDir(io, from, .{ .iterate = true });
+    defer source.close(io);
+    var target = try cwd.openDir(io, to, .{});
+    defer target.close(io);
+    var walker = try source.walk(gpa);
+    defer walker.deinit();
+    while (try walker.next(io)) |found| switch (found.kind) {
+        .directory => try target.createDirPath(io, found.path),
+        .file => try source.copyFile(found.path, target, found.path, io, .{}),
+        .sym_link => {
+            var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+            try target.symLink(io, try seam.link(io, source, found.path, &buffer), found.path, .{});
+        },
+        else => {
+            say("{s}/{s}: a {t}, which the copy does not make", .{ from, found.path, found.kind });
+            return error.CopyKind;
+        },
+    };
+}
+
+/// The user's account and group (account.zig) in the program's /etc: master.passwd,
+/// with the databases FreeBSD's libc reads made of it by pwd_mkdb (`-p` writes the
+/// plain passwd too), and group, which libc reads as text.
+fn writeAccount(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, user: User, home: []const u8) !void {
+    const name = account.nameIn(environ);
+    const dir = Io.Dir.cwd();
+    const etc = new_root ++ "/etc";
+    const master = try account.withUser(gpa, .master_passwd, try readFile(io, etc ++ "/master.passwd", gpa, .account), .{ .uid = user.uid, .gid = user.gid }, name, home);
+    try dir.writeFile(io, .{ .sub_path = etc ++ "/master.passwd", .data = master });
+    const group = try account.withGroup(gpa, .master_passwd, try readFile(io, etc ++ "/group", gpa, .account), user.gid, name);
+    try dir.writeFile(io, .{ .sub_path = etc ++ "/group", .data = group });
+    const made = try std.process.run(gpa, io, .{ .argv = &.{ pwd_mkdb, "-p", "-d", etc, etc ++ "/master.passwd" } });
+    switch (made.term) {
+        .exited => |code| if (code == 0) return,
+        else => {},
+    }
+    say("pwd_mkdb: {any}: {s}", .{ made.term, made.stderr });
+    return error.UserDatabase;
 }
 
 /// nmount(2): the file system `fstype` from `from` (a device, a share's tag or,

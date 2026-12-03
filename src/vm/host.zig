@@ -59,8 +59,9 @@ const Arguments = struct {
             init: []const u8,
             kernel_out: []const u8,
             root_out: []const u8,
-            /// Trees under the image's `/usr/local`: the package's held git, built for the machine.
-            trees: []const []const u8,
+            /// Trees under the image's `/usr/local`: the package's held git, built for the machine,
+            /// where the package holds one; none where it does not.
+            trees: []const []const u8 = &.{},
             pub const spec: ensign.Spec(@This()) = .{ .about = "Make the FreeBSD machine's kernel and root image", .options = .{ .kernel_set = .{ .positional = true }, .runtime_image = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .root_out = .{ .positional = true }, .trees = .{ .positional = true } } };
         },
         freebsd_run: Run,
@@ -794,6 +795,10 @@ test "preflight-vm reads the build's commands: a run's program takes its own opt
     try std.testing.expectEqualStrings("--listen=-", ran.run.command[2]);
     const made = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso" }, .{})).parsed.command;
     try std.testing.expectEqualStrings("root.iso", made.freebsd_image.root_out);
+    try std.testing.expectEqual(@as(usize, 0), made.freebsd_image.trees.len);
+    const holding = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso", "held-git" }, .{})).parsed.command;
+    try std.testing.expectEqual(@as(usize, 1), holding.freebsd_image.trees.len);
+    try std.testing.expectEqualStrings("held-git", holding.freebsd_image.trees[0]);
     const installed = (try ensign.parse(Arguments, a, &.{ "install", "Image", "initrd", "rootfs", "out", "git", "make" }, .{})).parsed.command;
     try std.testing.expectEqual(@as(usize, 2), installed.install.packages.len);
     try std.testing.expectError(error.MissingProgram, runCommand(&.{}));

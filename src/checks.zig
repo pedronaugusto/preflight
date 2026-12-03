@@ -92,7 +92,7 @@ test {
     _ = @import("deprecations.zig");
 }
 
-test "every integration test is in one part of three, and each part's names are integration tests" {
+test "every integration test is in one part of two, and each part's names are integration tests" {
     const std = @import("std");
     const integration_source = @embedFile("checks/integration.zig");
     const parts = @import("suite_options").parts;

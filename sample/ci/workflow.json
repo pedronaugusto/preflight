@@ -6,10 +6,11 @@
   "jobs": [
     {"name": "preflight's own suite, a smoke", "step": "verify", "directory": ".", "os": ["ubuntu-latest"], "args": ["-Dci-bench-smoke=false", "-Dfixtures=false", "-Dtest-filter=checks.matrix.test", "-Dtest-filter=checks.workflow.test", "-Dtest-filter=order_test.test", "-Dtest-filter=checks.attest.test", "-Dtest-filter=watchdog_test.test"], "tiers": ["ci"], "setup": false},
     {"name": "preflight's own suite on Linux", "step": "verify", "directory": ".", "os": ["ubuntu-latest"], "args": ["-Dci-bench-smoke=false"], "tiers": ["nightly"], "setup": false},
-    {"name": "preflight's own suite on Windows", "step": "verify", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false"], "tiers": ["nightly"], "setup": false},
+    {"name": "preflight's own suite on Windows, part 1 of 2", "step": "verify", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=1/2"], "tiers": ["nightly"], "setup": false},
+    {"name": "preflight's own suite on Windows, part 2 of 2", "step": "verify", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=2/2"], "tiers": ["nightly"], "setup": false},
     {"name": "a project with no configuration", "step": "ci", "directory": "sample/zero", "os": ["ubuntu-latest"], "tiers": ["ci"]},
     {"name": "a project with no configuration on macOS", "step": "ci", "directory": "sample/zero", "os": ["macos-latest"], "tiers": ["nightly"], "within": "test (macos-latest, ReleaseFast)"},
     {"name": "a project developed with bay", "step": "ci", "directory": "sample/bay", "os": ["ubuntu-latest"], "tiers": ["nightly"], "within": "preflight's own suite on Linux"},
-    {"name": "a project developed with bay on Windows", "step": "ci", "directory": "sample/bay", "os": ["windows-latest"], "tiers": ["nightly"], "within": "preflight's own suite on Windows"}
+    {"name": "a project developed with bay on Windows", "step": "ci", "directory": "sample/bay", "os": ["windows-latest"], "tiers": ["nightly"], "within": "preflight's own suite on Windows, part 2 of 2"}
   ]
 }

@@ -337,9 +337,48 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (try fuzzJob(a, config, tier)) |job| try jobs.append(a, job);
     } else try tierJobs(a, config, tier, &jobs);
     try addSuiteArgs(a, config, tier, jobs.items);
+    if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs);
     for (jobs.items) |*job| job.cache_key = try key(a, job.*);
     if (tier != .fuzz) try bounded(a, tier, jobs.items);
     return jobs.toOwnedSlice(a);
+}
+
+/// The release tier's Linux legs, which the nightly runs too and each take about a minute on the
+/// same runner: its ReleaseSafe and ReleaseFast suites and the hardened run, each by its job's
+/// name and what the legs' job names it.
+const release_legs = [_]struct { job: []const u8, label: []const u8 }{
+    .{ .job = "test (ubuntu-latest, ReleaseSafe)", .label = "ReleaseSafe" },
+    .{ .job = "test (ubuntu-latest, ReleaseFast)", .label = "ReleaseFast" },
+    .{ .job = "hardened", .label = "hardened" },
+};
+
+/// What the job of the release tier's Linux legs is named, before the legs it holds.
+pub const release_legs_name = "Linux release legs";
+
+/// The release tier's Linux legs (`release_legs`), each one job, as one job of one step each:
+/// the first leg's, then each other's run after it (`Job.then`) in the package's directory with
+/// its own options, every one run whatever the others did, the job failing if any did. Each
+/// leg's job was mostly its setup: one job saves two runners in every package's release and
+/// nightly runs. A leg split into shards keeps its jobs.
+fn releaseLegs(a: std.mem.Allocator, jobs: *std.ArrayList(Job)) !void {
+    var found: [release_legs.len]?usize = @splat(null);
+    for (jobs.items, 0..) |job, i| for (release_legs, &found) |leg, *at| {
+        if (std.mem.eql(u8, job.name, leg.job)) at.* = i;
+    };
+    const first = found[0] orelse return;
+    var legs: std.ArrayList(Job.Folded) = .empty;
+    for (found[1..]) |index| if (index) |i| try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false });
+    if (legs.items.len == 0) return;
+    var labels: std.ArrayList([]const u8) = .empty;
+    for (release_legs, found) |leg, index| if (index != null) try labels.append(a, leg.label);
+    const merged = &jobs.items[first];
+    merged.name = try a.print("{s} ({s})", .{ release_legs_name, try std.mem.join(a, ", ", labels.items) });
+    merged.then = try std.mem.concat(a, Job.Folded, &.{ merged.then orelse &.{}, legs.items });
+    // The folded legs' own jobs go, the latest first, so each index still names its job.
+    var gone: std.ArrayList(usize) = .empty;
+    for (found[1..]) |index| if (index) |i| try gone.append(a, i);
+    std.mem.sort(usize, gone.items, {}, std.sort.desc(usize));
+    for (gone.items) |i| _ = jobs.orderedRemove(i);
 }
 
 /// The tiers `suite_args` may name: those that run the package's suites.
@@ -1133,6 +1172,30 @@ fn baseNames(a: std.mem.Allocator, jobs: []const Job) ![]const []const u8 {
     return out.items;
 }
 
+/// The legs' job runs ReleaseFast, the one suite that smoke-runs the benchmarks; no job's own
+/// step does.
+fn expectSmokeInLegs(jobs: []const Job) !void {
+    var smoked: usize = 0;
+    for (jobs) |job| {
+        try std.testing.expect(std.mem.find(u8, job.args, "-Dci-bench-smoke=true") == null);
+        if (job.then) |folded| for (folded) |step| if (std.mem.find(u8, step.args, "-Dci-bench-smoke=true") != null) {
+            try std.testing.expect(std.mem.startsWith(u8, job.name, release_legs_name));
+            try std.testing.expect(std.mem.startsWith(u8, step.args, "-Doptimize=fast "));
+            smoked += 1;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 1), smoked);
+}
+
+/// Whether one of `jobs` runs `step`, as its own or a step folded into it.
+fn runsStep(jobs: []const Job, step: []const u8) bool {
+    for (jobs) |job| {
+        if (std.mem.eql(u8, job.step, step)) return true;
+        if (job.then) |folded| for (folded) |each| if (std.mem.eql(u8, each.step, step)) return true;
+    }
+    return false;
+}
+
 fn expectNames(a: std.mem.Allocator, jobs: []const Job, want: []const []const u8) !void {
     const sorted = try a.dupe([]const u8, want);
     std.mem.sort([]const u8, sorted, {}, struct {
@@ -1206,12 +1269,12 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
         "source checks",                      "documented snippets",
         "test (ubuntu-latest, Debug)",        "test (macos-latest, ReleaseSafe)",
         "test (windows-latest, ReleaseSafe)", "Cross compile",
-        "test (ubuntu-latest, ReleaseSafe)",  "test (ubuntu-latest, ReleaseFast)",
         "SDK link (Windows)",
-        // Under the family's policy the hardened profile is every package's: its safety-on run here.
-                        "hardened",
+        // Linux's ReleaseSafe and ReleaseFast suites and, under the family's policy, where the
+        // hardened profile is every package's, its safety-on run: one job, a step each.
+                        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",
     });
-    try std.testing.expectEqual(@as(usize, 10), jobs.len);
+    try std.testing.expectEqual(@as(usize, 8), jobs.len);
     for (jobs) |job| try std.testing.expect(job.machine == .none);
     const cross = for (jobs) |job| {
         if (std.mem.eql(u8, job.name, "Cross compile")) break job;
@@ -1223,15 +1286,9 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     try std.testing.expect(cross.built == null);
     // The benchmarks' optimizing compile is the Linux ReleaseFast suite's, which runs each once;
     // every other suite leaves their smoke run to it.
-    for (jobs) |job| if (job.setup and std.mem.startsWith(u8, job.name, "test (")) {
-        const fast = std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, ReleaseFast)");
-        try std.testing.expectEqual(fast, std.mem.find(u8, job.args, "-Dci-bench-smoke=true") != null);
-    };
+    try expectSmokeInLegs(jobs);
     // The nightly runs the release tier's Linux ReleaseFast suite too, and the smoke run with it.
-    for (try plan(a, config, .nightly)) |job| {
-        const fast = std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, ReleaseFast)");
-        try std.testing.expectEqual(fast, std.mem.find(u8, job.args, "-Dci-bench-smoke=true") != null);
-    }
+    try expectSmokeInLegs(try plan(a, config, .nightly));
     // Its source checks hold the release bar.
     for (jobs) |job| if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(std.mem.find(u8, job.args, "-Dci-release") != null);
 }
@@ -1265,8 +1322,7 @@ test "the nightly tier is the heavy legs: ReleaseFast on macOS and Windows, the 
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
         "source checks",                                              "Cross compile",
-        "test (ubuntu-latest, ReleaseSafe)",                          "test (ubuntu-latest, ReleaseFast)",
-        "hardened",                                                   "test (macos-latest, ReleaseFast)",
+        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",    "test (macos-latest, ReleaseFast)",
         "test (windows-latest, ReleaseFast)",                         "test (ubuntu-24.04-arm, Debug)",
         "test (windows-11-arm, ReleaseSafe)",                         "test (x86_64-linux-musl on ubuntu-latest, Debug)",
         "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)", "test (x86_64-freebsd on its kernel under KVM, Debug)",
@@ -1308,7 +1364,7 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
     }
     // The release bar's source checks, the cross job with its built CPU, the links, and the
     // package's job that names release alone, among them.
-    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "hardened", "report formats" }) |name| {
+    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "Linux release legs (ReleaseSafe, ReleaseFast, hardened)", "report formats" }) |name| {
         for (nightly) |job| {
             if (std.mem.eql(u8, job.name, name)) break;
         } else {
@@ -1340,10 +1396,10 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .release);
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .release));
     // The nightly tier, at most 20 with Zig master's job, and 3 on macOS, as the release tier:
-    // the release tier's own jobs (the release bar's source checks, Linux's ReleaseSafe and
-    // ReleaseFast) take three of them.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":12}}"), .nightly));
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":11}}"), .nightly);
+    // the release tier's own jobs (the release bar's source checks, and Linux's ReleaseSafe and
+    // ReleaseFast suites in one job) take two of them.
+    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":13}}"), .nightly));
+    _ = try plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":12}}"), .nightly);
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs, more than the 3 a nightly run may of the account's 5") != null);
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .nightly);
@@ -1677,8 +1733,8 @@ test "the hardened runs are every package's under the family's policy, and witho
         // and the native fuzz campaign nightly alone.
         const released = try plan(a, config, .release);
         const nightly = try plan(a, config, .nightly);
-        try std.testing.expectEqual(want, jobsNamed(released, "hardened") > 0);
-        try std.testing.expectEqual(want, jobsNamed(nightly, "hardened") > 0);
+        try std.testing.expectEqual(want, runsStep(released, "hardened"));
+        try std.testing.expectEqual(want, runsStep(nightly, "hardened"));
         try std.testing.expectEqual(want, jobsNamed(nightly, "hardened-tsan") > 0);
         try std.testing.expectEqual(@as(usize, @intFromBool(want)), jobsNamed(nightly, "hardened-fuzz"));
         for (released) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "hardened-tsan") and !std.mem.eql(u8, job.step, "hardened-fuzz"));
@@ -1719,9 +1775,10 @@ test "a package's own job run within another of its runner is a step of that job
     // The matrix carries them, and a job with none carries no field.
     const written = try include(a, nightly);
     try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true}]") != null);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, written, "\"then\""));
+    // The suite's, the macOS job's, and the release legs' job's.
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, written, "\"then\""));
     // A tier the job does not name folds nothing.
-    for (try plan(a, config, .release)) |job| try std.testing.expect(job.then == null);
+    for (try plan(a, config, .release)) |job| if (job.then) |folded| for (folded) |each| try std.testing.expect(each.directory.len == 0);
     // A job that names none of the tier on its runner, or keeps shards of its own, is refused by name.
     problem = "";
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"os\":[\"windows-latest\"],\"tiers\":[\"nightly\"],\"within\":\"test (macos-latest, ReleaseFast)\"}]}"), .nightly));

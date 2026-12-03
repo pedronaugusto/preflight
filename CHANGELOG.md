@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1. Run `bay generate`. A package refused there lowers a host's `shards`, or moves a job of its own out of the nightly tier.
 
 - A job of the package's own may run `within` another job of its tier on its runner, as a step after that job's own step (`ci/workflow.json`'s `jobs`), and takes no runner of its own. preflight's own nightly runs its sample builds so, inside its own suite jobs and the macOS ReleaseFast job, and its own suite in one job per system, whose integration tests the test runner's dispatcher spreads over the runner's cores: 19 jobs, where the release tier's jobs joining the nightly made 27. Its release tier's suite without fixtures, a subset of the nightly's suite, is gone.
+- The release and nightly tiers run Linux's ReleaseSafe and ReleaseFast suites and the hardened run as one job, `Linux release legs (…)`, one step each, timed each as a phase: every step runs when one before it fails, and the job fails when any did. Each took about a minute on its own runner, beside the setup each repeated; one job saves two of the 19 in each package's release and nightly. preflight's own Windows suite stays in two parts (its one part ran out of its 20 minutes, nightly 46997002645), as a Linux runner's one part held.
 
 ### Fixed
 

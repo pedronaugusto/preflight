@@ -7,7 +7,7 @@ const conduit = @import("conduit");
 const strand = @import("strand");
 const zig_version = @import("zig_version.zig");
 const configure = @import("configure.zig");
-pub const configuration = @import("facts/configuration.zig");
+const configured_build = @import("gantry.zig").build;
 pub const revisions = @import("facts/revisions.zig");
 const C = std.Build.Configuration;
 const Io = std.Io;
@@ -175,11 +175,11 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         if (header.tag != .bsp_handshake and header.tag != .bsp_configuration) return error.UnexpectedBuildProtocolMessage;
         if (header.tag != .bsp_configuration) continue;
         var reader = Io.Reader.fixed(protocol.written());
-        const config_path = try notification(c.a, &reader);
+        const config_path = try configured_build.notification(c.a, &reader);
         // A poisoned configuration is deleted at clean exit. Read it while
         // the server is alive; never race a path notification against exit.
         const bytes = try seam.document(c.io, c.directory(), config_path, c.a, .whole);
-        const config = try configuration.load(c.a, bytes);
+        const config = try configured_build.load(c.a, bytes);
         var buffer: [16]u8 = undefined;
         var writer = stdin.borrow().writerStreaming(c.io, &buffer);
         try writer.interface.writeStruct(std.zig.Client.Message.Header{ .tag = .exit, .bytes_len = 0 }, .little);
@@ -215,46 +215,6 @@ fn available(c: src.Context, multi: *Io.File.MultiReader, count: usize) !void {
 fn successful(term: conduit.Term) !void {
     if (term != .exited) return error.BuildProtocolChildSignal;
     if (term.exited != 0) return error.BuildProtocolChildFailed;
-}
-
-pub fn notification(a: std.mem.Allocator, reader: *Io.Reader) ![]const u8 {
-    var handshake = false;
-    var path: ?[]const u8 = null;
-    var frames: usize = 0;
-    while (true) {
-        if (reader.peekByte()) |_| {} else |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        }
-        const header = reader.takeStruct(std.zig.Server.Message.Header, .little) catch |err| switch (err) {
-            error.EndOfStream => return error.TruncatedProtocolFrame,
-            else => return err,
-        };
-        frames += 1;
-        if (frames > 64 or header.bytes_len > 8 * 1024 * 1024) return error.ProtocolFrameTooLong;
-        const body = reader.take(header.bytes_len) catch |err| switch (err) {
-            error.EndOfStream => return error.TruncatedProtocolFrame,
-            else => return err,
-        };
-        switch (header.tag) {
-            .bsp_handshake => {
-                if (handshake or path != null or body.len != @sizeOf(std.zig.Server.Message.Handshake)) return error.MalformedBuildHandshake;
-                var input = Io.Reader.fixed(body);
-                const hello = try input.takeStruct(std.zig.Server.Message.Handshake, .little);
-                if (hello.version != std.zig.Server.build_system_version) return error.UnsupportedBuildProtocol;
-                if (hello.flags.unused != 0) return error.UnsupportedBuildProtocol;
-                handshake = true;
-            },
-            .bsp_configuration => {
-                if (!handshake or path != null or body.len == 0 or body.len > 32768 or std.mem.findScalar(u8, body, 0) != null) return error.MalformedConfigurationPath;
-                path = try a.dupe(u8, body);
-            },
-            .bsp_configuration_failed => return error.BuildConfigurationFailed,
-            // Compiler messages are not build-system handshake/configuration.
-            else => return error.UnexpectedBuildProtocolMessage,
-        }
-    }
-    return path orelse error.MissingBuildConfiguration;
 }
 
 /// Whether a module an artifact of the configured build compiles links a framework, which
@@ -369,38 +329,10 @@ pub fn write(a: std.mem.Allocator, snapshot: Snapshot, writer: *Io.Writer) !void
 fn writePath(a: std.mem.Allocator, c: *const C, index: C.LazyPath.OptionalIndex, writer: *Io.Writer) !void {
     const value = (index.unwrap() orelse return writer.writeAll("null")).get(c);
     switch (value) {
-        .source_path => |source| try strand.json.write(writer, .{ .kind = "source", .owner = @backingInt(source.owner), .path = try named(a, source.sub_path.slice(c)) }, .{}),
-        .relative => |relative| try strand.json.write(writer, .{ .kind = "relative", .base = relative.flags.base, .path = try named(a, relative.sub_path.slice(c)) }, .{}),
-        .generated => |generated| try strand.json.write(writer, .{ .kind = "generated", .id = @backingInt(generated.index), .up = generated.flags.up, .path = try named(a, generated.sub_path.slice(c)) }, .{}),
+        .source_path => |source| try strand.json.write(writer, .{ .kind = "source", .owner = @backingInt(source.owner), .path = try configured_build.named(a, source.sub_path.slice(c)) }, .{}),
+        .relative => |relative| try strand.json.write(writer, .{ .kind = "relative", .base = relative.flags.base, .path = try configured_build.named(a, relative.sub_path.slice(c)) }, .{}),
+        .generated => |generated| try strand.json.write(writer, .{ .kind = "generated", .id = @backingInt(generated.index), .up = generated.flags.up, .path = try configured_build.named(a, generated.sub_path.slice(c)) }, .{}),
     }
-}
-
-test "build protocol distinguishes compiler messages and rejects truncated unknown version and oversized frames" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var bytes: Io.Writer.Allocating = .init(arena.allocator());
-    try bytes.writer.writeStruct(std.zig.Server.Message.Header{ .tag = .bsp_handshake, .bytes_len = 8 }, .little);
-    try bytes.writer.writeStruct(std.zig.Server.Message.Handshake{ .version = 1, .flags = .{ .file_system_watch_supported = false } }, .little);
-    try bytes.writer.writeStruct(std.zig.Server.Message.Header{ .tag = .bsp_configuration, .bytes_len = 4 }, .little);
-    try bytes.writer.writeAll("path");
-    var reader = Io.Reader.fixed(bytes.written());
-    try std.testing.expectEqualStrings("path", try notification(arena.allocator(), &reader));
-    for (0..bytes.written().len) |length| {
-        reader = Io.Reader.fixed(bytes.written()[0..length]);
-        if (notification(arena.allocator(), &reader)) |_| return error.AcceptedTruncation else |_| {}
-    }
-    var bad = try arena.allocator().dupe(u8, bytes.written());
-    bad[8] = 2;
-    reader = Io.Reader.fixed(bad);
-    try std.testing.expectError(error.UnsupportedBuildProtocol, notification(arena.allocator(), &reader));
-    bad[8] = 1;
-    bad[0..4].* = .{ 0, 0, 0, 0 };
-    reader = Io.Reader.fixed(bad);
-    try std.testing.expectError(error.UnexpectedBuildProtocolMessage, notification(arena.allocator(), &reader));
-    bad[4..8].* = .{ 0xff, 0xff, 0xff, 0xff };
-    reader = Io.Reader.fixed(bad);
-    try std.testing.expectError(error.ProtocolFrameTooLong, notification(arena.allocator(), &reader));
-    try std.testing.expectError(error.MalformedConfiguration, configuration.load(arena.allocator(), "bad"));
 }
 
 /// The configured modules, as lint resolves a name an import leads by: each
@@ -409,56 +341,7 @@ test "build protocol distinguishes compiler messages and rejects truncated unkno
 /// `zig_lib` is Zig's library, where a module the build roots there is read (std's test
 /// runner, which preflight's runner takes as `preflight_default_test_runner`).
 pub fn buildModules(a: std.mem.Allocator, snapshot: Snapshot, zig_lib: ?[]const u8) ![]const src.BuildModule {
-    const c = &snapshot.config;
-    var indices: std.array_hash_map.Auto(C.Module.Index, void) = .empty;
-    var pending: std.ArrayList(C.Module.Index) = .empty;
-    // A test's own runner (`test_runner`), which Zig compiles with the bindings of the test's
-    // root module: the runner's file is a module of its own over those bindings.
-    var runners: std.ArrayList(struct { path: C.LazyPath.Index, module: C.Module.Index }) = .empty;
-    for (c.steps) |step| {
-        const compiled = step.extended.cast(c, C.Step.Compile) orelse continue;
-        try pending.append(a, compiled.root_module);
-        switch (compiled.test_runner.u) {
-            .default => {},
-            .simple, .server => |path| try runners.append(a, .{ .path = path, .module = compiled.root_module }),
-        }
-    }
-    while (pending.pop()) |id| {
-        if ((try indices.getOrPut(a, id)).found_existing) continue;
-        const imports = id.get(c).import_table.get(c).imports.mal;
-        for (imports.items(.module)) |imported| try pending.append(a, imported);
-    }
-    const out = try a.alloc(src.BuildModule, indices.count());
-    for (indices.keys(), out) |id, *module| {
-        const configured = id.get(c);
-        const table = configured.import_table.get(c).imports.mal;
-        const bindings = try a.alloc(src.BuildModule.Binding, table.len);
-        for (table.items(.name), table.items(.module), bindings) |name, imported, *binding| {
-            binding.* = .{ .name = name.slice(c), .module = indices.getIndex(imported).? };
-        }
-        module.* = .{ .root = try moduleRoot(a, c, snapshot.package, configured.root_source_file, zig_lib), .imports = bindings };
-        // A generated root is named by its text: the step's index shifts between the builds of
-        // each CI target (`unionModules`), and one text is one module whatever build made it.
-        if (module.root == null) if (try optionsOf(a, c, configured.root_source_file)) |contents| {
-            module.root = try named(a, try a.print(".preflight-generated/{x:0>16}/options.zig", .{std.hash.Wyhash.hash(0, contents)}));
-            module.contents = contents;
-        } else if (embedOf(c, configured.root_source_file)) |contents| {
-            const generated = configured.root_source_file.unwrap().?.get(c).generated;
-            module.root = try named(a, try a.print(".preflight-generated/{x:0>16}/{s}", .{ std.hash.Wyhash.hash(0, contents), generated.sub_path.slice(c) }));
-            module.contents = contents;
-        } else if (copyOf(c, configured.root_source_file)) |copied| {
-            // The same bytes as the file it copies, which the module reads as that file.
-            if (try rootPath(a, c, snapshot.package, @fromBackingInt(@backingInt(copied.source)))) |source| {
-                module.root = if (copied.under.len == 0) source else try named(a, try Io.Dir.path.join(a, &.{ source, copied.under }));
-            }
-        };
-    }
-    var all: std.ArrayList(src.BuildModule) = .fromOwnedSlice(out);
-    for (runners.items) |runner| {
-        const root = (try moduleRoot(a, c, snapshot.package, @fromBackingInt(@backingInt(runner.path)), zig_lib)) orelse continue;
-        try all.append(a, .{ .root = root, .imports = all.items[indices.getIndex(runner.module).?].imports });
-    }
-    return all.items;
+    return configured_build.modules(a, &snapshot.config, .{ .checked = snapshot.package, .zig_lib = zig_lib, .generated = ".preflight-generated" });
 }
 
 /// The modules of several configured builds as one list: the builds of each target a repository's
@@ -509,7 +392,7 @@ pub fn withBuildScripts(a: std.mem.Allocator, modules: []const src.BuildModule, 
             } else return error.MalformedBuildScripts;
             binding.* = .{ .name = import.name, .module = modules.len + index };
         }
-        module.* = .{ .root = try named(a, script.script), .imports = bindings, .script = true };
+        module.* = .{ .root = try configured_build.named(a, script.script), .imports = bindings, .script = true };
     }
     return out;
 }
@@ -526,130 +409,6 @@ test "a build script is a module binding each dependency's script by the depende
     try std.testing.expectEqualStrings("preflight", modules[1].imports[0].name);
     try std.testing.expectEqualStrings("zig-pkg/preflight/build.zig", modules[modules[1].imports[0].module].root.?);
     try std.testing.expectError(error.MalformedBuildScripts, withBuildScripts(a, configured, "[{\"script\":\"build.zig\",\"imports\":[{\"name\":\"gone\",\"script\":\"elsewhere/build.zig\"}]}]"));
-}
-
-/// The text an options step (`b.addOptions`) writes at `index`, the root of a module, as the
-/// step writes it: its contents, then each path option as `pub const NAME: []const u8`. A path
-/// is the run's (an artifact's, a file's, a directory's: the step writes it only as it runs), so
-/// its value is `undefined` here; its name and type are the configuration's, and they are what a
-/// lint reads of it.
-fn optionsOf(a: std.mem.Allocator, c: *const C, index: C.LazyPath.OptionalIndex) !?[]const u8 {
-    const path = (index.unwrap() orelse return null).get(c);
-    if (path != .generated or path.generated.flags.up != 0) return null;
-    for (c.steps) |step| {
-        const options = step.extended.cast(c, C.Step.Options) orelse continue;
-        if (options.generated_file != path.generated.index) continue;
-        var text: Io.Writer.Allocating = .init(a);
-        try text.writer.writeAll(options.contents.slice(c));
-        for ([_][]const C.Step.Options.NamedPath{ options.files.slice, options.directories.slice, options.untracked_paths.slice }) |paths| for (paths) |each| {
-            try text.writer.print("pub const {f}: []const u8 = undefined;\n", .{std.zig.fmtId(each.name.slice(c))});
-        };
-        return text.written();
-    }
-    return null;
-}
-
-/// The bytes a WriteFile step embeds at `index`, the root of a module: content the
-/// configuration holds (`b.addWriteFiles().add(name, bytes)`). A file it copies is the run's.
-fn embedOf(c: *const C, index: C.LazyPath.OptionalIndex) ?[]const u8 {
-    const path = (index.unwrap() orelse return null).get(c);
-    if (path != .generated or path.generated.flags.up != 0) return null;
-    for (c.steps) |step| {
-        const files = step.extended.cast(c, C.Step.WriteFile) orelse continue;
-        if (files.generated_directory != path.generated.index) continue;
-        for (files.embeds.slice) |embed| if (std.mem.eql(u8, embed.sub_path.slice(c), path.generated.sub_path.slice(c))) return embed.contents.slice(c);
-    }
-    return null;
-}
-
-/// The source a WriteFile step copies to `index`, the root of a module: a file it copies
-/// (`addCopyFile`), or a directory it copies (`addCopyDirectory`) with the path under it, where
-/// the directory's extension filters let the file through. A file it embeds is `embedOf`'s.
-fn copyOf(c: *const C, index: C.LazyPath.OptionalIndex) ?struct { source: C.LazyPath.Index, under: []const u8 } {
-    const path = (index.unwrap() orelse return null).get(c);
-    if (path != .generated or path.generated.flags.up != 0) return null;
-    const wanted = path.generated.sub_path.slice(c);
-    for (c.steps) |step| {
-        const files = step.extended.cast(c, C.Step.WriteFile) orelse continue;
-        if (files.generated_directory != path.generated.index) continue;
-        for (files.copies.slice) |copy| if (std.mem.eql(u8, copy.sub_path.slice(c), wanted)) return .{ .source = copy.src_file, .under = "" };
-        for (files.directories.slice) |directory| {
-            const base = directory.sub_path.slice(c);
-            const under = if (base.len == 0) wanted else if (wanted.len > base.len and std.mem.startsWith(u8, wanted, base) and wanted[base.len] == '/') wanted[base.len + 1 ..] else continue;
-            if (!copiedExtension(c, directory, Io.Dir.path.extension(under))) continue;
-            return .{ .source = directory.src_path, .under = under };
-        }
-    }
-    return null;
-}
-
-/// Whether a directory copy takes a file of `extension`: one its includes name, where it has
-/// them, and none its excludes name.
-fn copiedExtension(c: *const C, directory: C.Step.WriteFile.Directory, extension: []const u8) bool {
-    if (directory.include_extensions.slice(c)) |included| {
-        for (included) |each| {
-            if (std.mem.eql(u8, each.slice(c), extension)) break;
-        } else return false;
-    }
-    if (directory.exclude_extensions.slice(c)) |excluded| {
-        for (excluded) |each| if (std.mem.eql(u8, each.slice(c), extension)) return false;
-    }
-    return true;
-}
-
-/// A module's root file as `rootPath` names it, or a file of Zig's library (`b.graph.path(.zig_lib,
-/// ...)`) where the build roots it there and preflight was told where the library is.
-fn moduleRoot(a: std.mem.Allocator, c: *const C, checked: C.Package.Index, index: C.LazyPath.OptionalIndex, zig_lib: ?[]const u8) !?[]const u8 {
-    const path = (index.unwrap() orelse return null).get(c);
-    if (path == .relative and path.relative.flags.base == .zig_lib) {
-        return try named(a, try Io.Dir.path.join(a, &.{ zig_lib orelse return null, path.relative.sub_path.slice(c) }));
-    }
-    return rootPath(a, c, checked, index);
-}
-
-/// Where a module's root file is, relative to the repository's root: the checked
-/// package's files are the repository's, wherever the configured build sits.
-fn rootPath(a: std.mem.Allocator, c: *const C, checked: C.Package.Index, index: C.LazyPath.OptionalIndex) !?[]const u8 {
-    const path = (index.unwrap() orelse return null).get(c);
-    switch (path) {
-        .source_path => |source| {
-            if (source.owner == checked) return try named(a, source.sub_path.slice(c));
-            const package = source.owner.get(c) orelse return try named(a, source.sub_path.slice(c));
-            const own = checked.get(c) orelse return try named(a, try Io.Dir.path.join(a, &.{ package.root_path.slice(c), source.sub_path.slice(c) }));
-            return try packagePath(a, own.root_path.slice(c), package.root_path.slice(c), source.sub_path.slice(c));
-        },
-        .relative => |relative| return if (relative.flags.base == .cwd) try named(a, relative.sub_path.slice(c)) else null,
-        .generated => return null,
-    }
-}
-
-/// A file of the package at `root`, as lint names it: relative to the repository when that
-/// package is the checked one reached again (a build that depends on its own package twice,
-/// as a benchmark built in another mode does, has two packages at one directory), else
-/// where the package is.
-fn packagePath(a: std.mem.Allocator, checked_root: []const u8, root: []const u8, sub_path: []const u8) ![]const u8 {
-    const own = try Io.Dir.path.resolveAlloc(a, &.{checked_root});
-    const other = try Io.Dir.path.resolveAlloc(a, &.{root});
-    if (std.mem.eql(u8, own, other)) return try named(a, sub_path);
-    return try named(a, try Io.Dir.path.join(a, &.{ root, sub_path }));
-}
-
-/// A path of the configured build as preflight names files: with `/` on every host, as lint
-/// names them (`glint.assembly.normalize`). Zig's build keeps a module's paths with `\` on
-/// Windows (`std.Build.Graph.dupePath`), so a Windows configuration hands them over so.
-fn named(a: std.mem.Allocator, path: []const u8) ![]const u8 {
-    const name = try a.dupe(u8, path);
-    if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, name, '\\', '/');
-    return name;
-}
-
-test "a module of the checked package reached through a second package is named as the repository's" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expectEqualStrings("src/root.zig", try packagePath(a, "/work/pkg/.zig-cache/bay/../..", "/work/pkg", "src/root.zig"));
-    try std.testing.expectEqualStrings("src/root.zig", try packagePath(a, "/work/pkg", "/work/pkg/.zig-cache/bay/../..", "src/root.zig"));
-    try std.testing.expectEqualStrings("/work/zig-pkg/dep/src/root.zig", try packagePath(a, "/work/pkg", "/work/zig-pkg/dep", "src/root.zig"));
 }
 
 /// Whether the configured build has a top-level step `name` of its own (a dependency's steps
@@ -843,15 +602,15 @@ fn testRoot(a: std.mem.Allocator, snapshot: Snapshot, compiled: C.Step.Compile) 
     if (!snapshot.checks(module.owner)) return null;
     const source = (module.root_source_file.unwrap() orelse return error.MissingConfiguredTestRoot).get(c);
     return switch (source) {
-        .source_path => |p| if (snapshot.instance(p.owner)) try named(a, p.sub_path.slice(c)) else null,
+        .source_path => |p| if (snapshot.instance(p.owner)) try configured_build.named(a, p.sub_path.slice(c)) else null,
         .generated => |generated| try generatedName(a, c, generated),
-        .relative => |p| if (p.flags.base == .cwd) try named(a, p.sub_path.slice(c)) else error.UnsupportedTestRootBase,
+        .relative => |p| if (p.flags.base == .cwd) try configured_build.named(a, p.sub_path.slice(c)) else error.UnsupportedTestRootBase,
     };
 }
 
 fn generatedName(a: std.mem.Allocator, c: *const C, generated: C.LazyPath.Generated) ![]const u8 {
     if (generated.flags.up != 0) return error.UnsupportedGeneratedTestRoot;
-    return named(a, try a.print(".preflight-generated/{d}/{s}", .{ @backingInt(generated.index), generated.sub_path.slice(c) }));
+    return configured_build.named(a, try a.print(".preflight-generated/{d}/{s}", .{ @backingInt(generated.index), generated.sub_path.slice(c) }));
 }
 
 /// Embedded WriteFile content is already a compiler fact. Dynamic producer
@@ -896,7 +655,7 @@ test "build protocol chunked transport cancellation child status and output faul
     var buffer: [64]u8 = undefined;
     var chunked = std.testing.Reader.init(&buffer, &.{.{ .buffer = bytes.written() }});
     chunked.artificial_limit = .limited(1);
-    try std.testing.expectEqualStrings("path", try notification(a, &chunked.interface));
+    try std.testing.expectEqualStrings("path", try configured_build.notification(a, &chunked.interface));
     try std.testing.expectError(error.BuildProtocolChildSignal, successful(.{ .signal = .TERM }));
     try std.testing.expectError(error.BuildProtocolChildFailed, successful(.{ .exited = 3 }));
     // A build of its own that configures nothing: the repository's build would be configured
@@ -913,7 +672,7 @@ test "build protocol chunked transport cancellation child status and output faul
     var writer = Io.Writer.failing;
     const fixture = @import("facts_test.zig");
     const seed = try fixture.seed(a);
-    const loaded = try configuration.load(a, seed);
+    const loaded = try configured_build.load(a, seed);
     try std.testing.expectError(error.WriteFailed, write(a, .{ .config = loaded, .path = "path" }, &writer));
 }
 

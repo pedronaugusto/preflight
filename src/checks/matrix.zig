@@ -907,6 +907,66 @@ const runners = [_]struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, ho
     .{ .os = .windows, .arch = .aarch64, .host = arm_hosts[1], .name = arm_host_names[1] },
 };
 
+/// The system and CPU of the hosted runner labelled `host`: those of `runners`, and any other of
+/// GitHub's labels by their naming, `ubuntu-`, `macos-` and `windows-` on x86_64, or aarch64
+/// where the label ends in `-arm`, and macOS's on aarch64 but for its Intel images (`macos-13`,
+/// the `-intel` and `-large` labels). Null for a label of none of those systems.
+pub fn runnerSystem(host: []const u8) ?struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch } {
+    for (runners) |runner| if (std.mem.eql(u8, runner.host, host)) return .{ .os = runner.os, .arch = runner.arch };
+    const os: std.Target.Os.Tag = if (std.mem.startsWith(u8, host, "ubuntu-"))
+        .linux
+    else if (std.mem.startsWith(u8, host, "macos-"))
+        .macos
+    else if (std.mem.startsWith(u8, host, "windows-"))
+        .windows
+    else
+        return null;
+    const intel_mac = std.mem.eql(u8, host, "macos-13") or std.mem.endsWith(u8, host, "-intel") or std.mem.endsWith(u8, host, "-large");
+    const arm = std.mem.endsWith(u8, host, "-arm") or (os == .macos and !intel_mac);
+    return .{ .os = os, .arch = if (arm) .aarch64 else .x86_64 };
+}
+
+/// Whether the hosted runner `os` is a machine of system `tag` on CPU `arch`.
+pub fn runsOn(os: []const u8, tag: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) bool {
+    const system = runnerSystem(os) orelse return false;
+    return system.os == tag and system.arch == arch;
+}
+
+test "a host refusal counts against the jobs of runners of the machine's own system and CPU, not another CPU's" {
+    // The FreeBSD machine runs under KVM on ubuntu-latest, x86_64: an aarch64 Linux host's
+    // build refuses it, and the lint there reads none of that job's refusals.
+    try std.testing.expect(runsOn("ubuntu-latest", .linux, .x86_64));
+    try std.testing.expect(!runsOn("ubuntu-latest", .linux, .aarch64));
+    try std.testing.expect(runsOn("ubuntu-24.04-arm", .linux, .aarch64));
+    try std.testing.expect(!runsOn("ubuntu-24.04-arm", .linux, .x86_64));
+    try std.testing.expect(runsOn("macos-latest", .macos, .aarch64));
+    try std.testing.expect(!runsOn("windows-11-arm", .windows, .x86_64));
+    try std.testing.expect(!runsOn("macos-latest", .linux, .aarch64));
+    try std.testing.expect(!runsOn("self-hosted", .linux, .x86_64));
+}
+
+test "a hosted runner's label names its system and CPU, so an x86_64 runner is not an aarch64 machine of the same system" {
+    const Case = struct { host: []const u8, os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch };
+    for ([_]Case{
+        .{ .host = "ubuntu-latest", .os = .linux, .arch = .x86_64 },
+        .{ .host = "ubuntu-22.04", .os = .linux, .arch = .x86_64 },
+        .{ .host = "ubuntu-24.04-arm", .os = .linux, .arch = .aarch64 },
+        .{ .host = "ubuntu-22.04-arm", .os = .linux, .arch = .aarch64 },
+        .{ .host = "macos-latest", .os = .macos, .arch = .aarch64 },
+        .{ .host = "macos-15", .os = .macos, .arch = .aarch64 },
+        .{ .host = "macos-13", .os = .macos, .arch = .x86_64 },
+        .{ .host = "macos-15-intel", .os = .macos, .arch = .x86_64 },
+        .{ .host = "macos-14-large", .os = .macos, .arch = .x86_64 },
+        .{ .host = "windows-latest", .os = .windows, .arch = .x86_64 },
+        .{ .host = "windows-11-arm", .os = .windows, .arch = .aarch64 },
+    }) |case| {
+        const system = runnerSystem(case.host).?;
+        try std.testing.expectEqual(case.os, system.os);
+        try std.testing.expectEqual(case.arch, system.arch);
+    }
+    try std.testing.expectEqual(null, runnerSystem("self-hosted"));
+}
+
 /// The Debug suite of each configured target a hosted runner executes as it is, but whose
 /// ABI is not the runner's own: msvc on the Windows runners, musl on the Linux ones. Built
 /// and run there (`-Dtarget`), in the runner's shards, so a target a package ships on is a

@@ -413,15 +413,10 @@ fn optionName(token: []const u8) []const u8 {
     return token[2 .. std.mem.findScalar(u8, token, '=') orelse token.len];
 }
 
-/// Whether a hosted runner, `os`, is a machine of this one's system.
+/// Whether a hosted runner, `os`, is a machine of this one's system and CPU: a build refuses
+/// a host by both (an x86_64 Linux runner's KVM machine is no aarch64 Linux host's).
 fn runsHere(os: []const u8) bool {
-    const prefix = switch (builtin.os.tag) {
-        .macos => "macos",
-        .windows => "windows",
-        .linux => "ubuntu",
-        else => return false,
-    };
-    return std.mem.startsWith(u8, os, prefix);
+    return checks.matrix.runsOn(os, builtin.os.tag, builtin.cpu.arch);
 }
 
 const Refusing = struct {

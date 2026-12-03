@@ -320,9 +320,15 @@ fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
         hasher.update(word);
         hasher.update(" ");
     };
-    for ([_][]const u8{ job.targets, job.built orelse "", job.target orelse "", job.directory }) |part| {
+    for ([_][]const u8{ job.targets, job.target orelse "", job.directory }) |part| {
         hasher.update("\x00");
         hasher.update(part);
+    }
+    // The targets a cross compile builds whole, where it has any: hashed only then, so that
+    // every other job's key is as it was.
+    if (job.built) |built| {
+        hasher.update("\x00built\x00");
+        hasher.update(built);
     }
     const hash = hasher.finalResult();
     return a.print("{x}", .{hash[0..8]});

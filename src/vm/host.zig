@@ -12,8 +12,9 @@
 //! `/usr/local`: the package's held git, built for the machine.
 //! `preflight-vm run <kernel> <initrd> <program> [args...]` runs one program on
 //! it: the build puts it in front of each run of a riscv64 test or program.
-//! `preflight-vm freebsd-image` and `freebsd-run` do the same for x86_64 FreeBSD
-//! on FreeBSD's own kernel under KVM (vm/freebsd.zig).
+//! `preflight-vm freebsd-image <kernel-set> <runtime> <init> <kernel> <root> [tree...]` and
+//! `freebsd-run` do the same for x86_64 FreeBSD on FreeBSD's own kernel under KVM
+//! (vm/freebsd.zig), the trees (the package's held git) under the image's `/usr/local`.
 const std = @import("std");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
@@ -58,7 +59,10 @@ const Arguments = struct {
             init: []const u8,
             kernel_out: []const u8,
             root_out: []const u8,
-            pub const spec: ensign.Spec(@This()) = .{ .about = "Make the FreeBSD machine's kernel and root image", .options = .{ .kernel_set = .{ .positional = true }, .runtime_image = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .root_out = .{ .positional = true } } };
+            /// Trees under the image's `/usr/local`: the package's held git, built for the machine,
+            /// where the package holds one; none where it does not.
+            trees: []const []const u8 = &.{},
+            pub const spec: ensign.Spec(@This()) = .{ .about = "Make the FreeBSD machine's kernel and root image", .options = .{ .kernel_set = .{ .positional = true }, .runtime_image = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .root_out = .{ .positional = true }, .trees = .{ .positional = true } } };
         },
         freebsd_run: Run,
     },
@@ -88,7 +92,7 @@ pub fn main(init: std.process.Init) !u8 {
         .install => |a| return install(io, gpa, .{ .kernel = a.kernel, .initrd = a.initrd, .rootfs = a.rootfs, .out = a.initrd_out }, a.packages),
         .overlay => |a| try overlay(io, gpa, a.initrd, a.tree, a.initrd_out),
         .run => |a| return run(io, gpa, init.environ_map, a.kernel, a.image, try runCommand(a.command)),
-        .freebsd_image => |a| try freebsd.image(io, gpa, .{ .kernel_set = a.kernel_set, .runtime = a.runtime_image, .init = a.init, .kernel = a.kernel_out, .root = a.root_out }),
+        .freebsd_image => |a| try freebsd.image(io, gpa, .{ .kernel_set = a.kernel_set, .runtime = a.runtime_image, .init = a.init, .kernel = a.kernel_out, .root = a.root_out, .trees = a.trees }),
         .freebsd_run => |a| return freebsdRun(io, gpa, init.environ_map, a.kernel, a.image, try runCommand(a.command)),
     }
     return 0;
@@ -791,6 +795,10 @@ test "preflight-vm reads the build's commands: a run's program takes its own opt
     try std.testing.expectEqualStrings("--listen=-", ran.run.command[2]);
     const made = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso" }, .{})).parsed.command;
     try std.testing.expectEqualStrings("root.iso", made.freebsd_image.root_out);
+    try std.testing.expectEqual(@as(usize, 0), made.freebsd_image.trees.len);
+    const holding = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso", "held-git" }, .{})).parsed.command;
+    try std.testing.expectEqual(@as(usize, 1), holding.freebsd_image.trees.len);
+    try std.testing.expectEqualStrings("held-git", holding.freebsd_image.trees[0]);
     const installed = (try ensign.parse(Arguments, a, &.{ "install", "Image", "initrd", "rootfs", "out", "git", "make" }, .{})).parsed.command;
     try std.testing.expectEqual(@as(usize, 2), installed.install.packages.len);
     try std.testing.expectError(error.MissingProgram, runCommand(&.{}));

@@ -63,7 +63,10 @@ const new_root = "/preflight/root";
 /// outside the program's root: it reaches only what is bound into that root.
 const run_mount = "/preflight/run";
 const host_mount = "/preflight/host";
-const guest_path = "PATH=/sbin:/bin:/usr/sbin:/usr/bin";
+const guest_path = "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin";
+/// The package's held git, which the build puts under the image's /usr/local (vm.zig's
+/// `heldGit`): the machine's `PREFLIGHT_GIT`, as the host's job names its own.
+const held_git = "/usr/local/bin/git";
 
 pub fn main(init: std.process.Init) void {
     const io = init.io;
@@ -551,11 +554,12 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     for (program.environ) |item| {
         // The machine's own programs and login shell, and its home for the user.
         if (std.mem.startsWith(u8, item, "PATH=") or std.mem.startsWith(u8, item, "SHELL=") or std.mem.startsWith(u8, item, "HOME=")) continue;
-        // The host's held git is a host program, and this machine has none of the package's.
+        // The host's held git is a host program: the machine's is its own.
         if (std.mem.startsWith(u8, item, "PREFLIGHT_GIT=")) continue;
         try env.append(gpa, item.ptr);
     }
     try env.append(gpa, guest_path);
+    if (c.access(held_git, c.X_OK) == 0) try env.append(gpa, "PREFLIGHT_GIT=" ++ held_git);
     try env.append(gpa, "SHELL=/bin/sh");
     try env.append(gpa, (try gpa.printSentinel("HOME={s}", .{program.home}, 0)).ptr);
     const env_z = try env.toOwnedSliceSentinel(gpa, null);

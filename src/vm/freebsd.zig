@@ -43,13 +43,13 @@ pub const kernel_environment = "boot_serial=YES vfs.root.mountfrom=cd9660:/dev/v
     "hint.uart.0.at=isa hint.uart.0.port=0x3F8 hint.uart.0.flags=0x10 hint.uart.0.irq=4 " ++
     "kern.panic_reboot_wait_time=0 debug.debugger_on_panic=0";
 
-pub const ImagePaths = struct { kernel_set: []const u8, runtime: []const u8, init: []const u8, kernel: []const u8, root: []const u8 };
+pub const ImagePaths = struct { kernel_set: []const u8, runtime: []const u8, init: []const u8, kernel: []const u8, root: []const u8, trees: []const []const u8 = &.{} };
 
 const limit: u64 = 1024 * 1024 * 1024;
 
 /// The boot files: the kernel as QEMU loads it, and the root image holding the
 /// runtime layer's members as they are, the kernel and its modules under
-/// /boot/kernel, and the first process at /preflight/init.
+/// /boot/kernel, the first process at /preflight/init, and each tree under /usr/local.
 pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     const cwd = Io.Dir.cwd();
     var kernel_set = try cwd.openDir(io, paths.kernel_set, .{});
@@ -62,6 +62,11 @@ pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     var runtime = try cwd.openDir(io, paths.runtime, .{});
     defer runtime.close(io);
     for (try layers(io, gpa, runtime)) |layer| try addLayer(gpa, &root, layer);
+    for (paths.trees) |path| {
+        var tree = try cwd.openDir(io, path, .{ .iterate = true });
+        defer tree.close(io);
+        try addTree(io, gpa, &root, tree, "usr/local");
+    }
 
     var modules = try kernel_set.openDir(io, "boot/kernel", .{ .iterate = true });
     defer modules.close(io);
@@ -82,6 +87,54 @@ pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     var file_writer = out.writer(io, &buffer);
     try root.finish(&file_writer.interface);
     try file_writer.interface.flush();
+}
+
+/// Every member of `tree` into the root image under `under`, root's: a directory 0755, a
+/// file 0755 where it is executable and 0644 otherwise (the store keeps no other bits), a
+/// link as its target.
+fn addTree(io: Io, gpa: std.mem.Allocator, root: *iso9660.Writer, tree: Io.Dir, under: []const u8) !void {
+    var walker = try tree.walk(gpa);
+    defer walker.deinit();
+    var link_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    while (try walker.next(io)) |entry| {
+        const name = try gpa.print("{s}/{s}", .{ under, entry.path });
+        switch (entry.kind) {
+            .directory => try root.add(.{ .name = name, .kind = .directory, .mode = 0o755 }),
+            .sym_link => try root.add(.{ .name = name, .kind = .symlink, .mode = 0o777, .data = try gpa.dupe(u8, try seam.link(io, tree, entry.path, &link_buffer)) }),
+            .file => {
+                const stat = try tree.statFile(io, entry.path, .{});
+                const executable = stat.permissions.toMode() & 0o111 != 0;
+                try root.add(.{ .name = name, .kind = .file, .mode = if (executable) 0o755 else 0o644, .data = try seam.file(io, tree, entry.path, gpa, .part) });
+            },
+            else => return error.UnsupportedTreeMember,
+        }
+    }
+}
+
+test "a tree goes under the root image's /usr/local: its directories, programs, files and links" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "bin");
+    try tmp.dir.createDirPath(io, "libexec/git-core");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/git", .data = "program", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(io, .{ .sub_path = "share.txt", .data = "text" });
+    try tmp.dir.symLink(io, "../../bin/git", "libexec/git-core/git", .{});
+    var root: iso9660.Writer = try .init(gpa);
+    defer root.deinit();
+    try addTree(io, gpa, &root, tmp.dir, "usr/local");
+    const nodes = root.nodes.items;
+    const git = nodes[root.paths.get("usr/local/bin/git").?];
+    try std.testing.expectEqual(iso9660.Kind.file, git.kind);
+    try std.testing.expectEqual(@as(u32, 0o755), git.mode);
+    try std.testing.expectEqualStrings("program", git.data);
+    try std.testing.expectEqual(@as(u32, 0o644), nodes[root.paths.get("usr/local/share.txt").?].mode);
+    const link = nodes[root.paths.get("usr/local/libexec/git-core/git").?];
+    try std.testing.expectEqual(iso9660.Kind.symlink, link.kind);
+    try std.testing.expectEqualStrings("../../bin/git", link.data);
 }
 
 const Descriptor = struct { mediaType: []const u8 = "", digest: []const u8 };

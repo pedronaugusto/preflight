@@ -5,6 +5,7 @@ const root = @import("test_options").root;
 /// The preflight the hosted job built of this commit (`-Dci-checks`), where the run holds it.
 const held_checks = @import("test_options").checks;
 const command = @import("command.zig");
+const campaign = @import("campaign.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const paths = @import("paths.zig");
@@ -936,8 +937,8 @@ test "an extra check that runs a step the lint sits under is refused by name bef
     const recursing = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(recursing));
     try std.testing.expect(std.mem.find(u8, recursing.stderr, "the extra check `zig build test -Dci-bench-smoke=false` runs the step `test`, which runs the lint") != null);
-    // The refusal comes before the lint, which never reaches its extra checks.
-    try std.testing.expect(std.mem.find(u8, recursing.stderr, "build test -Dci-bench-smoke=false\n") == null);
+    // The refusal comes before the extra checks, which never run.
+    try std.testing.expect(std.mem.find(u8, recursing.stderr, "build test -Dci-bench-smoke=false: ") == null);
 }
 
 test "an extra check beside the lint runs and passes" {
@@ -951,10 +952,16 @@ test "an extra check beside the lint runs and passes" {
     // passes. Not `check`, which starts a build for each of the ci tier's seven targets, each
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"]]}\n" });
+    // Named twice, it is one build's step: the checks sharing their options are one build.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"], [\"zig\", \"build\", \"check-imports\"]]}\n" });
     const beside = try lintFixture(a, tmp.dir);
     if (!command.succeeded(beside)) std.debug.print("{s}\n", .{beside.stderr});
     try std.testing.expect(command.succeeded(beside));
+    // A passing lint prints each stage's phase, and the extra checks' build its own, after it.
+    const glint = std.mem.find(u8, beside.stderr, "preflight: phase glint: ") orelse return error.TestExpectedGlintPhase;
+    const extra = std.mem.find(u8, beside.stderr, " build check-imports: ") orelse return error.TestExpectedExtraPhase;
+    try std.testing.expect(glint < extra);
+    try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports: "));
 }
 
 test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, and a step it has none of" {
@@ -2333,6 +2340,55 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
     try std.testing.expect(std.mem.find(u8, twice.stderr, "is in use by another fuzzer") == null);
 }
 
+test "a campaign longer than its budget ends before the job's deadline and passes with its run count" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\test "fuzzes without end" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [8]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    // The campaign's build compiled first, within the fixture's own limit, so that the bounded
+    // campaign below spends its budget fuzzing.
+    const warm = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(warm)) std.debug.print("{s}", .{warm.stderr});
+    try std.testing.expect(command.succeeded(warm));
+    // Runs no budget reaches: the campaign ends at its deadline, not at its count.
+    try edit(a, tmp.dir, "build.zig", ".fuzz_iterations = 1000", ".fuzz_iterations = 1_000_000_000_000");
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    // The job's deadline: the campaign's end, and 10 s of fuzzing before it.
+    const fuzzing: i64 = 10;
+    const started = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
+    const deadline = started + @as(i64, @intCast(campaign.ending_margin.raw() / std.time.ms_per_s)) + fuzzing;
+    try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{deadline}));
+    const bounded = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const ended = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
+    if (!command.succeeded(bounded)) std.debug.print("{s}", .{bounded.stderr});
+    try std.testing.expect(command.succeeded(bounded));
+    const said = "fuzz campaign: ended at the job's deadline after ";
+    const at = std.mem.find(u8, bounded.stderr, said) orelse return error.TestExpectedDeadlineEnd;
+    const count = bounded.stderr[at + said.len ..];
+    const runs = try std.fmt.parseInt(u64, count[0 .. std.mem.findScalar(u8, count, ' ') orelse count.len], 10);
+    try std.testing.expect(runs > 0);
+    // Ended before the job's deadline, where the gate's bound would have killed it.
+    if (ended >= deadline) std.debug.print("the campaign ended {d} s past the job's deadline\n", .{ended - deadline});
+    try std.testing.expect(ended < deadline);
+}
+
 test "the fuzz job fails on an input the fuzzer finds failing, and keeps it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -3126,6 +3182,43 @@ test "toolchain hosted runner passes the SDK only to a build that declares it" {
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
+}
+
+test "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const plain = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.step(\"test\", \"nothing to run\");\n}\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = plain });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    // The folded job's build, of its own: its step fails by name, so its run shows.
+    try tmp.dir.createDirPath(std.testing.io, "folded");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "folded/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    b.step(\"mark\", \"the folded step\").dependOn(&b.addFail(\"the folded step ran in folded\").step);\n}\n" });
+    const fixture_root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const owner = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, root, a);
+    const build = try std.Io.Dir.path.join(a, &.{ owner, "build.zig" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("STEP", "test");
+    try env.put("BUILD_ARGS", "");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("GITHUB_WORKSPACE", fixture_root);
+    try env.put("PREFLIGHT_THEN", "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(result));
+    if (std.mem.find(u8, result.stderr, "the folded step ran in folded") == null) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "the folded step ran in folded") != null);
+    // The job's own step ran first, and passed.
+    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase zig build test: ") != null);
+    // With none folded, the job is its step alone.
+    try env.put("PREFLIGHT_THEN", "");
+    const alone = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(alone)) std.debug.print("{s}", .{alone.stderr});
+    try std.testing.expect(command.succeeded(alone));
 }
 
 test "toolchain hosted runner refuses a test that joined the tests after addCi read them" {

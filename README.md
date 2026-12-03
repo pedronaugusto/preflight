@@ -107,7 +107,7 @@ without gets preflight's. Each target is a build of its own, which takes every c
 since Zig reads `-j` after the build script has made its steps. A planned job leaves them to the
 release tier's cross-compile jobs.
 
-`zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. `zig build ci` checks sources before running
+`zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. Its `extra_checks` (`ci/preflight.json`, each a `zig build` of steps the package names) run after the lint, as a run of their own: one build of every check's steps that share their options, whose steps Zig's build runner runs side by side; a check with options of its own builds alone, as they would reach every other step. A passing lint prints each stage's phase (`preflight: phase glint: …`), and the extra checks' build its own, where a hosted job's log keeps them. `zig build ci` checks sources before running
 tests. A watchdog in the shared test runner fails a test that makes no progress for
 120 s, its Io teardown included, by name, phase and seed, in local runs too: progress is
 the CPU time of the test's process tree, every process it started included, read from outside
@@ -463,7 +463,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 `zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the family's policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements; this batch adds no such exceptions. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
 
-`zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
+`zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded. On a hosted job its campaign ends 30 s before the job's deadline, whatever runs `--fuzz` still counts, and passes on what it fuzzed ("ended at the job's deadline after N runs"); the gate's bound, at the deadline itself, is the hard stop for a hang. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
 
 `zig build hardened-tsan` compiles with LLVM ThreadSanitizer and executes the selected tests on native x86_64 or aarch64 Linux or macOS. Every selected module's target is checked. Other hosts fail with an explicit eligibility message. The sample executes real concurrent tests; preflight's Linux regression first runs a synchronized consumer, then requires a real intentional-race diagnostic. Sanitizer startup failures remain failures. The existing test runner continues to own `std.testing.allocator`, using std's SafeAllocator with `check_write_after_free = true`; a real consumer test frees storage and writes through it to prove detection. There is no substitute allocator, verifier or future language feature.
 
@@ -648,7 +648,12 @@ these bounds by name.
   on FreeBSD's kernel under KVM, the hardened ThreadSanitizer run and the fuzz campaign (in
   ReleaseSafe), the fuzz job (`fuzz_minutes` of the package's
   properties, where it declares shakedown), the package's own jobs that name the tier, and the
-  Debug suite on Linux with Zig master.
+  Debug suite on Linux with Zig master. With them, every job the release tier runs and the ci
+  tier does not, as the release run would: the source checks at the release bar, the cross job,
+  Linux's ReleaseSafe and ReleaseFast suites, the links, the hardened safety-on run and the
+  package's own jobs that name release and not ci, so that a release run meets nothing for the
+  first time. A package whose nightly cannot hold them is refused by name, as any tier past its
+  share of the runners is.
 
 A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
 `preflight-release-<sha>` and `preflight-nightly-<sha>`, which `preflight attest` looks for.
@@ -725,7 +730,13 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   run's summary and warns on the run when its suite did not pass (a package's tests against a
   dependency's unreleased head, such as relic's against git's). Its `timeout` is its run's,
   at most 245 minutes; its job has that and 115 more for its other steps, and it runs on a
-  runner of its own, counted among the run's jobs. Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
+  runner of its own, counted among the run's jobs. `within` names a job of the same tier on
+  the job's own runner (one of the planner's, or another declared job), and the job runs inside
+  it as a step, after that job's own step, in its directory and with its packages fetched first:
+  a small job takes no runner of its own (preflight's sample builds run so, inside its own suite
+  jobs and the macOS ReleaseFast job). Such a job has no `shards`, `timeout`, `zig` or
+  `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
+  Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.

@@ -64,8 +64,8 @@ pub const Timer = struct {
     pub fn endWith(timer: Timer, c: src.Context, log: Log, memory: ?Memory) void {
         const elapsed = timer.seconds(c);
         if (memory) |m| {
-            c.report("preflight: phase {s}: {f}, at most {f}, {f} in one process, at -j{d}\n", .{ timer.label, shown(elapsed), mebibytes(m.bytes), mebibytes(m.single), m.jobs });
-        } else c.report("preflight: phase {s}: {f}\n", .{ timer.label, shown(elapsed) });
+            c.progress("preflight: phase {s}: {f}, at most {f}, {f} in one process, at -j{d}\n", .{ timer.label, shown(elapsed), mebibytes(m.bytes), mebibytes(m.single), m.jobs });
+        } else c.progress("preflight: phase {s}: {f}\n", .{ timer.label, shown(elapsed) });
         timer.logged(c, log, elapsed, memory) catch |err| c.report("preflight: phase {s}: not logged ({s})\n", .{ timer.label, @errorName(err) });
     }
 
@@ -113,6 +113,16 @@ test "a phase is added to the summary, after what it holds" {
     try std.testing.expect(std.mem.startsWith(u8, text, "kept\n- phase `lint`: "));
     try std.testing.expect(std.mem.find(u8, text, "\n- phase `compile \"x\"`: ") != null);
     try std.testing.expect(std.mem.find(u8, text, "at most 15GiB, 8806MiB in one process, at -j4\n") != null);
+}
+
+test "a phase prints past the reports a passing lint holds, where the job's log keeps it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var held: std.Io.Writer.Allocating = .init(arena.allocator());
+    const c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .held = &held };
+    c.report("held\n", .{});
+    Timer.begin(c, "glint").end(c, .{});
+    try std.testing.expectEqualStrings("held\n", held.written());
 }
 
 test "a peak one process held between the tree's samples is the tree's too" {

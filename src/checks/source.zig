@@ -176,6 +176,12 @@ pub const Context = struct {
             held.writer.print(fmt, args) catch @panic("OOM");
             return;
         }
+        c.progress(fmt, args);
+    }
+
+    /// Writes to stderr as `report` does, whether or not the context holds its reports: a
+    /// phase's line, which a passing lint prints too, where the job's log keeps it.
+    pub fn progress(c: Context, comptime fmt: []const u8, args: anytype) void {
         toStderr(c.io, fmt, args) catch |err| switch (err) {
             // No one is left to read the message.
             error.BrokenPipe => {},

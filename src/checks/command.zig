@@ -121,6 +121,43 @@ pub const SideBySide = struct {
     }
 };
 
+/// The builds that run a package's extra checks (`extra_checks`, each a `zig build` and its
+/// words): one per set of options, each check with those options a step of it, which Zig's build
+/// runner runs side by side. A check's options are its words that start with `-`, and every word
+/// from `--` on, which go to its steps' runs; a check with options of its own builds alone, as
+/// a check with them would apply them to every other step (cloak's filtered ReleaseFast test).
+pub const Extra = struct {
+    /// The build's options, in the order the first of its checks gives them.
+    options: []const []const u8,
+    /// Its steps, each once, in the order the checks name them.
+    steps: []const []const u8,
+
+    /// `commands`, the configuration's `extra_checks`, as their builds, in the order each set
+    /// of options first appears. One not `zig build` is refused.
+    pub fn merged(a: std.mem.Allocator, commands: []const src.Value) ![]const Extra {
+        var builds: std.array_hash_map.String(struct { options: []const []const u8, steps: std.array_hash_map.String(void) }) = .empty;
+        for (commands) |command| {
+            const words = try src.strings(a, command);
+            if (words.len < 2 or !std.mem.eql(u8, words[0], "zig") or !std.mem.eql(u8, words[1], "build")) return error.CheckMustUseZigBuild;
+            var options: std.ArrayList([]const u8) = .empty;
+            var steps: std.ArrayList([]const u8) = .empty;
+            var passed = false;
+            for (words[2..]) |word| {
+                if (std.mem.eql(u8, word, "--")) passed = true;
+                if (passed or std.mem.startsWith(u8, word, "-")) try options.append(a, word) else try steps.append(a, word);
+            }
+            // The words joined by a byte no argument holds: the set's key.
+            const key = try std.mem.join(a, "\x00", options.items);
+            const build = try builds.getOrPut(a, key);
+            if (!build.found_existing) build.value_ptr.* = .{ .options = options.items, .steps = .empty };
+            for (steps.items) |step| try build.value_ptr.steps.put(a, step, {});
+        }
+        const extras = try a.alloc(Extra, builds.count());
+        for (extras, builds.values()) |*extra, build| extra.* = .{ .options = build.options, .steps = build.steps.keys() };
+        return extras;
+    }
+};
+
 /// Runs `argv` as `execute` does, ended as a failure once its tree makes no progress for `limit`.
 pub fn within(c: src.Context, name: []const u8, argv: []const []const u8, limit: std.Io.Duration) !void {
     if (!try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = limit })) return error.CommandFailed;
@@ -302,4 +339,32 @@ test "each attempt of a fetch is bounded by the stall limit, and one that ends t
     try std.testing.expectError(error.CommandFailed, attempt.result);
     try std.testing.expectEqual(backoff.len + 1, Bound.calls);
     for (Bound.limits[0..Bound.calls]) |limit| try std.testing.expectEqual(stall.nanoseconds, limit.?.nanoseconds);
+}
+
+test "the extra checks with the same options are one build of all their steps, and a check with options of its own builds alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parsed = try std.json.parseFromSliceLeaky(src.Value, a,
+        \\[["zig", "build", "check-consumer"], ["zig", "build", "check-freestanding", "check-32-bit"],
+        \\ ["zig", "build", "test", "-Doptimize=fast", "-Dtest-filter=parser"], ["zig", "build", "check-consumer", "check-assets"],
+        \\ ["zig", "build", "check-run", "--", "--seed", "1"]]
+    , .{});
+    const extras = try Extra.merged(a, parsed.array.items);
+    try std.testing.expectEqual(3, extras.len);
+    try std.testing.expectEqual(0, extras[0].options.len);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "check-consumer", "check-freestanding", "check-32-bit", "check-assets" }), extras[0].steps);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "-Doptimize=fast", "-Dtest-filter=parser" }), extras[1].options);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{"test"}), extras[1].steps);
+    // What follows `--` is the run's, never a step.
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "--", "--seed", "1" }), extras[2].options);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{"check-run"}), extras[2].steps);
+}
+
+test "an extra check that is no zig build is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parsed = try std.json.parseFromSliceLeaky(src.Value, a, "[[\"make\", \"check\"]]", .{});
+    try std.testing.expectError(error.CheckMustUseZigBuild, Extra.merged(a, parsed.array.items));
 }

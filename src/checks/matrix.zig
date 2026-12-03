@@ -316,7 +316,7 @@ fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
 
 /// The build options that change how a build's steps run and nothing it compiles:
 /// `-Dci-release` passes `--release` to the source checks' run (build.zig).
-const run_only_flags = [_][]const u8{"-Dci-release"};
+const run_only_flags = [_][]const u8{ "-Dci-release", options_flag };
 
 fn runOnly(word: []const u8) bool {
     for (run_only_flags) |flag| {
@@ -524,7 +524,116 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     try out.append(a, try snippetsJob(a, config, tier));
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host)});
     try crossJobs(a, out, tier, try src.items(src.get(config, "targets")));
+    const first_configuration = out.items.len;
     try configurationJobs(a, config, out, tier);
+    // The compile of each option value (`options`) runs in one job, beside its own work: the
+    // first configuration's compile, else the Linux suite's first job. Its builds compile from
+    // that job's cache, and no job is added for them, as none is for a package's new option.
+    const chosen = if (out.items.len > first_configuration) &out.items[first_configuration] else for (out.items) |*job| {
+        if (std.mem.startsWith(u8, job.name, "test (" ++ hosts[0] ++ ",")) break job;
+    } else return error.NoSuiteJob;
+    chosen.args = std.mem.trimEnd(u8, try a.print("{s} {s}", .{ options_flag, chosen.args }), " ");
+}
+
+/// The option that runs the compile of each option value (`options`) in a planned job.
+pub const options_flag = "-Dci-options=true";
+
+/// An option the build declares, as the compile of each option value reads it: a boolean, an
+/// enum and its tags, or another kind, which has no values to name.
+pub const DeclaredOption = struct {
+    name: []const u8,
+    kind: union(enum) { flag, choice: []const []const u8, other },
+};
+
+/// `-D<name>=<value>` for each value of each boolean and enum option of `declared` that no
+/// configuration of `config` gives it: what `zig build check` compiles of the package's options,
+/// each value once and never the product (cargo-hack's `--each-feature`), a configuration's
+/// values left to its own compile. preflight's own (`ci-`) and `optimize` are not the package's.
+/// The build's default is not known here; a value that is it compiles from the cache.
+pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, config: src.Value) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (declared) |option| {
+        if (std.mem.startsWith(u8, option.name, "ci-") or std.mem.eql(u8, option.name, "optimize")) continue;
+        const values: []const []const u8 = switch (option.kind) {
+            .flag => &.{ "true", "false" },
+            .choice => |tags| tags,
+            .other => continue,
+        };
+        for (values) |value| {
+            if (try configured(config, option.name, value)) continue;
+            try out.append(a, try a.print("-D{s}={s}", .{ option.name, value }));
+        }
+    }
+    return out.items;
+}
+
+/// Whether every job (`build_args`) or a configuration of `config` gives the option `name` the
+/// value `value`, so that a build compiles it already.
+fn configured(config: src.Value, name: []const u8, value: []const u8) !bool {
+    for (try src.items(src.get(config, "build_args"))) |arg| {
+        const text = try src.string(arg, "");
+        if (!std.mem.startsWith(u8, text, "-D")) continue;
+        const equals = std.mem.findScalar(u8, text, '=') orelse continue;
+        if (std.mem.eql(u8, text[2..equals], name) and std.mem.eql(u8, text[equals + 1 ..], value)) return true;
+    }
+    for (try src.items(src.get(config, "configurations"))) |entry| {
+        const given = src.get(src.get(entry, "options"), name);
+        const text = switch (given) {
+            .boolean => |flag| if (flag) "true" else "false",
+            .string => |text| text,
+            else => continue,
+        };
+        if (std.mem.eql(u8, text, value)) return true;
+    }
+    return false;
+}
+
+/// `build_args`, checked: the options every job of the package's build takes.
+pub fn buildArgList(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
+    return validatedArgs(a, src.get(config, "build_args"));
+}
+
+test "each value of each boolean and enum option of the package's, less those a configuration gives it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const declared = [_]DeclaredOption{
+        .{ .name = "http", .kind = .flag },
+        .{ .name = "mode", .kind = .{ .choice = &.{ "fast", "small", "broken" } } },
+        .{ .name = "test-filter", .kind = .other },
+        .{ .name = "ci-lint", .kind = .flag },
+        .{ .name = "optimize", .kind = .{ .choice = &.{ "Debug", "ReleaseSafe" } } },
+    };
+    const none = try optionValues(a, &declared, try parseJson(a, "{}"));
+    try std.testing.expectEqual(@as(usize, 5), none.len);
+    for ([_][]const u8{ "-Dhttp=true", "-Dhttp=false", "-Dmode=fast", "-Dmode=small", "-Dmode=broken" }, none) |want, got| try std.testing.expectEqualStrings(want, got);
+    // Every job's `build_args` compiles its value already.
+    const given = try optionValues(a, &declared, try parseJson(a, "{\"build_args\": [\"-Dhttp=false\"]}"));
+    try std.testing.expectEqual(@as(usize, 4), given.len);
+    try std.testing.expectEqualStrings("-Dhttp=true", given[0]);
+    try std.testing.expectEqualStrings("-Dmode=fast", given[1]);
+    const some = try optionValues(a, &declared, try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true}}, {\"name\": \"small\", \"options\": {\"http\": false, \"mode\": \"small\"}}]}"));
+    try std.testing.expectEqual(@as(usize, 2), some.len);
+    try std.testing.expectEqualStrings("-Dmode=fast", some[0]);
+    try std.testing.expectEqualStrings("-Dmode=broken", some[1]);
+}
+
+test "one ci job compiles each option value: the first configuration's, else the Linux suite's first" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { config: []const u8, job: []const u8 }{
+        .{ .config = "{\"configurations\": [{\"name\": \"plain\"}, {\"name\": \"other\", \"options\": {\"x\": true}}]}", .job = "check (plain)" },
+        .{ .config = "{}", .job = "test (ubuntu-latest, Debug)" },
+        .{ .config = "{\"shards\": {\"linux\": 2}}", .job = "test (ubuntu-latest, Debug) shard 1/2" },
+    }) |case| for ([_]Tier{ .ci, .release }) |tier| {
+        var chosen: usize = 0;
+        for (try plan(a, try parseJson(a, case.config), tier)) |job| if (std.mem.find(u8, job.args, options_flag) != null) {
+            try std.testing.expectEqualStrings(case.job, job.name);
+            chosen += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 1), chosen);
+    };
 }
 
 /// What the release tier adds to the ci tier's: the ReleaseSafe suite on each runner whose ci

@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
         .surface => |args| try surfaceCommand(&c, args),
         .gate => |args| try gateCommand(&c, args),
         .targets => |args| try targetsCommand(c, init.environ_map, args),
+        .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
@@ -976,6 +977,48 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         return error.CheckFailed;
     };
     for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, jobs);
+}
+
+/// `zig build check`'s compile of the package's options: each value of each boolean and enum
+/// option the configured build declares that no configuration gives it (`matrix.optionValues`),
+/// one build each of `ci-check` on this machine's target by Zig's analysis alone
+/// (`-Dci-semantic`), side by side as the cross job's builds run, sharing the cores. A value
+/// that does not compile fails it, the build named by its option and value. A planned job
+/// leaves it but for the one the plan gives `-Dci-options` (`--planned`).
+fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "options")) !void {
+    var c = context;
+    if (environ.get("PREFLIGHT_PLANNED") != null and !args.planned) return;
+    if (args.zig_exe) |zig| c.zig = zig;
+    const config = try c.options(args.config);
+    const base = try std.mem.concat(c.a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(c.a, config) });
+    const snapshot = try facts.read(c, c.zig, base);
+    var declared: std.ArrayList(checks.matrix.DeclaredOption) = .empty;
+    for (snapshot.config.available_options) |available| {
+        try declared.append(c.a, .{ .name = available.name.slice(&snapshot.config), .kind = switch (available.type) {
+            .bool => .flag,
+            .@"enum" => .{ .choice = tags: {
+                const names = available.enum_options.slice(&snapshot.config) orelse &.{};
+                const tags = try c.a.alloc([]const u8, names.len);
+                for (names, tags) |name, *tag| tag.* = name.slice(&snapshot.config);
+                break :tags tags;
+            } },
+            else => .other,
+        } });
+    }
+    const values = try checks.matrix.optionValues(c.a, declared.items, config);
+    if (values.len == 0) return;
+    const cores = (checks.matrix.jobsFrom(environ) catch return error.InvalidJobs) orelse checks.phases.cpus();
+    const memory = std.process.totalSystemMemory() catch null;
+    const shares = checks.matrix.crossShares(cores, memory, values.len);
+    var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
+    for (values) |value| {
+        // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
+        const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{"-Dci-semantic=true"} }), &.{value});
+        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-check"}, given, &.{try c.a.print("-j{d}", .{shares.jobs})} });
+        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
+    }
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs };
+    try side.run(shares.at_once);
 }
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.

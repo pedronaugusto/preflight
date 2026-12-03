@@ -320,7 +320,7 @@ fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
         hasher.update(word);
         hasher.update(" ");
     };
-    for ([_][]const u8{ job.targets, job.target orelse "", job.directory }) |part| {
+    for ([_][]const u8{ job.targets, job.built orelse "", job.target orelse "", job.directory }) |part| {
         hasher.update("\x00");
         hasher.update(part);
     }
@@ -1808,7 +1808,7 @@ test "a compile is keyed on what changes it: release's source checks save the ke
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const base = "\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-windows-msvc\",\"aarch64-macos\"],\"cross_jobs\":2";
+    const base = "\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-windows-msvc\",\"aarch64-macos\"]";
     const plain = try parseJson(a, "{" ++ base ++ "}");
     const quick = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{\"ci\":[\"-Dref-formats=files\"]}}");
     const ci = try plan(a, plain, .ci);
@@ -1830,15 +1830,19 @@ test "a compile is keyed on what changes it: release's source checks save the ke
         const suite = std.mem.eql(u8, given.step, "ci-test");
         try std.testing.expectEqual(suite, !std.mem.eql(u8, given.compile_key.?, none.compile_key.?));
     }
-    // Each cross compile builds its own targets, and its key says which.
-    var cross: [2][]const u8 = undefined;
-    var found: usize = 0;
-    for (release) |job| if (job.operation == .objects) {
-        cross[found] = job.compile_key.?;
-        found += 1;
-    };
-    try std.testing.expectEqual(@as(usize, 2), found);
-    try std.testing.expect(!std.mem.eql(u8, cross[0], cross[1]));
+    // The cross compile's key says which targets it compiles, and which of them it builds whole.
+    const crossKey = struct {
+        fn of(jobs: []const Job) ?[]const u8 {
+            for (jobs) |job| if (job.operation == .objects) return job.compile_key.?;
+            return null;
+        }
+    }.of;
+    const fewer = try parseJson(a, "{\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-windows-msvc\"]}");
+    try std.testing.expect(!std.mem.eql(u8, crossKey(release).?, crossKey(try plan(a, fewer, .release)).?));
+    var objects: Job = .{ .os = hosts[0], .name = "Cross compile", .operation = .objects, .targets = "riscv64-linux-musl x86_64-linux-gnu" };
+    const unbuilt = try compileKey(a, objects);
+    objects.built = "riscv64-linux-musl";
+    try std.testing.expect(!std.mem.eql(u8, unbuilt, try compileKey(a, objects)));
     // The run-only flag goes in any spelling; a flag that only starts like it stays.
     var job: Job = .{ .os = hosts[0], .name = "n", .args = "-Dfeature=true" };
     const bare = try compileKey(a, job);

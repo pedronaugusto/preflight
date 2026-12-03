@@ -194,7 +194,10 @@ const Roots = struct {
         }
         for (r.test_modules.items) |module| once(r.b, &modules, module);
         for (r.artifact_modules.items) |module| once(r.b, &modules, module);
-        for (modules.items, 0..) |module, index| {
+        for (modules.items, 0..) |exported, index| {
+            // Detached first: the listing reads each reached module's root, an options
+            // module's among them, and must wait on no program that options module names.
+            const module = r.detached(exported);
             const listing = r.tool.run(r.b);
             listing.addArg("poisoned");
             const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });

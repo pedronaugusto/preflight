@@ -112,7 +112,7 @@ pub fn withGroup(gpa: std.mem.Allocator, format: Format, groups: []const u8, gid
         if (std.mem.eql(u8, fields[0], name)) return error.GroupNameTaken;
     }
     const end = if (groups.len == 0 or groups[groups.len - 1] == '\n') "" else "\n";
-    return std.fmt.allocPrint(gpa, "{s}{s}{s}:{s}:{d}:\n", .{ groups, end, name, format.locked(), gid });
+    return gpa.print("{s}{s}{s}:{s}:{d}:\n", .{ groups, end, name, format.locked(), gid });
 }
 
 /// A line's fields, or null for a blank line, a comment, or a line of more fields than any
@@ -136,7 +136,7 @@ fn isUid(field: []const u8, id: u32) bool {
 
 /// A name or home a line can hold: no field separator, no line end, and not empty.
 fn checkField(text: []const u8) !void {
-    if (text.len == 0 or std.mem.indexOfAny(u8, text, ":\n") != null) return error.AccountField;
+    if (text.len == 0 or std.mem.findAny(u8, text, ":\n") != null) return error.AccountField;
 }
 
 const alpine_passwd =
@@ -185,7 +185,7 @@ test "a name another uid holds, or a field a line cannot hold, is refused" {
     // The uid's own entry keeps its name, whatever the host calls it.
     const kept = try withUser(gpa, .passwd, alpine_passwd, .{ .uid = 1, .gid = 1 }, "root", "/home/bin");
     defer gpa.free(kept);
-    try std.testing.expect(std.mem.indexOf(u8, kept, "bin:x:1:1:bin:/home/bin:/bin/sh\n") != null);
+    try std.testing.expect(std.mem.find(u8, kept, "bin:x:1:1:bin:/home/bin:/bin/sh\n") != null);
     try std.testing.expectError(error.NameTaken, withUser(gpa, .passwd, alpine_passwd, .{ .uid = 1001, .gid = 1001 }, "bin", "/home/bin"));
     try std.testing.expectError(error.AccountField, withUser(gpa, .passwd, alpine_passwd, .{ .uid = 1001, .gid = 1001 }, "a:b", "/home/runner"));
     try std.testing.expectError(error.AccountField, withUser(gpa, .passwd, alpine_passwd, .{ .uid = 1001, .gid = 1001 }, "runner", "/home/a\nb"));

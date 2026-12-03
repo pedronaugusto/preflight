@@ -2468,6 +2468,40 @@ test "a test that breaks only under a configuration's option fails the package's
     }
 }
 
+// An option's value no configuration gives and no build compiled rots unseen: a package's
+// `check` compiles each value of each of its boolean and enum options once, so the third tag of
+// an enum fails it, named, as the planned job the plan gives `-Dci-options` runs it, and no other.
+test "check compiles each value of the package's options, and fails naming an option value that does not compile" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    const mode = b.option(enum { fast, small, broken }, \"mode\", \"How the sample runs\") orelse .fast;\n    const config = b.addOptions();\n    config.addOption(@TypeOf(mode), \"mode\", mode);\n    module.addOptions(\"config\", config);\n    const tests = b.addTest(.{ .root_module = module });\n");
+    const text = try seam.packageFile(io, tmp.dir, "src/sample.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ text, "\ntest \"rots in the broken mode\" {\n    comptime if (@import(\"config\").mode == .broken) @compileError(\"this test rotted in the broken mode\");\n}\n" }) });
+    // A configuration gives `small`; `fast` and `broken` are left to the compile of each value.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}]}" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    // The nested builds share the fixtures' cache, as the lint's do.
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    // As the planned job runs it: the cross targets are the release tier's, and only the job
+    // given `-Dci-options` compiles the values.
+    try env.put("PREFLIGHT_PLANNED", "true");
+    const planned = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "check", "-Dmode=small" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(planned)) std.debug.print("{s}", .{planned.stderr});
+    try std.testing.expect(command.succeeded(planned));
+    const chosen = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "check", "-Dmode=small", "-Dci-options=true" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(chosen));
+    for ([_][]const u8{ "this test rotted in the broken mode", "preflight: check -Dmode=broken: failed", "preflight: 1 of 2 builds failed" }) |said| if (std.mem.find(u8, chosen.stderr, said) == null) {
+        std.debug.print("expected check to say:\n{s}\nstderr:\n{s}\n", .{ said, chosen.stderr });
+        return error.TestUnexpectedResult;
+    };
+}
+
 test "a configuration naming an option the package does not declare fails its check, naming the configuration" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

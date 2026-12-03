@@ -184,6 +184,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
         .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
+        .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
     };
 }
 /// Controls accepted during a root script's lazy-discovery pass.
@@ -203,6 +204,8 @@ pub const CiOptions = struct {
     parts: bool,
     /// Whether `ci-check` analyzes its objects without emitting them (`objects.zig`).
     semantic: bool,
+    /// Whether this planned job compiles each option value (`preflight options`).
+    options: bool,
 };
 
 const Steps = struct {
@@ -222,6 +225,7 @@ const Steps = struct {
     bound: bool,
     parts: bool,
     semantic: bool,
+    options: bool,
     profile_options: hardened.Options,
 
     fn create(b: *std.Build, config: Config) Steps {
@@ -233,7 +237,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -317,6 +321,17 @@ const Steps = struct {
             check.dependOn(&run.step);
             break :step &run.step;
         } else null;
+        // And each value of each boolean and enum option the package declares that no
+        // configuration gives it, once (`preflight options`): a value no build compiled rots
+        // unseen. Outside a planned job always; of the planned jobs, only the one the plan
+        // gives `-Dci-options`, whose `check` or `ci-test` runs it.
+        const options_run = executable.run(b);
+        options_run.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe });
+        if (steps.options) options_run.addArg("--planned");
+        options_run.setCwd(package.path("."));
+        options_run.has_side_effects = true;
+        check.dependOn(&options_run.step);
+        if (steps.options) steps.tests_only.dependOn(&options_run.step);
         objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .targets = targets, .check = own_check, .semantic = steps.semantic });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);

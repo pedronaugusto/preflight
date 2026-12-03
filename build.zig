@@ -142,6 +142,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" },
     .{ .part = 2, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 1, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
+    .{ .part = 2, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },
     .{ .part = 1, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
     .{ .part = 2, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
     .{ .part = 2, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },

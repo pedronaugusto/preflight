@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - The lint refuses an option ci/workflow.json hands a tier's job (in `build_args`, a tier's `suite_args`, a target's or a job's `args`) that the build does not declare, naming the job and where the option is given: the job's configure refuses it, on the hosted run and nowhere before (strand's legs passing `-Dschema` after strand dropped it). The lint dropped such an option from its reading of the job without a word.
+- `zig build check` compiles each value of each boolean and enum option the package declares that no configuration and no `build_args` give it, once each and never their product, as cargo-hack's `--each-feature` does (`preflight options`): one build of `ci-check` per value on the machine's target by Zig's analysis alone (`-Dci-semantic`), side by side and sharing the cores; a value that does not compile fails `check`, named (`check -Dmode=broken: failed`). Of the planned jobs only one runs it, beside its own work: the ci tier's first configuration's compile, else its Linux suite's first job (`-Dci-options=true`, which leaves the job's compile key as it was). A package's new option adds no job and needs no workflow edit.
+  1. Run `bay generate`: the chosen job's arguments gain `-Dci-options=true`.
 
 ### Changed
 

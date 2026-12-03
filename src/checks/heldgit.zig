@@ -29,8 +29,9 @@ const command = @import("command.zig");
 
 /// The recipe below, numbered: a change to how git or its libraries are built takes a new
 /// number, and so a new name in the store and in the hosted job's cache. 3: git keeps its
-/// assert()s (`gitCflags`).
-pub const recipe = 3;
+/// assert()s (`gitCflags`). 4: git takes no directory of the build machine's (`git_config`,
+/// and no Homebrew).
+pub const recipe = 4;
 
 /// The sources preflight pins (`build.zig.zon`), by the versions the store names.
 pub const sources = .{ .zlib = "1.4", .libressl = "4.4.1", .nghttp2 = "1.71.0", .curl = "8.23.0" };
@@ -178,15 +179,17 @@ pub const Platform = struct {
     /// The platform's own certificate bundle, which curl reads at run time: what an HTTPS
     /// URL is verified against unless `http.sslCAInfo` names another.
     ca_bundle: []const u8,
-    kind: enum { macos, glibc, musl },
+    kind: enum { macos, glibc, musl, freebsd },
 };
 
-/// The platforms the held git is built for: hosted Linux and macOS runners, and the riscv64
-/// machine. Null for any other.
+/// The platforms the held git is built for: hosted Linux and macOS runners, and each test
+/// machine (vm.zig's `Kind`): riscv64 Linux and x86_64 FreeBSD. Null for any other.
 pub fn platform(target: std.Target) ?Platform {
     const arch = target.cpu.arch;
     if (arch != .x86_64 and arch != .aarch64 and arch != .riscv64) return null;
     switch (target.os.tag) {
+        // FreeBSD's libc holds iconv, as its runtime image does /etc/ssl/cert.pem.
+        .freebsd => if (arch == .x86_64) return .{ .name = "x86_64-freebsd", .zig = "x86_64-freebsd", .host = "x86_64-unknown-freebsd", .uname_s = "FreeBSD", .uname_m = "amd64", .ca_bundle = "/etc/ssl/cert.pem", .kind = .freebsd },
         .macos => if (arch != .riscv64) return .{
             .name = if (arch == .x86_64) "x86_64-macos" else "aarch64-macos",
             .zig = if (arch == .x86_64) "x86_64-macos.13.0" else "aarch64-macos.13.0",
@@ -333,7 +336,11 @@ fn gitMake(a: std.mem.Allocator, p: Platform, in: Inputs, prefix: []const u8, ou
         try a.print("OPENSSLDIR={s}", .{prefix}),
         try a.print("uname_S={s}", .{p.uname_s}),
         try a.print("uname_M={s}", .{p.uname_m}),
-        try a.print("uname_O={s}", .{if (macos) "Darwin" else "GNU/Linux"}),
+        try a.print("uname_O={s}", .{switch (p.kind) {
+            .macos => "Darwin",
+            .glibc, .musl => "GNU/Linux",
+            .freebsd => "FreeBSD",
+        }}),
         "uname_R=",
         "uname_P=",
         "uname_V=",
@@ -349,13 +356,29 @@ fn gitMake(a: std.mem.Allocator, p: Platform, in: Inputs, prefix: []const u8, ou
         // (`--allow-multiple-definition`); the held git ships none of them.
         "LINK_FUZZ_PROGRAMS=",
         "INSTALL_SYMLINKS=YesPlease",
+        // git's Makefile adds Homebrew's gettext and libiconv where the environment names a
+        // Homebrew (`brew shellenv` exports HOMEBREW_PREFIX), for any platform: none here.
+        "HOMEBREW_PREFIX=",
         try a.print("prefix={s}", .{out}),
     });
     if (macos) try vars.append(a, "NO_APPLE_COMMON_CRYPTO=YesPlease");
     // musl's regex has no REG_STARTEND, which git needs: git's own regex, as Alpine builds it.
     if (p.kind == .musl) try vars.append(a, "NO_REGEX=NeedsStartEnd");
+    // git's FreeBSD defaults link the ports' libiconv; FreeBSD's libc holds iconv since 10.0.
+    if (p.kind == .freebsd) try vars.append(a, "NEEDS_LIBICONV=");
     return vars.items;
 }
+
+/// The work copy's `config.mak`, which git's Makefile reads after its platform's defaults
+/// (config.mak.uname): those of FreeBSD, OpenBSD, NetBSD and DragonFly add the ports'
+/// /usr/local/include and /usr/local/lib, which on the machine that builds are its own. The
+/// held git takes no header or library of the build machine's (`check` reads only what
+/// each program links, so a header would pass unseen).
+pub const git_config =
+    \\BASIC_CFLAGS := $(filter-out -I/usr/local/include,$(BASIC_CFLAGS))
+    \\BASIC_LDFLAGS := $(filter-out -L/usr/local/lib,$(BASIC_LDFLAGS))
+    \\
+;
 
 /// git's CFLAGS: optimized without debug information, as its libraries are, with its own
 /// assert()s kept, as distributions and Homebrew build it. zig cc defines NDEBUG at -O2,
@@ -387,6 +410,7 @@ pub fn allowed(p: Platform, library: []const u8) bool {
         },
         .glibc => &.{ "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libresolv.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1" },
         .musl => &.{},
+        .freebsd => &.{ "libc.so.7", "libm.so.5", "libthr.so.3" },
     };
     return isOneOf(library, base);
 }
@@ -561,6 +585,7 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
     const archive = try std.fs.path.join(c.a, &.{ work, "git.tar.xz" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = tarball });
     try run(c, environ, work, &.{ "tar", "-xf", archive, "-C", "git", "--strip-components=1" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.a, &.{ work, "git", "config.mak" }), .data = git_config });
     // The pinned sources are read-only: each is copied to be built. A build names them as they
     // sit in the package (`./zig-pkg/<hash>`), and the copy runs in the work directory, so each
     // is made absolute first (every hosted job's held git failed at the first copy).
@@ -834,7 +859,7 @@ test "every hosted platform and the riscv64 machine are named outright, and no o
     try std.testing.expectEqualStrings("x86_64-linux-gnu.2.31", platform(try query("x86_64-linux-gnu")).?.zig);
     try std.testing.expectEqualStrings("riscv64-linux-musl", platform(try query("riscv64-linux-musl")).?.zig);
     try std.testing.expectEqual(null, platform(try query("x86_64-windows-gnu")));
-    try std.testing.expectEqual(null, platform(try query("x86_64-freebsd")));
+    try std.testing.expectEqualStrings("x86_64-freebsd", platform(try query("x86_64-freebsd")).?.zig);
     try std.testing.expectEqual(null, platform(try query("riscv64-linux-gnu")));
 }
 
@@ -979,4 +1004,27 @@ test "git keeps its assert()s, which zig cc's -O2 alone compiles out" {
             try std.testing.expectEqual(case[1], kept);
         }
     }
+}
+
+test "every test machine is given the package's held git: one is built for each machine's system" {
+    const vm = @import("../vm.zig");
+    for (std.enums.values(vm.Kind)) |kind| {
+        const target = try std.zig.system.resolveTargetQuery(std.testing.io, try std.Target.Query.parse(.{ .arch_os_abi = kind.system() }));
+        if (platform(target) == null) {
+            std.debug.print("no held git is built for the {t} machine ({s})\n", .{ kind, kind.system() });
+            return error.NoHeldGit;
+        }
+    }
+}
+
+test "git's build takes no directory of the host's: its defaults' /usr/local is left out, and Homebrew's" {
+    try std.testing.expect(std.mem.find(u8, git_config, "filter-out -I/usr/local/include,$(BASIC_CFLAGS)") != null);
+    try std.testing.expect(std.mem.find(u8, git_config, "filter-out -L/usr/local/lib,$(BASIC_LDFLAGS)") != null);
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const p = platform(try std.zig.system.resolveTargetQuery(std.testing.io, try std.Target.Query.parse(.{ .arch_os_abi = "x86_64-freebsd" }))).?;
+    const vars = try gitMake(arena.allocator(), p, .{ .zig = "zig", .zlib = "", .libressl = "", .nghttp2 = "", .curl = "" }, "/prefix", "/out");
+    for (vars) |v| if (std.mem.eql(u8, v, "HOMEBREW_PREFIX=")) return;
+    return error.HomebrewPrefixKept;
 }

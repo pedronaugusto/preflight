@@ -24,9 +24,10 @@ pub const slowdown = 10;
 /// (vm/freebsd.zig), which runs under KVM and so is refused by name on a host
 /// other than x86_64 Linux. `pkg` is the preflight whose sources and pins the machines
 /// come from, each fetched only when a run needs it; `packages` are the Alpine
-/// packages installed on the riscv64 machine beside its minimal system; the package's held
-/// git (`git` in its ci/workflow.json), built for the machine, joins them, and `trees` go
-/// under its `/usr/local` after it. Called after every other part of the gate has added its runs.
+/// packages installed on the riscv64 machine beside its minimal system, and `trees` go under
+/// its `/usr/local`. Every machine is given the package's held git (`git` in its
+/// ci/workflow.json), built for that machine (`heldGit`). Called after every other part of
+/// the gate has added its runs.
 pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath) void {
     const holds_git = held.named(package);
     for (packages) |entry| if (refusal(entry, holds_git)) |reason| {
@@ -47,7 +48,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
             tests.dependOn(configure.hostRefusal(b, "ci-vm=freebsd: the FreeBSD machine is x86_64 under KVM, which only an x86_64 Linux host runs; it runs on the nightly tier's x86_64 Linux runner"));
             return;
         }
-        const machine = freebsdMachine(b, pkg, host) orelse return;
+        const machine = freebsdMachine(b, package, pkg, tool, host, holds_git) orelse return;
         const zig = guestZig(b, tests, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items);
         if (zig == .unavailable) return;
         for (runs.get(.x86_64_freebsd).items) |run| machine.wrap(b, run, zig.given());
@@ -141,7 +142,30 @@ fn guestPath(b: *std.Build, path: std.Build.Step.Run.DecoratedLazyPath, zig: std
 }
 
 /// The machine a run's target needs.
-pub const Kind = enum { riscv64_linux, x86_64_freebsd };
+pub const Kind = enum {
+    riscv64_linux,
+    x86_64_freebsd,
+
+    /// The machine's system, as the package's held git is built for it (`heldGit`).
+    pub fn system(kind: Kind) []const u8 {
+        return switch (kind) {
+            .riscv64_linux => "riscv64-linux-musl",
+            .x86_64_freebsd => "x86_64-freebsd",
+        };
+    }
+};
+
+/// The package's held git built for `kind`'s machine with zig cc, as every held git is, and
+/// kept in the store: a tree the machine's image puts under `/usr/local`, where its first
+/// process names its git in PREFLIGHT_GIT. Every machine a package's tests run on is given it,
+/// as every hosted job is (`preflight prepare --held-git`): the FreeBSD machine had none, and
+/// relic's check of its held git found no git there (release run 47158037236). Null while its
+/// sources are fetched.
+fn heldGit(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, kind: Kind) ?std.Build.LazyPath {
+    const build = held.run(b, package, pkg, tool, kind.system()) orelse return null;
+    build.addArg("--copy-to");
+    return build.addOutputDirectoryArg2("held-git", .{});
+}
 
 /// Compiles under preflight's own `check`, running nothing, what only a `-Dci-vm` build would
 /// otherwise build: preflight-vm, the machines' host side, for x86_64 Linux, the one host that
@@ -233,10 +257,7 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
         break :installed out;
     };
     const image = if (!holds_git) initrd else with_git: {
-        // Built on the host with zig cc for the machine, as every held git is, and kept in the store.
-        const build = held.run(b, package, pkg, tool, "riscv64-linux-musl") orelse return null;
-        build.addArg("--copy-to");
-        const tree = build.addOutputDirectoryArg2("held-git", .{});
+        const tree = heldGit(b, package, pkg, tool, .riscv64_linux) orelse return null;
         const add_git = b.addRunArtifact(vm);
         add_git.addArg("overlay");
         add_git.addFileArg(initrd);
@@ -256,8 +277,9 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
 }
 
 /// The x86_64 FreeBSD machine: FreeBSD's kernel set and runtime image with
-/// preflight's first process (vm/freebsd/guest.zig); null until its pins are fetched.
-fn freebsdMachine(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?Machine {
+/// preflight's first process (vm/freebsd/guest.zig) and the package's held git; null until
+/// its pins are fetched.
+fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, holds_git: bool) ?Machine {
     const kernel_set = pkg.dependencyLazy("freebsd_amd64_kernel", .{}) catch return null;
     const runtime = pkg.dependencyLazy("freebsd_amd64_runtime", .{}) catch return null;
     const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .x86_64_freebsd) orelse return null });
@@ -269,6 +291,7 @@ fn freebsdMachine(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget
     make.addArtifactArg2(guest, .{});
     const kernel = make.addOutputFileArg2("kernel", .{});
     const root = make.addOutputFileArg2("root.iso", .{});
+    if (holds_git) make.addDirectoryArg2(heldGit(b, package, pkg, tool, .x86_64_freebsd) orelse return null, .{});
     return .{ .runner = vm, .command = "freebsd-run", .kernel = kernel, .image = root };
 }
 

@@ -243,7 +243,7 @@ jobs:
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
       # Its own step, once: a build's deadline, where each tools attempt is a setup's.
       - name: Hold the package's git
         id: hold
@@ -322,7 +322,7 @@ jobs:
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
       # The caches the setup restored, saved whatever the gate's outcome: a job that ran out
       # of its minutes cold warms the next run's. The gate's deadline (the watchdog's
       # after_tests_s) leaves this step its minutes before the job's bound.
@@ -474,7 +474,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-none
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-none
       # Its own step, once: a build's deadline, where each tools attempt is a setup's.
       - name: Hold the package's git
         id: hold
@@ -518,7 +518,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r3-${{ runner.os }}-${{ runner.arch }}-none
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-none
       - name: Save the caches
         if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.setup.outcome == 'success'
         uses: ./.preflight/.github/actions/save

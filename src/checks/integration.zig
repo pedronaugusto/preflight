@@ -2363,7 +2363,7 @@ test "a campaign longer than its budget ends before the job's deadline and passe
     });
     // The campaign's build compiled first, within the fixture's own limit, so that the bounded
     // campaign below spends its budget fuzzing.
-    const warm = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    const warm = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(warm)) std.debug.print("{s}", .{warm.stderr});
     try std.testing.expect(command.succeeded(warm));
     // Runs no budget reaches: the campaign ends at its deadline, not at its count.
@@ -2375,7 +2375,7 @@ test "a campaign longer than its budget ends before the job's deadline and passe
     const started = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
     const deadline = started + @as(i64, @intCast(campaign.ending_margin.raw() / std.time.ms_per_s)) + fuzzing;
     try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{deadline}));
-    const bounded = try std.process.run(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const bounded = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     const ended = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
     if (!command.succeeded(bounded)) std.debug.print("{s}", .{bounded.stderr});
     try std.testing.expect(command.succeeded(bounded));
@@ -3208,7 +3208,7 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
     try env.put("GITHUB_WORKSPACE", fixture_root);
     try env.put("PREFLIGHT_THEN", "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]");
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
-    const result = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     if (std.mem.find(u8, result.stderr, "the folded step ran in folded") == null) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(std.mem.find(u8, result.stderr, "the folded step ran in folded") != null);
@@ -3216,7 +3216,7 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
     try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase zig build test: ") != null);
     // With none folded, the job is its step alone.
     try env.put("PREFLIGHT_THEN", "");
-    const alone = try std.process.run(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const alone = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(alone)) std.debug.print("{s}", .{alone.stderr});
     try std.testing.expect(command.succeeded(alone));
 }

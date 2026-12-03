@@ -345,12 +345,12 @@ test "the extra checks with the same options are one build of all their steps, a
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const parsed = try std.json.parseFromSliceLeaky(src.Value, a,
+    const parsed = try src.parseValue(a,
         \\[["zig", "build", "check-consumer"], ["zig", "build", "check-freestanding", "check-32-bit"],
         \\ ["zig", "build", "test", "-Doptimize=fast", "-Dtest-filter=parser"], ["zig", "build", "check-consumer", "check-assets"],
         \\ ["zig", "build", "check-run", "--", "--seed", "1"]]
-    , .{});
-    const extras = try Extra.merged(a, parsed.array.items);
+    );
+    const extras = try Extra.merged(a, parsed.array);
     try std.testing.expectEqual(3, extras.len);
     try std.testing.expectEqual(0, extras[0].options.len);
     try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "check-consumer", "check-freestanding", "check-32-bit", "check-assets" }), extras[0].steps);
@@ -365,6 +365,6 @@ test "an extra check that is no zig build is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const parsed = try std.json.parseFromSliceLeaky(src.Value, a, "[[\"make\", \"check\"]]", .{});
-    try std.testing.expectError(error.CheckMustUseZigBuild, Extra.merged(a, parsed.array.items));
+    const parsed = try src.parseValue(a, "[[\"make\", \"check\"]]");
+    try std.testing.expectError(error.CheckMustUseZigBuild, Extra.merged(a, parsed.array));
 }

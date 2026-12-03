@@ -2368,6 +2368,12 @@ test "a campaign longer than its budget ends before the job's deadline and passe
     try std.testing.expect(command.succeeded(warm));
     // Runs no budget reaches: the campaign ends at its deadline, not at its count.
     try edit(a, tmp.dir, "build.zig", ".fuzz_iterations = 1000", ".fuzz_iterations = 1_000_000_000_000");
+    // The edited build script compiled before the deadline's clock starts: the bounded run and
+    // the campaign's own build both configure from it, and its compile on a loaded machine took
+    // the 10 s of fuzzing below before the fuzzer ran an input (the suite's gate on 77eba8f).
+    const configured = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"--list-steps"}), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(configured)) std.debug.print("{s}", .{configured.stderr});
+    try std.testing.expect(command.succeeded(configured));
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     // The job's deadline: the campaign's end, and 10 s of fuzzing before it.

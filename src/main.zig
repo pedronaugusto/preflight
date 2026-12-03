@@ -83,6 +83,17 @@ pub fn main(init: std.process.Init) !void {
             const minutes = try checks.budget.minutes(&c, args.minutes, try c.options("ci/workflow.json"));
             try checks.budget.run(&c, checks.budget.Span.literal("1m").saturatingMul(minutes), args.store, args.fuzzer);
         },
+        .coverage => |args| {
+            c.environ_map = init.environ_map;
+            c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+            try checks.coverage.run(&c, args.package, args.cache, args.build);
+        },
+        .api_docs => |args| try checks.pages.apiDocs(&c, args.out, args.module),
+        .pages => |args| {
+            c.environ_map = init.environ_map;
+            c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+            try checks.pages.assemble(&c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
+        },
         .held_git => |args| try heldGitCommand(&c, init.environ_map, args),
         .held_git_pin => |args| try checks.heldgit.pin(&c, args.config, args.version),
         .pin => |args| try checks.workflow.checkPin(&c, args.manifest, args.ref),

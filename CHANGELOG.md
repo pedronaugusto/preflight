@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Coverage reports: the nightly's Linux release legs job runs a coverage leg (`zig build ci-coverage`), the tests built with LLVM and Zig's fuzz instrumentation on the package's own modules (`-Dci-coverage`); each run's tests record the blocks they ran as Zig's fuzzer lays out its coverage (`std.Build.abi.fuzz.SeenPcsHeader`), and `preflight coverage` maps them to lines through each binary's DWARF, read with glint's reader, into the package's lines and branches, per file, in the job's log and summary. The report reads ELF, so the leg runs on Linux; it sets no threshold.
+- The package's site on GitHub Pages: the run's `pages` job (`preflight pages`), in the release and nightly tiers from the default branch, publishes the API docs, which the release tier builds in its source checks job (`zig build ci-api-docs`, Zig's autodoc of each exported module, with the tree's archive for the tag's GitHub Release), and the nightly's coverage report, each with the other's last (the latest release's docs archive, the last nightly's coverage artifact), and a `site.json` naming both for the family's catalogue. The pages job counts among a run's jobs: a release plans at most 13 more, a nightly 18.
+  1. Run `bay generate`: the caller grants the gate `pages: write` and `id-token: write`, and the nightly matrix's Linux release legs job holds the coverage leg.
+  2. In the repository's settings, set Pages' source to GitHub Actions.
+
 ### Changed
 
 - The lint's compiled roots compile once what would be one object: a test two steps share, and a module the build makes again alike for each step that builds it (warp's `warpModule` for each program and check), compared by root file, target, mode, flags and imports, an options module by its source but for its text values and paths, which name records and choose no code. Each root re-analyzes std and what it reaches, so every duplicate was a cold lint's time twice.

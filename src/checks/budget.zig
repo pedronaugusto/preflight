@@ -253,7 +253,8 @@ fn crashed(c: *src.Context, root: []const u8) !?[]const u8 {
     return null;
 }
 
-fn append(c: src.Context, path: []const u8, text: []const u8) !void {
+/// Appends `text` to the file at `path`, as a job's summary takes its sections.
+pub fn append(c: src.Context, path: []const u8, text: []const u8) !void {
     const file = try std.Io.Dir.cwd().createFile(c.io, path, .{ .truncate = false, .read = true });
     defer file.close(c.io);
     var buffer: [4096]u8 = undefined;

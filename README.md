@@ -455,6 +455,58 @@ parser is fuzzed when a test that runs a `check` property or `std.testing.fuzz` 
 by name, a few calls deep. `fuzz.trusted` names a parser whose input is the package's own,
 with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache file" } }`.
 
+### Coverage
+
+The nightly tier reports which of the package's lines and branches its tests run, per file:
+`zig build ci-coverage`, a leg of the nightly's Linux release legs job. It runs the tests again
+in a coverage build (`-Dci-coverage=true`), each test binary built with LLVM and Zig's fuzz
+instrumentation (`-ffuzz`) on the modules the package owns: a counter per block and the table
+of the blocks' addresses, as Zig's fuzzer reads them. The tests run as any build's do, a fuzz
+test over its corpus and the empty input; as each run's tests end, preflight's runner writes
+which blocks ran, as `std.Build.abi.fuzz.SeenPcsHeader` with its trailing bits and addresses,
+into the directory `PREFLIGHT_COVERAGE` names. `preflight coverage` then reads each binary's
+DWARF with glint's reader and maps the blocks to lines: a block runs from its address to the
+next block's within its function, and holds the lines of the line-table rows its code holds. A
+line counts where a block of the package's holds it and ran where any did; a branch is a block,
+LLVM's instrumentation putting one where each edge enters. Only the package's own files count
+(those under its directory, outside its caches and fetched packages), and only code the tests
+compile: Zig never compiles a function nothing references.
+
+The report prints the package's lines and branches and each file's in the job's log and its
+summary, and writes `.zig-cache/preflight-pages/coverage.txt` in the package, a line per line
+and per branch, which the package's site publishes. It reads ELF, so the leg runs on Linux, and
+elsewhere the step is refused by name. It judges nothing: no threshold fails a job, and a test
+that fails fails it as any suite's does, after the report of what ran.
+
+### The package's site
+
+Each package publishes its API docs and its coverage report to its GitHub Pages site, at
+`https://<owner>.github.io/<repo>/`, by one path: the run's `pages` job (`preflight pages`),
+in the release and nightly tiers, from the default branch. The release tier builds the docs in
+its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-femit-docs`)
+of each module the package exports (`b.addModule`), gathered into
+`.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
+kept as the run's artifact `preflight-api-docs-<commit>` for bay to attach to the tag's GitHub
+Release. The nightly's coverage leg leaves its summary as the artifact `preflight-coverage`.
+The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
+latest release's `api-docs.tar.gz`, a release takes the coverage from the last nightly's
+artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
+alone before any nightly, coverage alone before any release). The site is `index.html`,
+`docs/<module>/`, `coverage/` (the report, and its `coverage.txt`) and `site.json`, which the
+family's catalogue reads:
+
+```json
+{"name": "warp", "version": "0.5.1", "commit": "<the run's commit>",
+ "docs": {"path": "docs/", "modules": ["warp"]},
+ "coverage": {"path": "coverage/", "lines": {"ran": 9120, "of": 11034}, "branches": {"ran": 6233, "of": 8410}}}
+```
+
+`docs` and `coverage` are null where the site has none yet. The repository's Pages source is
+GitHub Actions (Settings, Pages, Build and deployment), and the `github-pages` environment
+deploys the default branch, as GitHub sets it; the generated caller grants the gate
+`pages: write` and `id-token: write`, which the pages job alone takes. The pages job counts
+among a run's jobs: a release asks for at most 13 more, a nightly 18.
+
 ### Hardened profile
 
 Under the family's policy every package runs the hardened profile (aegis's design §7), and without it a package that says `"hardened": true` in `ci/workflow.json` (see "The family's policy"); only a configuration that runs no native tests (a freestanding target) sets `Config.hardened = null`, visibly. `Config.hardened` chooses its steps: `.{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }`, by default `test` for both. A package with nothing to fuzz says so, `.fuzz_step = null`, and its campaign has nothing to run. Under the family's policy the planner schedules the hardened jobs for every package, the safety-on run in the release tier and ThreadSanitizer and the fuzz campaign in the nightly tier, and `"hardened"` in `ci/workflow.json` may only be `true`. Dedicated steps must execute tests. A package whose fuzz step finds no fuzz tests receives Zig's `no fuzz tests found` failure rather than a compile-only green campaign. The fuzz step's tests run on preflight's runner, as `tests` do. A fuzz test that ends without calling `std.testing.fuzz` in the fuzzing build (one that skips when `builtin.fuzz` is set) fails the campaign by name: the build found it a fuzz test in the unfuzzed build, and the fuzzer would select it forever. A property that is not the fuzzer's says so where it is written (shakedown's `.fuzz = false`).

@@ -6,6 +6,7 @@ const root = @import("test_options").root;
 const held_checks = @import("test_options").checks;
 const command = @import("command.zig");
 const campaign = @import("campaign.zig");
+const coverage = @import("coverage.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const paths = @import("paths.zig");
@@ -2307,6 +2308,51 @@ test "a fuzz test that skips in the fuzzing build fails the campaign by name ins
     try std.testing.expect(!command.succeeded(bad));
     if (std.mem.find(u8, bad.stderr, "preflight: fuzz test hardened.test.skips when fuzzing skipped without calling std.testing.fuzz in the fuzzing build") == null) std.debug.print("{s}", .{bad.stderr});
     try std.testing.expect(std.mem.find(u8, bad.stderr, "preflight: fuzz test hardened.test.skips when fuzzing skipped without calling std.testing.fuzz in the fuzzing build") != null);
+}
+
+test "the coverage job reports a line the tests ran as run and a line they never reach as not, per file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Line 4 runs; line 6, the branch the test never takes, does not.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\fn classify(x: u32) u32 {
+        \\    if (x > 10) {
+        \\        return x * 2;
+        \\    }
+        \\    return x + 1;
+        \\}
+        \\test "classifies" {
+        \\    try std.testing.expectEqual(@as(u32, 40), classify(20));
+        \\}
+        \\
+    });
+    var env = try std.testing.environ.createMap(a);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-coverage"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (builtin.target.os.tag != .linux or @bitSizeOf(usize) != 64) {
+        // The binaries' DWARF the report reads is ELF's: elsewhere the step is refused by name.
+        try std.testing.expect(!command.succeeded(result));
+        try std.testing.expect(std.mem.find(u8, result.stderr, "ci-coverage: reads the DWARF of 64-bit ELF test binaries") != null);
+        return;
+    }
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // The summary the package's site publishes, in the package.
+    const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
+    var report: coverage.Report = .{};
+    try coverage.merge(a, &report, summary);
+    const covered = report.files.get("src/testing/hardened.zig") orelse {
+        std.debug.print("{s}", .{result.stderr});
+        return error.TestExpectedFile;
+    };
+    try std.testing.expectEqual(@as(?bool, true), covered.lines.get(4));
+    try std.testing.expectEqual(@as(?bool, false), covered.lines.get(6));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "src/testing/hardened.zig") != null);
 }
 
 test "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" {

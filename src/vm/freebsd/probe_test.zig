@@ -18,7 +18,7 @@ fn sysctl(comptime T: type, name: [*:0]const u8) !T {
 }
 
 test "the machine runs FreeBSD's kernel, with kernel TLS on" {
-    if (builtin.os.tag != .freebsd) return error.SkipZigTest;
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
     var name: [32]u8 = undefined;
     var len: usize = name.len;
     try std.testing.expectEqual(@as(c_int, 0), std.c.sysctlbyname("kern.ostype", &name, &len, null, 0));
@@ -27,13 +27,13 @@ test "the machine runs FreeBSD's kernel, with kernel TLS on" {
 }
 
 test "the program runs in the build's directory as the build's user" {
-    if (builtin.os.tag != .freebsd) return error.SkipZigTest;
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
     try std.Io.Dir.cwd().access(std.testing.io, "build.zig.zon", .{});
     try std.testing.expect(std.c.getuid() != 0);
 }
 
 test "scratch files are the machine's own" {
-    if (builtin.os.tag != .freebsd) return error.SkipZigTest;
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "probe", .data = "machine" });
@@ -42,7 +42,7 @@ test "scratch files are the machine's own" {
 }
 
 test "a child's exit code and signal reach its parent" {
-    if (builtin.os.tag != .freebsd) return error.SkipZigTest;
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
     const io = std.testing.io;
     var exited = try conduit.Child.spawn(std.testing.allocator, io, .{ .argv = &.{ "/bin/sh", "-c", "exit 3" } });
     defer exited.deinit(io);
@@ -53,7 +53,7 @@ test "a child's exit code and signal reach its parent" {
 }
 
 test "the loopback interface takes connections on 127.0.0.1 and ::1" {
-    if (builtin.os.tag != .freebsd) return error.SkipZigTest;
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
     const io = std.testing.io;
     for ([_][]const u8{ "127.0.0.1", "::1" }) |text| {
         const address: std.Io.net.IpAddress = try .parse(text, 0);

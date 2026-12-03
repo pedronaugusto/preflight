@@ -678,7 +678,7 @@ test "build protocol chunked transport cancellation child status and output faul
 
 test "the configured build is waited for by what it writes, not by time: a configure past any clock still reads" {
     // The stand-in build is a shell script.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

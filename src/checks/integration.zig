@@ -101,7 +101,7 @@ test "a fixture's cleanup removes its link to the packages and leaves the packag
     for (before, after) |x, y| try std.testing.expectEqualStrings(x, y);
     // Said in the run's log on every system, Windows's above all, where deleting through a
     // directory link was unproven: the evidence is this line, not the test's silence.
-    std.debug.print("preflight: a fixture's cleanup on {t}: its zig-pkg a {t}, which the cleanup removed, leaving every package behind it ({d} of preflight's)\n", .{ builtin.os.tag, kind, after.len });
+    std.debug.print("preflight: a fixture's cleanup on {t}: its zig-pkg a {t}, which the cleanup removed, leaving every package behind it ({d} of preflight's)\n", .{ builtin.target.os.tag, kind, after.len });
 }
 
 /// The names in `dir`, sorted.
@@ -673,7 +673,7 @@ test "a run of the tests that is no test and never ends is ended at its bound, f
     // 2000 ms, or that times a sanitizer's or an emulator's slowdown, as the tests' bound.
     const named = "preflight: watchdog: `run exe hang` made no progress for ";
     // The command as it ran: the program by its file's name, which on Windows ends in `.exe`.
-    const spun = if (builtin.os.tag == .windows) "hang.exe --spin" else "hang --spin";
+    const spun = if (builtin.target.os.tag == .windows) "hang.exe --spin" else "hang --spin";
     const last = "its last line: spinning on the example's last step";
     const said = !command.succeeded(hung) and for ([_][]const u8{ named, "; it runs ", spun, last }) |part| {
         if (std.mem.find(u8, hung.stderr, part) == null) break false;
@@ -1732,7 +1732,7 @@ test "the watchdog names a stalled test that has put a file at its process's std
     // descriptors crossed. The watchdog's line goes to the runner's own copy of stderr, taken
     // when it started: written to descriptor 2 it went into the test's file, and the run showed a
     // bare exit 1 (conduit's fuzz job, run 46422883802). Windows lends no standard handle so.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1767,7 +1767,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // 0.8.0's release run, "expected 15, found 13" (run 46459979916). Windows has no descriptors
     // to count so. What the runner holds of its supervisor is closed on exec: a child a test starts
     // holds none of it, as conduit's spawn tests and any test of a child's descriptors take it.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2202,7 +2202,7 @@ const cancel_through_capture =
 
 test "a test's pending cancel survives a stack capture under preflight's runner, and is lost under std's" {
     // Only macOS's unwinder takes a cancelable lock; ELF's and Windows' take theirs uncancelably.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

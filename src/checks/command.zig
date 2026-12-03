@@ -114,7 +114,7 @@ pub const SideBySide = struct {
         };
         if (passed) return .done;
         // Windows' runs end by status, never by a signal.
-        if (builtin.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;
+        if (builtin.target.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;
         _ = taken(&side.failed);
         c.report("preflight: {s}: failed\n", .{build.label});
         return .done;
@@ -215,7 +215,7 @@ pub fn fetches(a: std.mem.Allocator, whole: []const []const u8, build_args: []co
 }
 
 test "builds side by side each run, never more at once than the workers; a failure fails the run once every build has ended, and a build the system kills runs again alone" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
         error.FileNotFound => .unknown,
         else => return err,
     };
-    std.log.info("the fixtures' zig-pkg on {t}: {s}", .{ @import("builtin").os.tag, if (kind == .sym_link) "a link to preflight's packages" else "no link, which this system refused: each fixture's build copies preflight's packages" });
+    std.log.info("the fixtures' zig-pkg on {t}: {s}", .{ @import("builtin").target.os.tag, if (kind == .sym_link) "a link to preflight's packages" else "no link, which this system refused: each fixture's build copies preflight's packages" });
 }
 
 /// A fixture's manifest: the sample's package, preflight at `relative`, and its shakedown.

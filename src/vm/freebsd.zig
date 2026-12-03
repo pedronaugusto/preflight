@@ -156,7 +156,7 @@ fn addLayer(gpa: std.mem.Allocator, root: *iso9660.Writer, layer: []const u8) !v
 /// Why the machine cannot run here, or null: it is x86_64 under KVM, which only an
 /// x86_64 Linux host gives.
 pub fn hostRefusal(io: Io) ?[]const u8 {
-    if (builtin.os.tag != .linux or builtin.cpu.arch != .x86_64) return "the FreeBSD machine is x86_64 under KVM, which only an x86_64 Linux host runs; ci-vm=freebsd runs on the nightly tier's x86_64 Linux runner";
+    if (builtin.target.os.tag != .linux or builtin.target.cpu.arch != .x86_64) return "the FreeBSD machine is x86_64 under KVM, which only an x86_64 Linux host runs; ci-vm=freebsd runs on the nightly tier's x86_64 Linux runner";
     const kvm = Io.Dir.cwd().openFile(io, "/dev/kvm", .{ .mode = .read_write }) catch return "/dev/kvm cannot be opened read-write: KVM is missing or not open to this user (the runner's job sets its udev rule)";
     kvm.close(io);
     return null;
@@ -423,6 +423,6 @@ test "a FreeBSD signal ends the host by Linux's number for it, or by none" {
 }
 
 test "the machine is refused by name on a host other than x86_64 Linux" {
-    if (builtin.os.tag == .linux and builtin.cpu.arch == .x86_64) return;
+    if (builtin.target.os.tag == .linux and builtin.target.cpu.arch == .x86_64) return;
     try std.testing.expect(std.mem.find(u8, hostRefusal(std.testing.io).?, "Linux host") != null);
 }

@@ -110,8 +110,8 @@ fn cached(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8
     var source: std.Io.Reader = .fixed(compressed);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var decompress: std.compress.flate.Decompress = .init(&source, .gzip, &window);
-    var file_name: [std.fs.max_path_bytes]u8 = undefined;
-    var link_name: [std.fs.max_path_bytes]u8 = undefined;
+    var file_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var link_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var members: std.tar.Iterator = .init(&decompress.reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
     const wanted = try a.print("{s}/build.zig.zon", .{hash});
     while (try members.next()) |member| {

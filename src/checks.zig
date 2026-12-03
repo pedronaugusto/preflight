@@ -27,6 +27,8 @@ pub const input = @import("checks/input.zig");
 pub const phases = @import("checks/phases.zig");
 pub const counts = @import("checks/counts.zig");
 pub const progress = @import("checks/progress.zig");
+pub const coverage = @import("checks/coverage.zig");
+pub const pages = @import("checks/pages.zig");
 
 test {
     _ = @import("cli.zig");
@@ -71,6 +73,8 @@ test {
     _ = cache;
     _ = glint;
     _ = fuzz;
+    _ = coverage;
+    _ = pages;
     // The fixture packages' tests, the nightly tier's heavy leg; a run without them leaves
     // them out (`-Dfixtures=false`).
     if (@import("suite_options").fixture_tests) _ = integration;

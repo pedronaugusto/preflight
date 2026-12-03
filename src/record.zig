@@ -22,6 +22,8 @@ pub const Options = struct {
     policy: family.Policy,
     /// Test binaries that run whole, on shard 1/n (`Config.unsharded`).
     unsharded: []const *std.Build.Step.Compile = &.{},
+    /// A coverage build's (`-Dci-coverage`): the runner records the blocks its tests ran.
+    coverage: bool = false,
 };
 
 /// A package keeps the default bound unless it says why not.
@@ -166,6 +168,7 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         const quarantined = options.quarantine and quarantine(b, run, artifact, options.policy);
         runner.addOption(bool, "quarantine", quarantined);
         runner.addOption(bool, "unsharded", std.mem.findScalar(*std.Build.Step.Compile, options.unsharded, artifact) != null);
+        runner.addOption(bool, "coverage", options.coverage);
         artifact.root_module.addOptions("preflight_runner_options", runner);
     }
     if (state.ours.contains(artifact)) {

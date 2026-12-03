@@ -25,6 +25,9 @@ pub const Cli = struct {
         runners: Runners,
         fuzz_campaign: Campaign,
         fuzz_budget: Budget,
+        coverage: Coverage,
+        api_docs: ApiDocs,
+        pages: Pages,
         held_git: HeldGit,
         held_git_pin: HeldGitPin,
         pin: Pin,
@@ -271,6 +274,48 @@ pub const Budget = struct {
             .minutes = .{ .value_name = "N", .help = "The minutes to fuzz for; else PREFLIGHT_FUZZ_MINUTES, else ci/workflow.json's fuzz_minutes, else 15" },
             .store = .{ .value_name = "DIR", .hint = .directory, .help = "Where the corpora and findings are kept, per package" },
             .fuzzer = .{ .positional = true, .raw = true, .value_name = "FUZZER", .help = "shakedown-fuzz and its --package, --bay or --zig, and --step, after --" },
+        },
+    };
+};
+
+pub const Coverage = struct {
+    package: []const u8 = ".",
+    cache: []const u8 = ".zig-cache",
+    build: []const []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The coverage job: the tests run in a coverage build, then the package's lines and branches they ran, per file, from the binaries' DWARF",
+        .options = .{
+            .package = .{ .value_name = "DIR", .hint = .directory, .help = "The package's directory: its files are those reported" },
+            .cache = .{ .value_name = "DIR", .hint = .directory, .help = "The build's cache: the runs' records go under it" },
+            .build = .{ .positional = true, .raw = true, .value_name = "BUILD", .help = "The tests' build in a coverage build, after --: the build, its step and -Dci-coverage=true" },
+        },
+    };
+};
+
+pub const ApiDocs = struct {
+    out: []const u8,
+    module: []const []const u8 = &.{},
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Gather each exported module's autodoc into the site's api-docs tree, with its archive",
+        .options = .{
+            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the site's parts go: api-docs/ and api-docs.tar.gz" },
+            .module = .{ .value_name = "NAME=DIR", .help = "A module's name and the directory autodoc wrote for it, repeated" },
+        },
+    };
+};
+
+pub const Pages = struct {
+    tier: @import("checks/pages.zig").Tier,
+    input: []const u8,
+    out: []const u8,
+    repository: ?[]const u8 = null,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The package's site for GitHub Pages: the run's own part (a release's API docs, a nightly's coverage) and the other's last, with site.json",
+        .options = .{
+            .tier = .{ .value_name = "TIER", .help = "The run's tier: release or nightly" },
+            .input = .{ .value_name = "DIR", .hint = .directory, .help = "The run's part, as its artifact holds it" },
+            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the site is written" },
+            .repository = .{ .value_name = "OWNER/REPO", .help = "Where the other part's last one is fetched from, through gh" },
         },
     };
 };

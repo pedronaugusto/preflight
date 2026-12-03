@@ -15,6 +15,7 @@ pub const Cli = struct {
         surface: Surface,
         gate: Gate,
         targets: Targets,
+        options: Options,
         setup,
         prepare: Prepare,
         fetch,
@@ -182,6 +183,20 @@ pub const Targets = struct {
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Compile the package for every configured target, as the release tier's cross-compile jobs do, without linking or running; zig build check runs it",
         .options = .{ .zig_exe = zig_exe, .config = workflow_config },
+    };
+};
+
+pub const Options = struct {
+    zig_exe: ?[]const u8 = null,
+    config: []const u8 = "ci/workflow.json",
+    planned: bool = false,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Compile the package once in each value of each boolean and enum option it declares that no configuration gives it, by Zig's analysis alone, side by side; zig build check runs it",
+        .options = .{
+            .zig_exe = zig_exe,
+            .config = workflow_config,
+            .planned = .{ .negatable = false, .help = "Run in a planned job too, the one job the plan gives it (-Dci-options); any other planned job leaves it" },
+        },
     };
 };
 
@@ -436,6 +451,8 @@ test "gate, lint and surface take the build's modules before what the user passe
     const gate = (try parsed(a, &.{ "gate", "--zig-exe", "/z/zig", "--module", "build.zig=build.zig", "--module", "pkg=src/root.zig", "--working-directory", "sample" })).command.gate;
     try std.testing.expectEqual(2, gate.module.len);
     try std.testing.expectEqualStrings("sample", gate.working_directory.?);
+    // `check`'s compile of each option value, as the build runs it.
+    try std.testing.expect((try parsed(a, &.{ "options", "--zig-exe", "/z/zig", "--planned" })).command.options.planned);
     // `check`'s compile of the other targets, as the build runs it.
     try std.testing.expectEqualStrings("ci/workflow.json", (try parsed(a, &.{ "targets", "--zig-exe", "/z/zig" })).command.targets.config);
     try std.testing.expectEqual(1, (try parsed(a, &.{ "lint", "--zig-exe", "/z/zig", "--module", "build.zig=build.zig" })).command.lint.module.len);

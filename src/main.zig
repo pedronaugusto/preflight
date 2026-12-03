@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
         .surface => |args| try surfaceCommand(&c, args),
         .gate => |args| try gateCommand(&c, args),
         .targets => |args| try targetsCommand(c, init.environ_map, args),
+        .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
@@ -372,19 +373,53 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
     const workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
     var refusing: Refusing = .{ .c = c };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
+    // Each option the build does not declare, reported at the first job that passes it.
+    var dead: std.array_hash_map.String(void) = .empty;
     for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
         // A job in a directory of its own runs another build; `preflight-` steps are preflight's commands.
         if (job.directory.len != 0 or std.mem.startsWith(u8, job.step, "preflight-")) continue;
-        // The job's options alone, as its runner configures the build.
+        // The job's options alone, as its runner configures the build. One ci/workflow.json hands
+        // the job that the build does not declare is refused: the job's configure would refuse
+        // it, on GitHub and nowhere before. The plan's own (`-Doptimize`, `-Dci-…`) are not the
+        // package's to drop: a build without them runs its jobs elsewhere (preflight's, in its
+        // sample).
         var declared: std.ArrayList([]const u8) = .empty;
         var tokens = std.mem.tokenizeAny(u8, job.args, " \t\r\n");
-        while (tokens.next()) |token| if (declares(base, token)) try declared.append(c.a, token);
+        while (tokens.next()) |token| {
+            if (declares(base, token)) {
+                try declared.append(c.a, token);
+            } else if (try deadOrigin(c.a, workflow, token)) |origin| {
+                if ((try dead.getOrPut(c.a, optionName(token))).found_existing) continue;
+                c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
+            }
+        }
         try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, declared.items), job.step);
     };
 }
 
-/// Whether `token` is an option `-Dname[=value]` the configured build declares: one it does not
-/// is the development build's to take (bay's `-Doptimize`), and the configuring would refuse it.
+/// Where ci/workflow.json hands the jobs `token`: `build_args`, a tier's `suite_args`, a target's
+/// or a job's `args`; null where it does not, an option preflight's plan gives.
+fn deadOrigin(a: std.mem.Allocator, workflow: src.Value, token: []const u8) !?[]const u8 {
+    if (try holds(a, src.get(workflow, "build_args"), token)) return "build_args";
+    const suite = src.get(workflow, "suite_args");
+    if (suite == .object) for (suite.object) |member| {
+        if (try holds(a, member.value, token)) return try a.print("suite_args.{s}", .{member.key});
+    };
+    for (try src.items(src.get(workflow, "targets"))) |target| if (target == .object and try holds(a, src.get(target, "args"), token))
+        return try a.print("target {s}'s args", .{try src.string(src.get(target, "target"), "")});
+    for (try src.items(src.get(workflow, "jobs"))) |job| if (job == .object and try holds(a, src.get(job, "args"), token))
+        return try a.print("job {s}'s args", .{try src.string(src.get(job, "name"), "")});
+    return null;
+}
+
+/// Whether the list of strings `value` holds `token`.
+fn holds(a: std.mem.Allocator, value: src.Value, token: []const u8) !bool {
+    if (value != .array) return false;
+    for (try src.strings(a, value)) |each| if (std.mem.eql(u8, each, token)) return true;
+    return false;
+}
+
+/// Whether `token` is an option `-Dname[=value]` the configured build declares.
 fn declares(snapshot: facts.Snapshot, token: []const u8) bool {
     if (!std.mem.startsWith(u8, token, "-D")) return false;
     for (snapshot.config.available_options) |available| {
@@ -942,6 +977,48 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         return error.CheckFailed;
     };
     for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, jobs);
+}
+
+/// `zig build check`'s compile of the package's options: each value of each boolean and enum
+/// option the configured build declares that no configuration gives it (`matrix.optionValues`),
+/// one build each of `ci-check` on this machine's target by Zig's analysis alone
+/// (`-Dci-semantic`), side by side as the cross job's builds run, sharing the cores. A value
+/// that does not compile fails it, the build named by its option and value. A planned job
+/// leaves it but for the one the plan gives `-Dci-options` (`--planned`).
+fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "options")) !void {
+    var c = context;
+    if (environ.get("PREFLIGHT_PLANNED") != null and !args.planned) return;
+    if (args.zig_exe) |zig| c.zig = zig;
+    const config = try c.options(args.config);
+    const base = try std.mem.concat(c.a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(c.a, config) });
+    const snapshot = try facts.read(c, c.zig, base);
+    var declared: std.ArrayList(checks.matrix.DeclaredOption) = .empty;
+    for (snapshot.config.available_options) |available| {
+        try declared.append(c.a, .{ .name = available.name.slice(&snapshot.config), .kind = switch (available.type) {
+            .bool => .flag,
+            .@"enum" => .{ .choice = tags: {
+                const names = available.enum_options.slice(&snapshot.config) orelse &.{};
+                const tags = try c.a.alloc([]const u8, names.len);
+                for (names, tags) |name, *tag| tag.* = name.slice(&snapshot.config);
+                break :tags tags;
+            } },
+            else => .other,
+        } });
+    }
+    const values = try checks.matrix.optionValues(c.a, declared.items, config);
+    if (values.len == 0) return;
+    const cores = (checks.matrix.jobsFrom(environ) catch return error.InvalidJobs) orelse checks.phases.cpus();
+    const memory = std.process.totalSystemMemory() catch null;
+    const shares = checks.matrix.crossShares(cores, memory, values.len);
+    var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
+    for (values) |value| {
+        // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
+        const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{"-Dci-semantic=true"} }), &.{value});
+        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-check"}, given, &.{try c.a.print("-j{d}", .{shares.jobs})} });
+        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
+    }
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs };
+    try side.run(shares.at_once);
 }
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.

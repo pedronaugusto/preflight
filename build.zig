@@ -103,7 +103,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 1, .name = "an extra check that runs a step the lint sits under is refused by name before it runs" },
     .{ .part = 1, .name = "an extra check beside the lint runs and passes" },
-    .{ .part = 1, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, and a step it has none of" },
+    .{ .part = 1, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, and an option it does not declare" },
     .{ .part = 2, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
     .{ .part = 2, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 1, .name = "hosted output appends to existing records" },
@@ -143,6 +143,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" },
     .{ .part = 2, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 1, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
+    .{ .part = 2, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },
     .{ .part = 1, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
     .{ .part = 2, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
     .{ .part = 2, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
@@ -175,7 +176,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "toolchain hardened selects LLVM for the native fuzz rebuild" },
     .{ .part = 1, .name = "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only a fuzzing build" },
     .{ .part = 2, .name = "toolchain hardened leaves a module that takes its artifact's mode taking it" },
-    .{ .part = 1, .name = "toolchain cold root declares CI controls before lazy discovery returns" },
+    .{ .part = 1, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
     .{ .part = 1, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
 };
 

@@ -166,12 +166,13 @@ const workflow_options = keys.workflow;
 /// unless it says, 0 for no fuzz job.
 pub fn fuzzMinutes(config: src.Value) !usize {
     const value = src.get(config, "fuzz_minutes");
-    if (value == .null) return max_fuzz_minutes;
-    if (value != .integer or value.integer < 0 or value.integer > max_fuzz_minutes) {
+    if (value == .null_value) return max_fuzz_minutes;
+    const minutes = src.integer(value) orelse -1;
+    if (minutes < 0 or minutes > max_fuzz_minutes) {
         problem = comptime std.fmt.comptimePrint("fuzz_minutes: a whole number of minutes from 0 (no fuzz job) to {d}, which leaves a nightly job's {d} minutes room for its build; a longer campaign is a dispatched fuzz run's (`fuzz-minutes`)", .{ max_fuzz_minutes, jobMinutes(.nightly) });
         return error.InvalidFuzzMinutes;
     }
-    return @intCast(value.integer);
+    return @intCast(minutes);
 }
 
 /// The most minutes the planned fuzz job fuzzes for: ten, which leaves a nightly job's minutes its
@@ -188,8 +189,8 @@ pub const max_dispatched_fuzz_minutes = 330;
 fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
     const budget = try fuzzMinutes(config);
     const fuzzed = src.get(config, "fuzzed");
-    if (fuzzed != .null and fuzzed != .bool) return error.InvalidWorkflowConfig;
-    if (budget == 0 or fuzzed != .bool or !fuzzed.bool) return null;
+    if (fuzzed != .null_value and fuzzed != .boolean) return error.InvalidWorkflowConfig;
+    if (budget == 0 or fuzzed != .boolean or !fuzzed.boolean) return null;
     return single(tier, .{
         .os = hosts[0],
         .name = "fuzz",
@@ -200,9 +201,10 @@ fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
 }
 
 fn shardCount(value: src.Value) !usize {
-    if (value == .null) return 1;
-    if (value != .integer or value.integer < 1) return error.InvalidShardCount;
-    return std.math.cast(usize, value.integer) orelse error.InvalidShardCount;
+    if (value == .null_value) return 1;
+    const count = src.integer(value) orelse return error.InvalidShardCount;
+    if (count < 1) return error.InvalidShardCount;
+    return std.math.cast(usize, count) orelse error.InvalidShardCount;
 }
 
 fn shardName(a: std.mem.Allocator, index: usize, count: usize) ![]const u8 {
@@ -216,7 +218,7 @@ const job_json: strand.json.WriteOptions = .{ .nulls = .omit };
 /// A declared job's `zig`: a Zig release `zig_version.zig` verifies other than `hosted_zig`,
 /// which a job that names none builds with; null when it names none.
 fn declaredZig(a: std.mem.Allocator, name: []const u8, given: src.Value) !?[]const u8 {
-    if (given == .null) return null;
+    if (given == .null_value) return null;
     const text = if (given == .string) given.string else {
         problem = try a.print("jobs: {s}: zig is a Zig release, as \"0.17.1\"", .{name});
         return error.InvalidDeclaredJob;
@@ -342,7 +344,7 @@ const suite_tiers = [_]Tier{ .ci, .release, .nightly };
 /// job given them is a record of its own, and with none declared every job is as before.
 fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
     const declared = src.get(config, "suite_args");
-    if (declared == .null) return;
+    if (declared == .null_value) return;
     const extra = try buildArgs(a, src.get(declared, @tagName(tier)));
     if (extra.len == 0) return;
     for (jobs) |*job| if (!job.declared and std.mem.eql(u8, job.step, "ci-test")) {
@@ -354,12 +356,14 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
 /// checked as `build_args` is.
 fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
     const declared = src.get(config, "suite_args");
-    if (declared == .null) return;
+    if (declared == .null_value) return;
     if (declared != .object) {
         problem = "suite_args: an object of tiers, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"]}`)";
         return error.InvalidSuiteArgs;
     }
-    for (declared.object.keys(), declared.object.values()) |name, value| {
+    for (declared.object) |member| {
+        const name = member.key;
+        const value = member.value;
         for (suite_tiers) |tier| {
             if (std.mem.eql(u8, name, @tagName(tier))) break;
         } else {
@@ -380,10 +384,10 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
     // there is no opting out, and a package with nothing to fuzz says so in its build's
     // profile. Without it a package runs the profile when it says `"hardened": true`.
     const hardened = src.get(config, "hardened");
-    if (hardened != .null and hardened != .bool) return error.InvalidHardenedProfile;
+    if (hardened != .null_value and hardened != .boolean) return error.InvalidHardenedProfile;
     const profiled = switch (policy) {
-        .family => if (hardened == .null or hardened.bool) true else return error.InvalidHardenedProfile,
-        .adapt => hardened == .bool and hardened.bool,
+        .family => if (hardened == .null_value or hardened.boolean) true else return error.InvalidHardenedProfile,
+        .adapt => hardened == .boolean and hardened.boolean,
     };
     switch (tier) {
         .ci => try ciJobs(a, config, out, .ci),
@@ -520,12 +524,13 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
 /// most the minutes of each tier it runs in (its own, when shorter).
 fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.ArrayList(Job)) !void {
     const declared = src.get(config, "jobs");
-    if (declared == .null) return;
+    if (declared == .null_value) return;
     if (declared != .array) return error.InvalidDeclaredJob;
     var names: std.ArrayList([]const u8) = .empty;
-    for (declared.array.items) |entry| {
+    for (declared.array) |entry| {
         if (entry != .object) return error.InvalidDeclaredJob;
-        for (entry.object.keys()) |key_name| {
+        for (entry.object) |member| {
+            const key_name = member.key;
             for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig" }) |known| {
                 if (std.mem.eql(u8, key_name, known)) break;
             } else {
@@ -540,20 +545,20 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
         const directory = try field(entry, "directory", "");
         if (directory.len != 0) try relativeDirectory(directory);
         const marked = src.get(entry, "advisory");
-        if (marked != .null and marked != .bool) {
+        if (marked != .null_value and marked != .boolean) {
             problem = try a.print("jobs: {s}: advisory is true or false", .{name});
             return error.InvalidDeclaredJob;
         }
-        const advisory = marked == .bool and marked.bool;
+        const advisory = marked == .boolean and marked.boolean;
         const zig = try declaredZig(a, name, src.get(entry, "zig"));
         var wanted = false;
         var tiers_named: std.ArrayList(Tier) = .empty;
         const tiers = src.get(entry, "tiers");
-        if (tiers == .null) {
+        if (tiers == .null_value) {
             try tiers_named.appendSlice(a, &.{ .ci, .release });
         } else {
-            if (tiers != .array or tiers.array.items.len == 0) return error.InvalidDeclaredJob;
-            for (tiers.array.items) |item| {
+            if (tiers != .array or tiers.array.len == 0) return error.InvalidDeclaredJob;
+            for (tiers.array) |item| {
                 const text = try src.string(item, "");
                 const each = std.meta.stringToEnum(Tier, text) orelse .fuzz;
                 // The fuzz tier is the fuzz job's alone.
@@ -566,11 +571,12 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
         }
         for (tiers_named.items) |each| wanted = wanted or each == tier;
         const setup = src.get(entry, "setup");
-        if (setup != .null and setup != .bool and setup != .string) return error.InvalidDeclaredJob;
+        if (setup != .null_value and setup != .boolean and setup != .string) return error.InvalidDeclaredJob;
         const count = shardCount(src.get(entry, "shards")) catch return error.InvalidDeclaredJob;
         const given = src.get(entry, "timeout");
-        if (given != .null and (given != .integer or given.integer < 1 or given.integer > 360)) return error.InvalidJobTimeout;
-        const declared_timeout: ?usize = if (given == .integer) @intCast(given.integer) else null;
+        const minutes_declared = src.integer(given);
+        if (given != .null_value and (minutes_declared == null or minutes_declared.? < 1 or minutes_declared.? > 360)) return error.InvalidJobTimeout;
+        const declared_timeout: ?usize = if (minutes_declared) |m| @intCast(m) else null;
         // An advisory job's run is held to its own timeout, its tier's minutes unless it says.
         const advisory_timeout = declared_timeout orelse jobMinutes(tier);
         if (advisory and advisory_timeout + advisory_overhead_minutes > 360) {
@@ -582,7 +588,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             return error.InvalidJobTimeout;
         };
         const hosted = src.get(entry, "os");
-        const systems: []const src.Value = if (hosted == .null) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.items.len != 0) hosted.array.items else return error.InvalidDeclaredJob;
+        const systems: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return error.InvalidDeclaredJob;
         for (systems) |system| {
             const os = try src.string(system, "");
             for (every_host) |known| {
@@ -600,13 +606,13 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
                     .step = step,
                     .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "),
                     .shard = shard,
-                    .setup = setup != .bool or setup.bool,
+                    .setup = setup != .boolean or setup.boolean,
                     .prepare = if (setup == .string) setup.string else "",
                     .job_timeout = if (advisory) advisory_timeout + advisory_overhead_minutes else @min(declared_timeout orelse jobMinutes(tier), jobMinutes(tier)),
                     .run_timeout = if (advisory) advisory_timeout else null,
                     .directory = directory,
                     .declared = true,
-                    .any_host = hosted == .null,
+                    .any_host = hosted == .null_value,
                     .zig = zig,
                 };
                 try out.append(a, job);
@@ -619,7 +625,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
 /// required (null fallback), empty, or holds a space or control byte.
 fn field(entry: src.Value, name: []const u8, fallback: ?[]const u8) ![]const u8 {
     const value = src.get(entry, name);
-    if (value == .null) return fallback orelse error.InvalidDeclaredJob;
+    if (value == .null_value) return fallback orelse error.InvalidDeclaredJob;
     if (value != .string or value.string.len == 0) return error.InvalidDeclaredJob;
     for (value.string) |byte| if (byte < 32 or byte == 127 or (byte == ' ' and !std.mem.eql(u8, name, "name"))) return error.InvalidDeclaredJob;
     return value.string;
@@ -642,10 +648,10 @@ fn relativeDirectory(path: []const u8) !void {
 /// entry against the options it declares; here each is read as the job's arguments.
 fn configurationJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const declared = src.get(config, "configurations");
-    if (declared == .null) return;
-    if (declared != .array or declared.array.items.len == 0) return error.InvalidConfigurations;
+    if (declared == .null_value) return;
+    if (declared != .array or declared.array.len == 0) return error.InvalidConfigurations;
     const compile = try src.string(src.get(config, "compile_step"), "check");
-    for (declared.array.items) |entry| {
+    for (declared.array) |entry| {
         const name = src.get(entry, "name");
         if (name != .string or name.string.len == 0) return error.InvalidConfigurations;
         for (name.string) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') {
@@ -654,11 +660,12 @@ fn configurationJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayLis
         };
         var args: std.Io.Writer.Allocating = .init(a);
         const options = src.get(entry, "options");
-        if (options != .null and options != .object) return error.InvalidConfigurations;
-        if (options == .object) for (options.object.keys(), options.object.values()) |option, value| {
-            switch (value) {
-                .bool => |flag| try args.writer.print(" -D{s}={}", .{ option, flag }),
-                .integer => |count| try args.writer.print(" -D{s}={d}", .{ option, count }),
+        if (options != .null_value and options != .object) return error.InvalidConfigurations;
+        if (options == .object) for (options.object) |member| {
+            const option = member.key;
+            switch (member.value) {
+                .boolean => |flag| try args.writer.print(" -D{s}={}", .{ option, flag }),
+                .number => try args.writer.print(" -D{s}={d}", .{ option, src.integer(member.value) orelse return error.InvalidConfigurations }),
                 .string => |text| {
                     // The job's arguments are split at whitespace.
                     if (text.len == 0 or std.mem.findAny(u8, text, " \t\r\n") != null) return error.InvalidConfigurations;
@@ -900,7 +907,8 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
         problem = heldgit.problem;
         return err;
     };
-    for (config.object.keys()) |name| {
+    for (config.object) |member| {
+        const name = member.key;
         for (workflow_options) |known| {
             if (std.mem.eql(u8, name, known)) break;
         } else {
@@ -911,17 +919,18 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     _ = try fuzzMinutes(config);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
-        if (value != .null and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;
+        if (value != .null_value and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;
     }
     const targets = src.get(config, "targets");
-    if (targets != .null and targets != .array) return error.InvalidCrossTargets;
+    if (targets != .null_value and targets != .array) return error.InvalidCrossTargets;
     for (try src.items(targets)) |target| _ = try crossOptions(a, config, target);
     _ = try validatedArgs(a, src.get(config, "build_args"));
     try validSuiteArgs(a, config);
     const shards = src.get(config, "shards");
-    if (shards != .null and shards != .object) return error.InvalidShardCount;
+    if (shards != .null_value and shards != .object) return error.InvalidShardCount;
     for (shard_hosts) |host| _ = try shardsOf(a, config, host);
-    if (shards == .object) for (shards.object.keys()) |host| {
+    if (shards == .object) for (shards.object) |member| {
+        const host = member.key;
         for (shard_hosts) |known| {
             if (std.mem.eql(u8, known, host)) break;
         } else {
@@ -964,14 +973,14 @@ fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !
 /// A configuration that does not say, one not read with its build, keeps the link on a Mac.
 fn linksFramework(a: std.mem.Allocator, config: src.Value, name: []const u8) !bool {
     const listed = src.get(config, "sdk_targets");
-    if (listed == .null) return true;
+    if (listed == .null_value) return true;
     if (listed != .array) return error.InvalidSdkTargets;
     for (try src.strings(a, listed)) |target| if (std.mem.eql(u8, target, name)) return true;
     return false;
 }
 
 fn validatedArgs(a: std.mem.Allocator, value: src.Value) ![]const []const u8 {
-    if (value == .null) return &.{};
+    if (value == .null_value) return &.{};
     if (value != .array) return error.InvalidBuildArgs;
     const args = try src.strings(a, value);
     for (args) |arg| {
@@ -1023,7 +1032,7 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
     var args: std.ArrayList([]const u8) = .empty;
     try args.append(a, "-Dci-lint=false");
     try args.append(a, try a.print("-Dtarget={s}", .{name}));
-    if (cpu != .null and cpu != .string) return error.InvalidCrossCpu;
+    if (cpu != .null_value and cpu != .string) return error.InvalidCrossCpu;
     if (cpu == .string) {
         if (cpu.string.len == 0) return error.InvalidCrossCpu;
         for (cpu.string) |byte| if (std.ascii.isWhitespace(byte) or byte < 32) return error.InvalidCrossCpu;
@@ -1281,7 +1290,7 @@ test "the cross bundle retains every target, CPU and caller compile step" {
     try std.testing.expectEqualStrings("ci-check", second[2]);
     try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[4]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[5]);
-    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, config, .null, "ci-check", "debug", null));
+    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, config, .null_value, "ci-check", "debug", null));
 }
 
 test "a cross-compile job names the configured targets and the macOS and Windows ones, each with its own arguments" {

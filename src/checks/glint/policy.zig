@@ -280,11 +280,10 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
     const block = src.get(config, "glint");
     var chosen: std.ArrayList(glint.Config.Selection) = .empty;
     var pending: std.ArrayList(Pending) = .empty;
-    if (block != .null and block != .object) c.fail("glint: the `glint` setting is an object", .{});
+    if (block != .null_value and block != .object) c.fail("glint: the `glint` setting is an object", .{});
     if (block == .object) {
-        var keys = block.object.iterator();
-        while (keys.next()) |entry| {
-            const key = entry.key_ptr.*;
+        for (block.object) |member| {
+            const key = member.key;
             if (std.mem.eql(u8, key, "profile")) {
                 c.fail("glint: `profile` is not a setting: the default policy is preflight's, and a repository amends it by rule in `rules`", .{});
             } else if (!known(&glint_keys, key)) c.fail("glint: unknown setting `{s}`", .{key});
@@ -352,8 +351,9 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
         .shipped = shipped,
     };
     const limit = src.get(config, "function_limit");
-    if (limit != .null) {
-        if (limit != .integer or limit.integer < 1 or limit.integer > std.math.maxInt(u32)) c.fail("glint: function_limit is a positive line count", .{}) else policy.function_limit = @intCast(limit.integer);
+    if (limit != .null_value) {
+        const lines = src.integer(limit) orelse 0;
+        if (lines < 1 or lines > std.math.maxInt(u32)) c.fail("glint: function_limit is a positive line count", .{}) else policy.function_limit = @intCast(lines);
     }
     policy.limits = try parseLimits(c, &globs, src.get(config, "function_limits"));
     policy.exceptions = try parseExceptions(c, src.get(config, "function_exceptions"));
@@ -371,7 +371,7 @@ fn known(names: []const []const u8, key: []const u8) bool {
 fn parseBlock(c: *src.Context, block: src.Value, selections: *std.ArrayList(glint.Config.Selection), pending: *std.ArrayList(Pending)) !void {
     const a = c.a;
     const rules = src.get(block, "rules");
-    if (rules != .null and rules != .array) c.fail("glint: `rules` is a list of {{id, level}}", .{});
+    if (rules != .null_value and rules != .array) c.fail("glint: `rules` is a list of {{id, level}}", .{});
     for (try src.items(rules)) |entry| {
         const id = src.get(entry, "id");
         const named = src.get(entry, "level");
@@ -452,66 +452,64 @@ fn glintForm(name: []const u8) bool {
 }
 
 fn parseLimits(c: *src.Context, globs: *gantry.rules.Globs, value: src.Value) ![]const Limit {
-    if (value == .null) return &.{};
+    if (value == .null_value) return &.{};
     if (value != .object) {
         c.fail("glint: function_limits maps path patterns to line counts", .{});
         return &.{};
     }
     var out: std.ArrayList(Limit) = .empty;
-    var entries = value.object.iterator();
-    while (entries.next()) |entry| {
-        const lines = entry.value_ptr.*;
-        const count: u32 = if (lines == .integer and lines.integer >= 1) std.math.cast(u32, lines.integer) orelse 0 else 0;
+    for (value.object) |member| {
+        const given = src.integer(member.value) orelse 0;
+        const count: u32 = if (given >= 1) std.math.cast(u32, given) orelse 0 else 0;
         if (count == 0) {
-            c.fail("glint: function_limits: {s}: a positive line count", .{entry.key_ptr.*});
+            c.fail("glint: function_limits: {s}: a positive line count", .{member.key});
             continue;
         }
-        try out.append(c.a, .{ .pattern = try globs.get(.path, entry.key_ptr.*), .lines = count });
+        try out.append(c.a, .{ .pattern = try globs.get(.path, member.key), .lines = count });
     }
     return out.items;
 }
 
 fn parseExceptions(c: *src.Context, value: src.Value) ![]const Exception {
-    if (value == .null) return &.{};
+    if (value == .null_value) return &.{};
     if (value != .object) {
         c.fail("glint: function_exceptions maps `path:function` to a ceiling and a reason", .{});
         return &.{};
     }
     var out: std.ArrayList(Exception) = .empty;
-    var entries = value.object.iterator();
-    while (entries.next()) |entry| {
-        const label = entry.key_ptr.*;
+    for (value.object) |member| {
+        const label = member.key;
         const split = std.mem.findScalarLast(u8, label, ':') orelse {
             c.fail("glint: function_exceptions: {s}: name it `path:function`", .{label});
             continue;
         };
-        const lines = src.get(entry.value_ptr.*, "lines");
-        const reason = std.mem.trim(u8, try src.string(src.get(entry.value_ptr.*, "reason"), ""), " \t\r\n");
-        if (lines != .integer or lines.integer < 1 or lines.integer > std.math.maxInt(u32) or reason.len == 0 or split == 0 or split + 1 == label.len) {
+        const lines = src.get(member.value, "lines");
+        const reason = std.mem.trim(u8, try src.string(src.get(member.value, "reason"), ""), " \t\r\n");
+        const ceiling = src.integer(lines) orelse 0;
+        if (ceiling < 1 or ceiling > std.math.maxInt(u32) or reason.len == 0 or split == 0 or split + 1 == label.len) {
             c.fail("glint: function_exceptions: {s}: needs a line ceiling and a reason", .{label});
             continue;
         }
-        try out.append(c.a, .{ .path = label[0..split], .function = label[split + 1 ..], .lines = @intCast(lines.integer), .reason = reason });
+        try out.append(c.a, .{ .path = label[0..split], .function = label[split + 1 ..], .lines = @intCast(ceiling), .reason = reason });
     }
     return out.items;
 }
 
 fn parseVendored(c: *src.Context, value: src.Value) ![]const Vendored {
-    if (value == .null) return &.{};
+    if (value == .null_value) return &.{};
     if (value != .object) {
         c.fail("glint: vendored maps a path to its upstream, how it is verified and its SHA-256", .{});
         return &.{};
     }
     var out: std.ArrayList(Vendored) = .empty;
-    var entries = value.object.iterator();
-    while (entries.next()) |entry| {
-        const path = entry.key_ptr.*;
-        const upstream = std.mem.trim(u8, try src.string(src.get(entry.value_ptr.*, "upstream"), ""), " \t\r\n");
-        const verification = std.mem.trim(u8, try src.string(src.get(entry.value_ptr.*, "verification"), ""), " \t\r\n");
+    for (value.object) |member| {
+        const path = member.key;
+        const upstream = std.mem.trim(u8, try src.string(src.get(member.value, "upstream"), ""), " \t\r\n");
+        const verification = std.mem.trim(u8, try src.string(src.get(member.value, "verification"), ""), " \t\r\n");
         var sha256: [32]u8 = undefined;
-        const digest = try src.string(src.get(entry.value_ptr.*, "sha256"), "");
+        const digest = try src.string(src.get(member.value, "sha256"), "");
         const hex = digest.len == 64 and if (std.fmt.hexToBytes(&sha256, digest)) |_| true else |_| false;
-        if (entry.value_ptr.* != .object or upstream.len == 0 or verification.len == 0 or !hex) {
+        if (member.value != .object or upstream.len == 0 or verification.len == 0 or !hex) {
             c.fail("vendored: {s} needs its upstream, its verification and the SHA-256 of the upstream file, 64 hex digits", .{path});
             continue;
         }
@@ -521,13 +519,13 @@ fn parseVendored(c: *src.Context, value: src.Value) ![]const Vendored {
 }
 
 fn parsePaths(c: *src.Context, value: src.Value) !?[]const []const u8 {
-    if (value == .null) return null;
-    if (value != .array or value.array.items.len == 0) {
+    if (value == .null_value) return null;
+    if (value != .array or value.array.len == 0) {
         c.fail("glint: glint_paths is a nonempty list of files and directories", .{});
         return null;
     }
     var out: std.ArrayList([]const u8) = .empty;
-    for (value.array.items) |item| {
+    for (value.array) |item| {
         if (item != .string or item.string.len == 0) {
             c.fail("glint: glint_paths names files and directories", .{});
             continue;

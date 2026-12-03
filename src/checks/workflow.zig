@@ -159,7 +159,7 @@ pub fn configuration(c: src.Context, path: []const u8) !src.Value {
     // The project's policy, which the planner holds the hardened jobs to, is the source checks'
     // configuration's, beside this one: one key, read by the build and the checks alike.
     if (config == .object) {
-        if (config.object.contains(family.key)) {
+        if (src.get(config, family.key) != .null_value) {
             c.report("{s}: `{s}` is set in preflight.json beside it, not here\n", .{ path, family.key });
             return error.InvalidWorkflowConfig;
         }
@@ -169,7 +169,7 @@ pub fn configuration(c: src.Context, path: []const u8) !src.Value {
             c.report("{s}: {s}\n", .{ preflight, family.refusal });
             return error.InvalidWorkflowConfig;
         };
-        if (policy != .null) try config.object.put(c.a, family.key, policy);
+        if (policy != .null_value) config = try src.with(c.a, config, family.key, policy);
     }
     return config;
 }
@@ -351,7 +351,7 @@ test "caller generation validates pins and output paths before replacing files" 
     try std.testing.expectEqualStrings("kept\n", try c.read("kept.yml"));
     const config = try src.parseValue(a, "{}");
     try std.testing.expectError(error.InvalidPreflightPin, render(a, config, "main", ".", false, "ci.yml", 0));
-    try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null, "", ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null_value, "", ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d", "../escape", false, "ci.yml", 0));
 }
 
@@ -432,7 +432,7 @@ test "caller output refuses symlink files and directories and propagates write f
 }
 
 fn allocationRender(a: std.mem.Allocator) !void {
-    const parsed = try src.parsedValue(a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}");
+    var parsed = try src.parsedValue(a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}");
     defer parsed.deinit();
     // Rendering uses an arena by contract. Exercise each allocation in the
     // arena's growth, and verify its error cleanup against the leak checker.

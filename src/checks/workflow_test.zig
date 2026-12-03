@@ -268,8 +268,8 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
     var config = try src.parseValue(a, try read(a, "sample/ci/workflow.json"));
     // `plan` reads the macOS targets that link a framework from the sample's build (none
     // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
-    try config.object.put(a, "sdk_targets", .{ .array = .init(a) });
-    try config.object.put(a, "fuzzed", .{ .bool = true });
+    config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
+    config = try src.with(a, config, "fuzzed", .{ .boolean = true });
     try std.testing.expectEqual(@as(usize, 1), (try matrix.plan(a, config, .fuzz)).len);
     for (std.enums.values(matrix.Tier)) |tier| {
         const jobs = try matrix.plan(a, config, tier);

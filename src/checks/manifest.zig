@@ -156,11 +156,13 @@ fn check(c: *src.Context, listed: []const []const u8, roots: []const []const u8,
     var wanted: std.ArrayList([]const u8) = .empty;
     try wanted.appendSlice(c.a, &shipped);
     try wanted.appendSlice(c.a, roots);
-    if (extra != .null and extra != .object) {
+    if (extra != .null_value and extra != .object) {
         c.fail("ci/preflight.json: shipped maps each path to its reason", .{});
         return;
     }
-    if (extra == .object) for (extra.object.keys(), extra.object.values()) |path, reason| {
+    if (extra == .object) for (extra.object) |member| {
+        const path = member.key;
+        const reason = member.value;
         if ((try src.string(reason, "")).len == 0) c.fail("ci/preflight.json: shipped: {s}: say why a consumer's build needs it", .{path});
         try wanted.append(c.a, path);
     };
@@ -189,10 +191,10 @@ test "a package ships its build, its sources and what a user reads, and nothing 
     for ([_][]const u8{ "src", "bench", ".github", "data", "fixtures" }) |dir| try tmp.dir.createDirPath(io, dir);
     var c: src.Context = .{ .a = a, .io = io, .dir = .of(tmp.dir) };
     const exact = shipped ++ [_][]const u8{"src"};
-    try check(&c, &exact, &.{"src"}, .null);
+    try check(&c, &exact, &.{"src"}, .null_value);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     // Benchmarks, CI and a missing changelog.
-    try check(&c, &.{ "build.zig", "build.zig.zon", "LICENSE", "README.md", "src", "bench", ".github" }, &.{"src"}, .null);
+    try check(&c, &.{ "build.zig", "build.zig.zon", "LICENSE", "README.md", "src", "bench", ".github" }, &.{"src"}, .null_value);
     try std.testing.expectEqual(@as(usize, 3), c.errors);
     c.errors = 0;
     const data = try src.parseValue(a, "{\"data\":\"the tables the module embeds\",\"fixtures\":\"\"}");
@@ -209,11 +211,11 @@ test "a path .paths names must exist" {
     for (shipped) |file| if (!std.mem.eql(u8, file, "LICENSE")) try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "" });
     try tmp.dir.createDirPath(io, "src");
     var c: src.Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir) };
-    try check(&c, &(shipped ++ [_][]const u8{"src"}), &.{"src"}, .null);
+    try check(&c, &(shipped ++ [_][]const u8{"src"}), &.{"src"}, .null_value);
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     // Nor is a file the package does not have required of it.
     c.errors = 0;
-    try check(&c, &.{ "build.zig", "build.zig.zon", "README.md", "CHANGELOG.md", "src" }, &.{"src"}, .null);
+    try check(&c, &.{ "build.zig", "build.zig.zon", "README.md", "CHANGELOG.md", "src" }, &.{"src"}, .null_value);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
 }
 

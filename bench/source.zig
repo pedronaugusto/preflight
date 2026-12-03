@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
         .gpa = init.gpa,
         .io = init.io,
         .dir = dir,
-        .config = (try std.json.parseFromSlice(checks.source.Value, a, "{\"glint_paths\":[\"src\"],\"function_limits\":{\"src/**\":120}}", .{})).value,
+        .config = try checks.source.parseValue(a, "{\"glint_paths\":[\"src\"],\"function_limits\":{\"src/**\":120}}"),
     };
     defer context.scratch.deinit();
     var buffer: [4096]u8 = undefined;

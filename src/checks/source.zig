@@ -8,28 +8,44 @@ const gantry = @import("gantry");
 const configure = @import("../configure.zig");
 const family = @import("../family.zig");
 
-pub const Value = std.json.Value;
+/// A configuration's JSON, as strand reads it: its numbers as the digits written, its objects'
+/// members in the order written. Read through `get`, `string`, `number`, `integer` and `items`.
+pub const Value = strand.json.Value;
 
-/// The JSON `text` holds, as std's dynamic value, read by strand's parser: bounded in depth,
-/// items and memory, each number converted from its digits, a key given twice refused, and
-/// every string copied, so the value outlives `text`. Its memory is `a`'s, an arena's.
+/// An object's member: its key and its value.
+pub const Member = std.meta.Child(@FieldType(Value, "object"));
+
+/// The JSON `text` holds, read by strand's parser: bounded in depth, items and memory, a key
+/// given twice refused. Its memory is `a`'s, an arena's: one parser, `parsedValue`'s, which the
+/// fuzz target reaches through here.
 pub fn parseValue(a: std.mem.Allocator, text: []const u8) !Value {
     return (try parsedValue(a, text)).value;
 }
 
-/// `parseValue`, owning its memory: `deinit` frees it.
-pub fn parsedValue(gpa: std.mem.Allocator, text: []const u8) !std.json.Parsed(Value) {
-    return strand.json.parseStdValue(gpa, text, .{});
+/// The JSON `text` holds, owning its memory and every string: `deinit` frees it.
+pub fn parsedValue(gpa: std.mem.Allocator, text: []const u8) !strand.core.Parsed(Value) {
+    return strand.json.parseOwned(Value, gpa, text, .{});
 }
 
 /// `value` written as JSON by strand's checked writer (a string that is no UTF-8 is refused),
-/// into memory of `a`'s. A dynamic value is converted through scratch of `a`'s.
+/// into memory of `a`'s.
 pub fn writeJson(a: std.mem.Allocator, value: anytype, options: strand.json.WriteOptions) ![]u8 {
-    var given = options;
-    if (@TypeOf(value) == Value and given.scratch.len == 0) given.scratch = try a.alloc(u8, 1 << 20);
     var out: std.Io.Writer.Allocating = .init(a);
-    try strand.json.write(&out.writer, value, given);
+    try strand.json.write(&out.writer, value, options);
     return out.written();
+}
+
+/// The object `v` with `key` holding `member`: in its place where `v` has the key, else after
+/// its members. A value read is never changed in place: the configuration a check adds to (the
+/// lint's test roots, the planner's SDK targets) is a new one.
+pub fn with(a: std.mem.Allocator, v: Value, key: []const u8, member: Value) !Value {
+    const members: []const Member = if (v == .object) v.object else &.{};
+    for (members, 0..) |existing, i| if (std.mem.eql(u8, existing.key, key)) {
+        const changed = try a.dupe(Member, members);
+        changed[i].value = member;
+        return .{ .object = changed };
+    };
+    return .{ .object = try std.mem.concat(a, Member, &.{ members, &.{.{ .key = key, .value = member }} }) };
 }
 /// What a context is lent is owned where it is opened (`owned.zig`).
 pub const OwnedDir = @import("../owned.zig").OwnedDir;
@@ -181,7 +197,7 @@ pub const Context = struct {
     /// The configuration at `path`, or an empty one when the file does not exist:
     /// every option has a default, so a package needs no file to start.
     pub fn options(c: Context, path: []const u8) !Value {
-        if (!try c.exists(path)) return .{ .object = .empty };
+        if (!try c.exists(path)) return .{ .object = &.{} };
         return c.json(path);
     }
 
@@ -212,7 +228,14 @@ pub fn policy(config: Value) family.Policy {
 }
 
 pub fn get(v: Value, key: []const u8) Value {
-    return if (v == .object) v.object.get(key) orelse .null else .null;
+    if (v != .object) return .null_value;
+    for (v.object) |member| if (std.mem.eql(u8, member.key, key)) return member.value;
+    return .null_value;
+}
+
+/// The whole number `v` writes, or null for any other value, a fraction or an exponent among them.
+pub fn integer(v: Value) ?i64 {
+    return if (v == .number) std.fmt.parseInt(i64, v.number, 10) catch null else null;
 }
 
 /// A value of the wrong type where a configuration names one: refused,
@@ -223,7 +246,7 @@ pub const TypeError = error{InvalidConfiguration};
 pub fn string(v: Value, fallback: []const u8) TypeError![]const u8 {
     return switch (v) {
         .string => |text| text,
-        .null => fallback,
+        .null_value => fallback,
         else => error.InvalidConfiguration,
     };
 }
@@ -231,8 +254,8 @@ pub fn string(v: Value, fallback: []const u8) TypeError![]const u8 {
 /// The count `v`, or `fallback` when it is absent (`null`).
 pub fn number(v: Value, fallback: usize) TypeError!usize {
     return switch (v) {
-        .integer => |n| std.math.cast(usize, n) orelse error.InvalidConfiguration,
-        .null => fallback,
+        .number => |digits| std.fmt.parseInt(usize, digits, 10) catch error.InvalidConfiguration,
+        .null_value => fallback,
         else => error.InvalidConfiguration,
     };
 }
@@ -240,8 +263,8 @@ pub fn number(v: Value, fallback: usize) TypeError!usize {
 /// The array `v`, or none when it is absent (`null`).
 pub fn items(v: Value) TypeError![]const Value {
     return switch (v) {
-        .array => |list| list.items,
-        .null => &.{},
+        .array => |list| list,
+        .null_value => &.{},
         else => error.InvalidConfiguration,
     };
 }
@@ -306,7 +329,7 @@ pub fn testPaths(a: std.mem.Allocator, config: Value) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     try out.appendSlice(a, &test_files);
     const patterns = get(config, "test_support");
-    if (patterns == .null) try out.appendSlice(a, &default_support) else for (try items(patterns)) |pattern| {
+    if (patterns == .null_value) try out.appendSlice(a, &default_support) else for (try items(patterns)) |pattern| {
         if (pattern != .string) return error.InvalidTestSupport;
         try out.append(a, pattern.string);
     }
@@ -354,7 +377,7 @@ pub const Source = struct {
 /// lint and the structure check both walk.
 pub fn roots(a: std.mem.Allocator, config: Value) ![]const []const u8 {
     const named = get(config, "sources");
-    if (named == .null) return &.{"src"};
+    if (named == .null_value) return &.{"src"};
     const out = try a.alloc([]const u8, (try items(named)).len);
     for (try items(named), out) |root, *path| path.* = try string(root, "src");
     return out;
@@ -434,7 +457,7 @@ test "one dialect: a component star stays in its directory, test code has one de
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const defaults: Value = .null;
+    const defaults: Value = .null_value;
     try std.testing.expect(try testCode(a, "src/deep/x_test.zig", defaults));
     try std.testing.expect(try testCode(a, "src/test_x.zig", defaults));
     try std.testing.expect(try testCode(a, "src/tests.zig", defaults));
@@ -491,7 +514,7 @@ test "a test root matches its source whichever separator either path uses" {
 }
 
 test "a configuration value of the wrong type is refused; only an absent one takes the default" {
-    const parsed = try parsedValue(std.testing.allocator,
+    var parsed = try parsedValue(std.testing.allocator,
         \\{"compile_step": 3, "name": "x", "count": -1, "list": "a", "none": null}
     );
     defer parsed.deinit();
@@ -518,7 +541,7 @@ test "a configuration that is there and cannot be read is the error, not every d
     defer arena.deinit();
     const c: Context = .{ .a = arena.allocator(), .io = fio.io(), .dir = .of(tmp.dir) };
     try std.testing.expect(!try c.exists("absent.json"));
-    try std.testing.expectEqual(@as(usize, 0), (try c.options("absent.json")).object.count());
+    try std.testing.expectEqual(@as(usize, 0), (try c.options("absent.json")).object.len);
     try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .dirAccess, .n = 1 } }, .fault = .{ .fail = error.AccessDenied } }});
     // Before, this was an empty configuration: every option at its default.
     try std.testing.expectError(error.AccessDenied, c.options("preflight.json"));

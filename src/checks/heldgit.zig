@@ -52,16 +52,16 @@ pub var problem: []const u8 = "";
 /// The held git `config` (all of `ci/workflow.json`) names; null where it names none.
 pub fn parse(config: src.Value) error{InvalidHeldGit}!?Held {
     const value = src.get(config, "git");
-    if (value == .null) return null;
+    if (value == .null_value) return null;
     if (value != .object) return refuse("git is an object: {\"version\": \"2.56.0\", \"sha256\": ..., \"windows\": {\"x86_64\": ..., \"aarch64\": ...}}; `preflight held-git pin <version>` writes it");
-    for (value.object.keys()) |key| if (!isOneOf(key, &.{ "version", "sha256", "windows" })) return refuse("git takes version, sha256 and windows, nothing else");
+    for (value.object) |member| if (!isOneOf(member.key, &.{ "version", "sha256", "windows" })) return refuse("git takes version, sha256 and windows, nothing else");
     const version = string(value, "version") orelse return refuse("git.version is a release, as 2.56.0");
     if (!isRelease(version)) return refuse("git.version is a release, three numbers, as 2.56.0");
     const sha256 = string(value, "sha256") orelse return refuse("git.sha256 is the sha256 of git-<version>.tar.xz, 64 lowercase hex digits");
     if (!isDigest(sha256)) return refuse("git.sha256 is the sha256 of git-<version>.tar.xz, 64 lowercase hex digits");
     const windows = src.get(value, "windows");
     if (windows != .object) return refuse("git.windows holds the sha256 of each Git for Windows portable build: {\"x86_64\": ..., \"aarch64\": ...}");
-    for (windows.object.keys()) |key| if (!isOneOf(key, &.{ "x86_64", "aarch64" })) return refuse("git.windows takes x86_64 and aarch64, nothing else");
+    for (windows.object) |member| if (!isOneOf(member.key, &.{ "x86_64", "aarch64" })) return refuse("git.windows takes x86_64 and aarch64, nothing else");
     const x86 = string(windows, "x86_64") orelse return refuse("git.windows.x86_64 is the sha256 of PortableGit-<version>-64-bit.7z.exe");
     const arm = string(windows, "aarch64") orelse return refuse("git.windows.aarch64 is the sha256 of PortableGit-<version>-arm64.7z.exe");
     if (!isDigest(x86) or !isDigest(arm)) return refuse("git.windows's hashes are sha256s, 64 lowercase hex digits");
@@ -726,20 +726,15 @@ pub fn pin(c: *src.Context, path: []const u8, version: []const u8) !void {
             return error.CheckFailed;
         });
     }
-    var config = try c.options(path);
+    const config = try c.options(path);
     if (config != .object) {
         c.fail("held-git-pin: {s} is no JSON object", .{path});
         return error.CheckFailed;
     }
-    var windows: std.json.ObjectMap = .empty;
-    try windows.put(c.a, "x86_64", .{ .string = &hashes[1] });
-    try windows.put(c.a, "aarch64", .{ .string = &hashes[2] });
-    var git: std.json.ObjectMap = .empty;
-    try git.put(c.a, "version", .{ .string = version });
-    try git.put(c.a, "sha256", .{ .string = &hashes[0] });
-    try git.put(c.a, "windows", .{ .object = windows });
-    try config.object.put(c.a, "git", .{ .object = git });
-    const text = try src.writeJson(c.a, config, .{ .whitespace = .indent_2 });
+    const windows: src.Value = .{ .object = try c.a.dupe(src.Member, &.{ .{ .key = "x86_64", .value = .{ .string = &hashes[1] } }, .{ .key = "aarch64", .value = .{ .string = &hashes[2] } } }) };
+    const git: src.Value = .{ .object = try c.a.dupe(src.Member, &.{ .{ .key = "version", .value = .{ .string = version } }, .{ .key = "sha256", .value = .{ .string = &hashes[0] } }, .{ .key = "windows", .value = windows } }) };
+    const pinned = try src.with(c.a, config, "git", git);
+    const text = try src.writeJson(c.a, pinned, .{ .whitespace = .indent_2 });
     try c.directory().writeFile(c.io, .{ .sub_path = path, .data = try std.mem.concat(c.a, u8, &.{ text, "\n" }) });
     c.report("held-git-pin: {s} holds git {s}\n", .{ path, version });
 }
@@ -749,12 +744,12 @@ test "a held git is a release and three sha256s, each refused by name" {
     const tarball_sha = "26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3";
     const good = try a.print("{{\"git\": {{\"version\": \"2.56.0\", \"sha256\": \"{s}\", \"windows\": {{\"x86_64\": \"{s}\", \"aarch64\": \"{s}\"}}}}}}", .{ tarball_sha, tarball_sha, tarball_sha });
     defer a.free(good);
-    const parsed = try src.parsedValue(a, good);
+    var parsed = try src.parsedValue(a, good);
     defer parsed.deinit();
     const held = (try parse(parsed.value)).?;
     try std.testing.expectEqualStrings("2.56.0", held.version);
     try std.testing.expectEqualStrings(tarball_sha, held.windows_aarch64);
-    const none = try src.parsedValue(a, "{\"targets\": []}");
+    var none = try src.parsedValue(a, "{\"targets\": []}");
     defer none.deinit();
     try std.testing.expectEqual(null, try parse(none.value));
     for ([_][]const u8{
@@ -763,7 +758,7 @@ test "a held git is a release and three sha256s, each refused by name" {
         "{\"git\": {\"version\": \"2.56.0\", \"sha256\": \"ABC\", \"windows\": {}}}",
         "{\"git\": {\"version\": \"2.56.0\", \"latest\": true}}",
     }) |text| {
-        const bad = try src.parsedValue(a, text);
+        var bad = try src.parsedValue(a, text);
         defer bad.deinit();
         try std.testing.expectError(error.InvalidHeldGit, parse(bad.value));
         try std.testing.expect(problem.len != 0);

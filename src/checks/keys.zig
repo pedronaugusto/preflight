@@ -55,7 +55,8 @@ pub fn hint(a: std.mem.Allocator, file: File, key: []const u8) ![]const u8 {
 /// by name. `config` is the file as written.
 pub fn refuseUnknown(c: *src.Context, path: []const u8, config: src.Value, file: File) !void {
     if (config != .object) return;
-    for (config.object.keys()) |key| {
+    for (config.object) |member| {
+        const key = member.key;
         if (known(file, key)) continue;
         c.fail("{s}: `{s}` is not a key of this file{s}", .{ path, key, try hint(c.a, file, key) });
     }

@@ -71,7 +71,7 @@ fn names(entry: []const u8, container: []const u8, name: []const u8) bool {
 
 fn isTrusted(trusted: src.Value, container: []const u8, name: []const u8) bool {
     if (trusted != .object) return false;
-    for (trusted.object.keys()) |entry| if (names(entry, container, name)) return true;
+    for (trusted.object) |member| if (names(member.key, container, name)) return true;
     return false;
 }
 
@@ -299,7 +299,7 @@ test "a parser a property reaches through the package's pipeline, file to file, 
             \\test "scan" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null);
+    const r = try report(a, &sources, &.{}, .null_value);
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
     try std.testing.expectEqualStrings("parseLockfile", r.unfuzzed[0].name);
@@ -329,7 +329,7 @@ test "a parser reached by a long path and then a short one is fuzzed, whichever 
             \\test "chain" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null);
+    const r = try report(a, &sources, &.{}, .null_value);
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }
@@ -393,8 +393,8 @@ test "a fuzz target in a test root the source checks do not walk reaches the pac
             \\test "fuzz: any bytes parse" { try shakedown.check(gpa, 0, parsesAnyBytes, .{}); }
         ),
     };
-    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null)).unfuzzed.len);
-    const r = try report(a, &sources, &tests, .null);
+    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null_value)).unfuzzed.len);
+    const r = try report(a, &sources, &tests, .null_value);
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }

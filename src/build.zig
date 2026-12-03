@@ -547,12 +547,6 @@ fn addCommandSteps(b: *std.Build, package: *std.Build, executable: Tool, config:
     docs.addPassthruArgs();
     docs.setCwd(package.path("."));
     configure.claim(b, "docs", "Render a configured documentation region").dependOn(&docs.step);
-    const deprecations = executable.run(b);
-    deprecations.addArgs(&.{ "deprecations", "--std" });
-    deprecations.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
-    deprecations.addPassthruArgs();
-    deprecations.setCwd(package.path("."));
-    configure.claim(b, "deprecations", "List what this Zig release deprecated, rewritten; -- --write applies it").dependOn(&deprecations.step);
 }
 
 /// The source checks' steps, and the runs of the configuration's `extra_checks`: after the

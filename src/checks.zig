@@ -89,7 +89,6 @@ test {
     _ = paths;
     _ = phases;
     _ = @import("checks/workflow_test.zig");
-    _ = @import("deprecations.zig");
 }
 
 test "every integration test is in one part of two, and each part's names are integration tests" {

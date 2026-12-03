@@ -64,6 +64,15 @@ pub const Config = struct {
     /// git (`git` in ci/workflow.json) is on the machine already, built from git's
     /// own release, and `git` beside it is refused.
     vm_packages: []const []const u8 = &.{},
+    /// Trees put under `/usr/local` on the riscv64 machine (`-Dci-vm`), after the package's
+    /// held git, each as it is laid out (`bin/<program>`, which the machine's path has first):
+    /// a program the tests need at a release Alpine's repositories do not carry (relic's
+    /// git-lfs 3.8.0, which its LFS comparisons are held to, where Alpine's is 3.7.1). A tree
+    /// is the package's to make, from a lazy dependency on the release's own build for the
+    /// machine, so a build that runs nothing on the machine fetches nothing. They are the
+    /// riscv64 machine's alone: a tree holds riscv64 programs, and the FreeBSD machine is not
+    /// given them.
+    vm_trees: []const std.Build.LazyPath = &.{},
     /// Test binaries that run whole, on shard 1/n of a sharded job, and not at all on the others:
     /// tests that answer each other or a step of the host's beside the run, which a split would
     /// leave waiting on a side that never ran. A host step of such a binary runs where its
@@ -359,7 +368,7 @@ const Steps = struct {
         if (policy == .family) releaseModes(b, config);
         record.counts(b, config.tests, executable, counted);
         // Last, so that every run the gate added is in front of the machine too.
-        if (steps.vm) vm.add(b, config.tests, package, pkg, executable, host, config.vm_packages);
+        if (steps.vm) vm.add(b, config.tests, package, pkg, executable, host, config.vm_packages, config.vm_trees);
         // `ci-test`, the hosted test jobs' step, is the tests as every walk above left them;
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.

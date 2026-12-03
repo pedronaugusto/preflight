@@ -32,8 +32,11 @@ const Entry = struct { rule: glint.Rule, weight: Weight };
 /// without parentheses (Z034) gate, so a package fixes them while 0.17 still reads them, before
 /// they stop its build. The Zig style rules are reported until a package is clean under them and
 /// gates them itself. A private declaration its file never names (D001) is dead code or a use
-/// gone missing, and is reported. The readability report (Z024) stays off, as the fork's
-/// selection kept it.
+/// gone missing, and is reported. A container whose teardown frees each element on its own
+/// (P015), one free per element where a pool or arena would free them at once, is reported:
+/// glint leaves the rule off until it is named, and preflight names it so every package sees its
+/// sites before one gates it. The readability report (Z024) stays off, as the fork's selection
+/// kept it.
 const defaults = [_]Entry{
     .{ .rule = .Z003, .weight = .gate },
     .{ .rule = .Z011, .weight = .finding },
@@ -53,6 +56,7 @@ const defaults = [_]Entry{
     .{ .rule = .Z031, .weight = .report },
     .{ .rule = .Z032, .weight = .report },
     .{ .rule = .D001, .weight = .report },
+    .{ .rule = .P015, .weight = .report },
     .{ .rule = .P007, .weight = .finding },
     .{ .rule = .P008, .weight = .finding },
     .{ .rule = .P009, .weight = .finding },
@@ -562,6 +566,19 @@ fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
 
 /// What a package of the tests ships, as most do: its build files and its sources.
 const test_shipped: []const []const u8 = &.{ "build.zig", "build.zig.zon", "src" };
+
+test "the default policy reports P015's per-element teardowns, which glint leaves off until a run names the rule" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    try std.testing.expect(glint.Rule.P015.optIn());
+    for ([_][]const u8{ "{}", "{\"policy\":\"family\"}" }) |text| {
+        const policy = (try parse(&c, try parsed(c.a, text), test_shipped)).?;
+        try std.testing.expectEqual(.report, policy.base.level(.P015));
+        try std.testing.expect(!policy.fails(.P015));
+    }
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+}
 
 test "the default policy gates correctness, weighs the shipped bans as findings under the family's policy, and reports the rest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

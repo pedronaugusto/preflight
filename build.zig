@@ -100,6 +100,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" },
     .{ .part = 2, .name = "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" },
     .{ .part = 2, .name = "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" },
+    .{ .part = 1, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
     .{ .part = 1, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 1, .name = "an extra check that runs a step the lint sits under is refused by name before it runs" },
     .{ .part = 1, .name = "an extra check beside the lint runs and passes" },
@@ -463,7 +464,7 @@ fn suiteOptions(b: *std.Build, fixture_tests: bool) *std.Build.Step.Options {
 /// The preflight program of `package`, built in `b` (`ci.programModule`). Null
 /// while a lazy dependency is still to be fetched.
 fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Step.Compile {
-    return b.addExecutable(.{ .name = "preflight", .root_module = ci.programModule(b, package, target) orelse return pendingNull(b) });
+    return b.addExecutable(.{ .name = "preflight", .root_module = ci.programModule(b, package, target, null) orelse return pendingNull(b) });
 }
 
 /// Ends a configure pass that waits for a lazy dependency, with the CI options
@@ -516,7 +517,7 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
     }
     for (chosen.items) |runner| {
         const target = b.resolveTargetQuery(runner.query);
-        const executable = b.addExecutable(.{ .name = "preflight", .root_module = ci.programModule(b, b, target) orelse {
+        const executable = b.addExecutable(.{ .name = "preflight", .root_module = ci.programModule(b, b, target, null) orelse {
             pending(b);
             return false;
         } });

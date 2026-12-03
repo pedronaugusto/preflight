@@ -452,7 +452,7 @@ fn optionName(token: []const u8) []const u8 {
 /// Whether a hosted runner, `os`, is a machine of this one's system and CPU: a build refuses
 /// a host by both (an x86_64 Linux runner's KVM machine is no aarch64 Linux host's).
 fn runsHere(os: []const u8) bool {
-    return checks.matrix.runsOn(os, builtin.os.tag, builtin.cpu.arch);
+    return checks.matrix.runsOn(os, builtin.target.os.tag, builtin.target.cpu.arch);
 }
 
 const Refusing = struct {
@@ -890,7 +890,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
 /// The bay the toolchain put beside this program, where it is there: the hosted runner's.
 fn heldBay(c: src.Context) !?[]const u8 {
     const self = try std.process.executablePathAlloc(c.io, c.a);
-    const bay = try std.Io.Dir.path.join(c.a, &.{ std.Io.Dir.path.dirname(self) orelse ".", if (builtin.os.tag == .windows) "bay.exe" else "bay" });
+    const bay = try std.Io.Dir.path.join(c.a, &.{ std.Io.Dir.path.dirname(self) orelse ".", if (builtin.target.os.tag == .windows) "bay.exe" else "bay" });
     std.Io.Dir.cwd().access(c.io, bay, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,

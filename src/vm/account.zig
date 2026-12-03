@@ -211,12 +211,12 @@ test "the account's name is the host's USER, then LOGNAME, else user" {
 
 /// Whether this program is built for a target only a test machine runs (vm.zig's
 /// `machineFor`): no hosted runner is riscv64 Linux or x86_64 FreeBSD.
-const on_machine = (builtin.os.tag == .linux and builtin.cpu.arch == .riscv64) or (builtin.os.tag == .freebsd and builtin.cpu.arch == .x86_64);
+const on_machine = (builtin.target.os.tag == .linux and builtin.target.cpu.arch == .riscv64) or (builtin.target.os.tag == .freebsd and builtin.target.cpu.arch == .x86_64);
 
 test "on a test machine, the program's user has an account whose home is HOME" {
     if (!on_machine) return error.SkipZigTest;
     const home = std.testing.environ.getPosix("HOME") orelse return error.NoHome;
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         // FreeBSD's lookup, through the databases pwd_mkdb made.
         .freebsd => {
             const entry = std.c.getpwuid(std.c.getuid()) orelse return error.NoAccount;

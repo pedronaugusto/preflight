@@ -181,7 +181,7 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
 }
 
 test "a failing advisory job leaves the run green, its outcome in the summary and a warning on the run" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

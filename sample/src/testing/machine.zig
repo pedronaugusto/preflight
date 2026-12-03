@@ -26,7 +26,7 @@ const change_wait = 1200;
 
 /// Whether this is the sample's FreeBSD run: its build made the channel.
 fn onMachine() bool {
-    if (builtin.os.tag != .freebsd) return false;
+    if (builtin.target.os.tag != .freebsd) return false;
     std.Io.Dir.cwd().access(std.testing.io, channel, .{}) catch return false;
     return true;
 }
@@ -42,7 +42,7 @@ test "what a test makes beside the FreeBSD machine's scratch reaches the host" {
         error.FileNotFound => {},
         else => |e| return e,
     };
-    try cwd.symLink(io, std.fs.path.basename(made_file), made_link, .{});
+    try cwd.symLink(io, std.Io.Dir.path.basename(made_file), made_link, .{});
 }
 
 test "the FreeBSD machine's scratch holds while the host changes the share's directory under it" {

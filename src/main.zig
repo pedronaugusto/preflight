@@ -372,19 +372,53 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
     const workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
     var refusing: Refusing = .{ .c = c };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
+    // Each option the build does not declare, reported at the first job that passes it.
+    var dead: std.array_hash_map.String(void) = .empty;
     for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
         // A job in a directory of its own runs another build; `preflight-` steps are preflight's commands.
         if (job.directory.len != 0 or std.mem.startsWith(u8, job.step, "preflight-")) continue;
-        // The job's options alone, as its runner configures the build.
+        // The job's options alone, as its runner configures the build. One ci/workflow.json hands
+        // the job that the build does not declare is refused: the job's configure would refuse
+        // it, on GitHub and nowhere before. The plan's own (`-Doptimize`, `-Dci-…`) are not the
+        // package's to drop: a build without them runs its jobs elsewhere (preflight's, in its
+        // sample).
         var declared: std.ArrayList([]const u8) = .empty;
         var tokens = std.mem.tokenizeAny(u8, job.args, " \t\r\n");
-        while (tokens.next()) |token| if (declares(base, token)) try declared.append(c.a, token);
+        while (tokens.next()) |token| {
+            if (declares(base, token)) {
+                try declared.append(c.a, token);
+            } else if (try deadOrigin(c.a, workflow, token)) |origin| {
+                if ((try dead.getOrPut(c.a, optionName(token))).found_existing) continue;
+                c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
+            }
+        }
         try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, declared.items), job.step);
     };
 }
 
-/// Whether `token` is an option `-Dname[=value]` the configured build declares: one it does not
-/// is the development build's to take (bay's `-Doptimize`), and the configuring would refuse it.
+/// Where ci/workflow.json hands the jobs `token`: `build_args`, a tier's `suite_args`, a target's
+/// or a job's `args`; null where it does not, an option preflight's plan gives.
+fn deadOrigin(a: std.mem.Allocator, workflow: src.Value, token: []const u8) !?[]const u8 {
+    if (try holds(a, src.get(workflow, "build_args"), token)) return "build_args";
+    const suite = src.get(workflow, "suite_args");
+    if (suite == .object) for (suite.object) |member| {
+        if (try holds(a, member.value, token)) return try a.print("suite_args.{s}", .{member.key});
+    };
+    for (try src.items(src.get(workflow, "targets"))) |target| if (target == .object and try holds(a, src.get(target, "args"), token))
+        return try a.print("target {s}'s args", .{try src.string(src.get(target, "target"), "")});
+    for (try src.items(src.get(workflow, "jobs"))) |job| if (job == .object and try holds(a, src.get(job, "args"), token))
+        return try a.print("job {s}'s args", .{try src.string(src.get(job, "name"), "")});
+    return null;
+}
+
+/// Whether the list of strings `value` holds `token`.
+fn holds(a: std.mem.Allocator, value: src.Value, token: []const u8) !bool {
+    if (value != .array) return false;
+    for (try src.strings(a, value)) |each| if (std.mem.eql(u8, each, token)) return true;
+    return false;
+}
+
+/// Whether `token` is an option `-Dname[=value]` the configured build declares.
 fn declares(snapshot: facts.Snapshot, token: []const u8) bool {
     if (!std.mem.startsWith(u8, token, "-D")) return false;
     for (snapshot.config.available_options) |available| {

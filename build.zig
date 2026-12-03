@@ -102,7 +102,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 1, .name = "an extra check that runs a step the lint sits under is refused by name before it runs" },
     .{ .part = 1, .name = "an extra check beside the lint runs and passes" },
-    .{ .part = 1, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, and a step it has none of" },
+    .{ .part = 1, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, and an option it does not declare" },
     .{ .part = 2, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
     .{ .part = 2, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 1, .name = "hosted output appends to existing records" },

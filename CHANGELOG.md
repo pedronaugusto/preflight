@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The lint refuses an option ci/workflow.json hands a tier's job (in `build_args`, a tier's `suite_args`, a target's or a job's `args`) that the build does not declare, naming the job and where the option is given: the job's configure refuses it, on the hosted run and nowhere before (strand's legs passing `-Dschema` after strand dropped it). The lint dropped such an option from its reading of the job without a word.
+
 ### Changed
 
 - The lint's compiled roots compile once what would be one object: a test two steps share, and a module the build makes again alike for each step that builds it (warp's `warpModule` for each program and check), compared by root file, target, mode, flags and imports, an options module by its source but for its text values and paths, which name records and choose no code. Each root re-analyzes std and what it reaches, so every duplicate was a cold lint's time twice.

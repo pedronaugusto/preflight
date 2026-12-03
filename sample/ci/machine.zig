@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
         }
         var target: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const link = target[0..try cwd.readLink(io, machine.made_link, &target)];
-        if (!std.mem.eql(u8, link, std.fs.path.basename(machine.made_file))) return named(io, machine.made_link, error.NotTheTestsLink);
+        if (!std.mem.eql(u8, link, std.Io.Dir.path.basename(machine.made_file))) return named(io, machine.made_link, error.NotTheTestsLink);
         try cwd.deleteFile(io, machine.made_link);
         try cwd.deleteFile(io, machine.made_file);
         try cwd.deleteTree(io, machine.made_dir);

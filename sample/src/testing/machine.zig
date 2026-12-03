@@ -26,7 +26,7 @@ const change_wait = 1200;
 
 /// Whether this is the sample's FreeBSD run: its build made the channel.
 fn onMachine() bool {
-    if (builtin.os.tag != .freebsd) return false;
+    if (builtin.target.os.tag != .freebsd) return false;
     std.Io.Dir.cwd().access(std.testing.io, channel, .{}) catch return false;
     return true;
 }

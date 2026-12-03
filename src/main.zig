@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
             // A hosted job asks first (`--find-git`), and restores, builds and saves the store
             // only where the step's output says it builds.
             const config = try c.options("ci/workflow.json");
-            const names_git = src.get(config, "git") != .null;
+            const names_git = src.get(config, "git") != .null_value;
             var build = false;
             if (names_git and (args.held_git or args.find_git or !hosted)) {
                 const held = checks.heldgit.parse(config) catch null;
@@ -92,7 +92,7 @@ pub fn main(init: std.process.Init) !void {
             const config = try c.options(args.config);
             if (args.zig_exe) |zig| c.zig = zig;
             const generator = src.get(src.get(config, "docs"), try a.print("zig build docs -- {s}", .{args.region}));
-            if (generator == .null) return error.UnknownDocumentationRegion;
+            if (generator == .null_value) return error.UnknownDocumentationRegion;
             try stdout(c, try checks.docs.generate(c, generator));
         },
         .snippets => |args| {
@@ -166,17 +166,17 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
     gate.dir = .of(job_dir.borrow().*);
     // The gate's build is developed with bay or not on its own account (preflight's sample is not).
     gate.bay = if (gate.developedWithBay()) c.bay orelse "bay" else null;
-    var linking: std.json.Array = .init(c.a);
+    var linking: std.ArrayList(src.Value) = .empty;
     for (try src.items(src.get(config.*, "targets"))) |target| {
         const options = try checks.matrix.crossOptions(c.a, config.*, target);
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         if (query.os_tag != .macos) continue;
         const snapshot = try facts.read(gate, c.zig, options);
-        if (try facts.linksFramework(c.a, snapshot)) try linking.append(.{ .string = name });
+        if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, .{ .string = name });
     }
-    try config.object.put(c.a, "sdk_targets", .{ .array = linking });
-    try config.object.put(c.a, "fuzzed", .{ .bool = try checks.manifest.declares(&gate, "shakedown") });
+    config.* = try src.with(c.a, config.*, "sdk_targets", .{ .array = linking.items });
+    config.* = try src.with(c.a, config.*, "fuzzed", .{ .boolean = try checks.manifest.declares(&gate, "shakedown") });
 }
 
 /// `gate`: what a release needs beside its hosted full and nightly runs, before `bay release` asks
@@ -267,16 +267,16 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         if (walked or !src.ownPath(root) or !try c.exists(root)) continue;
         try tests.append(a, try src.Source.parse(a, root, try c.read(root)));
     }
-    try config.object.put(a, "test_roots", .{ .array = root_values.toManaged(a) });
+    config = try src.with(a, config, "test_roots", .{ .array = root_values.items });
     var unrun_values: std.ArrayList(src.Value) = .empty;
     for (roots.unrun) |unrun| {
-        var entry: std.json.ObjectMap = .empty;
-        try entry.put(a, "root", .{ .string = unrun.root });
-        try entry.put(a, "artifacts", .{ .string = try std.mem.join(a, ", ", unrun.artifacts) });
-        try entry.put(a, "steps", .{ .string = try std.mem.join(a, ", ", steps) });
-        try unrun_values.append(a, .{ .object = entry });
+        try unrun_values.append(a, .{ .object = try a.dupe(src.Member, &.{
+            .{ .key = "root", .value = .{ .string = unrun.root } },
+            .{ .key = "artifacts", .value = .{ .string = try std.mem.join(a, ", ", unrun.artifacts) } },
+            .{ .key = "steps", .value = .{ .string = try std.mem.join(a, ", ", steps) } },
+        }) });
     }
-    try config.object.put(a, "unrun_test_roots", .{ .array = unrun_values.toManaged(a) });
+    config = try src.with(a, config, "unrun_test_roots", .{ .array = unrun_values.items });
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
     // The modules of the build for each target the CI runs, beside this machine's: a module only
     // one target's build adds is linted on every run, and an import of it names a module.

@@ -6,6 +6,7 @@
 //! else of the user's.
 const std = @import("std");
 const seam = @import("input.zig");
+const src = @import("source.zig");
 const test_options = @import("test_options");
 const workflow = @import("workflow.zig");
 const attributes = @import("attributes.zig");
@@ -48,7 +49,7 @@ const Package = struct {
         try p.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n");
         const config = "{}\n";
         try p.write("ci/workflow.json", config);
-        const parsed = (try std.json.parseFromSlice(std.json.Value, a, config, .{})).value;
+        const parsed = try src.parseValue(a, config);
         try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, pin, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, ".", &problem));

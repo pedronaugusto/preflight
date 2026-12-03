@@ -113,6 +113,14 @@
             .hash = "conduit-0.10.6-4rIA733oFgBi37NYDTJJBuPlqxPMZoT30YrMXRENSrxy",
             .lazy = true,
         },
+        // JSON and YAML read and written bounded: strand's parsers hold a document to limits and
+        // convert each number from its digits. Pinned at its land/strand-train commit, which the
+        // train moves onto strand's version commit.
+        .strand = .{
+            .url = "git+https://github.com/pedronaugusto/strand#4506032b5c09468bc1eb89214eece1a59beb57dc",
+            .hash = "strand-0.15.0-8LNWVrAzJwCSdpPei9wqF9sYlcFq-AL6_nmCrFS43143",
+            .lazy = true,
+        },
 
         .aegis = .{
             .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",

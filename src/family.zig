@@ -14,18 +14,26 @@ pub const key = "policy";
 pub const refusal = "policy: the one policy is \"family\" (`\"policy\": \"family\"` in ci/preflight.json); without the key preflight adapts to the project";
 
 /// The policy `value` names: none when it is absent, else `family`. Anything else is
-/// refused, so a misspelt policy can't quietly hold a project to none.
-pub fn of(value: std.json.Value) error{UnknownPolicy}!Policy {
-    return switch (value) {
-        .null => .adapt,
-        .string => |name| if (std.mem.eql(u8, name, "family")) .family else error.UnknownPolicy,
-        else => error.UnknownPolicy,
+/// refused, so a misspelt policy can't quietly hold a project to none. `value` is std's JSON
+/// value where the build runner reads the configuration, which builds every package and keeps
+/// std, and strand's where preflight's programs read it.
+pub fn of(value: anytype) error{UnknownPolicy}!Policy {
+    if (value == .string) return if (std.mem.eql(u8, value.string, "family")) .family else error.UnknownPolicy;
+    const absent = switch (@TypeOf(value)) {
+        std.json.Value => value == .null,
+        else => value == .null_value,
     };
+    return if (absent) .adapt else error.UnknownPolicy;
 }
 
 test "no policy adapts, `family` is the family's, and anything else is refused" {
-    try std.testing.expectEqual(Policy.adapt, try of(.null));
-    try std.testing.expectEqual(Policy.family, try of(.{ .string = "family" }));
-    try std.testing.expectError(error.UnknownPolicy, of(.{ .string = "famliy" }));
-    try std.testing.expectError(error.UnknownPolicy, of(.{ .bool = true }));
+    try std.testing.expectEqual(Policy.adapt, try of(@as(std.json.Value, .null)));
+    try std.testing.expectEqual(Policy.family, try of(@as(std.json.Value, .{ .string = "family" })));
+    try std.testing.expectError(error.UnknownPolicy, of(@as(std.json.Value, .{ .string = "famliy" })));
+    try std.testing.expectError(error.UnknownPolicy, of(@as(std.json.Value, .{ .bool = true })));
+    // Read by preflight's programs, with strand's value: the same.
+    const strand_value = @import("strand").json.Value;
+    try std.testing.expectEqual(Policy.adapt, try of(@as(strand_value, .null_value)));
+    try std.testing.expectEqual(Policy.family, try of(@as(strand_value, .{ .string = "family" })));
+    try std.testing.expectError(error.UnknownPolicy, of(@as(strand_value, .{ .boolean = true })));
 }

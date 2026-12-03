@@ -29,12 +29,14 @@ pub fn run(c: src.Context, env: *const std.process.Environ.Map) !void {
         const name = try c.a.print("preflight-{s}-{s}", .{ tier, sha });
         const found = try get(c, &client, token, try c.a.print("https://api.github.com/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repo, name }));
         const passed = for (try src.items(src.get(found, "artifacts"))) |artifact| {
-            if (src.get(artifact, "expired") == .bool and src.get(artifact, "expired").bool) continue;
+            const expired = src.get(artifact, "expired");
+            if (expired == .boolean and expired.boolean) continue;
             const run_of = src.get(artifact, "workflow_run");
             const id = src.get(run_of, "id");
-            if (id != .integer or (current != null and id.integer == current.?)) continue;
+            const run_id = src.integer(id) orelse continue;
+            if (current != null and run_id == current.?) continue;
             if (!proves(try src.string(src.get(artifact, "name"), ""), tier, sha)) continue;
-            c.report("{s} passed for {s}: run {d}\n", .{ name, sha, id.integer });
+            c.report("{s} passed for {s}: run {d}\n", .{ name, sha, run_id });
             break true;
         } else false;
         if (!passed) try missing.append(c.a, tier);
@@ -54,7 +56,7 @@ fn get(c: src.Context, client: *std.http.Client, token: []const u8, url: []const
         .privileged_headers = &.{.{ .name = "Authorization", .value = try c.a.print("Bearer {s}", .{token}) }},
     });
     if (result.status != .ok) return error.GithubRequestFailed;
-    return (try std.json.parseFromSlice(src.Value, c.a, output.written(), .{ .allocate = .alloc_always })).value;
+    return try src.parseValue(c.a, output.written());
 }
 
 test "a tag requires the release and nightly tiers' proofs, each named for its exact commit" {

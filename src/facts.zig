@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const src = @import("checks/source.zig");
 const seam = @import("checks/input.zig");
 const conduit = @import("conduit");
+const strand = @import("strand");
 const zig_version = @import("zig_version.zig");
 const configure = @import("configure.zig");
 pub const configuration = @import("facts/configuration.zig");
@@ -275,22 +276,30 @@ pub fn linksFramework(a: std.mem.Allocator, snapshot: Snapshot) !bool {
     return false;
 }
 
+/// `items`, indices into the configuration, as the numbers they are: the facts name a step by
+/// its index, which strand writes only as a number it is given.
+fn numbered(a: std.mem.Allocator, items: anytype) ![]const u32 {
+    const out = try a.alloc(u32, items.len);
+    for (items, out) |item, *number| number.* = @backingInt(item);
+    return out;
+}
+
 pub fn write(a: std.mem.Allocator, snapshot: Snapshot, writer: *Io.Writer) !void {
     const c = &snapshot.config;
     var modules: std.AutoHashMapUnmanaged(C.Module.Index, void) = .empty;
     var pending: std.ArrayList(C.Module.Index) = .empty;
     try writer.writeAll("{\"protocol\":1,\"zig\":");
-    try std.json.Stringify.value(builtin.zig_version_string, .{}, writer);
+    try strand.json.write(writer, builtin.zig_version_string, .{});
     try writer.writeAll(",\"configuration\":");
-    try std.json.Stringify.value(snapshot.path, .{}, writer);
+    try strand.json.write(writer, snapshot.path, .{});
     try writer.writeAll(",\"configured_options\":");
-    try std.json.Stringify.value(snapshot.options, .{}, writer);
+    try strand.json.write(writer, snapshot.options, .{});
     try writer.writeAll(",\"steps\":[");
     for (c.steps, 0..) |step, index| {
         const compiled = step.extended.cast(c, C.Step.Compile);
         if (compiled) |artifact| try pending.append(a, artifact.root_module);
         if (index > 0) try writer.writeByte(',');
-        try std.json.Stringify.value(.{ .id = index, .name = step.name.slice(c), .owner = @backingInt(step.owner), .kind = step.extended.tag(c), .deps = step.deps.slice(c), .module = if (compiled) |artifact| @as(?u32, @backingInt(artifact.root_module)) else null, .@"test" = if (compiled) |artifact| (artifact.flags3.kind == .@"test" or artifact.flags3.kind == .test_obj) else false }, .{}, writer);
+        try strand.json.write(writer, .{ .id = index, .name = step.name.slice(c), .owner = @backingInt(step.owner), .kind = step.extended.tag(c), .deps = try numbered(a, step.deps.slice(c)), .module = if (compiled) |artifact| @as(?u32, @backingInt(artifact.root_module)) else null, .@"test" = if (compiled) |artifact| (artifact.flags3.kind == .@"test" or artifact.flags3.kind == .test_obj) else false }, .{});
     }
     try writer.writeAll("],\"modules\":[");
     var count: usize = 0;
@@ -300,39 +309,39 @@ pub fn write(a: std.mem.Allocator, snapshot: Snapshot, writer: *Io.Writer) !void
         if (count > 0) try writer.writeByte(',');
         count += 1;
         try writer.print("{{\"id\":{d},\"owner\":{d},\"flags\":", .{ @backingInt(id), @backingInt(module.owner) });
-        try std.json.Stringify.value(module.flags, .{}, writer);
+        try strand.json.write(writer, module.flags, .{});
         try writer.writeAll(",\"flags2\":");
-        try std.json.Stringify.value(module.flags2, .{}, writer);
+        try strand.json.write(writer, module.flags2, .{});
         try writer.writeAll(",\"source\":");
         try writePath(a, c, module.root_source_file, writer);
         try writer.writeAll(",\"target\":");
         if (module.resolved_target.get(c)) |target| {
             const result = target.result.get(c);
-            try std.json.Stringify.value(.{ .flags = result.flags, .cpu = if (result.cpu_name.value) |name| name.slice(c) else null, .features_add = result.cpu_features_add.value, .features_sub = result.cpu_features_sub.value }, .{}, writer);
+            try strand.json.write(writer, .{ .flags = result.flags, .cpu = if (result.cpu_name.value) |name| name.slice(c) else null, .features_add = result.cpu_features_add.value, .features_sub = result.cpu_features_sub.value }, .{});
         } else try writer.writeAll("null");
         try writer.writeAll(",\"imports\":[");
         const imports = module.import_table.get(c).imports.mal;
         for (imports.items(.name), imports.items(.module), 0..) |name, imported, i| {
             try pending.append(a, imported);
             if (i > 0) try writer.writeByte(',');
-            try std.json.Stringify.value(.{ .name = name.slice(c), .module = @backingInt(imported) }, .{}, writer);
+            try strand.json.write(writer, .{ .name = name.slice(c), .module = @backingInt(imported) }, .{});
         }
         try writer.writeAll("],\"frameworks\":[");
         for (module.frameworks.slice, 0..) |framework, i| {
             if (i > 0) try writer.writeByte(',');
-            try std.json.Stringify.value(.{ .name = framework.name.slice(c), .needed = framework.flags.needed, .weak = framework.flags.weak }, .{}, writer);
+            try strand.json.write(writer, .{ .name = framework.name.slice(c), .needed = framework.flags.needed, .weak = framework.flags.weak }, .{});
         }
         try writer.writeAll("]}");
     }
     try writer.writeAll("],\"options\":[");
     for (c.available_options, 0..) |option, i| {
         if (i > 0) try writer.writeByte(',');
-        try std.json.Stringify.value(.{ .name = option.name.slice(c), .type = option.type }, .{}, writer);
+        try strand.json.write(writer, .{ .name = option.name.slice(c), .type = option.type }, .{});
     }
     try writer.writeAll("],\"lazy_dependencies\":[");
     for (c.unlazy_deps, 0..) |dependency, i| {
         if (i > 0) try writer.writeByte(',');
-        try std.json.Stringify.value(dependency.slice(c), .{}, writer);
+        try strand.json.write(writer, dependency.slice(c), .{});
     }
     try writer.writeAll("],\"test_roots\":[");
     var first = true;
@@ -353,16 +362,16 @@ pub fn write(a: std.mem.Allocator, snapshot: Snapshot, writer: *Io.Writer) !void
         const owner = step.owner.get(c) orelse continue;
         if (!first) try writer.writeByte(',');
         first = false;
-        try std.json.Stringify.value(.{ .id = @backingInt(step.owner), .prefix = owner.dep_prefix.slice(c), .hash = owner.hash.slice(c), .root = owner.root_path.slice(c) }, .{}, writer);
+        try strand.json.write(writer, .{ .id = @backingInt(step.owner), .prefix = owner.dep_prefix.slice(c), .hash = owner.hash.slice(c), .root = owner.root_path.slice(c) }, .{});
     }
     try writer.writeAll("]}\n");
 }
 fn writePath(a: std.mem.Allocator, c: *const C, index: C.LazyPath.OptionalIndex, writer: *Io.Writer) !void {
     const value = (index.unwrap() orelse return writer.writeAll("null")).get(c);
     switch (value) {
-        .source_path => |source| try std.json.Stringify.value(.{ .kind = "source", .owner = @backingInt(source.owner), .path = try named(a, source.sub_path.slice(c)) }, .{}, writer),
-        .relative => |relative| try std.json.Stringify.value(.{ .kind = "relative", .base = relative.flags.base, .path = try named(a, relative.sub_path.slice(c)) }, .{}, writer),
-        .generated => |generated| try std.json.Stringify.value(.{ .kind = "generated", .id = @backingInt(generated.index), .up = generated.flags.up, .path = try named(a, generated.sub_path.slice(c)) }, .{}, writer),
+        .source_path => |source| try strand.json.write(writer, .{ .kind = "source", .owner = @backingInt(source.owner), .path = try named(a, source.sub_path.slice(c)) }, .{}),
+        .relative => |relative| try strand.json.write(writer, .{ .kind = "relative", .base = relative.flags.base, .path = try named(a, relative.sub_path.slice(c)) }, .{}),
+        .generated => |generated| try strand.json.write(writer, .{ .kind = "generated", .id = @backingInt(generated.index), .up = generated.flags.up, .path = try named(a, generated.sub_path.slice(c)) }, .{}),
     }
 }
 
@@ -489,7 +498,7 @@ pub fn unionModules(a: std.mem.Allocator, lists: []const []const src.BuildModule
 /// as an import and not among the table's is refused, as a table the build did not write.
 pub fn withBuildScripts(a: std.mem.Allocator, modules: []const src.BuildModule, text: []const u8) ![]const src.BuildModule {
     const Script = struct { script: []const u8, imports: []const struct { name: []const u8, script: []const u8 } };
-    const scripts = std.json.parseFromSliceLeaky([]const Script, a, text, .{}) catch return error.MalformedBuildScripts;
+    const scripts = strand.json.parseLeaky([]const Script, a, text, .{}) catch return error.MalformedBuildScripts;
     const out = try a.alloc(src.BuildModule, modules.len + scripts.len);
     @memcpy(out[0..modules.len], modules);
     for (scripts, out[modules.len..]) |script, *module| {

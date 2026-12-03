@@ -21,6 +21,7 @@ pub fn sources(pkg: *std.Build) ?Sources {
 /// Whether the package's `ci/workflow.json` names a held git; the command reads what it names.
 pub fn named(package: *std.Build) bool {
     const text = configure.read(package, "ci/workflow.json", 16 * 1024 * 1024) orelse return false;
+    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const config = std.json.parseFromSliceLeaky(std.json.Value, package.allocator, text, .{}) catch return false;
     return config == .object and config.object.contains("git");
 }

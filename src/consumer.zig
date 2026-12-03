@@ -48,6 +48,7 @@ pub const Declared = struct { name: []const u8, options: []const Option, modules
 /// mistake there never quietly builds the default. None declared is the one default build.
 pub fn declared(b: *std.Build, package: *std.Build) union(enum) { ok: []const Declared, problem: []const u8 } {
     const text = configure.read(package, "ci/workflow.json", 16 * 1024 * 1024) orelse return .{ .ok = &.{.{ .name = "default", .options = &.{} }} };
+    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const config = std.json.parseFromSliceLeaky(std.json.Value, b.allocator, text, .{}) catch return .{ .problem = "ci/workflow.json: not JSON" };
     const list = (if (config == .object) config.object.get("configurations") else null) orelse return .{ .ok = &.{.{ .name = "default", .options = &.{} }} };
     if (list != .array or list.array.items.len == 0) return .{ .problem = "ci/workflow.json: configurations is a list of configurations, each {\"name\", \"options\", \"modules\"}" };

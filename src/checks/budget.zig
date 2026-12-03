@@ -334,8 +334,8 @@ test "the budget is the flag, else the dispatched minutes, else the configuratio
     var c: src.Context = .{ .a = a, .io = std.testing.io, .environ_map = &env, .held = null };
     var held: std.Io.Writer.Allocating = .init(a);
     c.held = &held;
-    const empty: src.Value = .{ .object = .empty };
-    const five = (try std.json.parseFromSlice(src.Value, a, "{\"fuzz_minutes\":5}", .{})).value;
+    const empty: src.Value = .{ .object = &.{} };
+    const five = try src.parseValue(a, "{\"fuzz_minutes\":5}");
     try std.testing.expectEqual(matrix.max_fuzz_minutes, try minutes(&c, null, empty));
     try std.testing.expectEqual(@as(usize, 5), try minutes(&c, null, five));
     // A dispatch that leaves the minutes empty takes the configuration's.
@@ -347,7 +347,7 @@ test "the budget is the flag, else the dispatched minutes, else the configuratio
     try std.testing.expectError(error.CheckFailed, minutes(&c, 331, five));
     try env.put("PREFLIGHT_FUZZ_MINUTES", "an hour");
     try std.testing.expectError(error.CheckFailed, minutes(&c, null, five));
-    const wrong = (try std.json.parseFromSlice(src.Value, a, "{\"fuzz_minutes\":400}", .{})).value;
+    const wrong = try src.parseValue(a, "{\"fuzz_minutes\":400}");
     _ = env.swapRemove("PREFLIGHT_FUZZ_MINUTES");
     try std.testing.expectError(error.CheckFailed, minutes(&c, null, wrong));
 }

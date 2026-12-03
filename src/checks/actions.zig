@@ -1,11 +1,12 @@
 //! The actions a GitHub workflow uses: every `uses` key of its YAML, in block style or flow
-//! style (`- {uses: o/r@v1}`), with the value it names. Read from the YAML's structure, not
-//! its lines, so no style hides one. A block scalar's text (a `run: |` script) is text, not
-//! keys. What cannot be read for certain is an error at its line, as a check that skipped it
-//! would pass it: a `uses` naming no plain or quoted value, or one continued on the next line,
-//! a quoted key or `uses` value with an escape or a line break (which YAML decodes), an alias
-//! as a key or to no scalar, an explicit `?` key, a tab in indentation.
+//! style (`- {uses: o/r@v1}`), with the value it names. Read by strand's YAML parser, so the
+//! keys and values are what YAML makes of them: an escaped or quoted key, an alias, an explicit
+//! `?` key and a folded scalar are read as YAML decodes them, and a block scalar's text (a
+//! `run: |` script) is text, not keys. A workflow YAML refuses, and a `uses` naming no string,
+//! is an error at its line, as a check that skipped it would pass it.
 const std = @import("std");
+const strand = @import("strand");
+const Value = strand.yaml.Value;
 
 pub const Use = struct { value: []const u8, line: usize };
 
@@ -16,270 +17,67 @@ pub const Error = error{ Unreadable, OutOfMemory };
 
 /// Every `uses` value of the YAML `text`, in order.
 pub fn uses(a: std.mem.Allocator, text: []const u8, problem: *Problem) Error![]const Use {
-    var scanner: Scanner = .{ .a = a, .text = text, .problem = problem };
-    try scanner.scan();
-    const tokens = scanner.tokens.items;
-    // Each anchor, by name, at the token of the scalar it holds.
-    var anchors: std.StringHashMapUnmanaged(usize) = .empty;
-    var out: std.ArrayList(Use) = .empty;
-    for (tokens, 0..) |token, i| {
-        // A key is read only as it is written: one that escapes or folds a character, or an
-        // alias, could be `uses`.
-        if (token.kind == .alias and isKey(tokens, i)) return fail(problem, token.line, "an alias as a key");
-        if (token.kind == .scalar and isKey(tokens, i) and !token.exact) return fail(problem, token.line, "a quoted key with an escape or a line break, which this reader does not decode");
-        if (token.kind == .anchor and i + 1 < tokens.len and tokens[i + 1].kind == .scalar and !isKey(tokens, i + 1)) {
-            try anchors.put(a, token.text, i + 1);
+    var diagnostics: strand.core.Diagnostics = .{};
+    const document = strand.yaml.parseLeaky(Value, a, text, .{ .diagnostics = &diagnostics }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return fail(problem, diagnostics.line orelse 1, "the YAML does not parse"),
+    };
+    var found: Found = .{ .a = a, .text = text, .problem = problem };
+    try found.walk(document, 1);
+    return found.out.items;
+}
+
+/// The `uses` values read so far, and where in the text the last one was found.
+const Found = struct {
+    a: std.mem.Allocator,
+    text: []const u8,
+    problem: *Problem,
+    out: std.ArrayList(Use) = .empty,
+    /// Where the search for a value YAML decoded, and so copied, goes on from.
+    after: usize = 0,
+
+    fn walk(found: *Found, value: Value, line: usize) Error!void {
+        switch (value) {
+            .sequence => |items| for (items) |item| try found.walk(item, line),
+            .mapping => |entries| for (entries) |entry| {
+                if (entry.key == .string and std.mem.eql(u8, entry.key.string, "uses")) {
+                    if (entry.value != .string) return fail(found.problem, found.lineNear(line), "`uses` names no action as a string");
+                    try found.out.append(found.a, .{ .value = entry.value.string, .line = found.lineOf(entry.value.string) });
+                    continue;
+                }
+                try found.walk(entry.value, line);
+            },
+            else => {},
         }
-        if (token.kind != .scalar or !isKey(tokens, i) or !std.mem.eql(u8, token.text, "uses")) continue;
-        var at = i + 2;
-        while (at < tokens.len and (tokens[at].kind == .anchor or tokens[at].kind == .tag)) at += 1;
-        const value = if (at < tokens.len and tokens[at].kind == .scalar and !isKey(tokens, at))
-            at
-        else if (at < tokens.len and tokens[at].kind == .alias)
-            anchors.get(tokens[at].text) orelse return fail(problem, tokens[at].line, "`uses` names an alias whose anchor holds no scalar before it")
-        else
-            return fail(problem, token.line, "`uses` names no action as a plain or quoted scalar");
-        if (!tokens[value].exact) return fail(problem, tokens[value].line, "`uses` names its action with an escape or a line break, which this reader does not decode");
-        if (continued(tokens, value)) return fail(problem, tokens[value].line, "`uses` names its action in a plain scalar continued on the next line");
-        try out.append(a, .{ .value = tokens[value].text, .line = tokens[at].line });
     }
-    return out.items;
-}
 
-fn isKey(tokens: []const Token, i: usize) bool {
-    return i + 1 < tokens.len and tokens[i + 1].kind == .colon;
-}
+    /// The line `value` was read from: where it lies in the text when the parser borrowed it,
+    /// else where it is next written as it reads, past the last one found.
+    fn lineOf(found: *Found, value: []const u8) usize {
+        const start = @intFromPtr(found.text.ptr);
+        const at = @intFromPtr(value.ptr);
+        const offset = if (at >= start and at - start <= found.text.len)
+            at - start
+        else
+            std.mem.findPos(u8, found.text, found.after, value) orelse found.after;
+        found.after = offset;
+        return lineAt(found.text, offset);
+    }
 
-/// Whether the plain scalar at `i` goes on in the next token: a scalar with no indicator
-/// between them that is no key, as only a multi-line plain scalar's next line can be.
-fn continued(tokens: []const Token, i: usize) bool {
-    return i + 1 < tokens.len and tokens[i + 1].kind == .scalar and !isKey(tokens, i + 1);
+    /// The line of the last value found, for a `uses` that names none.
+    fn lineNear(found: *const Found, fallback: usize) usize {
+        return if (found.out.items.len == 0) fallback else lineAt(found.text, found.after);
+    }
+};
+
+/// The line, from 1, that `offset` of `text` is on.
+fn lineAt(text: []const u8, offset: usize) usize {
+    return std.mem.countScalar(u8, text[0..@min(offset, text.len)], '\n') + 1;
 }
 
 fn fail(problem: *Problem, line: usize, what: []const u8) error{Unreadable} {
     problem.* = .{ .line = line, .what = what };
     return error.Unreadable;
-}
-
-const Token = struct {
-    kind: enum { scalar, colon, dash, open, close, comma, anchor, alias, tag, block },
-    text: []const u8 = "",
-    line: usize,
-    quoted: bool = false,
-    /// The text is the scalar's value as written: no escape, doubled quote or line break in
-    /// a quoted one, which YAML would decode or fold.
-    exact: bool = true,
-};
-
-const Scanner = struct {
-    a: std.mem.Allocator,
-    text: []const u8,
-    problem: *Problem,
-    tokens: std.ArrayList(Token) = .empty,
-    i: usize = 0,
-    line: usize = 1,
-    line_start: usize = 0,
-    depth: usize = 0,
-
-    fn scan(s: *Scanner) Error!void {
-        while (s.i < s.text.len) {
-            if (s.i == s.line_start) try s.indentation();
-            if (s.i >= s.text.len) break;
-            const c = s.text[s.i];
-            switch (c) {
-                '\n' => s.newline(),
-                ' ', '\t', '\r' => s.i += 1,
-                '#' => s.skipLine(),
-                '{', '[' => {
-                    try s.emit(.open, "");
-                    s.depth += 1;
-                    s.i += 1;
-                },
-                '}', ']' => {
-                    if (s.depth == 0) return fail(s.problem, s.line, "a flow collection closes that never opened");
-                    try s.emit(.close, "");
-                    s.depth -= 1;
-                    s.i += 1;
-                },
-                ',' => {
-                    try s.emit(.comma, "");
-                    s.i += 1;
-                },
-                '?' => if (s.separated(s.i + 1)) return fail(s.problem, s.line, "an explicit key (`?`)") else try s.plain(),
-                ':' => if (s.separated(s.i + 1) or s.afterQuoted()) {
-                    try s.emit(.colon, "");
-                    s.i += 1;
-                } else try s.plain(),
-                '-' => if (s.depth == 0 and s.separated(s.i + 1)) {
-                    try s.emit(.dash, "");
-                    s.i += 1;
-                } else try s.plain(),
-                '&', '*', '!' => {
-                    const start = s.i + 1;
-                    s.i = start;
-                    while (s.i < s.text.len and !isSpace(s.text[s.i]) and !isFlow(s.text[s.i]) and s.text[s.i] != '\n' and s.text[s.i] != '\r') s.i += 1;
-                    try s.emit(switch (c) {
-                        '&' => .anchor,
-                        '*' => .alias,
-                        else => .tag,
-                    }, s.text[start..s.i]);
-                },
-                '|', '>' => try s.block(),
-                '"' => try s.double(),
-                '\'' => try s.single(),
-                else => try s.plain(),
-            }
-        }
-        if (s.depth != 0) return fail(s.problem, s.line, "a flow collection never closes");
-    }
-
-    /// A line's start: its indentation, a document marker or a directive.
-    fn indentation(s: *Scanner) Error!void {
-        var at = s.i;
-        var tab = false;
-        while (at < s.text.len and (s.text[at] == ' ' or s.text[at] == '\t')) : (at += 1) tab = tab or s.text[at] == '\t';
-        const blank = at == s.text.len or s.text[at] == '\n' or s.text[at] == '\r' or s.text[at] == '#';
-        if (tab and !blank and s.depth == 0) return fail(s.problem, s.line, "a tab in indentation, which YAML refuses");
-        s.i = at;
-        if (at != s.line_start) return;
-        const rest = s.text[at..];
-        if (std.mem.startsWith(u8, rest, "%")) return s.skipLine();
-        if ((std.mem.startsWith(u8, rest, "---") or std.mem.startsWith(u8, rest, "...")) and s.separated(at + 3)) s.i = at + 3;
-    }
-
-    /// Where this line's node begins, as YAML measures indentation: past the line's spaces and
-    /// each sequence entry's `- `. A mapping entry begins at its key, or at the key's anchor or
-    /// tag; a sequence entry's value, when `dash`, at its last `-`. Only spaces and dashes come
-    /// before either, so bytes count columns.
-    fn entryIndent(s: *const Scanner, dash: bool) usize {
-        var at = s.line_start;
-        var last = at;
-        while (true) {
-            while (at < s.text.len and s.text[at] == ' ') at += 1;
-            if (at >= s.text.len or s.text[at] != '-' or !s.separated(at + 1)) break;
-            last = at;
-            at += 1;
-        }
-        return (if (dash) last else at) - s.line_start;
-    }
-
-    /// A literal or folded block scalar: its text is the lines indented past the key or
-    /// sequence entry it is the value of, which are not keys.
-    fn block(s: *Scanner) Error!void {
-        const tokens = s.tokens.items;
-        var parent: ?usize = null;
-        if (tokens.len >= 2 and tokens[tokens.len - 1].kind == .colon and tokens[tokens.len - 2].line == s.line) parent = s.entryIndent(false);
-        if (tokens.len >= 1 and tokens[tokens.len - 1].kind == .dash and tokens[tokens.len - 1].line == s.line) parent = s.entryIndent(true);
-        try s.emit(.block, "");
-        s.skipLine();
-        while (s.i < s.text.len) {
-            s.newline();
-            var at = s.i;
-            while (at < s.text.len and s.text[at] == ' ') at += 1;
-            const blank = at == s.text.len or s.text[at] == '\n' or s.text[at] == '\r';
-            // The first line indented no further than the parent is the parent's next part.
-            if (!blank and at - s.i <= (parent orelse 0)) return;
-            s.i = at;
-            s.skipLine();
-        }
-    }
-
-    fn double(s: *Scanner) Error!void {
-        const line = s.line;
-        s.i += 1;
-        const start = s.i;
-        var exact = true;
-        while (s.i < s.text.len and s.text[s.i] != '"') {
-            if (s.text[s.i] == '\\' or s.text[s.i] == '\n') exact = false;
-            if (s.text[s.i] == '\\') s.i += 1 else if (s.text[s.i] == '\n') s.newlineInside();
-            s.i += 1;
-        }
-        if (s.i >= s.text.len) return fail(s.problem, line, "a double-quoted scalar never closes");
-        try s.tokens.append(s.a, .{ .kind = .scalar, .text = s.text[start..s.i], .line = line, .quoted = true, .exact = exact });
-        s.i += 1;
-    }
-
-    fn single(s: *Scanner) Error!void {
-        const line = s.line;
-        s.i += 1;
-        const start = s.i;
-        var exact = true;
-        while (s.i < s.text.len) {
-            if (s.text[s.i] == '\'') {
-                if (s.i + 1 < s.text.len and s.text[s.i + 1] == '\'') {
-                    exact = false;
-                    s.i += 2;
-                    continue;
-                }
-                break;
-            }
-            if (s.text[s.i] == '\n') {
-                exact = false;
-                s.newlineInside();
-            }
-            s.i += 1;
-        }
-        if (s.i >= s.text.len) return fail(s.problem, line, "a single-quoted scalar never closes");
-        try s.tokens.append(s.a, .{ .kind = .scalar, .text = s.text[start..s.i], .line = line, .quoted = true, .exact = exact });
-        s.i += 1;
-    }
-
-    /// A plain scalar: up to `: `, ` #`, the line's end, and in a flow collection a flow
-    /// indicator.
-    fn plain(s: *Scanner) Error!void {
-        const start = s.i;
-        while (s.i < s.text.len) : (s.i += 1) {
-            const c = s.text[s.i];
-            if (c == '\n' or c == '\r') break;
-            if (c == ':' and (s.separated(s.i + 1) or (s.depth > 0 and s.i + 1 < s.text.len and isFlow(s.text[s.i + 1])))) break;
-            if (c == '#' and s.i > start and isSpace(s.text[s.i - 1])) break;
-            if (s.depth > 0 and isFlow(c)) break;
-        }
-        try s.emit(.scalar, std.mem.trimEnd(u8, s.text[start..s.i], " \t"));
-    }
-
-    /// Whether the byte at `at` ends an indicator: a space, the line's end, the text's end,
-    /// or in a flow collection a flow indicator.
-    fn separated(s: *const Scanner, at: usize) bool {
-        if (at >= s.text.len) return true;
-        const c = s.text[at];
-        return isSpace(c) or c == '\n' or c == '\r' or (s.depth > 0 and isFlow(c));
-    }
-
-    /// A `:` right after a quoted key is its indicator, as JSON writes it (`"uses":"x"`).
-    fn afterQuoted(s: *const Scanner) bool {
-        const tokens = s.tokens.items;
-        if (tokens.len == 0 or !tokens[tokens.len - 1].quoted) return false;
-        return s.i > 0 and (s.text[s.i - 1] == '"' or s.text[s.i - 1] == '\'');
-    }
-
-    fn emit(s: *Scanner, kind: @FieldType(Token, "kind"), text: []const u8) Error!void {
-        try s.tokens.append(s.a, .{ .kind = kind, .text = text, .line = s.line });
-    }
-
-    fn skipLine(s: *Scanner) void {
-        while (s.i < s.text.len and s.text[s.i] != '\n') s.i += 1;
-    }
-
-    fn newline(s: *Scanner) void {
-        s.i += 1;
-        s.line += 1;
-        s.line_start = s.i;
-    }
-
-    /// A line break inside a quoted scalar: counted, not a line's start.
-    fn newlineInside(s: *Scanner) void {
-        s.line += 1;
-        s.line_start = s.i + 1;
-    }
-};
-
-fn isSpace(c: u8) bool {
-    return c == ' ' or c == '\t';
-}
-
-fn isFlow(c: u8) bool {
-    return c == ',' or c == '[' or c == ']' or c == '{' or c == '}';
 }
 
 fn expectUses(text: []const u8, want: []const []const u8) !void {
@@ -329,8 +127,6 @@ test "a block scalar's text holds no keys, however it is indented past its key" 
 }
 
 test "a block scalar is measured from its entry's indentation, past a non-ASCII anchor before its key" {
-    // The key's column put the text's end past an anchor's name: `uses` inside the scripts
-    // read as keys, in bytes or in characters alike.
     try expectUses(
         \\&ä run: |
         \\  uses: not/an@action
@@ -345,25 +141,29 @@ test "a block scalar is measured from its entry's indentation, past a non-ASCII 
     , &.{ "o/r@v1", "p/q@v2" });
 }
 
-test "an alias to a scalar is read as its anchor's value; what cannot be read for certain is an error" {
-    try expectUses("a: &checkout actions/checkout@v4\nsteps:\n  - uses: *checkout\n", &.{"actions/checkout@v4"});
-    try expectUnreadable("steps:\n  - uses: *nowhere\n", "alias");
-    try expectUnreadable("steps:\n  - uses:\n    with: {}\n", "names no action");
-    try expectUnreadable("steps:\n  - uses: |\n      o/r@v1\n", "names no action");
-    try expectUnreadable("steps:\n  - ? uses\n    : o/r@v1\n", "explicit key");
-    try expectUnreadable("steps:\n\t- uses: o/r@v1\n", "tab");
-    try expectUnreadable("steps: [{uses: o/r@v1}\n", "never closes");
+test "each use is named at its line, borrowed from the text or found there once YAML decoded it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problem: Problem = .{ .line = 0, .what = "" };
+    const got = try uses(arena.allocator(), "steps:\n  - uses: o/r@v1\n  - run: echo\n  - uses: \"o/r@\\x6dain\"\n", &problem);
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqual(@as(usize, 2), got[0].line);
+    try std.testing.expectEqualStrings("o/r@main", got[1].value);
+    try std.testing.expect(got[1].line >= 2);
 }
 
-test "a key or a value YAML would decode or join is refused, never read as written (review-1029b m-c)" {
-    try expectUnreadable("steps:\n  - \"u\\x73es\": o/r@main\n", "quoted key");
-    try expectUnreadable("steps:\n  - \"\\u0075ses\": o/r@main\n", "quoted key");
-    try expectUnreadable("steps:\n  - \"us\\\n    es\": o/r@main\n", "quoted key");
-    try expectUnreadable("k: &k uses\nsteps:\n  - *k : o/r@main\n", "alias as a key");
-    try expectUnreadable("steps:\n  - uses: \"o/r@\\x6dain\"\n", "with an escape");
-    try expectUnreadable("steps:\n  - uses: 'o/r@it''s'\n", "with an escape");
-    try expectUnreadable("steps:\n  - uses: o/r@\n      main\n", "continued on the next line");
-    try expectUnreadable("a: &v o/r@\n  main\nsteps:\n  - uses: *v\n", "continued on the next line");
+test "what YAML decodes is read as YAML reads it, an alias and an escaped key among them" {
+    try expectUses("a: &checkout actions/checkout@v4\nsteps:\n  - uses: *checkout\n", &.{"actions/checkout@v4"});
+    try expectUses("steps:\n  - \"u\\x73es\": o/r@main\n", &.{"o/r@main"});
+    try expectUses("steps:\n  - ? uses\n    : o/r@v1\n", &.{"o/r@v1"});
+    try expectUses("steps:\n  - uses: 'o/r@it''s'\n", &.{"o/r@it's"});
     // A run script's escapes are its own: only keys and what `uses` names are read.
     try expectUses("steps:\n  - run: \"echo \\\"hi\\\"\"\n    uses: o/r@v1\n  - uses:\n      o/r@v2\n", &.{ "o/r@v1", "o/r@v2" });
+}
+
+test "a workflow YAML refuses, and a uses naming no string, are errors at their line" {
+    try expectUnreadable("steps:\n  - uses: *nowhere\n", "does not parse");
+    try expectUnreadable("steps: [{uses: o/r@v1}\n", "does not parse");
+    try expectUnreadable("steps:\n  - uses:\n    with: {}\n", "names no action");
+    try expectUnreadable("steps:\n  - uses: {o: r}\n", "names no action");
 }

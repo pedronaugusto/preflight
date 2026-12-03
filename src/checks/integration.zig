@@ -2386,7 +2386,7 @@ test "a test that breaks only under a configuration's option fails the package's
     defer tmp.cleanup();
     const workflow = "{\"configurations\": [{\"name\": \"default\", \"options\": {\"feature\": true}}, {\"name\": \"no-feature\", \"options\": {\"feature\": false}}]}";
     try featureFixture(a, tmp.dir, workflow);
-    const config = (try std.json.parseFromSlice(src.Value, a, workflow, .{})).value;
+    const config = try src.parseValue(a, workflow);
     const planner = @import("matrix.zig");
     for ([_][]const u8{ "default", "no-feature" }) |name| {
         const job = for (try planner.plan(a, config, .ci)) |each| {
@@ -2849,7 +2849,7 @@ test "the plan links the macOS targets on a Mac when one of their builds links a
     const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "plan", "--", "--tier", "release" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
-    const matrix = (try std.json.parseFromSlice(src.Value, a, result.stdout, .{})).value;
+    const matrix = try src.parseValue(a, result.stdout);
     // The macOS links are one job, on a Mac since one of them links a framework.
     var seen: usize = 0;
     for (try src.items(src.get(matrix, "include"))) |job| {

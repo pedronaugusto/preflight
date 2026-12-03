@@ -75,7 +75,7 @@ fn flatNamespaces(c: *src.Context, grouped: []const src.Source, config: src.Valu
 
 fn rootDirectory(path: []const u8, config: src.Value) src.TypeError!bool {
     const roots = src.get(config, "sources");
-    if (roots == .null) return std.mem.eql(u8, path, "src");
+    if (roots == .null_value) return std.mem.eql(u8, path, "src");
     for (try src.items(roots)) |root| if (std.mem.eql(u8, path, try src.string(root, ""))) return true;
     return false;
 }

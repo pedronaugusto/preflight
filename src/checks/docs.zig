@@ -14,9 +14,9 @@ pub fn snippet(c: src.Context, generator: src.Value) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(c.a);
     try out.writer.writeAll("```zig\n");
     const show = src.get(generator, "want_import");
-    if (show != .bool or show.bool) {
+    if (show != .boolean or show.boolean) {
         const imports = src.get(generator, "imports");
-        if (imports == .null) try appendImport(c.a, &out.writer, text, try src.string(src.get(generator, "module"), "")) else {
+        if (imports == .null_value) try appendImport(c.a, &out.writer, text, try src.string(src.get(generator, "module"), "")) else {
             for (try src.items(imports)) |name| try appendImport(c.a, &out.writer, text, try src.string(name, ""));
         }
         try out.writer.writeByte('\n');
@@ -60,7 +60,7 @@ fn dedent(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 
 pub fn generate(c: src.Context, generator: src.Value) ![]const u8 {
     const command = src.get(generator, "command");
-    if (command == .null) return snippet(c, generator);
+    if (command == .null_value) return snippet(c, generator);
     const argv = try zigCommand(c.a, c.buildCommand(), command);
     const result = try seam.runReport(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
     if (result.term != .exited or result.term.exited != 0) {
@@ -101,7 +101,7 @@ pub fn check(c: *src.Context, config: src.Value) !void {
             const end = std.mem.findPos(u8, text, body_start, "<!-- END GENERATED") orelse return error.MissingGeneratedBlockEnd;
             offset = end + "<!-- END GENERATED".len;
             const generator = src.get(generators, label);
-            if (generator == .null) {
+            if (generator == .null_value) {
                 c.fail("{s}: generated block '{s}' has no ci/ configuration", .{ entry.name, label });
                 continue;
             }
@@ -114,9 +114,8 @@ pub fn check(c: *src.Context, config: src.Value) !void {
         }
     }
     if (generators == .object) {
-        var configured = generators.object.iterator();
-        while (configured.next()) |entry| {
-            if (!seen.contains(entry.key_ptr.*)) c.fail("docs: configured block '{s}' is absent", .{entry.key_ptr.*});
+        for (generators.object) |member| {
+            if (!seen.contains(member.key)) c.fail("docs: configured block '{s}' is absent", .{member.key});
         }
     }
 }
@@ -130,7 +129,7 @@ test "dedent preserves relative indentation and excludes marker whitespace" {
 
 test "configured generators cannot call other runtimes" {
     const a = std.testing.allocator;
-    const value = try std.json.parseFromSlice(src.Value, a, "[\"python3\",\"ci/docs.py\"]", .{});
+    var value = try src.parsedValue(a, "[\"python3\",\"ci/docs.py\"]");
     defer value.deinit();
     try std.testing.expectError(error.CheckMustUseZigBuild, zigCommand(a, &.{ "zig", "build" }, value.value));
 }
@@ -143,7 +142,7 @@ test "documentation matches examples and refuses drift and missing markers" {
     defer tmp.cleanup();
     var c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };
     try tmp.dir.writeFile(c.io, .{ .sub_path = "usage.zig", .data = "const example = @import(\"example\");\nfn main() void {\n // --- README:usage ---\n const x = 1;\n // --- README:usage ---\n}\n" });
-    const config = (try std.json.parseFromSlice(src.Value, a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"example\"}}}", .{})).value;
+    const config = try src.parseValue(a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"example\"}}}");
     const wanted = try snippet(c, src.get(src.get(config, "docs"), "usage"));
     const readme = try a.print("<!-- BEGIN GENERATED usage -->\n{s}<!-- END GENERATED -->\n", .{wanted});
     try tmp.dir.writeFile(c.io, .{ .sub_path = "README.md", .data = readme });

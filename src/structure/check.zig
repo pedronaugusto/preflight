@@ -301,7 +301,7 @@ fn expectReport(files: []const File, layers: []const gantry.rules.Layer, expecte
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = try source.testPaths(a, .null) };
+    const d: Declared = .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = try source.testPaths(a, .null_value) };
     var paths: std.ArrayList([]const u8) = .empty;
     for (files) |file| try paths.append(a, file.path);
     var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
@@ -450,7 +450,7 @@ test "an entry that is test code is reported, since no production rule reads it"
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = two_layers, .entries = &.{ "src/testing/helper.zig", "src/test_runner.zig" }, .test_paths = try source.testPaths(a, .null) };
+    const d: Declared = .{ .layers = two_layers, .entries = &.{ "src/testing/helper.zig", "src/test_runner.zig" }, .test_paths = try source.testPaths(a, .null_value) };
     const files = [_]File{
         .{ .path = "src/low.zig", .text = "pub const x = 1;\n" },
         .{ .path = "src/high.zig", .text = "pub const x = 1;\n" },
@@ -486,7 +486,7 @@ fn expectNamespaceReport(files: []const File, reexports: []const Reexport, expec
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = namespace_layers, .reexports = reexports, .test_paths = try source.testPaths(a, .null) };
+    const d: Declared = .{ .layers = namespace_layers, .reexports = reexports, .test_paths = try source.testPaths(a, .null_value) };
     var paths: std.ArrayList([]const u8) = .empty;
     for (files) |file| try paths.append(a, file.path);
     var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
@@ -531,7 +531,7 @@ test "a test-only dependency imported by production code fails" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = two_layers, .test_dependencies = &.{"shakedown"}, .test_paths = try source.testPaths(a, .null) };
+    const d: Declared = .{ .layers = two_layers, .test_dependencies = &.{"shakedown"}, .test_paths = try source.testPaths(a, .null_value) };
     const files = [_]File{
         .{ .path = "src/low.zig", .text = "const shakedown = @import(\"shakedown\");\npub fn f() void { _ = shakedown; }\n" },
         .{ .path = "src/high.zig", .text = "pub const x = 1;\ntest { _ = @import(\"shakedown\"); }\n" },

@@ -71,7 +71,7 @@ fn names(entry: []const u8, container: []const u8, name: []const u8) bool {
 
 fn isTrusted(trusted: src.Value, container: []const u8, name: []const u8) bool {
     if (trusted != .object) return false;
-    for (trusted.object.keys()) |entry| if (names(entry, container, name)) return true;
+    for (trusted.object) |member| if (names(member.key, container, name)) return true;
     return false;
 }
 
@@ -271,9 +271,9 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
             \\test "frame, by hand" { try codec.decodeFrame(undefined); }
         ),
     };
-    const config = (try std.json.parseFromSlice(src.Value, a,
+    const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["read"],"trusted":{"parseOwnCache":"the package's own cache file"}}}
-    , .{})).value;
+    );
     const r = try report(a, &sources, &.{}, config);
     try std.testing.expectEqual(@as(usize, 3), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
@@ -299,7 +299,7 @@ test "a parser a property reaches through the package's pipeline, file to file, 
             \\test "scan" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null);
+    const r = try report(a, &sources, &.{}, .null_value);
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
     try std.testing.expectEqualStrings("parseLockfile", r.unfuzzed[0].name);
@@ -329,7 +329,7 @@ test "a parser reached by a long path and then a short one is fuzzed, whichever 
             \\test "chain" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null);
+    const r = try report(a, &sources, &.{}, .null_value);
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }
@@ -356,9 +356,9 @@ test "parsers of one name are told apart by their container, in the configuratio
         ),
     };
     // `config.parse` is named by its container; `Trailer.parse` is the package's own input.
-    const config = (try std.json.parseFromSlice(src.Value, a,
+    const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["config.parse"],"trusted":{"Trailer.parse":"the package's own trailer"}}}
-    , .{})).value;
+    );
     const r = try report(a, &sources, &.{}, config);
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     // The property's `Header.parse` reaches Header's alone: config's stays unfuzzed.
@@ -393,8 +393,8 @@ test "a fuzz target in a test root the source checks do not walk reaches the pac
             \\test "fuzz: any bytes parse" { try shakedown.check(gpa, 0, parsesAnyBytes, .{}); }
         ),
     };
-    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null)).unfuzzed.len);
-    const r = try report(a, &sources, &tests, .null);
+    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null_value)).unfuzzed.len);
+    const r = try report(a, &sources, &tests, .null_value);
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }

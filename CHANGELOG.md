@@ -6,7 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- The `deprecations` step and the `preflight deprecations` command are gone: `zig build fix` (`bay fix`) migrates a package to the Zig release that builds it, as glint's Z011 fixes what that release deprecates, read from std's own source and its release set (glint 0.9: an alias's target, a forwarding function's replacement call, `copyForwards` as `@memmove`, `builtin.os` as `builtin.target.os`). A package that ran `zig build deprecations -- --write` runs `zig build fix`.
+
 ### Added
+
+- `zig build fix` rewrites each source in a form the Zig release took out of the language (`[_]T{e} ** n`, as `@as([n]T, @splat(e))`) before the configured build and the compiled roots read it, as neither could while it does not parse (`glint.Dropped`); a repetition glint does not rewrite is named for a person, line by line. The `deprecations` codemod did this as a step of its own.
 
 - The lint refuses an option ci/workflow.json hands a tier's job (in `build_args`, a tier's `suite_args`, a target's or a job's `args`) that the build does not declare, naming the job and where the option is given: the job's configure refuses it, on the hosted run and nowhere before (strand's legs passing `-Dschema` after strand dropped it). The lint dropped such an option from its reading of the job without a word.
 - `zig build check` compiles each value of each boolean and enum option the package declares that no configuration and no `build_args` give it, once each and never their product, as cargo-hack's `--each-feature` does (`preflight options`): one build of `ci-check` per value on the machine's target by Zig's analysis alone (`-Dci-semantic`), side by side and sharing the cores; a value that does not compile fails `check`, named (`check -Dmode=broken: failed`). Of the planned jobs only one runs it, beside its own work: the ci tier's first configuration's compile, else its Linux suite's first job (`-Dci-options=true`, which leaves the job's compile key as it was). A package's new option adds no job and needs no workflow edit.

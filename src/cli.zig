@@ -35,7 +35,6 @@ pub const Cli = struct {
         docs: Docs,
         extra_checks: ExtraChecks,
         snippets: Snippets,
-        deprecations: Deprecations,
         poisoned: Poisoned,
     },
 
@@ -372,20 +371,6 @@ pub const Docs = struct {
     };
 };
 
-pub const Deprecations = struct {
-    std: []const u8,
-    write: bool = false,
-    paths: []const []const u8 = &.{},
-    pub const spec: ensign.Spec(@This()) = .{
-        .about = "What this Zig release deprecated, rewritten",
-        .options = .{
-            .std = .{ .value_name = "DIR", .hint = .directory, .help = "The standard library whose deprecations are read" },
-            .write = .{ .negatable = false, .help = "Apply the rewrites" },
-            .paths = .{ .positional = true, .value_name = "PATH", .hint = .file, .help = "The files or directories rewritten; the package's sources by default" },
-        },
-    };
-};
-
 pub const Poisoned = struct {
     out: []const u8,
     depfile: []const u8,
@@ -498,9 +483,6 @@ test "the build's helper commands" {
     try std.testing.expectEqual(1 << 20, (try parsed(a, &.{ "cache", "--path", ".zig-cache" })).command.cache.cap);
     try std.testing.expectEqualStrings("api", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig", "api" })).command.docs.region);
     try std.testing.expectEqualStrings("usage", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig" })).command.docs.region);
-    const deprecations = (try parsed(a, &.{ "deprecations", "--std", "/z/lib/std", "--write", "src" })).command.deprecations;
-    try std.testing.expect(deprecations.write);
-    try std.testing.expectEqualStrings("src", deprecations.paths[0]);
     const poisoned = (try parsed(a, &.{ "poisoned", "--out=/o/poisoned.zig", "--depfile=/o/poisoned.d", "src/root.zig", "/d/lib.zig" })).command.poisoned;
     try std.testing.expectEqualStrings("/o/poisoned.zig", poisoned.out);
     try std.testing.expectEqualStrings("/o/poisoned.d", poisoned.depfile);

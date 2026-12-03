@@ -1848,7 +1848,10 @@ test "a compile is keyed on what changes it: release's source checks save the ke
     var objects: Job = .{ .os = hosts[0], .name = "Cross compile", .operation = .objects, .targets = "riscv64-linux-musl x86_64-linux-gnu" };
     const unbuilt = try compileKey(a, objects);
     objects.built = "riscv64-linux-musl";
-    try std.testing.expect(!std.mem.eql(u8, unbuilt, try compileKey(a, objects)));
+    const riscv = try compileKey(a, objects);
+    try std.testing.expect(!std.mem.eql(u8, unbuilt, riscv));
+    objects.built = "x86_64-linux-gnu";
+    try std.testing.expect(!std.mem.eql(u8, riscv, try compileKey(a, objects)));
     // The run-only flag goes in any spelling; a flag that only starts like it stays.
     var job: Job = .{ .os = hosts[0], .name = "n", .args = "-Dfeature=true" };
     const bare = try compileKey(a, job);

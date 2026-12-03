@@ -15,7 +15,9 @@
 //! test calls them. One object more is the build scripts, compiled as Zig's configurer compiles
 //! them. Code for another system or architecture, and a generic function nothing instantiates,
 //! no root compiles: glint counts its sites not reached, as a compiler that never analyzes them
-//! would. Each is an ordinary compile of the build graph, cached as any other.
+//! would. Each is an ordinary compile of the build graph, cached as any other. Two roots that
+//! would compile the same object are one: a module two tests share, or one a build makes again
+//! alike for each step that builds it (`alike`), compiles once.
 const std = @import("std");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
@@ -39,6 +41,22 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
     roots.scripts(package);
 }
 
+/// A test compiled as a root: its module, the filters it compiles with and its runner.
+const TestRoot = struct {
+    module: *std.Build.Module,
+    filters: []const []const u8,
+    runner: ?std.Build.Step.Compile.TestRunner,
+
+    /// Whether `t` and `u` compile the same object.
+    fn alike(t: TestRoot, u: TestRoot) bool {
+        if (t.filters.len != u.filters.len) return false;
+        for (t.filters, u.filters) |left, right| if (!std.mem.eql(u8, left, right)) return false;
+        if ((t.runner == null) != (u.runner == null)) return false;
+        if (t.runner) |runner| if (runner.mode != u.runner.?.mode or !pathAlike(t.module.owner.graph, runner.path, u.runner.?.path)) return false;
+        return modulesAlike(t.module, u.module);
+    }
+};
+
 const Roots = struct {
     b: *std.Build,
     step: *std.Build.Step,
@@ -47,6 +65,8 @@ const Roots = struct {
     target: ?std.Build.ResolvedTarget = null,
     count: usize = 0,
     visited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
+    /// Each test root compiled: another test alike to one compiles nothing more.
+    tests: std.ArrayList(TestRoot) = .empty,
     /// The root module of each test collected, an API root's as well.
     test_modules: std.ArrayList(*std.Build.Module) = .empty,
     visited_artifacts: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
@@ -63,6 +83,9 @@ const Roots = struct {
             if (!compile.kind.isTest() or compile.expect_errors != null or !readable(compile.rootModuleTarget())) return;
             if (r.target == null) r.target = compile.root_module.resolved_target;
             if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
+            const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
+            for (r.tests.items) |known| if (known.alike(test_root)) return;
+            r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
             r.root(compile.name, compile.step.owner, compile.root_module, compile.filters, compile.test_runner);
             return;
         }
@@ -227,9 +250,132 @@ const scripts_source =
     \\
 ;
 
+/// `module` added to `modules` unless one alike to it is there.
 fn once(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *std.Build.Module) void {
-    for (modules.items) |known| if (known == module) return;
+    for (modules.items) |known| if (modulesAlike(known, module)) return;
     modules.append(b.allocator, module) catch @panic("OOM");
+}
+
+/// Two modules already taken as alike while their imports are compared: a cycle of imports.
+const Pairs = std.AutoHashMapUnmanaged(struct { *std.Build.Module, *std.Build.Module }, void);
+
+/// Whether `x` and `y` compile alike: one module, or two a build made alike (a program's module
+/// made again for each step that builds it), whose root file, target, mode and flags agree and
+/// whose imports, by name, are alike in turn; an options module's import is alike where both
+/// generate the same source. A module that links objects, macros or paths of its own is alike
+/// only to itself.
+fn modulesAlike(x: *std.Build.Module, y: *std.Build.Module) bool {
+    var assumed: Pairs = .empty;
+    defer assumed.deinit(x.owner.allocator);
+    return alikeAssuming(&assumed, x, y);
+}
+
+fn alikeAssuming(assumed: *Pairs, x: *std.Build.Module, y: *std.Build.Module) bool {
+    if (x == y) return true;
+    // Already being compared further up: what else differs decides.
+    const entry = assumed.getOrPut(x.owner.allocator, .{ x, y }) catch @panic("OOM");
+    if (entry.found_existing) return true;
+    if (!flagsAlike(x, y) or !targetsAlike(x.resolved_target, y.resolved_target)) return false;
+    if ((x.root_source_file == null) != (y.root_source_file == null)) return false;
+    if (x.root_source_file) |file| if (!pathAlike(x.owner.graph, file, y.root_source_file.?)) return false;
+    if (x.import_table.count() != y.import_table.count()) return false;
+    for (x.import_table.keys(), x.import_table.values()) |name, imported| {
+        const other = y.import_table.get(name) orelse return false;
+        if (!alikeAssuming(assumed, imported, other)) return false;
+    }
+    return true;
+}
+
+/// Every setting of the two modules but their files, imports and target: equal, and no list of
+/// macros, paths or objects in either.
+fn flagsAlike(x: *const std.Build.Module, y: *const std.Build.Module) bool {
+    const info = @typeInfo(std.Build.Module).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, field_type| {
+        const compared = comptime for ([_][]const u8{ "owner", "root_source_file", "import_table", "resolved_target", "cached_graph" }) |name| {
+            if (std.mem.eql(u8, name, field_name)) break false;
+        } else true;
+        if (compared) {
+            const left = @field(x, field_name);
+            const right = @field(y, field_name);
+            switch (@typeInfo(field_type)) {
+                .pointer => if (left.len != 0 or right.len != 0) return false,
+                // A list (`items`) or a map (`count`).
+                .@"struct" => if (comptime @hasField(field_type, "items")) {
+                    if (left.items.len != 0 or right.items.len != 0) return false;
+                } else if (left.count() != 0 or right.count() != 0) return false,
+                else => if (!std.meta.eql(left, right)) return false,
+            }
+        }
+    }
+    return true;
+}
+
+fn targetsAlike(x: ?std.Build.ResolvedTarget, y: ?std.Build.ResolvedTarget) bool {
+    if (x == null or y == null) return x == null and y == null;
+    const left = x.?.result;
+    const right = y.?.result;
+    return left.cpu.arch == right.cpu.arch and left.cpu.model == right.cpu.model and left.cpu.features.eql(right.cpu.features) and
+        left.os.tag == right.os.tag and left.abi == right.abi and left.ofmt == right.ofmt;
+}
+
+/// Whether two paths name one file: the same source file of the same package, or what two
+/// options steps generate alike.
+fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPath) bool {
+    return switch (x) {
+        .src_path => |left| y == .src_path and std.mem.eql(u8, left.sub_path, y.src_path.sub_path) and
+            left.owner.root.eql(y.src_path.owner.root),
+        .generated => |left| y == .generated and left.up == y.generated.up and std.mem.eql(u8, left.sub_path, y.generated.sub_path) and
+            generatedAlike(graph, left.index, y.generated.index),
+        .cwd_relative => |left| y == .cwd_relative and std.mem.eql(u8, left, y.cwd_relative),
+        .dependency => |left| y == .dependency and left.dependency == y.dependency.dependency and std.mem.eql(u8, left.sub_path, y.dependency.sub_path),
+        .relative => |left| y == .relative and left.eql(y.relative),
+    };
+}
+
+/// One generated file, or two options steps' sources alike: the same options, of the same types,
+/// with the same values but for their text and their paths. A text or a path names a file or a
+/// record and chooses no code (preflight's runner options name each test's count record), where
+/// a flag or a number may.
+fn generatedAlike(graph: *std.Build.Graph, x: std.Build.Configuration.GeneratedFileIndex, y: std.Build.Configuration.GeneratedFileIndex) bool {
+    if (x == y) return true;
+    const left = graph.generated_files.items[@backingInt(x)].cast(std.Build.Step.Options) orelse return false;
+    const right = graph.generated_files.items[@backingInt(y)].cast(std.Build.Step.Options) orelse return false;
+    if (!sameButText(left.contents.items, right.contents.items)) return false;
+    inline for (.{ "files", "directories", "untracked_paths" }) |list| {
+        const ours = @field(left, list).items;
+        const theirs = @field(right, list).items;
+        if (ours.len != theirs.len) return false;
+        for (ours, theirs) |one, other| if (one.name != other.name) return false;
+    }
+    return true;
+}
+
+/// Whether two generated sources are the same once every string literal in them is empty.
+fn sameButText(x: []const u8, y: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < x.len and j < y.len) {
+        if (x[i] != y[j]) return false;
+        if (x[i] == '"') {
+            i = literalEnd(x, i);
+            j = literalEnd(y, j);
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    return i == x.len and j == y.len;
+}
+
+/// The index past the string literal opening at `start`, or the end of `text` if it never closes.
+fn literalEnd(text: []const u8, start: usize) usize {
+    var at = start + 1;
+    while (at < text.len) : (at += 1) switch (text[at]) {
+        '\\' => at += 1,
+        '"' => return at + 1,
+        else => {},
+    };
+    return text.len;
 }
 
 /// `module` and every module it imports, at any depth, each once.

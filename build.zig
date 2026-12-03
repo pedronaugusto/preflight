@@ -96,6 +96,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
     .{ .part = 1, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 3, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
+    .{ .part = 3, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
     .{ .part = 3, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" },
     .{ .part = 1, .name = "the sample's tests shuffle reproducibly with an explicit seed" },
     .{ .part = 2, .name = "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" },

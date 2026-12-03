@@ -486,6 +486,43 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
+test "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const before = try compiledRoots(a, tmp.dir);
+    // The same tests again under the tests step: the module the step tests, and one the build
+    // makes alike to it.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize }) })).step);
+        \\
+    );
+    try std.testing.expectEqual(before, try compiledRoots(a, tmp.dir));
+}
+
+/// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
+/// x86_64 Linux as the lint configures it.
+fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {
+    const io = std.testing.io;
+    const prefix = try dir.realPathFileAlloc(io, ".", a);
+    const installed = try std.Io.Dir.path.join(a, &.{ prefix, "roots" });
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux", "--prefix", installed }), .cwd = .{ .dir = dir } });
+    if (built.term != .exited or built.term.exited != 0) std.log.err("the compiled roots did not build; it printed:\n{s}", .{built.stderr});
+    try std.testing.expect(built.term == .exited and built.term.exited == 0);
+    var roots = try dir.openDir(io, "roots/compiled-roots", .{ .iterate = true });
+    defer roots.close(io);
+    var count: usize = 0;
+    var listing = roots.iterate();
+    while (try listing.next(io)) |entry| count += @intFromBool(entry.kind == .file);
+    try dir.deleteTree(io, "roots");
+    return count;
+}
+
 /// How many sites of `rule` the lint said no compiled root holds, 0 where it named none.
 fn notReached(stderr: []const u8, rule: []const u8) usize {
     const said = "preflight: glint: not reached (no compiled root holds them): ";

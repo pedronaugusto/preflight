@@ -78,19 +78,39 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     // (Linux's suite parts, the fixtures' builds beside it), the rest of the walk is taken off
     // uncounted, tens of milliseconds a reading (nightly 46497202045, part 1).
     const from = try cpu_time.tree(io, std.testing.allocator, root);
-    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin } });
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin }, .request_resource_usage_statistics = true });
     const term = try child.wait(io);
     // Ended by its limits, XCPU or KILL: never of itself.
     if (term != .signal) std.debug.print("the spin ended {any}\n", .{term});
     try std.testing.expect(term == .signal);
     try std.testing.expect(term.signal == .XCPU or term.signal == .KILL);
-    // A second of the child's at least, less what the clock ticks round off.
+    // The child's time as the kernel counts it, which the wait returned: what the tree's
+    // reading of this process holds for it once reaped (Linux's cutime and cstime, macOS's
+    // child times). Not the limit that ended it: Linux holds RLIMIT_CPU to whole ticks, each
+    // charged to whichever task held the CPU when it fired, and reports a reaped child's time
+    // as the scheduler measured it, so a spin on a loaded system takes ticks it ran only part
+    // of and is ended with less than a second run (870 ms, nightly 46925684235, part 2).
+    const usage = child.resource_usage_statistics.rusage orelse return error.TestUnexpectedResult;
+    const used = nsOf(usage.utime) +| nsOf(usage.stime);
+    // A child that ran, so a tree that drops it fails: half its soft limit at least.
+    try std.testing.expect(used >= 500 * std.time.ns_per_ms);
+    // All of it in the tree, less a clock tick each of its user and system times round off
+    // (`/proc`'s, a hundredth of a second).
     const after = try cpu_time.tree(io, std.testing.allocator, root);
-    if (after -| from < 900 * std.time.ns_per_ms) {
+    if ((after -| from) +| 2 * tick_ns < used) {
         var buffer: [1024]u8 = undefined;
-        std.debug.print("the tree read {d} ns, then {d} ns; this process's stat read\n{s}then\n{s}", .{ from, after, stat_before, try statOf(io, root, &buffer) });
+        std.debug.print("the child used {d} ns; the tree read {d} ns, then {d} ns; this process's stat read\n{s}then\n{s}", .{ used, from, after, stat_before, try statOf(io, root, &buffer) });
         return error.TestUnexpectedResult;
     }
+}
+
+/// `/proc`'s clock tick (USER_HZ), the unit its times are rounded down to.
+const tick_ns = 10 * std.time.ns_per_ms;
+
+fn nsOf(t: anytype) u64 {
+    const sec = std.math.cast(u64, t.sec) orelse 0;
+    const usec = std.math.cast(u64, t.usec) orelse 0;
+    return sec *| std.time.ns_per_s +| usec *| std.time.ns_per_us;
 }
 
 /// `pid`'s `/proc/<pid>/stat` line where there is a `/proc`, for a failure to show what the

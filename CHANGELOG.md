@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The test of a child's CPU time in the tree holds the tree to the child's time as the kernel counted it (its rusage from the wait), not to the CPU limit that ended it: Linux enforces RLIMIT_CPU on whole ticks charged to whichever task holds the CPU when each fires, and reports a reaped child's time as the scheduler measured it, so on a loaded runner the spin was ended with 870 ms run and the test failed a correct reading (nightly 46925684235).
 - A hosted job that holds a git its store already keeps (restored from its cache), or Git for Windows' release, holds it with no build of the package: `prepare --held-git` ran `zig build ci-held-git` first in every such job, compiling the package's build runner cold only to name the pinned sources a kept git does not need. Only a git still to build runs that build.
 - A fetch attempt that makes no progress for 60 s (its process tree uses no CPU time) is ended and tried again, as a failed one is: a fetch stalled on the network sat silent until the job's time ran out (warp's documented snippets, run 46899732754: 588 s in its fetch, where the other jobs' took 15 to 33 s from the same packages). A bounded child takes its own no-progress limit (`Child.limit`).
 

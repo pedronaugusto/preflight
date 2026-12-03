@@ -93,6 +93,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 2, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
     .{ .part = 1, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
+    .{ .part = 2, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" },
     .{ .part = 1, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" },
     .{ .part = 2, .name = "the sample's tests shuffle reproducibly with an explicit seed" },
     .{ .part = 1, .name = "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" },

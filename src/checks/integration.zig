@@ -506,6 +506,31 @@ test "the compiled roots compile a test two steps share once, and a test of a mo
     try std.testing.expectEqual(before, try compiledRoots(a, tmp.dir));
 }
 
+test "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A test whose options name a program that compiles and never links: a build that waits on
+    // the program fails at its link.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/unlinked.zig", .data = "extern fn preflight_nowhere() void;\npub fn main() void {\n    preflight_nowhere();\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const unlinked = b.addExecutable(.{ .name = "unlinked", .root_module = b.createModule(.{ .root_source_file = b.path("src/unlinked.zig"), .target = target, .optimize = optimize }) });
+        \\    const paths = b.addOptions();
+        \\    paths.addOptionPath("program", unlinked.getEmittedBin());
+        \\    const runs_program = b.createModule(.{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+        \\    runs_program.addOptions("paths", paths);
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = runs_program })).step);
+        \\
+    );
+    // The roots build: the test's, its module's API and the program's, none waiting on its link.
+    _ = try compiledRoots(a, tmp.dir);
+}
+
 /// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
 /// x86_64 Linux as the lint configures it.
 fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {

@@ -17,7 +17,9 @@
 //! no root compiles: glint counts its sites not reached, as a compiler that never analyzes them
 //! would. Each is an ordinary compile of the build graph, cached as any other. Two roots that
 //! would compile the same object are one: a module two tests share, or one a build makes again
-//! alike for each step that builds it (`alike`), compiles once.
+//! alike for each step that builds it (`alike`), compiles once. No root waits on a program the
+//! build makes: an options module naming a path (a test's, of the program it runs) is compiled
+//! with a placeholder for it (`detached`), as no root runs and the path chooses no code.
 const std = @import("std");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
@@ -72,6 +74,8 @@ const Roots = struct {
     visited_artifacts: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     /// The root module of each artifact of the package's own, an API root's.
     artifact_modules: std.ArrayList(*std.Build.Module) = .empty,
+    /// Each module a root compiles in another's place (`detached`), by the module it stands for.
+    copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
 
     /// Every test compile `step` reaches, each once, compiled again as a root.
     fn collect(r: *Roots, step: *std.Build.Step) void {
@@ -114,7 +118,7 @@ const Roots = struct {
     fn root(r: *Roots, name: []const u8, owner: *std.Build, root_module: *std.Build.Module, filters: []const []const u8, test_runner: ?std.Build.Step.Compile.TestRunner) void {
         const object = std.Build.Step.Compile.create(owner, .{
             .name = r.b.fmt("{s}-compiled", .{name}),
-            .root_module = root_module,
+            .root_module = r.detached(root_module),
             .kind = .test_obj,
             .filters = filters,
             .test_runner = test_runner,
@@ -125,6 +129,52 @@ const Roots = struct {
         const installed = r.b.addInstallFileWithDir(object.getEmittedBin(), .{ .custom = directory }, r.b.fmt("{d}-{s}.o", .{ r.count, name }));
         r.count += 1;
         r.step.dependOn(&installed.step);
+    }
+
+    /// `module`, or where it reaches an options module that names a path (`pathOptions`), a
+    /// copy of it, and of each module it imports at any depth that reaches one, in which that
+    /// options module names a placeholder instead. A path option makes the build of what it
+    /// names (preflight's test options name the programs the tests run) a dependency of every
+    /// compile importing it; a root is compiled for its types and never run, and a path is text
+    /// that chooses no code, so the roots wait on no artifact. Copies are kept, so a module two
+    /// roots reach is copied once.
+    fn detached(r: *Roots, module: *std.Build.Module) *std.Build.Module {
+        const arena = r.b.allocator;
+        var reached: std.ArrayList(*std.Build.Module) = .empty;
+        imports(r.b, &reached, module);
+        // The modules that reach a path option, to a fixed point: imports may form a cycle.
+        var reaching: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        for (reached.items) |each| if (r.copies.contains(each) or pathOptions(each) != null) reaching.put(arena, each, {}) catch @panic("OOM");
+        var grew = true;
+        while (grew) {
+            grew = false;
+            for (reached.items) |each| {
+                if (reaching.contains(each)) continue;
+                for (each.import_table.values()) |imported| if (reaching.contains(imported)) {
+                    reaching.put(arena, each, {}) catch @panic("OOM");
+                    grew = true;
+                    break;
+                };
+            }
+        }
+        if (!reaching.contains(module)) return module;
+        var fresh: std.ArrayList(*std.Build.Module) = .empty;
+        for (reached.items) |each| {
+            if (!reaching.contains(each) or r.copies.contains(each)) continue;
+            const copy = arena.create(std.Build.Module) catch @panic("OOM");
+            copy.init(each.owner, .{ .existing = each });
+            copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+            if (pathOptions(each)) |options| copy.root_source_file = placeheld(options).getOutput();
+            r.copies.put(arena, each, copy) catch @panic("OOM");
+            fresh.append(arena, copy) catch @panic("OOM");
+        }
+        // Each new copy imports the copies of the modules it imports, where they have one.
+        for (fresh.items) |copy| {
+            var table: std.array_hash_map.String(*std.Build.Module) = .empty;
+            for (copy.import_table.keys(), copy.import_table.values()) |name, imported| table.put(arena, name, r.copies.get(imported) orelse imported) catch @panic("OOM");
+            copy.import_table = table;
+        }
+        return r.copies.get(module).?;
     }
 
     /// An API root for each module `package` exports (each `b.addModule` whose root is its own
@@ -348,6 +398,34 @@ fn generatedAlike(graph: *std.Build.Graph, x: std.Build.Configuration.GeneratedF
         for (ours, theirs) |one, other| if (one.name != other.name) return false;
     }
     return true;
+}
+
+/// The options step that generates `module`'s root, where that step names a path (a file, a
+/// directory or an untracked path), else null.
+fn pathOptions(module: *std.Build.Module) ?*std.Build.Step.Options {
+    const file = module.root_source_file orelse return null;
+    if (file != .generated) return null;
+    const options = module.owner.graph.generated_files.items[@backingInt(file.generated.index)].cast(std.Build.Step.Options) orelse return null;
+    if (options.files.items.len + options.directories.items.len + options.untracked_paths.items.len == 0) return null;
+    return options;
+}
+
+/// What a compiled root's options name in place of a path: no file, as no root runs.
+const placeholder = "(a path the compiled roots do not read)";
+
+/// A new options step with `options`' values, each path among them `placeholder`, a string as
+/// the path was: it depends on nothing the paths name.
+fn placeheld(options: *std.Build.Step.Options) *std.Build.Step.Options {
+    const owner = options.step.owner;
+    const arena = owner.graph.arena;
+    const placed = std.Build.Step.Options.create(owner);
+    placed.contents = options.contents.clone(arena) catch @panic("OOM");
+    placed.encountered_types = options.encountered_types.clone(arena) catch @panic("OOM");
+    const wip = &owner.graph.wip_configuration;
+    for ([_][]const std.Build.Step.Options.NamedPath{ options.files.items, options.directories.items, options.untracked_paths.items }) |paths| {
+        for (paths) |named| placed.addOption([]const u8, wip.stringSlice(named.name), placeholder);
+    }
+    return placed;
 }
 
 /// Whether two generated sources are the same once every string literal in them is empty.

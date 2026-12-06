@@ -26,6 +26,10 @@ pub const test_files = [_][]const u8{ "*_test.zig", "test_*.zig", "tests.zig" };
 pub const default_support = [_][]const u8{"src/testing/**"};
 /// The source directories when `sources` names none.
 pub const default_sources = [_][]const u8{"src"};
+/// The directories a repository keeps code in beside what it ships, which the lint reads.
+pub const code_directories = [_][]const u8{ "examples", "ci", "conformance", "bench" };
+/// The directories that hold no source, beside the hidden ones: the build's outputs.
+pub const build_directories = [_][]const u8{ "zig-out", "zig-pkg" };
 
 /// What a configuration says that cannot be honoured (a refusal: the policy is null, and the
 /// lint fails) and what the lint shows without failing (a note), in the order read, each with
@@ -144,6 +148,12 @@ pub const shipped_bans = [_]glint.Rule{ .P007, .P008, .P009 };
 
 const glint_keys = [_][]const u8{"rules"};
 
+/// A file or directory the lint reads the Zig files of: what the package ships and its build
+/// script (`ships`), then the directories it keeps code in and what `glint_paths` names (`kept`,
+/// `named`, as the configuration wrote it: one that is not there is refused). Each path relative
+/// to the package, resolved, `/` between its parts, `""` for the package's whole directory.
+pub const Root = struct { path: []const u8, scope: Policy.Scope, named: ?[]const u8 = null };
+
 pub const Limit = struct { pattern: *const gantry.rules.Pattern, lines: u32 };
 /// A rule name glint itself does not have, as the repository wrote it in `rules`, with its level.
 pub const Pending = struct { name: []const u8, level: glint.Config.Level = .report };
@@ -151,7 +161,21 @@ pub const Exception = struct { path: []const u8, function: []const u8, lines: u3
 /// A file kept as its upstream wrote it: where it comes from, how the upstream's copy is
 /// verified, and the SHA-256 of that copy. While the file is the copy, its verification is the
 /// reason every danger site in it carries, as an escape's is for its line.
-pub const Vendored = struct { path: []const u8, upstream: []const u8, verification: []const u8, sha256: [32]u8 };
+/// A file copied from an upstream whose own verification carries its danger sites while the
+/// copy is unchanged (`unchanged`): its shipped bans' findings are not the package's.
+pub const Vendored = struct {
+    path: []const u8,
+    upstream: []const u8,
+    verification: []const u8,
+    sha256: [32]u8,
+
+    /// Whether `bytes`, the file's, are the upstream's file the entry records.
+    pub fn unchanged(entry: Vendored, bytes: []const u8) bool {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        return std.mem.eql(u8, &digest, &entry.sha256);
+    }
+};
 
 pub const Policy = struct {
     /// glint's configuration for a file nothing below sets apart.
@@ -184,6 +208,28 @@ pub const Policy = struct {
     /// What `build.zig.zon`'s `.paths` ships, files and directories: the danger
     /// rules' scope, which no setting narrows.
     shipped: []const []const u8,
+    /// Where the lint finds the files it reads, in the order it looks (`selection`).
+    roots: []const Root = &.{},
+
+    /// Whether the lint reads `path` (relative to the package, `/` between its parts), and
+    /// why: a Zig file under one of `roots` with no hidden or build directory below that root;
+    /// what ships whole (every file of it reaches the package's users), beside it a nested
+    /// build left to its own build. `builds.nested(directory)` answers whether a directory
+    /// (`""` the package's own) is one, a `build.zig` or `build.zig.zon` there: the file system
+    /// tells, asked only of the directories from a `kept` root down to the file. The lint's
+    /// walk and the editor's one file at a time both decide by this.
+    pub fn selects(policy: Policy, path: []const u8, builds: anytype) !?Scope {
+        if (!std.mem.endsWith(u8, path, ".zig")) return null;
+        var kept = false;
+        for (policy.roots) |root| {
+            const rest = below(path, root.path) orelse continue;
+            if (!sourceDirectories(rest)) continue;
+            if (root.scope == .ships) return .ships;
+            if (!kept) kept = !try nestedOnTheWay(path, root.path, rest, builds);
+        }
+        return if (kept) .kept else null;
+    }
+    pub const Scope = enum { ships, kept };
 
     /// Whether `path` is in what the package ships.
     pub fn ships(policy: Policy, path: []const u8) bool {
@@ -308,6 +354,66 @@ pub const Policy = struct {
         return config;
     }
 };
+
+/// What of `path` lies below `entry`: all of it below the package's whole directory (`""`),
+/// nothing for `entry` itself, null for a path not under it.
+fn below(path: []const u8, entry: []const u8) ?[]const u8 {
+    if (entry.len == 0) return path;
+    if (std.mem.eql(u8, path, entry)) return "";
+    if (std.mem.startsWith(u8, path, entry) and path.len > entry.len and path[entry.len] == '/') return path[entry.len + 1 ..];
+    return null;
+}
+
+/// Whether a directory from `root` down to `path`'s own, `rest` of it below `root`, is a nested
+/// build. A root that is the file itself has none.
+fn nestedOnTheWay(path: []const u8, root: []const u8, rest: []const u8, builds: anytype) !bool {
+    if (rest.len == 0) return false;
+    if (try builds.nested(root)) return true;
+    const start = if (root.len == 0) 0 else root.len + 1;
+    var end = std.mem.findScalarPos(u8, path, start, '/');
+    while (end) |at| : (end = std.mem.findScalarPos(u8, path, at + 1, '/')) {
+        if (try builds.nested(path[0..at])) return true;
+    }
+    return false;
+}
+
+/// The lint's roots, in the order it looks: what ships, the build script, the directories a
+/// repository keeps code in, then `named` (`glint_paths`).
+fn rootsOf(a: std.mem.Allocator, shipped: []const []const u8, named: []const []const u8) std.mem.Allocator.Error![]const Root {
+    var out: std.ArrayList(Root) = .empty;
+    for (shipped) |path| try out.append(a, .{ .path = try resolved(a, path), .scope = .ships });
+    try out.append(a, .{ .path = "build.zig", .scope = .ships });
+    for (code_directories) |path| try out.append(a, .{ .path = path, .scope = .kept });
+    for (named) |path| try out.append(a, .{ .path = try resolved(a, path), .scope = .kept, .named = path });
+    return out.items;
+}
+
+/// A path the configuration writes, as the lint names it: resolved (`./`, `..` and a closing
+/// `/` gone), `/` between its parts on every system, `""` for the package's directory.
+pub fn resolved(a: std.mem.Allocator, path: []const u8) std.mem.Allocator.Error![]const u8 {
+    const forward = try a.dupe(u8, path);
+    std.mem.replaceScalar(u8, forward, '\\', '/');
+    const clean = try std.Io.Dir.path.resolveAllocPosix(a, &.{forward});
+    return if (std.mem.eql(u8, clean, ".")) "" else clean;
+}
+
+/// Whether no directory of `rest` (each part but its file's) is hidden or a build's output.
+fn sourceDirectories(rest: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, rest, '/');
+    while (parts.next()) |part| {
+        if (parts.peek() == null) break;
+        if (generated(part)) return false;
+    }
+    return true;
+}
+
+/// Whether a directory named `name` holds no repository source: a hidden one, such as
+/// `.zig-cache`, or one of `build_directories`.
+pub fn generated(name: []const u8) bool {
+    if (name.len != 0 and name[0] == '.') return true;
+    for (build_directories) |directory| if (std.mem.eql(u8, name, directory)) return true;
+    return false;
+}
 
 /// A rule whose finding only an edit of the file's text clears, and which claims nothing of
 /// what the code does or whether it builds: the house style (Zig's style, the reading budget,
@@ -469,6 +575,7 @@ pub fn read(problems: *Problems, inputs: Inputs) Error!?Policy {
     policy.exceptions = try parseExceptions(problems, get(config, "function_exceptions"));
     policy.vendored = try parseVendored(problems, get(config, "vendored"));
     policy.paths = try parsePaths(problems, get(config, "glint_paths"));
+    policy.roots = try rootsOf(a, shipped, policy.paths orelse &.{});
     policy.pending = pending.items;
     return if (problems.refusals() == before) policy else null;
 }
@@ -520,6 +627,50 @@ pub fn shippedPaths(problems: *Problems, manifest: []const u8) std.mem.Allocator
         },
     };
     return parsed.paths;
+}
+
+/// A package by its identity: the name and fingerprint its `build.zig.zon` gives, each where
+/// it gives one. glint knows a package's declared rules by it (`glint.Project.Input`).
+pub const Identity = struct { name: []const u8 = "", fingerprint: ?u64 = null };
+
+/// The identity `manifest`, a `build.zig.zon`, gives; null where it is not one.
+pub fn identity(a: std.mem.Allocator, manifest: []const u8) std.mem.Allocator.Error!?Identity {
+    if (!std.unicode.utf8ValidateSlice(manifest)) return null;
+    const ast = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, manifest, 0), .{ .mode = .zon });
+    const zoir = try std.zig.ZonGen.generate(a, ast, .{});
+    if (ast.errors.len != 0 or zoir.hasCompileErrors()) return null;
+    const root = std.zig.Zoir.Node.Index.root.get(&zoir);
+    if (root != .struct_literal) return null;
+    var found: Identity = .{};
+    for (root.struct_literal.names, 0..) |each, i| {
+        const value = root.struct_literal.vals.at(@intCast(i)).get(&zoir);
+        const key = each.get(&zoir);
+        if (std.mem.eql(u8, key, "name") and value == .enum_literal) found.name = try a.dupe(u8, value.enum_literal.get(&zoir));
+        if (std.mem.eql(u8, key, "fingerprint") and value == .int_literal) found.fingerprint = switch (value.int_literal) {
+            .small => |small| std.math.cast(u64, small),
+            .big => |big| big.toInt(u64) catch null,
+        };
+    }
+    return found;
+}
+
+/// A file of the package as the lint gives it to glint: its name (relative to the package),
+/// bytes, what it is (`kind`, the policy's), whether glint checks it or only reads it for
+/// another's imports (`selected`), and the package whose tree holds it (`identity` of the
+/// nearest `build.zig.zon`): glint attaches a package's declared rules by that.
+pub fn input(name: []const u8, bytes: []const u8, kind: Policy.Kind, selected: bool, package: Identity) glint.Project.Input {
+    const base = std.Io.Dir.path.basenamePosix(name);
+    return .{
+        .name = name,
+        .bytes = bytes,
+        .stem = if (std.mem.endsWith(u8, base, ".zig")) base[0 .. base.len - 4] else base,
+        // A ZON file a Zig file imports is data, read as ZON.
+        .kind = if (std.mem.endsWith(u8, base, ".zon")) .zon else .zig,
+        .selected = selected,
+        .classification = if (kind == .production) .production else .@"test",
+        .package = package.name,
+        .fingerprint = package.fingerprint,
+    };
 }
 
 /// The definitions of the project's compiled rules, each refused by name where glint would
@@ -1008,6 +1159,59 @@ test "a file is configured by its path: ceilings, exceptions, vendored forks and
     try std.testing.expectEqual(Policy.Kind.test_file, policy.kind("src/tests.zig"));
     try std.testing.expectEqual(Policy.Kind.support, policy.kind("src/testing/lfs/harness.zig"));
     try std.testing.expectEqual(Policy.Kind.production, policy.kind("src/testing.zig"));
+}
+
+test "the lint reads what ships, the build script, and what the repository keeps code in, outputs, hidden directories and nested builds left out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problems: Problems = .{ .a = arena.allocator() };
+    const policy = (try readTest(&problems, "{\"glint_paths\":[\"./tools/\", \"bench/sample/keep.zig\"]}")).?;
+    // bench/sample is a build of its own; so is src/sub, which ships whole.
+    const builds = struct {
+        fn nested(_: @This(), directory: []const u8) !bool {
+            return std.mem.eql(u8, directory, "bench/sample") or std.mem.eql(u8, directory, "src/sub");
+        }
+    }{};
+    for ([_]struct { []const u8, ?Policy.Scope }{
+        .{ "src/a.zig", .ships },      .{ "src/deep/b.zig", .ships },       .{ "build.zig", .ships },
+        .{ "src/sub/c.zig", .ships },  .{ "bench/run.zig", .kept },         .{ "ci/layers.zig", .kept },
+        .{ "tools/t.zig", .kept },     .{ "bench/sample/keep.zig", .kept }, .{ "bench/sample/other.zig", null },
+        .{ "docs/x.zig", null },       .{ "src/note.md", null },            .{ "src/zig-out/y.zig", null },
+        .{ ".zig-cache/z.zig", null }, .{ "bench/zig-pkg/q.zig", null },    .{ "srcx/a.zig", null },
+    }) |case| try std.testing.expectEqual(case[1], try policy.selects(case[0], builds));
+}
+
+test "a manifest's identity is its name and fingerprint, each where it gives one; a file not a manifest has none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const both = (try identity(a, ".{ .name = .pkg, .version = \"0.1.0\", .fingerprint = 0x5e23831cba68ccae, .paths = .{\"\"} }")).?;
+    try std.testing.expectEqualStrings("pkg", both.name);
+    try std.testing.expectEqual(@as(?u64, 0x5e23831cba68ccae), both.fingerprint);
+    const unnamed = (try identity(a, ".{ .version = \"0.1.0\" }")).?;
+    try std.testing.expectEqualStrings("", unnamed.name);
+    try std.testing.expectEqual(@as(?u64, null), unnamed.fingerprint);
+    try std.testing.expectEqual(@as(?Identity, null), try identity(a, ".{ .name = "));
+    try std.testing.expectEqual(@as(?Identity, null), try identity(a, "\xff"));
+}
+
+test "an input carries its stem, ZON as data, a test's classification and its package" {
+    const zig = input("src/deep/b.zig", "x", .support, true, .{ .name = "pkg", .fingerprint = 7 });
+    try std.testing.expectEqualStrings("b", zig.stem);
+    try std.testing.expect(zig.kind == .zig and zig.selected and zig.classification == .@"test");
+    try std.testing.expectEqualStrings("pkg", zig.package);
+    try std.testing.expectEqual(@as(?u64, 7), zig.fingerprint);
+    const zon = input("build.zig.zon", "", .production, false, .{});
+    try std.testing.expect(zon.kind == .zon and !zon.selected and zon.classification == .production);
+    try std.testing.expectEqualStrings("build.zig.zon", zon.stem);
+}
+
+test "a vendored copy is unchanged only while its bytes are the upstream's file its entry records" {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("pub fn f() void {}\n", &digest, .{});
+    const entry: Vendored = .{ .path = "src/up.zig", .upstream = "up", .verification = "fuzzed", .sha256 = digest };
+    try std.testing.expect(entry.unchanged("pub fn f() void {}\n"));
+    try std.testing.expect(!entry.unchanged("pub fn f() void {}\n\n"));
 }
 
 test "glint.json's code options join the base and its function-length options are refused, each named against glint.json" {

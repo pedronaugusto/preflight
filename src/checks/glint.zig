@@ -314,9 +314,9 @@ fn upstreamCopies(c: *src.Context, chosen: policy.Policy) []const policy.Vendore
             c.fail("vendored: {s}: not read ({t})", .{ entry.path, err });
             continue;
         };
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        if (!std.mem.eql(u8, &digest, &entry.sha256)) {
+        if (!entry.unchanged(bytes)) {
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
             c.fail("vendored: {s}: its SHA-256 is {x}, not the {x} of {s}'s file its entry records; changed, it is the package's own code", .{ entry.path, &digest, &entry.sha256, entry.upstream });
             continue;
         }

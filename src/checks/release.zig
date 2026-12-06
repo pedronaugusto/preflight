@@ -573,6 +573,27 @@ test "a changed public declaration needs a breaking entry, in [Unreleased] or in
     try std.testing.expectEqual(@as(usize, 0), released.errors);
 }
 
+test "a declaration this Zig respells is the one the tag had: both sides read as Z011 migrates them" {
+    const f = try Fixture.init("0.1.0");
+    defer f.deinit();
+    // shuttle's and reactor's public fields, typed by the target, respelt by `bay fix`.
+    try f.write("src/a.zig", "const builtin = @import(\"builtin\");\npub const Context = struct { bounds: if (builtin.os.tag == .windows) u32 else void };\npub const supported = switch (builtin.cpu.arch) {\n    .x86_64, .aarch64 => true,\n    else => false,\n};\n");
+    try f.commit("Context");
+    try f.git(&.{ "tag", "v0.1.0" });
+    try f.write("src/a.zig", "const builtin = @import(\"builtin\");\npub const Context = struct { bounds: if (builtin.target.os.tag == .windows) u32 else void };\npub const supported = switch (builtin.target.cpu.arch) {\n    .x86_64, .aarch64 => true,\n    else => false,\n};\n");
+    try f.unreleased("### Changed\n\n- Zig 0.17's spellings.\n");
+    try f.commit("Respell");
+    var c = f.context();
+    try changelogUnbound(&c, &package_modules);
+    if (c.errors != 0) std.debug.print("{s}\n", .{f.held.written()});
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    // A change the respelling does not explain still needs its entry.
+    try f.write("src/a.zig", "const builtin = @import(\"builtin\");\npub const Context = struct { bounds: if (builtin.target.os.tag == .windows) u64 else void };\npub const supported = switch (builtin.target.cpu.arch) {\n    .x86_64, .aarch64 => true,\n    else => false,\n};\n");
+    var changed = f.context();
+    try changelogUnbound(&changed, &package_modules);
+    try std.testing.expectEqual(@as(usize, 1), changed.errors);
+}
+
 test "an added public declaration needs an entry; one that only adds needs no breaking one" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

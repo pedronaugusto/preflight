@@ -10,7 +10,6 @@ const configure = @import("../../configure.zig");
 const src = @import("../source.zig");
 const seam = @import("../input.zig");
 const policy_module = @import("lint_policy");
-const manifest = @import("../manifest.zig");
 const Policy = policy_module.Policy;
 
 /// Files and bytes one project holds: glint's own bounds.
@@ -44,18 +43,17 @@ pub const Assembly = struct {
 
 /// The Zig files to check: every one the package ships (`build.zig.zon`'s `.paths`), those
 /// in the directories a repository keeps code in beside them, and `build.zig`, with
-/// `glint_paths` adding to them, never narrowing them. A named path that is not there is
-/// an error; a shipped or default one that is not is not part of this repository.
+/// `glint_paths` adding to them, never narrowing them (`Policy.roots`). A named path that is
+/// not there is an error; a shipped or default one that is not is not part of this repository.
+/// Each file the walk finds is admitted by `Policy.selects`, the decision the editor makes of
+/// one file; the walk only leaves out the directories it would refuse whole.
 pub fn select(c: *src.Context, policy: Policy) !?[]const []const u8 {
     var found: std.array_hash_map.String(void) = .empty;
     const before = c.errors;
-    for (policy.shipped) |path| _ = try take(c, path, .ships, &found);
-    for (src.code_directories) |path| _ = try take(c, path, .kept, &found);
-    _ = try take(c, "build.zig", .ships, &found);
-    for (policy.paths orelse &.{}) |path| switch (try take(c, path, .kept, &found)) {
+    for (policy.roots) |root| switch (try take(c, policy, root, &found)) {
         .taken => {},
-        .absent => c.fail("glint: glint_paths: {s}: not found", .{path}),
-        .other => c.fail("glint: glint_paths: {s}: not a Zig file or a directory", .{path}),
+        .absent => if (root.named) |path| c.fail("glint: glint_paths: {s}: not found", .{path}),
+        .other => if (root.named) |path| c.fail("glint: glint_paths: {s}: not a Zig file or a directory", .{path}),
     };
     if (c.errors != before) return null;
     if (found.count() == 0) {
@@ -71,46 +69,56 @@ pub fn select(c: *src.Context, policy: Policy) !?[]const []const u8 {
     return paths;
 }
 
-/// Whether a path is what the package ships, or code the repository keeps beside it.
-const Scope = enum { ships, kept };
-
-/// Adds the Zig files at `path`: the file, or those under the directory. What ships is
+/// Adds the Zig files at `root`: the file, or those under the directory. What ships is
 /// taken whole, since every file of it reaches the package's users, a nested
 /// `build.zig.zon` among them; beside it, a nested package is left to its own build.
-fn take(c: *src.Context, path: []const u8, scope: Scope, found: *std.array_hash_map.String(void)) !enum { taken, absent, other } {
-    const clean = try normalize(c.a, path);
-    const stat = c.directory().statFile(c.io, clean, .{}) catch |err| switch (err) {
+fn take(c: *src.Context, policy: Policy, root: policy_module.Root, found: *std.array_hash_map.String(void)) !enum { taken, absent, other } {
+    const at = if (root.path.len == 0) "." else root.path;
+    const stat = c.directory().statFile(c.io, at, .{}) catch |err| switch (err) {
         error.FileNotFound => return .absent,
         else => return err,
     };
     if (stat.kind == .directory) {
-        if (scope == .ships or !try nested(c, clean)) try collect(c, clean, scope, found);
-    } else if (std.mem.endsWith(u8, clean, ".zig")) {
-        try found.put(c.a, clean, {});
+        if (root.scope == .ships or !try nestedBuild(c, root.path)) try collect(c, policy, root, found);
+    } else if (std.mem.endsWith(u8, root.path, ".zig")) {
+        try admit(c, policy, root.path, found);
     } else return .other;
     return .taken;
 }
 
-fn collect(c: *src.Context, root: []const u8, scope: Scope, found: *std.array_hash_map.String(void)) !void {
-    var dir = try c.directory().openDir(c.io, root, .{ .iterate = true });
+fn collect(c: *src.Context, policy: Policy, root: policy_module.Root, found: *std.array_hash_map.String(void)) !void {
+    var dir = try c.directory().openDir(c.io, if (root.path.len == 0) "." else root.path, .{ .iterate = true });
     defer dir.close(c.io);
     var walker = try dir.walkSelectively(c.a);
     defer walker.deinit();
     while (try walker.next(c.io)) |entry| {
+        const path = try policy_module.resolved(c.a, try std.Io.Dir.path.join(c.a, &.{ root.path, entry.path }));
         if (entry.kind == .directory) {
-            if (!configure.generated(entry.basename) and (scope == .ships or !try nested(c, try std.Io.Dir.path.join(c.a, &.{ root, entry.path })))) try walker.enter(c.io, entry);
+            if (!policy_module.generated(entry.basename) and (root.scope == .ships or !try nestedBuild(c, path))) try walker.enter(c.io, entry);
             continue;
         }
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
-        try found.put(c.a, try normalize(c.a, try std.Io.Dir.path.join(c.a, &.{ root, entry.path })), {});
+        if (entry.kind == .file) try admit(c, policy, path, found);
     }
 }
+
+/// Adds `path` where the policy reads it.
+fn admit(c: *src.Context, policy: Policy, path: []const u8, found: *std.array_hash_map.String(void)) !void {
+    if (try policy.selects(path, Builds{ .c = c }) != null) try found.put(c.a, path, {});
+}
+
+/// The file system's answer to `Policy.selects`: whether a directory is a nested build.
+const Builds = struct {
+    c: *src.Context,
+    pub fn nested(builds: Builds, directory: []const u8) !bool {
+        return nestedBuild(builds.c, directory);
+    }
+};
 
 /// Whether `directory` is a build of its own: one with its own `build.zig.zon`, or its own
 /// `build.zig`, the build root `zig build` runs there, whose manifest `addNestedBuild` writes
 /// under the cache from the package's. Its files only that build compiles, with the modules it
 /// binds; its imports would not resolve in this build's lint, so it is left to that build.
-fn nested(c: *src.Context, directory: []const u8) !bool {
+fn nestedBuild(c: *src.Context, directory: []const u8) !bool {
     for ([_][]const u8{ "build.zig.zon", "build.zig" }) |name| {
         if (try c.exists(try std.Io.Dir.path.join(c.a, &.{ directory, name }))) return true;
     }
@@ -246,7 +254,7 @@ const Loader = struct {
     inputs: std.ArrayList(glint.Project.Input) = .empty,
     index: std.StringHashMapUnmanaged(u32) = .empty,
     /// The identity a directory's own `build.zig.zon` gives; null where it has none.
-    manifests: std.StringHashMapUnmanaged(?manifest.Identity) = .empty,
+    manifests: std.StringHashMapUnmanaged(?policy_module.Identity) = .empty,
     total: usize = 0,
 
     fn read(self: *Loader, path: []const u8) !?[]const u8 {
@@ -330,7 +338,7 @@ const Loader = struct {
     /// The package whose tree holds `path`: the identity of the nearest `build.zig.zon` above
     /// it, the checked package's own included. None for std's files, and none where no
     /// directory up to the package's (or, outside it, the filesystem's root) has one.
-    fn packageOf(self: *Loader, path: []const u8) !manifest.Identity {
+    fn packageOf(self: *Loader, path: []const u8) !policy_module.Identity {
         if (self.insideStd(path)) return .{};
         const outside = std.mem.startsWith(u8, path, "..") or std.Io.Dir.path.isAbsolute(path);
         var dir = std.Io.Dir.path.dirname(path);
@@ -341,12 +349,12 @@ const Loader = struct {
         return .{};
     }
 
-    fn manifestOf(self: *Loader, dir: []const u8) !?manifest.Identity {
+    fn manifestOf(self: *Loader, dir: []const u8) !?policy_module.Identity {
         const entry = try self.manifests.getOrPut(self.c.a, dir);
         if (entry.found_existing) return entry.value_ptr.*;
         const path = try std.Io.Dir.path.join(self.c.a, &.{ dir, "build.zig.zon" });
         entry.value_ptr.* = if (seam.document(self.c.io, self.c.directory(), path, self.c.a, .source)) |bytes|
-            try manifest.identity(self.c.a, bytes)
+            try policy_module.identity(self.c.a, bytes)
         else |err| switch (err) {
             error.FileNotFound, error.NotDir => null,
             else => {
@@ -373,19 +381,7 @@ const Loader = struct {
         if (self.inputs.items.len >= max_files or bytes.len > max_bytes - self.total) return error.ProjectBudgetExceeded;
         self.total += bytes.len;
         const id: u32 = @intCast(self.inputs.items.len);
-        const base = std.Io.Dir.path.basename(path);
-        const package = try self.packageOf(path);
-        try self.inputs.append(self.c.a, .{
-            .name = path,
-            .bytes = bytes,
-            .stem = if (std.mem.endsWith(u8, base, ".zig")) base[0 .. base.len - 4] else base,
-            // A ZON file a Zig file imports is data, read as ZON.
-            .kind = if (std.mem.endsWith(u8, base, ".zon")) .zon else .zig,
-            .selected = selected,
-            .classification = if (kind == .production) .production else .@"test",
-            .package = package.name,
-            .fingerprint = package.fingerprint,
-        });
+        try self.inputs.append(self.c.a, policy_module.input(path, bytes, kind, selected, try self.packageOf(path)));
         try self.index.put(self.c.a, path, id);
         return id;
     }
@@ -572,6 +568,44 @@ fn testPolicy(c: *src.Context, config: []const u8) !?Policy {
 fn write(dir: std.Io.Dir, path: []const u8, data: []const u8) !void {
     if (std.Io.Dir.path.dirname(path)) |parent| try dir.createDirPath(std.testing.io, parent);
     try dir.writeFile(std.testing.io, .{ .sub_path = path, .data = data });
+}
+
+test "the policy decides each file of a real package as select's walk does, and select admits through it" {
+    // preflight's own tree: what it ships, its benchmarks, ci and samples (nested builds), and
+    // its caches. comlink asks `Policy.selects` of one file at a time; the lint walks. An
+    // independent walk of every file, each decided alone, finds what select finds.
+    try std.testing.expectEqualDeep(&src.code_directories, &policy_module.code_directories);
+    try std.testing.expectEqualDeep(&configure.build_directories, &policy_module.build_directories);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var root = try std.Io.Dir.cwd().openDir(io, @import("test_options").root, .{ .iterate = true });
+    defer root.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(root) };
+    const chosen = (try @import("../glint.zig").resolvePolicy(&c, try c.read(policy_module.config_path))).?;
+    const walked = (try select(&c, chosen)).?;
+    var selected: std.array_hash_map.String(void) = .empty;
+    for (walked) |path| try selected.put(a, path, {});
+    var walker = try root.walkSelectively(a);
+    defer walker.deinit();
+    var seen: usize = 0;
+    // Each file the two disagree on, named: none.
+    var differ: std.Io.Writer.Allocating = .init(a);
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .directory) {
+            // Caches only: their files are no source, and too many to decide one by one.
+            if (!std.mem.eql(u8, entry.basename, ".zig-cache") and !std.mem.eql(u8, entry.basename, ".git")) try walker.enter(io, entry);
+            continue;
+        }
+        if (entry.kind != .file) continue;
+        const path = try policy_module.resolved(a, entry.path);
+        const decided = try chosen.selects(path, Builds{ .c = &c }) != null;
+        if (decided != selected.contains(path)) try differ.writer.print("{s}: decided {}, walked {}\n", .{ path, decided, selected.contains(path) });
+        seen += @intFromBool(decided);
+    }
+    try std.testing.expectEqualStrings("", differ.written());
+    try std.testing.expectEqual(walked.len, seen);
 }
 
 test "default selection is what the package ships and the directories a repository keeps code in, build outputs and caches left out" {

@@ -485,7 +485,7 @@ test "the setup restores the package, product, compile and tool caches, and the 
         "        path: ${{ runner.temp }}/zig-global/p\n",
         "        path: |\n          ${{ runner.temp }}/zig-global/o\n          ${{ runner.temp }}/zig-global/h\n          ${{ runner.temp }}/zig-global/z\n          ${{ runner.temp }}/zig-global/b\n",
         "        path: ${{ runner.temp }}/preflight-tools\n",
-        "        path: |\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/o\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/h\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/z\n",
+        "        path: |\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/o\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/h\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/z\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/c\n",
     }) |path| {
         try contains(setup, path);
         try contains(save, path);
@@ -594,4 +594,94 @@ test "each job of the gate names its token's permissions, and none writes" {
     try std.testing.expectEqual(0, std.mem.count(u8, workflow, "contents: write"));
     // The heavy legs' Zig master is the nightly tier's.
     try contains(try job(workflow, "master"), "if: inputs.tier == 'nightly'");
+}
+
+/// The paths of the `path: |` block of the action step `step`, as the action names each.
+fn stepPaths(a: std.mem.Allocator, text: []const u8, step: []const u8) ![]const []const u8 {
+    const at = std.mem.find(u8, text, try a.print("    - name: {s}\n", .{step})) orelse return error.MissingStep;
+    const block = "        path: |\n";
+    const start = (std.mem.findPos(u8, text, at, block) orelse return error.MissingPaths) + block.len;
+    var paths: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text[start..], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "          ")) break;
+        try paths.append(a, std.mem.trim(u8, line, " "));
+    }
+    return paths.items;
+}
+
+test "a compile cache restored as the setup restores it, with what the setup makes, configures again: the same configuration and a new one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    const save = try read(a, ".github/actions/save/action.yml");
+    const local = "${{ env.ZIG_LOCAL_CACHE_DIR }}/";
+    const restored = try stepPaths(a, setup, "Restore the package's compile cache");
+    try std.testing.expectEqualDeep(restored, try stepPaths(a, save, "Save the package's compile cache"));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "pkg");
+    try tmp.dir.writeFile(io, .{ .sub_path = "pkg/build.zig", .data = "pub fn build(b: *@import(\"std\").Build) void {\n    _ = b.option(u32, \"n\", \"A configuration of its own for each value\");\n}\n" });
+    const here = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const inherited = try std.testing.environ.createMap(a);
+    var env: std.process.Environ.Map = .init(a);
+    for ([_][]const u8{ "PATH", "PATHEXT", "SystemRoot" }) |name| if (inherited.get(name)) |value| try env.put(name, value);
+    try env.put("HOME", here);
+    try env.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").zig_global_cache, a));
+    const configure = struct {
+        fn run(gpa: std.mem.Allocator, environ: *std.process.Environ.Map, dir: []const u8, cache: []const u8, n: []const u8) !void {
+            try environ.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(gpa, &.{ dir, cache }));
+            const ran = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ @import("test_options").zig, "build", try gpa.print("-Dn={s}", .{n}) }, .cwd = .{ .path = try std.Io.Dir.path.join(gpa, &.{ dir, "pkg" }) }, .environ_map = environ });
+            if (ran.term != .exited or ran.term.exited != 0) {
+                std.debug.print("zig build -Dn={s} with the cache {s}: {s}\n", .{ n, cache, ran.stderr });
+                return error.ConfigureFailed;
+            }
+        }
+    }.run;
+    // A run that made the cache, as a job before it did.
+    try configure(a, &env, here, "made", "1");
+    // What a later job's setup restores of it, and what the setup makes before Zig runs.
+    var names: std.ArrayList([]const u8) = .empty;
+    for (restored) |path| {
+        try std.testing.expect(std.mem.startsWith(u8, path, local));
+        try names.append(a, path[local.len..]);
+    }
+    const kept = names.items.len;
+    const making = "        mkdir -p \"$ZIG_LOCAL_CACHE_DIR/";
+    var at: usize = 0;
+    while (std.mem.findPos(u8, setup, at, making)) |found| {
+        const end = std.mem.findScalarPos(u8, setup, found + making.len, '"') orelse return error.UnclosedPath;
+        try names.append(a, setup[found + making.len .. end]);
+        at = end;
+    }
+    // Every directory Zig keeps in the cache is one of them: one a later Zig adds is restored,
+    // or made, by choice.
+    var made = try tmp.dir.openDir(io, "made", .{ .iterate = true });
+    defer made.close(io);
+    var entries = made.iterate();
+    while (try entries.next(io)) |entry| {
+        for (names.items) |name| {
+            if (std.mem.eql(u8, name, entry.name)) break;
+        } else {
+            std.debug.print("Zig keeps {s} in the package's cache, which the setup neither restores nor makes\n", .{entry.name});
+            return error.DirectoryNotRestored;
+        }
+    }
+    try tmp.dir.createDirPath(io, "restored");
+    for (names.items, 0..) |name, i| {
+        const to = try std.Io.Dir.path.join(a, &.{ "restored", name });
+        if (i >= kept) {
+            try tmp.dir.createDirPath(io, to);
+            continue;
+        }
+        const from = try std.Io.Dir.path.join(a, &.{ "made", name });
+        tmp.dir.access(io, from, .{}) catch continue;
+        try std.Io.Dir.rename(tmp.dir, from, tmp.dir, to, io);
+    }
+    // The configuration the cache holds, then one it does not: the second is written to the
+    // cache's scratch directory before it is kept.
+    try configure(a, &env, here, "restored", "1");
+    try configure(a, &env, here, "restored", "2");
 }

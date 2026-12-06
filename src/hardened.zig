@@ -28,7 +28,7 @@ pub fn declare(b: *std.Build) Options {
     return .{
         .active = b.option(bool, "ci-hardened", "Runtime safety enabled for this opt-in test configuration") orelse false,
         .tsan = b.option(bool, "ci-tsan", "Execute native x86_64 or aarch64 Linux or macOS tests with ThreadSanitizer") orelse false,
-        .fuzzing = b.option(bool, "ci-fuzzing", "A fuzzing session's build, as the fuzz and ci-fuzz steps ask for it: the tests the fuzz step runs are built with LLVM, whose coverage Zig's fuzzer reads") orelse false,
+        .fuzzing = b.option(bool, "ci-fuzzing", "A fuzzing session's build, as the fuzz, ci-fuzz and hardened-fuzz steps ask for it: the tests the fuzz step runs are built with LLVM, whose coverage Zig's fuzzer reads") orelse false,
         .coverage = b.option(bool, "ci-coverage", "The coverage job's build, as ci-coverage asks for it: the package's modules compiled from its sources instrumented with counters, each run dumping the ones it set") orelse false,
     };
 }
@@ -77,7 +77,9 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     fuzz.addDirectoryArg2(package.path("."), .{});
     fuzz.addArg("--");
     fuzz.addArgs(configure.rerun(b, package));
-    fuzz.addArgs(&.{ testsAlone(b, tests, given.fuzz_step orelse "test"), "-Dci-hardened=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
+    // A fuzzing session's build, as the fuzz job's is: each test binary one run of one process,
+    // whatever `-Dci-parts` this build forwards (`oneRunEach`).
+    fuzz.addArgs(&.{ testsAlone(b, tests, given.fuzz_step orelse "test"), "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
     forward(b, fuzz);
     fuzz.has_side_effects = true;
     const fuzz_step = configure.claim(b, "hardened-fuzz", "Execute a bounded native Zig fuzzer campaign; Zig retains cache corpus and coverage");
@@ -171,6 +173,31 @@ fn apply(b: *std.Build, step: *std.Build.Step, options: Options, seen: *std.Auto
 pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     for (roots) |step| llvm(b, step, &seen);
+}
+
+/// A fuzzing session's build reaches each test binary through one run under `fuzzed`, the step
+/// the session runs. Zig 0.17's fuzzer rebuilds every run's binary at once (`Fuzz.init`), and
+/// two runs of one binary rebuild one executable side by side: conduit's campaign ended in
+/// "reached unreachable code" with three runs of one test binary under its fuzz step, the
+/// parts `-Dci-parts` made of it. A binary run more than once is named, and the step fails
+/// before the campaign starts.
+pub fn oneRunEach(b: *std.Build, fuzzed: *std.Build.Step) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var runs: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, usize) = .empty;
+    countRuns(b, fuzzed, &seen, &runs);
+    for (runs.keys(), runs.values()) |artifact, count| if (count > 1) {
+        fuzzed.dependOn(&b.addFail(b.fmt("fuzzing: the test binary {s} has {d} runs under {s}, and Zig 0.17's fuzzer rebuilds each run's binary at once, racing on one binary's two: run it once", .{ artifact.name, count, fuzzed.name })).step);
+    };
+}
+
+fn countRuns(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), runs: *std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, usize)) void {
+    const entry = seen.getOrPut(b.allocator, step) catch @panic("OOM");
+    if (entry.found_existing) return;
+    if (step.cast(std.Build.Step.Run)) |run| if (run.argv.items.len > 0 and run.argv.items[0] == .artifact and run.argv.items[0].artifact.artifact.kind == .@"test") {
+        const count = runs.getOrPut(b.allocator, run.argv.items[0].artifact.artifact) catch @panic("OOM");
+        count.value_ptr.* = if (count.found_existing) count.value_ptr.* + 1 else 1;
+    };
+    for (step.dependencies.items) |dep| countRuns(b, dep, seen, runs);
 }
 
 fn llvm(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {

@@ -1614,6 +1614,81 @@ test "a hosted job's tests are dispatched to a worker per core, each the next te
     if (cores > 1) try std.testing.expect(try marks(tmp.dir, "dispatched") > 1);
 }
 
+/// The fixture's tests' run named by a step of its own, `unit`, beside `test`: shakedown's
+/// fuzz and tsan step.
+fn unitStep(a: std.mem.Allocator, dir: std.Io.Dir) !void {
+    const run_line = "    step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, dir, "build.zig", run_line, "    const run_tests = b.addRunArtifact(tests);\n    step.dependOn(&run_tests.step);\n    b.step(\"unit\", \"The sample's tests alone\").dependOn(&run_tests.step);\n");
+}
+
+test "a step other than the tests step that runs the tests' run runs every test in a hosted job" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test \"case-1\" {}\ntest \"case-2\" {}\ntest \"case-3\" {}\ntest \"case-4\" {}\ntest \"case-5\" {}\ntest \"case-6\" {}\n" });
+    try unitStep(a, tmp.dir);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    // Shakedown's `unit` on e793930: the parts' runs were made only inside the tests step's
+    // graph, so `unit` ran part 1 of n, silently.
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "unit", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result) or std.mem.find(u8, result.stderr, "6 pass (6 total)") == null) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "6 pass (6 total)") != null);
+}
+
+test "a hosted job's campaign finds the fuzz test of the tests' run its step names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    var text: std.Io.Writer.Allocating = .init(a);
+    try text.writer.writeAll("const std = @import(\"std\");\n");
+    for (1..6) |i| try text.writer.print("test \"case-{d}\" {{}}\n", .{i});
+    try text.writer.writeAll("test \"fuzzes\" {\n    try std.testing.fuzz({}, struct {\n        fn one(_: void, smith: *std.testing.Smith) !void {\n            var bytes: [8]u8 = undefined;\n            smith.bytes(&bytes);\n        }\n    }.one, .{});\n}\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
+    try unitStep(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".fuzz_step = \"profile-tests\"", ".fuzz_step = \"unit\"");
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    // As `preflight run` builds it in a hosted job: -Dci-parts, which the campaign's build is
+    // given too. On e793930 that build ran the binary in parts, the fuzz test in one of them.
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "hardened-fuzz", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!try fuzzerRan(result)) return;
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "no fuzz tests found") == null);
+}
+
+test "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // packages' plain-Zig case: one test binary, three runs of it under the fuzzed step, which
+    // Zig 0.17's Fuzz.init rebuilds side by side ("reached unreachable code", conduit's campaign).
+    const run_line = "profile_step.dependOn(&b.addRunArtifact(profile).step);\n";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    " ++ run_line ++ "    " ++ run_line);
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    if (!try fuzzerRan(result)) return;
+    const named = "fuzzing: the test binary test has 3 runs under profile-tests";
+    if (command.succeeded(result) or std.mem.find(u8, result.stderr, named) == null) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, named) != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "reached unreachable code") == null);
+}
+
 test "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

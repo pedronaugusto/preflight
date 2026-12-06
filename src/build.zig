@@ -103,6 +103,14 @@ pub fn dependencyModule(dep: *std.Build.Dependency, name: []const u8) ?*std.Buil
     return dep.builder.modules.get(name);
 }
 
+/// The `lint_policy` module from `pkg`'s sources (src/lint_policy.zig): a package's glint
+/// configuration as preflight's lint resolves it, for the lint itself and for a tool that runs
+/// glint as the gate does (comlink's diagnostics). Built on the caller's `glint` and `gantry`,
+/// so the types it takes and gives are the caller's: a caller pins the glint preflight pins.
+pub fn lintPolicyModule(b: *std.Build, pkg: *std.Build, glint: *std.Build.Module, gantry: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = pkg.path("src/lint_policy.zig"), .imports = &.{ .{ .name = "glint", .module = glint }, .{ .name = "gantry", .module = gantry } } });
+}
+
 /// The preflight program's root module from `pkg`'s sources, built in `b` for `target`:
 /// ReleaseSafe with glint, which gantry's Zig frontend shares, so gantry is built the
 /// same way, and ensign for its command line. `project_rules` is a project's compiled glint
@@ -129,7 +137,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         .target = target,
         .optimize = .safe,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules }, .{ .name = "lint_policy", .module = lintPolicyModule(b, pkg, glint.module("glint"), gantry) } },
     });
 }
 

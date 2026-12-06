@@ -10,7 +10,8 @@ const Context = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     dir: std.Io.Dir,
-    config: checks.source.Value,
+    /// `ci/preflight.json`'s bytes.
+    config: []const u8,
     fn scan(c: *Context, units: u64) WorkloadError!void {
         for (0..units) |_| {
             // What the check says is held: a run prints nothing per unit.
@@ -46,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
         .gpa = init.gpa,
         .io = init.io,
         .dir = dir,
-        .config = try checks.source.parseValue(a, "{\"glint_paths\":[\"src\"],\"function_limits\":{\"src/**\":120}}"),
+        .config = "{\"glint_paths\":[\"src\"],\"function_limits\":{\"src/**\":120}}",
     };
     defer context.scratch.deinit();
     var buffer: [4096]u8 = undefined;

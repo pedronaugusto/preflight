@@ -9,7 +9,7 @@ const glint = @import("glint");
 const configure = @import("../../configure.zig");
 const src = @import("../source.zig");
 const seam = @import("../input.zig");
-const policy_module = @import("policy.zig");
+const policy_module = @import("lint_policy");
 const manifest = @import("../manifest.zig");
 const Policy = policy_module.Policy;
 
@@ -557,8 +557,16 @@ fn budget(c: *src.Context) ?Assembly {
     return null;
 }
 
-fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return try src.parseValue(a, text);
+/// The policy `config` resolves to for a package that ships `test_shipped`, its refusals failed.
+fn testPolicy(c: *src.Context, config: []const u8) !?Policy {
+    var problems: policy_module.Problems = .{ .a = c.a };
+    var listed: std.Io.Writer.Allocating = .init(c.a);
+    try listed.writer.writeAll(".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ ");
+    for (test_shipped) |path| try listed.writer.print("\"{s}\", ", .{path});
+    try listed.writer.writeAll("} }\n");
+    const chosen = try policy_module.read(&problems, .{ .config = config, .glint = null, .manifest = listed.written() });
+    for (problems.list.items) |problem| if (problem.kind == .refusal) c.fail("{s}", .{problem.message});
+    return chosen;
 }
 
 fn write(dir: std.Io.Dir, path: []const u8, data: []const u8) !void {
@@ -573,8 +581,8 @@ test "default selection is what the package ships and the directories a reposito
     defer tmp.cleanup();
     for ([_][]const u8{ "src/a.zig", "src/deep/b.zig", "bench/run.zig", "examples/use.zig", "ci/layers.zig", "conformance/run.zig", "build.zig", "src/note.md", "zig-pkg/dep/x.zig", "src/zig-out/y.zig", ".zig-cache/z.zig", "docs/skip.zig", "bench/zig-pkg/q.zig", "bench/emulator/build.zig", "bench/emulator/build.zig.zon", "bench/emulator/main.zig" }) |path| try write(tmp.dir, path, "pub const x = 1;\n");
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     try std.testing.expectEqual(@as(usize, 7), paths.len);
     for ([_][]const u8{ "bench/run.zig", "build.zig", "ci/layers.zig", "conformance/run.zig", "examples/use.zig", "src/a.zig", "src/deep/b.zig" }, paths) |want, got| try std.testing.expectEqualStrings(want, got);
@@ -590,8 +598,8 @@ test "a directory with a build.zig of its own is a nested build, left out, its m
     for ([_][]const u8{ "src/a.zig", "conformance/build.zig", "conformance/main.zig", "conformance/deep/c.zig", "bench/run.zig" }) |path| try write(tmp.dir, path, "pub const x = 1;\n");
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
     for ([_][]const u8{ "{}", "{\"glint_paths\":[\"conformance\"]}" }) |text| {
-        const config = try parsed(c.a, text);
-        const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+        const config: []const u8 = text;
+        const policy = (try testPolicy(&c, config)).?;
         const paths = (try select(&c, policy)).?;
         try std.testing.expectEqual(@as(usize, 2), paths.len);
         for ([_][]const u8{ "bench/run.zig", "src/a.zig" }, paths) |want, got| try std.testing.expectEqualStrings(want, got);
@@ -605,8 +613,8 @@ test "a nested build kept beside what ships is its own package, left out; one in
     defer tmp.cleanup();
     for ([_][]const u8{ "src/a.zig", "conformance/build.zig", "conformance/build.zig.zon", "conformance/main.zig", "bench/run.zig", "bench/emulator/build.zig.zon", "bench/emulator/main.zig", "src/vendor/build.zig.zon", "src/vendor/x.zig" }) |path| try write(tmp.dir, path, "pub const x = 1;\n");
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     // A nested manifest inside `src` ships with it, so its files reach users (review-1029 M6).
     try std.testing.expectEqual(@as(usize, 3), paths.len);
@@ -623,15 +631,15 @@ test "named paths add to what the package ships, never narrow it, and fail when 
     for ([_][]const u8{ "src/a.zig", "bench/run.zig", "docs/skip.zig", "tools/t.zig", "README.md" }) |path| try write(tmp.dir, path, "pub const x = 1;\n");
     var held: std.Io.Writer.Allocating = .init(arena.allocator());
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir), .held = &held };
-    var config = try parsed(c.a, "{\"glint_paths\":[\"./tools/t.zig\"]}");
-    var policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    var config: []const u8 = "{\"glint_paths\":[\"./tools/t.zig\"]}";
+    var policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     try std.testing.expectEqual(@as(usize, 3), paths.len);
     for ([_][]const u8{ "bench/run.zig", "src/a.zig", "tools/t.zig" }, paths) |want, got| try std.testing.expectEqualStrings(want, got);
     for ([_][]const u8{ "{\"glint_paths\":[\"missing\"]}", "{\"glint_paths\":[\"README.md\"]}" }) |text| {
         c.errors = 0;
-        config = try parsed(c.a, text);
-        policy = (try policy_module.parse(&c, config, test_shipped)).?;
+        config = text;
+        policy = (try testPolicy(&c, config)).?;
         try std.testing.expectEqual(@as(?[]const []const u8, null), try select(&c, policy));
         try std.testing.expect(c.errors != 0);
     }
@@ -640,9 +648,9 @@ test "named paths add to what the package ships, never narrow it, and fail when 
     defer bare.cleanup();
     c.dir = .of(bare.dir);
     c.errors = 0;
-    config = try parsed(c.a, "{}");
+    config = "{}";
     try bare.dir.createDirPath(std.testing.io, "src");
-    policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    policy = (try testPolicy(&c, config)).?;
     try std.testing.expectEqual(@as(?[]const []const u8, null), try select(&c, policy));
     try std.testing.expect(c.errors != 0);
     for ([_][]const u8{ "glint_paths: missing: not found", "glint_paths: README.md: not a Zig file", "no Zig file is selected" }) |said| try std.testing.expect(std.mem.find(u8, held.written(), said) != null);
@@ -676,8 +684,8 @@ test "an import means what the configured build binds it to, in the module that 
         .{ .root = null, .imports = &.{} },
     };
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{\"glint_paths\":[\"src\"],\"test_support\":[]}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules, .std_dir = "stdlib" })).?;
     defer assembly.deinit();
@@ -738,8 +746,8 @@ test "a ZON file a Zig file imports is read with it, as ZON: build.zig's build.z
     try write(tmp.dir, "build.zig.zon", ".{ .name = .pkg, .version = \"0.1.0\", .fingerprint = 0x1c0ffee, .paths = .{\"src\"} }\n");
     const modules = [_]src.BuildModule{.{ .root = "src/root.zig", .imports = &.{} }};
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{\"test_support\":[]}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
     defer assembly.deinit();
@@ -774,8 +782,8 @@ test "an options module the build generates whole is read as its module's file, 
         .{ .root = null, .imports = &.{} },
     };
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{\"glint_paths\":[\"src\"],\"test_support\":[]}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
     defer assembly.deinit();
@@ -820,8 +828,8 @@ test "a build script reads a dependency's script by the dependency's name, and i
         .{ .root = "src/root.zig", .imports = &.{} },
     };
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{\"glint_paths\":[\"src\"],\"test_support\":[]}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
     defer assembly.deinit();
@@ -870,8 +878,8 @@ test "a build script no selected file imports is read, unselected: bay's root, w
         .{ .root = "src/root.zig", .imports = &.{} },
     };
     var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-    const config = try parsed(c.a, "{\"glint_paths\":[\"src\"],\"test_support\":[]}");
-    const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+    const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
     const paths = (try select(&c, policy)).?;
     var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
     defer assembly.deinit();
@@ -923,8 +931,8 @@ test "a file both compilations compile reads a name each binds apart as an edge 
             .{ .root = "zig-pkg/fork/lib.zig", .imports = &.{} },
         };
         var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
-        const config = try parsed(c.a, "{\"glint_paths\":[\"src\"],\"test_support\":[]}");
-        const policy = (try policy_module.parse(&c, config, test_shipped)).?;
+        const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+        const policy = (try testPolicy(&c, config)).?;
         const paths = (try select(&c, policy)).?;
         var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
         defer assembly.deinit();

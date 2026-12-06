@@ -6,8 +6,8 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint#0309ac1b5d5f1cd9de1baef1782d022b66e14d44",
-            .hash = "glint-0.9.0-3jcpoWD5GAB49ru_OlWf5oMMMq-vlvIogsRcGbfB1gtw",
+            .url = "git+https://github.com/pedronaugusto/glint#2bcb3a3eb402ae0e80790d2a3ecb2f4df03cb6ae",
+            .hash = "glint-0.9.0-3jcpoXYSGQBn8re086Q607_9_mqap9V6huB0w4aNtod5",
             .lazy = true,
         },
 

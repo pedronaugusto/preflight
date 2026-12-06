@@ -443,7 +443,7 @@ fn Own(comptime Reader: type) type {
 }
 
 /// `spelling` from `directory`, both relative to the package's root; outside it is an error.
-fn normalize(a: std.mem.Allocator, directory: []const u8, spelling: []const u8) ![]const u8 {
+pub fn normalize(a: std.mem.Allocator, directory: []const u8, spelling: []const u8) ![]const u8 {
     if (std.Io.Dir.path.isAbsolute(spelling)) return error.OutsidePackage;
     var parts: std.ArrayList([]const u8) = .empty;
     var it = std.mem.tokenizeAny(u8, directory, "/\\");

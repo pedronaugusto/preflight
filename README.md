@@ -459,24 +459,33 @@ with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache 
 
 The nightly tier reports which of the package's lines and branches its tests run, per file:
 `zig build ci-coverage`, a leg of the nightly's Linux release legs job. It runs the tests again
-in a coverage build (`-Dci-coverage=true`), each test binary built with LLVM and Zig's fuzz
-instrumentation (`-ffuzz`) on the modules the package owns: a counter per block and the table
-of the blocks' addresses, as Zig's fuzzer reads them. The tests run as any build's do, a fuzz
-test over its corpus and the empty input; as each run's tests end, preflight's runner writes
-which blocks ran, as `std.Build.abi.fuzz.SeenPcsHeader` with its trailing bits and addresses,
-into the directory `PREFLIGHT_COVERAGE` names. `preflight coverage` then reads each binary's
-DWARF with glint's reader and maps the blocks to lines: a block runs from its address to the
-next block's within its function, and holds the lines of the line-table rows its code holds. A
-line counts where a block of the package's holds it and ran where any did; a branch is a block,
-LLVM's instrumentation putting one where each edge enters. Only the package's own files count
-(those under its directory, outside its caches and fetched packages), and only code the tests
-compile: Zig never compiles a function nothing references.
+in a coverage build (`-Dci-coverage=true`), whose modules (the package's own, each a test
+compiles) are compiled from its sources instrumented as `go test -cover` instruments a package:
+`preflight instrument` copies the module roots' directories into the build's cache and gives
+each file they reach by a relative import its counters, read with glint's parser and written
+with glint's edits (`glint.Fix.edit`). A counter is set before each run of statements in a
+function's body, up to the next that may transfer control, and first in each arm of a branch:
+an `if`'s and its `else`'s, each switch prong, a loop's body and its `else`, the right of
+`catch` and `orelse`, a `defer`'s or `errdefer`'s expression. An arm that is no block is wrapped
+in one (`{ hit; arm; }`, or `label: { hit; break :label arm; }` where its value is used). Each
+counter is a byte of one counters module the instrumented modules and the runner import, set
+behind `if (!@inComptime())`, so an evaluation at compile time sets none. A test's body (the
+code under test's caller, as Go leaves `_test.go` files out), a `comptime` block, `@TypeOf`'s
+operand, a naked function and a function that returns a `type` or a comptime number hold none.
+
+As each run's tests end, preflight's runner dumps its counters into the directory
+`PREFLIGHT_COVERAGE` names, beside the map the instrumentation numbered them by. `preflight
+coverage` reads them: a line counts where a counter's code is on it and ran where any of them
+ran, as gcov counts lines (a prong's `0 =>` is its switch's, so its line ran where the switch
+did); a branch is an arm, run where its counter was set. Every line of a function's body counts,
+whether a test compiled the function or not, as Go counts a package's statements; only the
+package's own files count, never a dependency's.
 
 The report prints the package's lines and branches and each file's in the job's log and its
 summary, and writes `.zig-cache/preflight-pages/coverage.txt` in the package, a line per line
-and per branch, which the package's site publishes. It reads ELF, so the leg runs on Linux, and
-elsewhere the step is refused by name. It judges nothing: no threshold fails a job, and a test
-that fails fails it as any suite's does, after the report of what ran.
+and per branch, which the package's site publishes. The instrumentation is the source's, so the
+step runs on any host and backend. It judges nothing: no threshold fails a job, and a test that
+fails fails it as any suite's does, after the report of what ran.
 
 ### The package's site
 

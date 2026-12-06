@@ -128,6 +128,11 @@ pub fn counts(b: *std.Build, holder: *std.Build.Step, checker: Tool, counted: Co
 /// Where the runner writes the count records, in the build's cache.
 pub const records_dir = "preflight-counts";
 
+/// The modules this file gives a test's root module for preflight's runner, by their names
+/// there: the runner's, never the code under test, which a coverage build instruments alone
+/// (`coverage.zig`).
+pub const runner_imports = [_][]const u8{ "preflight_timings", "preflight_order", "preflight_watchdog", "preflight_cputime", "preflight_runner_options", "preflight_default_test_runner", "preflight_quarantine" };
+
 /// Gives the test artifact `run` runs preflight's runner and its modules,
 /// and the run its watchdog, shard and count record.
 fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {

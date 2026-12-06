@@ -362,7 +362,7 @@ fn coverageHtml(a: std.mem.Allocator, name: []const u8, report: *coverage.Report
     const totals = coverage.totals(report.*);
     try w.writeAll("<h1>");
     try escaped(w, name);
-    try w.print(": coverage</h1><p>Lines {d}/{d} ({d:.1}%), branches {d}/{d} ({d:.1}%): the lines and blocks of the package's own files the nightly's tests ran, of those they compile.</p>", .{ totals.lines.ran, totals.lines.of, totals.lines.percent(), totals.branches.ran, totals.branches.of, totals.branches.percent() });
+    try w.print(": coverage</h1><p>Lines {d}/{d} ({d:.1}%), branches {d}/{d} ({d:.1}%): the lines and branches of the package's own files the nightly's tests ran, of every function's body.</p>", .{ totals.lines.ran, totals.lines.of, totals.lines.percent(), totals.branches.ran, totals.branches.of, totals.branches.percent() });
     try w.writeAll("<table><tr><th>File</th><th>Lines</th><th>%</th><th>Branches</th><th>%</th><th>Lines not run</th></tr>");
     for (report.files.keys(), report.files.values()) |path, f| {
         const l = coverage.lines(f);

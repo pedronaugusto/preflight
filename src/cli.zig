@@ -26,6 +26,7 @@ pub const Cli = struct {
         fuzz_campaign: Campaign,
         fuzz_budget: Budget,
         coverage: Coverage,
+        instrument: Instrument,
         api_docs: ApiDocs,
         pages: Pages,
         held_git: HeldGit,
@@ -283,11 +284,25 @@ pub const Coverage = struct {
     cache: []const u8 = ".zig-cache",
     build: []const []const u8,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "The coverage job: the tests run in a coverage build, then the package's lines and branches they ran, per file, from the binaries' DWARF",
+        .about = "The coverage job: the tests run in a coverage build, then the package's lines and arms they ran, per file, from the counters each run dumps",
         .options = .{
             .package = .{ .value_name = "DIR", .hint = .directory, .help = "The package's directory: its files are those reported" },
             .cache = .{ .value_name = "DIR", .hint = .directory, .help = "The build's cache: the runs' records go under it" },
             .build = .{ .positional = true, .raw = true, .value_name = "BUILD", .help = "The tests' build in a coverage build, after --: the build, its step and -Dci-coverage=true" },
+        },
+    };
+};
+
+pub const Instrument = struct {
+    package: []const u8,
+    out: []const u8,
+    root: []const []const u8 = &.{},
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The coverage build's sources: the package's module roots' directories copied, each file they import instrumented, with the counters module and its map",
+        .options = .{
+            .package = .{ .value_name = "DIR", .hint = .directory, .help = "The package's directory" },
+            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the instrumented tree is written, emptied first" },
+            .root = .{ .value_name = "PATH", .help = "A module's root, under the package, repeated" },
         },
     };
 };

@@ -28,6 +28,7 @@ pub const phases = @import("checks/phases.zig");
 pub const counts = @import("checks/counts.zig");
 pub const progress = @import("checks/progress.zig");
 pub const coverage = @import("checks/coverage.zig");
+pub const instrument = @import("checks/instrument.zig");
 pub const pages = @import("checks/pages.zig");
 
 test {
@@ -74,6 +75,7 @@ test {
     _ = glint;
     _ = fuzz;
     _ = coverage;
+    _ = instrument;
     _ = pages;
     // The fixture packages' tests, the nightly tier's heavy leg; a run without them leaves
     // them out (`-Dfixtures=false`).

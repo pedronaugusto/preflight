@@ -1,41 +1,29 @@
 //! The coverage report (`ci-coverage`, the nightly tier's coverage job): the package's tests run
-//! in a coverage build, whose runs each record the blocks they ran (`runner/coverage.zig`: Zig's
-//! fuzz instrumentation, one counter per block, and the blocks' addresses), and the records are
-//! read here against each binary's DWARF, with glint's reader (`glint.Compiled.Dwarf`), into
-//! the package's lines and branches, per file.
+//! in a coverage build, whose modules are the package's sources instrumented with counters
+//! (`instrument.zig`), and each run's tests' process dumps the counters it set (`runner.zig`),
+//! with the map they are numbered by. The dumps are read here against the map into the
+//! package's lines and arms, per file: a line ran where any counter on it ran, as gcov counts
+//! lines, and an arm (a branch's way: an `if`'s or `else`'s, a prong, a loop's body, the right
+//! of `catch` or `orelse`) where its counter did. Every line of a function's body is counted,
+//! whether a test compiled it or not, as `go test -cover` counts a package's statements.
 //!
-//! A block runs from its address to the next block's, and not past the end of its function
-//! where the DWARF states one; the last block, with no function's end, is its address alone.
-//! Its lines are those of the line-table rows its code holds: the row in force at its address
-//! and every row after, up to its end. A line counts where a block of the package's holds it, and it ran where any
-//! block holding it ran. A branch is a block (LLVM instruments each one an edge enters), named
-//! by the file, line and column at its address, and its order among the binary's blocks that
-//! share them. Only the package's files count (those under its directory, outside its caches),
-//! and only the code the tests compile: a function no test reaches is never compiled, as Zig
-//! analyses what is referenced alone.
-//!
-//! The job writes its report as a summary (`write`, a line per line and per branch), which the
-//! package's site publishes (`pages.zig`); summaries merge (`merge`), a line or branch having
-//! run where it ran in any.
+//! The job writes its report as a summary (`write`, a line per line and per arm), which the
+//! package's site publishes (`pages.zig`); summaries merge (`merge`), a line or arm having run
+//! where it ran in any.
 const std = @import("std");
-const aegis = @import("aegis");
-const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const budget = @import("budget.zig");
+const instrument = @import("instrument.zig");
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
-const Dwarf = glint.Compiled.Dwarf;
-const abi = std.Build.abi.fuzz;
 
-/// The variable that names the directory the runs record into: `runner/coverage.zig`'s
-/// `variable`, which the runner's module holds (a test binary has that file as the runner's
-/// module alone).
+/// The variable that names the directory the runs dump into: the runner's `Coverage.variable`
+/// (the runner links std alone).
 pub const variable = "PREFLIGHT_COVERAGE";
 
-/// What a branch is named by: the file's line and column at its address, and its order among
-/// the binary's blocks that share them, so the same block of the source compiled into two test
-/// binaries is one branch.
+/// What an arm is named by: where it starts, and its order among the file's arms that start
+/// there.
 pub const Branch = struct { line: u32, column: u32, ordinal: u32 };
 
 /// One file's lines and branches: each one's, whether it ran.
@@ -106,214 +94,158 @@ pub fn totals(report: Report) struct { lines: Tally, branches: Tally } {
     return .{ .lines = l, .branches = b };
 }
 
-/// One run's record (`<id>.seen`): which blocks ran, and their addresses in the binary.
-pub const Record = struct {
-    runs: usize,
-    /// One bit per block, as `SeenPcsHeader` lays them out.
-    seen: []const usize,
-    addresses: []const usize,
+/// A map (`instrument.writeMap`): the package's counters, and each file's lines and arms.
+pub const Map = struct {
+    counters: u32,
+    files: []const MapFile,
 
-    pub fn ran(r: Record, index: usize) bool {
-        return (r.seen[index / @bitSizeOf(usize)] >> @intCast(index % @bitSizeOf(usize))) & 1 != 0;
-    }
+    pub const MapFile = struct { path: []const u8, lines: []const instrument.Line, arms: []const instrument.Arm };
 };
 
-/// The record in `bytes`, a coverage build's run wrote on this machine: the header, then a bit
-/// per block in words, then each block's address. Any other length is no record.
-pub fn parseRecord(bytes: []align(@alignOf(usize)) const u8) error{InvalidRecord}!Record {
-    const words = std.mem.bytesAsSlice(usize, bytes[0 .. bytes.len - bytes.len % @sizeOf(usize)]);
-    const head = @sizeOf(abi.SeenPcsHeader) / @sizeOf(usize);
-    if (bytes.len % @sizeOf(usize) != 0 or words.len < head) return error.InvalidRecord;
-    const header = std.mem.bytesToValue(abi.SeenPcsHeader, bytes[0..@sizeOf(abi.SeenPcsHeader)]);
-    const blocks = header.pcs_len;
-    if (blocks > words.len) return error.InvalidRecord;
-    const bits = abi.SeenPcsHeader.seenElemsLen(blocks);
-    if (bits > words.len - head or words.len - head - bits != blocks) return error.InvalidRecord;
-    return .{ .runs = header.n_runs, .seen = words[head..][0..bits], .addresses = words[head + bits ..] };
-}
-
-/// The package's file a DWARF path names, by its path under `root` (absolute, resolved); null
-/// for any other: outside it, under a cache or the package directory Zig fetches dependencies
-/// into, or relative (std's and the compiler's own units name theirs so).
-pub fn packagePath(root: []const u8, path: []const u8) ?[]const u8 {
-    if (!std.Io.Dir.path.isAbsolute(path)) return null;
-    if (path.len <= root.len + 1 or !std.mem.startsWith(u8, path, root) or path[root.len] != std.Io.Dir.path.sep) return null;
-    const under = path[root.len + 1 ..];
-    for ([_][]const u8{ ".zig-cache", "zig-pkg", "zig-out" }) |skipped| {
-        if (std.mem.startsWith(u8, under, skipped) and under.len > skipped.len and under[skipped.len] == std.Io.Dir.path.sep) return null;
-    }
-    return under;
-}
-
-/// A line-table row with its file as the report names it: null for none of the package's.
-const Row = struct { address: u64, file: ?u32, line: u32, column: u32 };
-
-/// Adds what `seen` ran of the binary whose DWARF is `dwarf` to `report`, the package at `root`
-/// (absolute, resolved): each block's branch and lines, as the file's description says.
-pub fn add(gpa: std.mem.Allocator, report: *Report, dwarf: *const Dwarf, root: []const u8, seen: Record) !void {
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    // Each package file the binary names, by its index into `names`.
-    var names: std.ArrayList([]const u8) = .empty;
-    var ids: std.array_hash_map.String(u32) = .empty;
-    var rows: std.ArrayList(Row) = .empty;
-    for (0..dwarf.units.len) |unit_index| {
-        const unit: u32 = @intCast(unit_index); // safe: glint counts units in u32
-        const unit_rows = try dwarf.rows(arena, unit);
-        // Each of the unit's file indexes once: its package path's id, or none.
-        const resolved = try arena.alloc(?u32, dwarf.units[unit].files.len);
-        @memset(resolved, null);
-        const known = try arena.alloc(bool, resolved.len);
-        @memset(known, false);
-        for (unit_rows) |row| {
-            var id: ?u32 = null;
-            if (row.file < resolved.len) {
-                if (!known[row.file]) {
-                    known[row.file] = true;
-                    if (dwarf.path(unit, row.file)) |path| if (packagePath(root, path)) |under| {
-                        const entry = try ids.getOrPut(arena, under);
-                        if (!entry.found_existing) {
-                            entry.value_ptr.* = @intCast(names.items.len); // safe: fewer files than u32 holds
-                            try names.append(arena, under);
-                        }
-                        resolved[row.file] = entry.value_ptr.*;
-                    };
+/// The map `text` says, or `InvalidMap` where it says no map `instrument.writeMap` writes: a
+/// counter past its count among them.
+pub fn parseMap(a: std.mem.Allocator, text: []const u8) error{ OutOfMemory, InvalidMap }!Map {
+    if (!std.mem.startsWith(u8, text, instrument.map_header)) return error.InvalidMap;
+    var it = std.mem.splitScalar(u8, text[instrument.map_header.len..], '\n');
+    const total = total: {
+        const first = it.next() orelse return error.InvalidMap;
+        const count = std.mem.cutPrefix(u8, first, "counters ") orelse return error.InvalidMap;
+        break :total std.fmt.parseUnsigned(u32, count, 10) catch return error.InvalidMap;
+    };
+    var files: std.ArrayList(Map.MapFile) = .empty;
+    var lines_of: std.ArrayList(instrument.Line) = .empty;
+    var arms_of: std.ArrayList(instrument.Arm) = .empty;
+    var path: ?[]const u8 = null;
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        if (line.len < 2 or line[1] != ' ') return error.InvalidMap;
+        var fields = std.mem.splitScalar(u8, line[2..], ' ');
+        switch (line[0]) {
+            'F' => {
+                if (path) |p| try files.append(a, .{ .path = p, .lines = try lines_of.toOwnedSlice(a), .arms = try arms_of.toOwnedSlice(a) });
+                path = try a.dupe(u8, line[2..]);
+            },
+            'L' => {
+                if (path == null) return error.InvalidMap;
+                const number = fieldOf(u32, &fields) catch return error.InvalidMap;
+                var counters: std.ArrayList(u32) = .empty;
+                while (fields.next()) |field_text| {
+                    const counter = std.fmt.parseUnsigned(u32, field_text, 10) catch return error.InvalidMap;
+                    if (counter >= total) return error.InvalidMap;
+                    try counters.append(a, counter);
                 }
-                id = resolved[row.file];
+                if (counters.items.len == 0) return error.InvalidMap;
+                try lines_of.append(a, .{ .line = number, .counters = counters.items });
+            },
+            'A' => {
+                if (path == null) return error.InvalidMap;
+                const arm: instrument.Arm = .{
+                    .line = fieldOf(u32, &fields) catch return error.InvalidMap,
+                    .column = fieldOf(u32, &fields) catch return error.InvalidMap,
+                    .counter = fieldOf(u32, &fields) catch return error.InvalidMap,
+                };
+                if (fields.next() != null or arm.counter >= total) return error.InvalidMap;
+                try arms_of.append(a, arm);
+            },
+            else => return error.InvalidMap,
+        }
+    }
+    if (path) |p| try files.append(a, .{ .path = p, .lines = try lines_of.toOwnedSlice(a), .arms = try arms_of.toOwnedSlice(a) });
+    return .{ .counters = total, .files = files.items };
+}
+
+fn fieldOf(comptime T: type, fields: *std.mem.SplitIterator(u8, .scalar)) error{Invalid}!T {
+    return std.fmt.parseUnsigned(T, fields.next() orelse return error.Invalid, 10) catch error.Invalid;
+}
+
+/// The runner's dump's first line (`runner.zig`'s `Coverage.header`).
+const dump_header = "preflight coverage counts 1\n";
+
+/// A dump (`<random>.counts`): the map's id it is numbered by, and a byte per counter, set
+/// where it ran.
+pub const Dump = struct { id: []const u8, counts: []const u8 };
+
+pub fn parseDump(bytes: []const u8) error{InvalidDump}!Dump {
+    const rest = std.mem.cutPrefix(u8, bytes, dump_header) orelse return error.InvalidDump;
+    const id, const counts = std.mem.cut(u8, rest, "\n") orelse return error.InvalidDump;
+    if (id.len == 0 or std.mem.findNone(u8, id, "0123456789abcdef") != null) return error.InvalidDump;
+    return .{ .id = id, .counts = counts };
+}
+
+/// Adds what `ran` (one byte per counter, set where any run set it) says of `map` to `report`:
+/// each line, run where any of its counters ran, and each arm.
+pub fn add(gpa: std.mem.Allocator, report: *Report, map: Map, ran: []const u8) !void {
+    std.debug.assert(ran.len == map.counters);
+    for (map.files) |mapped| {
+        const file = try report.file(gpa, mapped.path);
+        for (mapped.lines) |line| {
+            const any = for (line.counters) |counter| {
+                if (ran[counter] != 0) break true;
+            } else false;
+            try file.mark(gpa, line.line, any);
+        }
+        // Arms that start at one place, by their order there.
+        for (mapped.arms, 0..) |arm, index| {
+            var ordinal: u32 = 0;
+            for (mapped.arms[0..index]) |before| {
+                if (before.line == arm.line and before.column == arm.column) ordinal += 1;
             }
-            try rows.append(arena, .{ .address = row.address, .file = if (row.line == 0) null else id, .line = row.line, .column = row.column });
-        }
-    }
-    std.mem.sort(Row, rows.items, {}, rowBefore);
-    // Each function's code, by address: a block ends with its function.
-    var functions: std.ArrayList([2]u64) = .empty;
-    for (dwarf.blocks.items(.kind), dwarf.blocks.items(.low), dwarf.blocks.items(.high)) |kind, low, high| {
-        if (kind == .function and high > low) try functions.append(arena, .{ low, high });
-    }
-    std.mem.sort([2]u64, functions.items, {}, functionBefore);
-    // The blocks by address, each with whether it ran. LLVM leaves a 1 in the table where it
-    // lists no block (Zig's fuzzer skips it too).
-    const order = try arena.alloc(u32, seen.addresses.len);
-    var listed: usize = 0;
-    for (seen.addresses, 0..) |address, index| {
-        if (address <= 1) continue;
-        order[listed] = @intCast(index); // safe: a record's blocks are counted in u32 by its writer's counters
-        listed += 1;
-    }
-    std.sort.pdq(u32, order[0..listed], seen.addresses, blockBefore);
-    var ordinals: std.AutoHashMapUnmanaged(struct { u32, u32, u32 }, u32) = .empty;
-    for (order[0..listed], 0..) |index, position| {
-        const start = seen.addresses[index];
-        const ran = seen.ran(index);
-        const next: ?u64 = if (position + 1 < listed) seen.addresses[order[position + 1]] else null;
-        const function_end: ?u64 = if (containing(functions.items, start)) |function| function[1] else null;
-        const end: u64 = if (next) |at| @min(at, function_end orelse at) else function_end orelse start + 1;
-        // The row in force at the block's address, then each row its code holds.
-        const in_force = std.sort.upperBound(Row, rows.items, start, rowAfter);
-        if (in_force == 0) continue;
-        var at = in_force - 1;
-        const first = rows.items[at];
-        if (first.file) |id| {
-            const counted = try ordinals.getOrPut(arena, .{ id, first.line, first.column });
-            if (!counted.found_existing) counted.value_ptr.* = 0;
-            const file = try report.file(gpa, names.items[id]);
-            try file.branch(gpa, .{ .line = first.line, .column = first.column, .ordinal = counted.value_ptr.* }, ran);
-            counted.value_ptr.* += 1;
-        }
-        while (at < rows.items.len and (at == in_force - 1 or rows.items[at].address < end)) : (at += 1) {
-            const row = rows.items[at];
-            const id = row.file orelse continue;
-            try (try report.file(gpa, names.items[id])).mark(gpa, row.line, ran);
+            try file.branch(gpa, .{ .line = arm.line, .column = arm.column, .ordinal = ordinal }, ran[arm.counter] != 0);
         }
     }
 }
 
-fn rowBefore(_: void, a: Row, b: Row) bool {
-    return a.address < b.address;
-}
-
-fn rowAfter(address: u64, row: Row) std.math.Order {
-    return std.math.order(address, row.address);
-}
-
-fn functionBefore(_: void, a: [2]u64, b: [2]u64) bool {
-    return a[0] < b[0];
-}
-
-fn blockBefore(addresses: []const usize, a: u32, b: u32) bool {
-    return addresses[a] < addresses[b];
-}
-
-/// The function whose code holds `address`, of `functions` sorted by their starts.
-fn containing(functions: []const [2]u64, address: u64) ?[2]u64 {
-    const after = std.sort.upperBound([2]u64, functions, address, struct {
-        fn order(at: u64, function: [2]u64) std.math.Order {
-            return std.math.order(at, function[0]);
-        }
-    }.order);
-    if (after == 0) return null;
-    const function = functions[after - 1];
-    return if (address < function[1]) function else null;
-}
-
-/// The records in `directory` (`<id>.exe` naming each run's binary, `<id>.seen` its record),
-/// added to `report`: the runs of one binary merged first, a block having run where any run
-/// ran it, then each binary read once. How many runs were read.
-pub fn collect(c: *src.Context, report: *Report, directory: []const u8, root: []const u8) !usize {
+/// The dumps in `directory` (each `<random>.counts`, and `<id>.map` for each map they name),
+/// added to `report`: the dumps of one map merged first, a counter having run where any run set
+/// it, then each map read once. How many dumps were read.
+pub fn collect(c: *src.Context, report: *Report, directory: []const u8) !usize {
     const gpa = c.a;
     var dir = std.Io.Dir.cwd().openDir(c.io, directory, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return 0,
         else => |e| return e,
     };
     defer dir.close(c.io);
-    // Each binary's merged record: its block addresses and the bits any of its runs set.
-    const Merged = struct { addresses: []const usize, seen: []usize, runs: usize };
-    var binaries: std.array_hash_map.String(Merged) = .empty;
+    var merged: std.array_hash_map.String([]u8) = .empty;
     var entries = dir.iterate();
-    var runs: usize = 0;
+    var dumps: usize = 0;
     while (try entries.next(c.io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".exe")) continue;
-        const stem = entry.name[0 .. entry.name.len - ".exe".len];
-        const exe = try seam.file(c.io, dir, entry.name, gpa, .record);
-        const bytes = seam.file(c.io, dir, try std.mem.concat(gpa, u8, &.{ stem, ".seen" }), gpa, .coverage) catch |err| switch (err) {
-            // A run that ended before its record was written whole (a crash) wrote its
-            // binary's name alone: the test's failure is the build's to report.
-            error.FileNotFound => continue,
-            else => |e| return e,
-        };
-        const aligned = try gpa.alignedAlloc(u8, .of(usize), bytes.len);
-        @memcpy(aligned, bytes);
-        const record = parseRecord(aligned) catch {
-            c.fail("ci-coverage: {s}.seen is no coverage record a run of {s} wrote", .{ stem, exe });
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".counts")) continue;
+        const bytes = try seam.file(c.io, dir, entry.name, gpa, .coverage);
+        const dump = parseDump(bytes) catch {
+            c.fail("ci-coverage: {s} is no coverage dump the runner wrote", .{entry.name});
             continue;
         };
-        runs += 1;
-        const merged = try binaries.getOrPut(gpa, exe);
-        if (!merged.found_existing) {
-            merged.value_ptr.* = .{ .addresses = record.addresses, .seen = try gpa.dupe(usize, record.seen), .runs = record.runs };
+        dumps += 1;
+        const slot = try merged.getOrPut(gpa, dump.id);
+        if (!slot.found_existing) {
+            slot.value_ptr.* = try gpa.dupe(u8, dump.counts);
             continue;
         }
-        if (!std.mem.eql(usize, merged.value_ptr.addresses, record.addresses)) {
-            c.fail("ci-coverage: two runs of {s} recorded different blocks: the binary changed between them", .{exe});
+        if (slot.value_ptr.len != dump.counts.len) {
+            c.fail("ci-coverage: two dumps by map {s} hold {d} and {d} counters", .{ dump.id, slot.value_ptr.len, dump.counts.len });
             continue;
         }
-        for (merged.value_ptr.seen, record.seen) |*into, bits| into.* |= bits;
-        merged.value_ptr.runs += record.runs;
+        for (slot.value_ptr.*, dump.counts) |*into, counter| into.* |= counter;
     }
-    for (binaries.keys(), binaries.values()) |exe, merged| {
-        const bytes = try seam.file(c.io, std.Io.Dir.cwd(), exe, gpa, .test_binary);
-        var dwarf = aegis.input.Untrusted([]const u8).init(bytes).parse(gpa, Dwarf.parse) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            else => {
-                c.fail("ci-coverage: {s}: no DWARF glint reads ({t}); the coverage job's binaries are Linux's ELF", .{ exe, err });
+    for (merged.keys(), merged.values()) |id, ran| {
+        const text = seam.file(c.io, dir, try std.mem.concat(gpa, u8, &.{ id, ".map" }), gpa, .coverage) catch |err| switch (err) {
+            error.FileNotFound => {
+                c.fail("ci-coverage: the dumps name map {s}, which no run left", .{id});
                 continue;
             },
+            else => |e| return e,
         };
-        defer dwarf.deinit(gpa);
-        try add(gpa, report, &dwarf, root, .{ .runs = merged.runs, .seen = merged.seen, .addresses = merged.addresses });
+        const map = parseMap(gpa, text) catch {
+            c.fail("ci-coverage: {s}.map is no coverage map preflight instrument wrote", .{id});
+            continue;
+        };
+        if (map.counters != ran.len) {
+            c.fail("ci-coverage: map {s} numbers {d} counters, its dumps hold {d}", .{ id, map.counters, ran.len });
+            continue;
+        }
+        try add(gpa, report, map, ran);
     }
-    return runs;
+    return dumps;
 }
 
 /// The summary a job writes of its share, for `coverage-report` to merge: a header line, then
@@ -406,26 +338,26 @@ pub fn print(c: *src.Context, name: []const u8, report: *Report) !void {
 }
 
 /// The coverage job (`preflight coverage`): `build`, the tests' run in a coverage build, with
-/// `PREFLIGHT_COVERAGE` naming a directory of this run's own under `cache`; then the records it
-/// leaves, read against `package` (the package's directory) into the report, printed and written
-/// as the summary the package's site publishes (`pages.zig`: `.zig-cache/preflight-pages/
-/// coverage.txt` in the package). The records go once read. Tests that fail still report what
-/// they ran, and fail the job.
+/// `PREFLIGHT_COVERAGE` naming a directory of this run's own under `cache`; then the dumps it
+/// leaves, read into the report, printed and written as the summary the package's site
+/// publishes (`pages.zig`: `.zig-cache/preflight-pages/coverage.txt` in `package`, the
+/// package's directory). The dumps go once read. Tests that fail still report what they ran,
+/// and fail the job.
 pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []const []const u8) !void {
     const gpa = c.a;
     const root = try std.Io.Dir.cwd().realPathFileAlloc(c.io, package, gpa);
     var id: [8]u8 = undefined;
     c.io.random(&id);
     const base = try std.Io.Dir.path.join(gpa, &.{ cache, "preflight-coverage" });
-    const records = try std.Io.Dir.path.join(gpa, &.{ base, "runs", try gpa.print("{x}", .{&id}) });
+    const dumps = try std.Io.Dir.path.join(gpa, &.{ base, "runs", try gpa.print("{x}", .{&id}) });
     var environ: std.process.Environ.Map = if (c.environ_map) |given| try given.clone(gpa) else .init(gpa);
-    try environ.put(variable, records);
+    try environ.put(variable, dumps);
     const passed = try c.runChild(.{ .name = "ci-coverage", .argv = build, .cwd = c.childCwd(), .environ_map = &environ });
     var report: Report = .{};
-    const runs = try collect(c, &report, records, root);
-    std.Io.Dir.cwd().deleteTree(c.io, records) catch |err| c.report("preflight: coverage: {s} was not removed ({t})\n", .{ records, err });
+    const runs = try collect(c, &report, dumps);
+    std.Io.Dir.cwd().deleteTree(c.io, dumps) catch |err| c.report("preflight: coverage: {s} was not removed ({t})\n", .{ dumps, err });
     if (runs == 0) {
-        c.fail("ci-coverage: no test run recorded coverage in {s}: the coverage build's runner writes a record as each run's tests end", .{records});
+        c.fail("ci-coverage: no test run dumped its counters in {s}: the coverage build's runner dumps them as each run's tests end", .{dumps});
         return;
     }
     var text: std.Io.Writer.Allocating = .init(gpa);
@@ -439,73 +371,38 @@ pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []con
     if (!passed) c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
 }
 
-test "a record is its header, a bit per block and each block's address, and any other length is none" {
-    const gpa = std.testing.allocator;
-    const head = @sizeOf(abi.SeenPcsHeader) / @sizeOf(usize);
-    // Three blocks: one word of bits, the second set, then their addresses.
-    const words = try gpa.alloc(usize, head + 1 + 3);
-    defer gpa.free(words);
-    const header: *abi.SeenPcsHeader = @ptrCast(words.ptr);
-    header.* = .{ .n_runs = 2, .unique_runs = 0, .pcs_len = 3 };
-    words[head] = 0b010;
-    @memcpy(words[head + 1 ..], &[_]usize{ 0x1000, 0x1010, 0x1020 });
-    const record = try parseRecord(std.mem.sliceAsBytes(words));
-    try std.testing.expectEqual(@as(usize, 2), record.runs);
-    try std.testing.expectEqualSlices(usize, &.{ 0x1000, 0x1010, 0x1020 }, record.addresses);
-    try std.testing.expect(!record.ran(0) and record.ran(1) and !record.ran(2));
-    // A block short, or a byte past a word.
-    try std.testing.expectError(error.InvalidRecord, parseRecord(std.mem.sliceAsBytes(words[0 .. words.len - 1])));
-    header.pcs_len = 4;
-    try std.testing.expectError(error.InvalidRecord, parseRecord(std.mem.sliceAsBytes(words)));
-    header.pcs_len = std.math.maxInt(usize);
-    try std.testing.expectError(error.InvalidRecord, parseRecord(std.mem.sliceAsBytes(words)));
-    try std.testing.expectError(error.InvalidRecord, parseRecord(std.mem.sliceAsBytes(words[0..1])));
+test "a dump is its header, its map's id and a byte per counter, and anything else is none" {
+    const dump = try parseDump(dump_header ++ "0f3a\n\x01\x00\x01");
+    try std.testing.expectEqualStrings("0f3a", dump.id);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 0, 1 }, dump.counts);
+    // An empty dump is a build with no counters.
+    try std.testing.expectEqual(@as(usize, 0), (try parseDump(dump_header ++ "ab\n")).counts.len);
+    for ([_][]const u8{ "", "preflight coverage counts 2\nab\n", dump_header ++ "ab", dump_header ++ "\n\x01", dump_header ++ "AB\n\x01", dump_header ++ "a/b\n" }) |bad| {
+        try std.testing.expectError(error.InvalidDump, parseDump(bad));
+    }
 }
 
-test "the package's files are those under its directory, outside its caches and fetched packages" {
-    const root = if (@import("builtin").target.os.tag == .windows) "C:\\pkg" else "/pkg";
-    const sep = std.Io.Dir.path.sep_str;
-    try std.testing.expectEqualStrings("src" ++ sep ++ "a.zig", packagePath(root, root ++ sep ++ "src" ++ sep ++ "a.zig").?);
-    try std.testing.expect(packagePath(root, root ++ "x" ++ sep ++ "a.zig") == null);
-    try std.testing.expect(packagePath(root, root ++ sep ++ ".zig-cache" ++ sep ++ "o" ++ sep ++ "b.zig") == null);
-    try std.testing.expect(packagePath(root, root ++ sep ++ "zig-pkg" ++ sep ++ "dep" ++ sep ++ "c.zig") == null);
-    try std.testing.expect(packagePath(root, "std" ++ sep ++ "lang.zig") == null);
-    try std.testing.expectEqualStrings("zig-pkgs.zig", packagePath(root, root ++ sep ++ "zig-pkgs.zig").?);
-}
-
-test "a block's lines are the rows its code holds up to the next block, and a line ran where any block holding it ran" {
-    // glint's sample, in /pkg: rows at 0x1000 (src/s.zig 5:5), 0x1010 and 0x1018 (6:9), and
-    // 0x1014 (other.zig 2:1, an inlined call's); its function states no end.
-    const gpa = std.testing.allocator;
-    var arena: std.heap.ArenaAllocator = .init(gpa);
+test "a map's lines run where any of their counters ran, its arms where theirs did, and a counter past the count is refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const bytes = try Dwarf.sampleForTests(gpa);
-    defer gpa.free(bytes);
-    var dwarf = try Dwarf.parse(gpa, bytes);
-    defer dwarf.deinit(gpa);
-    // Three blocks: the entry, which never ran; the one at 0x1010, which did, holding the
-    // inlined call's row at 0x1014; and the last at 0x1018, which did not, its own row alone.
-    // The table's placeholder (1) lists no block.
+    const map = try parseMap(a, instrument.map_header ++ "counters 4\nF src/a.zig\nL 3 0\nL 4 0 1\nL 6 2\nA 4 9 1\nA 6 5 2\nA 6 5 3\nF src/b.zig\nL 1 3\n");
+    try std.testing.expectEqual(@as(u32, 4), map.counters);
+    try std.testing.expectEqual(@as(usize, 2), map.files.len);
     var report: Report = .{};
-    try add(a, &report, &dwarf, "/pkg", .{ .runs = 1, .seen = &.{0b0010}, .addresses = &.{ 0x1000, 0x1010, 0x1018, 1 } });
-    const s = report.files.get("src/s.zig").?;
-    // Line 5 is the entry's alone; line 6 ran in the block at 0x1010, though not in the last.
-    try std.testing.expectEqual(@as(?bool, false), s.lines.get(5));
-    try std.testing.expectEqual(@as(?bool, true), s.lines.get(6));
-    try std.testing.expectEqual(@as(usize, 2), s.lines.count());
-    try std.testing.expectEqual(@as(?bool, true), report.files.get("other.zig").?.lines.get(2));
-    try std.testing.expectEqual(@as(usize, 2), report.files.count());
-    // The two blocks at 6:9 are two branches, by their order.
-    try std.testing.expectEqual(@as(?bool, false), s.branches.get(.{ .line = 5, .column = 5, .ordinal = 0 }));
-    try std.testing.expectEqual(@as(?bool, true), s.branches.get(.{ .line = 6, .column = 9, .ordinal = 0 }));
-    try std.testing.expectEqual(@as(?bool, false), s.branches.get(.{ .line = 6, .column = 9, .ordinal = 1 }));
-    try std.testing.expectEqual(Tally{ .ran = 1, .of = 3 }, branches(s));
-    try std.testing.expectEqual(Tally{ .ran = 1, .of = 2 }, lines(s));
-    // Outside the package, nothing counts.
-    var outside: Report = .{};
-    try add(a, &outside, &dwarf, "/elsewhere", .{ .runs = 1, .seen = &.{0b11}, .addresses = &.{ 0x1000, 0x1010 } });
-    try std.testing.expectEqual(@as(usize, 0), outside.files.count());
+    // Counter 0 ran, 1 did not: line 4 ran by 0. Of the two arms at 6:5, the second ran.
+    try add(a, &report, map, &.{ 1, 0, 0, 1 });
+    const f = report.files.get("src/a.zig").?;
+    try std.testing.expectEqual(@as(?bool, true), f.lines.get(3));
+    try std.testing.expectEqual(@as(?bool, true), f.lines.get(4));
+    try std.testing.expectEqual(@as(?bool, false), f.lines.get(6));
+    try std.testing.expectEqual(@as(?bool, false), f.branches.get(.{ .line = 4, .column = 9, .ordinal = 0 }));
+    try std.testing.expectEqual(@as(?bool, false), f.branches.get(.{ .line = 6, .column = 5, .ordinal = 0 }));
+    try std.testing.expectEqual(@as(?bool, true), f.branches.get(.{ .line = 6, .column = 5, .ordinal = 1 }));
+    try std.testing.expectEqual(@as(?bool, true), report.files.get("src/b.zig").?.lines.get(1));
+    for ([_][]const u8{ "", "counters 1\n", instrument.map_header ++ "counters x\n", instrument.map_header ++ "counters 1\nL 1 0\n", instrument.map_header ++ "counters 1\nF a\nL 1 1\n", instrument.map_header ++ "counters 1\nF a\nL 1\n", instrument.map_header ++ "counters 1\nF a\nA 1 1 0 0\n", instrument.map_header ++ "counters 1\nF a\nQ 1\n" }) |bad| {
+        try std.testing.expectError(error.InvalidMap, parseMap(a, bad));
+    }
 }
 
 test "summaries merge as one: a line or branch ran where it ran in any, and a summary not written so is refused" {

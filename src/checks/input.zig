@@ -48,12 +48,9 @@ pub const Limit = enum {
     /// A program the held git's build made, read for what it links, or a portable build the
     /// held git's store keeps: git's largest program is tens of MB, a portable build under 100.
     program,
-    /// A coverage build's record of one run (`runner/coverage.zig`): a word per block and a bit
-    /// beside it, a few MB for the largest test binary's million blocks.
+    /// A coverage build's dump of one run's counters, a byte each, or the map they are numbered
+    /// by (`coverage.zig`): a few MB for the largest package's hundred thousand counters.
     coverage,
-    /// A test binary read for its DWARF (the coverage report's): in Debug, tens to hundreds of
-    /// MB, as glint's compiled roots are (`glint.Compiled.limit`).
-    test_binary,
     /// A file of the package's site (`pages.zig`): an autodoc's sources archive, its docs'
     /// archive whole.
     site,
@@ -62,8 +59,7 @@ pub const Limit = enum {
         return .fromRaw(switch (limit) {
             .record => 1024 * 1024,
             .program => 512 * 1024 * 1024,
-            .coverage => 256 * 1024 * 1024,
-            .test_binary => 4 << 30,
+            .coverage => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,
         });
     }

@@ -12,19 +12,12 @@ const inbound = @import("runner/input.zig");
 const process_tree = @import("runner/tree.zig");
 const dispatch = @import("runner/dispatch.zig");
 const cpu_time = @import("preflight_cputime");
-const coverage_record = @import("runner/coverage.zig");
 const test_timeout: std.Io.Duration = .fromNanoseconds(options.test_timeout_ns);
 const testing = std.testing;
 const io = std.Io.Threaded.global_single_threaded.io();
 pub const std_options: std.Options = .{ .logFn = log };
 /// std.debug's, whose stack captures are no cancelation point (`runner/debug_io.zig`).
 pub const std_options_debug_io: std.Io = @import("runner/debug_io.zig").of(std.Io.Threaded.global_single_threaded.io());
-/// A coverage build's (`-Dci-coverage`): built with Zig's fuzz instrumentation, whose counters
-/// its tests' process records as it ends (`runner/coverage.zig`), and run as any other build's
-/// tests are, never a fuzzing session's.
-const coverage_build = builtin.fuzz and options.coverage;
-/// A fuzzing session's build: instrumented, and the fuzzer's to serve.
-const fuzzing = builtin.fuzz and !options.coverage;
 /// The options module carries its own copy of the enum.
 const log_level = @field(std.log.Level, @tagName(options.test_log_level));
 var errors: std.atomic.Value(usize) = .init(0);
@@ -80,7 +73,7 @@ pub fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), compti
     // test's error would still be counted when a later test fuzzes, and
     // upstream's `fuzz` panics on it, crashing a test that did nothing
     // wrong and every test after it in the process.
-    if (fuzzing) return upstream.log(level, scope, format, args);
+    if (builtin.fuzz) return upstream.log(level, scope, format, args);
     if (@backingInt(level) > @backingInt(testing.log_level)) return;
     report("[" ++ @tagName(scope) ++ "] (" ++ @tagName(level) ++ "): " ++ format ++ "\n", args);
 }
@@ -97,63 +90,7 @@ pub fn fuzz(
 ) anyerror!void {
     @disableInstrumentation();
     fuzz_called = true;
-    if (coverage_build) return replay(context, testOne, fuzz_options);
     return upstream.fuzz(context, testOne, fuzz_options);
-}
-
-/// A fuzz test in a coverage build: its corpus and the empty input, as an unfuzzed build runs
-/// it (upstream's `fuzz` would start the fuzzer in any instrumented build).
-fn replay(
-    context: anytype,
-    comptime testOne: fn (context: @TypeOf(context), *std.testing.Smith) anyerror!void,
-    fuzz_options: testing.FuzzInputOptions,
-) anyerror!void {
-    for (fuzz_options.corpus) |input| {
-        var smith: testing.Smith = .{ .in = input };
-        try testOne(context, &smith);
-    }
-    var smith: testing.Smith = .{ .in = "" };
-    try testOne(context, &smith);
-}
-
-/// The fuzzer's entry points in a coverage build. Zig links its fuzzer into every instrumented
-/// test binary (`-ffuzz`), and the fuzzer calls these, which the runner exports: a coverage
-/// build replays each fuzz test's corpus (`replay`) and never starts the fuzzer, so none is
-/// ever called, and each fails by name if one is.
-const Unfuzzed = if (coverage_build) struct {
-    const abi = std.Build.abi.fuzz;
-
-    fn never(comptime name: []const u8) noreturn {
-        @disableInstrumentation();
-        std.debug.print("preflight test runner: the fuzzer called {s} in a coverage build, which never starts it\n", .{name});
-        std.process.exit(1);
-    }
-
-    export fn runner_test_run(_: u32) void {
-        never("runner_test_run");
-    }
-    export fn runner_test_name(_: u32) abi.Slice {
-        never("runner_test_name");
-    }
-    export fn runner_broadcast_input(_: u32, _: abi.Slice) void {
-        never("runner_broadcast_input");
-    }
-    export fn runner_start_input_poller() void {
-        never("runner_start_input_poller");
-    }
-    export fn runner_stop_input_poller() void {
-        never("runner_stop_input_poller");
-    }
-    export fn runner_futex_wait(_: *const u32, _: u32) bool {
-        never("runner_futex_wait");
-    }
-    export fn runner_futex_wake(_: *const u32, _: u32) void {
-        never("runner_futex_wake");
-    }
-} else struct {};
-
-comptime {
-    _ = Unfuzzed;
 }
 
 /// The fuzzing build's side of the protocol. The build finds its fuzz tests
@@ -163,7 +100,7 @@ comptime {
 /// one that ends here without calling `std.testing.fuzz`, as a test that
 /// skips when `builtin.fuzz` is set does, would be selected again forever:
 /// upstream's runner returns from such a skip quietly. Here it fails, by name.
-const Fuzzing = if (fuzzing) struct {
+const Fuzzing = if (builtin.fuzz) struct {
     const abi = std.Build.abi.fuzz;
     var arg_buffer: [8192]u8 = undefined;
     var input: [4096]u8 = undefined;
@@ -452,7 +389,7 @@ const Watchdog = struct {
 
 pub fn main(init: std.process.Init.Minimal) void {
     @disableInstrumentation();
-    if (fuzzing) return Fuzzing.main(init);
+    if (builtin.fuzz) return Fuzzing.main(init);
     takeDiagnostics();
     var arg_buffer: [8192]u8 = undefined;
     var allocator: std.heap.FixedBufferAllocator = .init(&arg_buffer);
@@ -473,38 +410,73 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (lifeline == null and Supervisor.possible) Supervisor.run(init, args);
     order = order_module.init(io, init, args, builtin.test_functions, !listen, options.unsharded) catch |err| std.debug.panic("test runner seed, shard and order: {t}", .{err});
     job_deadline = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
-    if (coverage_build) Coverage.read(init.environ) catch |err| std.debug.panic("test runner {s}: {t}", .{ coverage_record.variable, err });
     FuzzNames.read(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_FUZZ_NAMES: {t}", .{err});
+    Coverage.read(init.environ) catch |err| std.debug.panic("test runner {s}: {t}", .{ Coverage.variable, err });
     if (!listen) return terminal(init) catch |err| std.debug.panic("preflight test runner: {t}", .{err});
     serve(init) catch |err| std.debug.panic("preflight test runner: {t}", .{err});
 }
 
-/// Where a coverage build's tests' process writes its record as it ends (`runner/coverage.zig`):
-/// the directory `PREFLIGHT_COVERAGE` names, read before any test runs. A coverage build run
-/// with none set records nothing, as a test run outside `ci-coverage` does.
+/// A coverage build's (`-Dci-coverage`): its package's files instrumented with counters
+/// (`checks/instrument.zig`), each a byte of the counters module, which the tests' process
+/// dumps as it ends into the directory `PREFLIGHT_COVERAGE` names, read before any test runs:
+/// `<id>.map`, the map the counters are numbered by, once for every process of the build, and
+/// `<random>.counts`, this process's (`checks/coverage.zig` reads both). Each file appears whole
+/// or not at all. A coverage build run with no directory set dumps nothing, as a test run
+/// outside `ci-coverage` does.
 const Coverage = struct {
+    const counters = if (options.coverage) @import("preflight_coverage") else struct {};
+    const variable = "PREFLIGHT_COVERAGE";
+    /// A dump's first line, which names its form; then the map's id, then a byte per counter.
+    const header = "preflight coverage counts 1\n";
     var directory: ?[]const u8 = null;
     var directory_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
 
     fn read(environ: std.process.Environ) !void {
+        if (!options.coverage) return;
         var env = try environ.createMap(std.heap.page_allocator);
         defer env.deinit();
-        const value = env.get(coverage_record.variable) orelse return;
+        const value = env.get(variable) orelse return;
         if (value.len == 0) return;
         if (value.len > directory_buffer.len) return error.NameTooLong;
         @memcpy(directory_buffer[0..value.len], value);
         directory = directory_buffer[0..value.len];
     }
 
-    /// This process's record, once its tests have run: a record that cannot be written fails
-    /// the run, as a report missing a binary's blocks would be wrong, not short.
+    /// This process's dump, once its tests have run: a dump that cannot be written fails the
+    /// run, as a report missing a process's counters would be wrong, not short.
     fn write() void {
-        if (!coverage_build) return;
+        if (!options.coverage) return;
         const path = directory orelse return;
-        coverage_record.write(io, path, tests_timed) catch |err| {
-            report("preflight: the coverage record in {s}: {t}\n", .{ path, err });
+        dump(path) catch |err| {
+            report("preflight: the coverage dump in {s}: {t}\n", .{ path, err });
             std.process.exit(1);
         };
+    }
+
+    fn dump(path: []const u8) !void {
+        var dir = try std.Io.Dir.cwd().createDirPathOpen(io, path, .{});
+        defer dir.close(io);
+        var name: [64]u8 = undefined;
+        // The map, by its id: the first process of the build to end leaves it, the rest find it.
+        var map = try dir.createFileAtomic(io, try std.fmt.bufPrint(&name, "{s}.map", .{counters.id}), .{});
+        defer map.deinit(io);
+        try map.file.writeStreamingAll(io, counters.map);
+        map.link(io) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => |e| return e,
+        };
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        var counts = try dir.createFileAtomic(io, try std.fmt.bufPrint(&name, "{x}.counts", .{&random}), .{});
+        defer counts.deinit(io);
+        var buffer: [4096]u8 = undefined;
+        var out = counts.file.writerStreaming(io, &buffer);
+        try out.interface.writeAll(header);
+        try out.interface.print("{s}\n", .{counters.id});
+        // A thread a test left running may still set a counter: each is read as one byte.
+        for (&counters.counts) |*counter| try out.interface.writeByte(@atomicLoad(u8, counter, .monotonic));
+        try out.interface.flush();
+        try counts.link(io);
     }
 };
 
@@ -1370,7 +1342,6 @@ fn terminal(init: std.process.Init.Minimal) !void {
         Backing.end();
         watchdog.phase.store(.reporting, .release);
         if (std.mem.eql(u8, status, "fail") or leaks != 0 or errors.load(.monotonic) != 0) failures += 1;
-        tests_timed += 1;
     }
     Coverage.write();
     if (failures != 0) {

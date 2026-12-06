@@ -88,6 +88,7 @@ pub fn main(init: std.process.Init) !void {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
             try checks.coverage.run(&c, args.package, args.cache, args.build);
         },
+        .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.out, args.root),
         .api_docs => |args| try checks.pages.apiDocs(&c, args.out, args.module),
         .pages => |args| {
             c.environ_map = init.environ_map;

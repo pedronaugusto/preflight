@@ -29,7 +29,7 @@ pub fn declare(b: *std.Build) Options {
         .active = b.option(bool, "ci-hardened", "Runtime safety enabled for this opt-in test configuration") orelse false,
         .tsan = b.option(bool, "ci-tsan", "Execute native x86_64 or aarch64 Linux or macOS tests with ThreadSanitizer") orelse false,
         .fuzzing = b.option(bool, "ci-fuzzing", "A fuzzing session's build, as the fuzz and ci-fuzz steps ask for it: the tests the fuzz step runs are built with LLVM, whose coverage Zig's fuzzer reads") orelse false,
-        .coverage = b.option(bool, "ci-coverage", "The coverage job's build, as ci-coverage asks for it: the tests built with LLVM and Zig's fuzz instrumentation, each run recording the blocks it ran") orelse false,
+        .coverage = b.option(bool, "ci-coverage", "The coverage job's build, as ci-coverage asks for it: the package's modules compiled from its sources instrumented with counters, each run dumping the ones it set") orelse false,
     };
 }
 

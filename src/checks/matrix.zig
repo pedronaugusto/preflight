@@ -218,8 +218,8 @@ fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
     });
 }
 
-/// The coverage leg (`ci-coverage`): the suite on Linux built with Zig's fuzz instrumentation,
-/// then the package's lines and branches its runs ran, per file, read from the binaries' DWARF
+/// The coverage leg (`ci-coverage`): the suite built from the package's sources instrumented
+/// with counters, then the package's lines and branches its runs ran, per file
 /// (`coverage.zig`). Nightly, one leg of the Linux release legs' job (`release_legs`), on the
 /// runner those legs hold; its summary is the job's artifact, which the pages job publishes.
 fn coverageJob(a: std.mem.Allocator, config: src.Value) !Job {

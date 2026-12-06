@@ -177,9 +177,9 @@ pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step) void {
 
 /// A fuzzing session's build reaches each test binary through one run under `fuzzed`, the step
 /// the session runs. Zig 0.17's fuzzer rebuilds every run's binary at once (`Fuzz.init`), and
-/// two runs of one binary rebuild one executable side by side: conduit's campaign ended in
-/// "reached unreachable code" with three runs of one test binary under its fuzz step, the
-/// parts `-Dci-parts` made of it. A binary run more than once is named, and the step fails
+/// two runs of one binary rebuild one executable side by side: two passed silently while the
+/// fuzzer aborted, and conduit's campaign ended in "reached unreachable code" with the parts
+/// `-Dci-parts` made of one test binary under its fuzz step. A binary run more than once is named, and the step fails
 /// before the campaign starts.
 pub fn oneRunEach(b: *std.Build, fuzzed: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;

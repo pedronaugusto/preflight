@@ -1676,17 +1676,20 @@ test "a fuzzing build refuses a test binary its fuzzed step runs more than once,
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // packages' plain-Zig case: one test binary, three runs of it under the fuzzed step, which
-    // Zig 0.17's Fuzz.init rebuilds side by side ("reached unreachable code", conduit's campaign).
+    // packages' plain-Zig case (fuzz-race, Zig 0.17.0): one test binary run twice under the
+    // fuzzed step. Fuzz.init rebuilds each run's binary at once: two runs passed silently, the
+    // fuzzer aborted ("failed to create file 'tmp/libfuzzer.log'"), and three ended in "reached
+    // unreachable code", as conduit's campaign did.
     const run_line = "profile_step.dependOn(&b.addRunArtifact(profile).step);\n";
-    try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    " ++ run_line ++ "    " ++ run_line);
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    " ++ run_line);
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
     if (!try fuzzerRan(result)) return;
-    const named = "fuzzing: the test binary test has 3 runs under profile-tests";
+    const named = "fuzzing: the test binary test has 2 runs under profile-tests";
     if (command.succeeded(result) or std.mem.find(u8, result.stderr, named) == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, named) != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "reached unreachable code") == null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "libfuzzer.log") == null);
 }
 
 test "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" {

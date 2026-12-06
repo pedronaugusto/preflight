@@ -2,6 +2,7 @@
 //! before it tags.
 const std = @import("std");
 const src = @import("source.zig");
+const github = @import("github.zig");
 
 /// The tiers whose successful runs, each with its proof artifact, stand together for a commit a
 /// tag may name: the release tier and the heavy legs.
@@ -49,13 +50,7 @@ pub fn run(c: src.Context, env: *const std.process.Environ.Map) !void {
 fn get(c: src.Context, client: *std.http.Client, token: []const u8, url: []const u8) !src.Value {
     var output: std.Io.Writer.Allocating = .init(c.a);
     defer output.deinit();
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .response_writer = &output.writer,
-        .extra_headers = &.{ .{ .name = "Accept", .value = "application/vnd.github+json" }, .{ .name = "User-Agent", .value = "preflight" } },
-        .privileged_headers = &.{.{ .name = "Authorization", .value = try c.a.print("Bearer {s}", .{token}) }},
-    });
-    if (result.status != .ok) return error.GithubRequestFailed;
+    if (try github.get(c.a, client, token, url, &output.writer) != .ok) return error.GithubRequestFailed;
     return try src.parseValue(c.a, output.written());
 }
 

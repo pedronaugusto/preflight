@@ -14,6 +14,7 @@ const aegis = @import("aegis");
 const almanac = @import("almanac");
 const src = @import("source.zig");
 const command = @import("command.zig");
+const github = @import("github.zig");
 
 /// A job GitHub cancelled before any runner took it.
 pub const Unserved = struct {
@@ -110,12 +111,7 @@ fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []c
         if (attempt != 0) try std.Io.sleep(c.io, waits[attempt - 1], .awake);
         const last = attempt == waits.len;
         var output: std.Io.Writer.Allocating = .init(c.a);
-        const result = client.fetch(.{
-            .location = .{ .url = url },
-            .response_writer = &output.writer,
-            .extra_headers = &.{ .{ .name = "Accept", .value = "application/vnd.github+json" }, .{ .name = "User-Agent", .value = "preflight" } },
-            .privileged_headers = &.{.{ .name = "Authorization", .value = try c.a.print("Bearer {s}", .{token}) }},
-        }) catch |err| {
+        const status = github.get(c.a, client, token, url, &output.writer) catch |err| {
             if (last) {
                 c.fail("runners: {s}: {t}, {d} times", .{ url, err, attempt + 1 });
                 return null;
@@ -123,16 +119,16 @@ fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []c
             c.report("runners: {s}: {t}; try {d}/{d}\n", .{ url, err, attempt + 2, waits.len + 1 });
             continue;
         };
-        if (result.status == .ok) return try src.parseValue(c.a, output.written());
-        if (result.status.class() != .server_error) {
-            c.fail("runners: {s} answered {d}: {s}", .{ url, @backingInt(result.status), output.written() });
+        if (status == .ok) return try src.parseValue(c.a, output.written());
+        if (status.class() != .server_error) {
+            c.fail("runners: {s} answered {d}: {s}", .{ url, @backingInt(status), output.written() });
             return null;
         }
         if (last) {
-            c.fail("runners: {s} answered {d}, {d} times", .{ url, @backingInt(result.status), attempt + 1 });
+            c.fail("runners: {s} answered {d}, {d} times", .{ url, @backingInt(status), attempt + 1 });
             return null;
         }
-        c.report("runners: {s} answered {d}; try {d}/{d}\n", .{ url, @backingInt(result.status), attempt + 2, waits.len + 1 });
+        c.report("runners: {s} answered {d}; try {d}/{d}\n", .{ url, @backingInt(status), attempt + 2, waits.len + 1 });
     }
     unreachable;
 }
@@ -203,101 +199,90 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try src.parseValue(a, "[{\"jobs\":[]}]"))).len);
 }
 
-/// A response the fake API gives: its status and body.
-const Answer = struct { status: u16, body: []const u8 };
+test "the jobs read asks a page GitHub answers 5xx again, reads every page with the job's token, and fails named where no retry mends it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The fake Actions API, test code: one connection per answer, in order, each request's
+    // line and bearer kept for the test to read.
+    const Fake = struct {
+        const Answer = struct { status: u16, body: []const u8 };
 
-/// The fake Actions API: one connection per answer, in order. Each request's line and
-/// Authorization header are kept in `seen`, for the test to read.
-const FakeApi = struct {
-    server: std.Io.net.Server,
-    answers: []const Answer,
-    seen: std.ArrayList([]const u8) = .empty,
-    a: std.mem.Allocator,
-
-    fn serve(api: *FakeApi) !void {
-        const io = std.testing.io;
-        for (api.answers) |answer| {
-            const stream = try api.server.accept(io);
-            defer stream.close(io);
-            var in: [4096]u8 = undefined;
-            var reader = stream.reader(io, &in);
-            // The request is read whole before the answer: a connection closed with it unread
-            // resets under the response.
-            var line: ?[]const u8 = null;
-            var authorization: []const u8 = "";
-            while (true) {
-                const header = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
-                if (header.len == 0) break;
-                if (line == null) line = try api.a.dupe(u8, header) else if (std.ascii.startsWithIgnoreCase(header, "authorization: ")) authorization = try api.a.dupe(u8, header["authorization: ".len..]);
+        fn serve(server: *std.Io.net.Server, answers: []const Answer, seen: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {
+            const io = std.testing.io;
+            for (answers) |answer| {
+                const stream = try server.accept(io);
+                defer stream.close(io);
+                var in: [4096]u8 = undefined;
+                var reader = stream.reader(io, &in);
+                // The request is read whole before the answer: a connection closed with it
+                // unread resets under the response.
+                var line: ?[]const u8 = null;
+                var bearer: []const u8 = "";
+                while (true) {
+                    const header = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
+                    if (header.len == 0) break;
+                    if (line == null) line = try gpa.dupe(u8, header) else if (std.ascii.startsWithIgnoreCase(header, "authorization: ")) bearer = try gpa.dupe(u8, header["authorization: ".len..]);
+                }
+                try seen.append(gpa, try gpa.print("{s} {s}", .{ line.?, bearer }));
+                var out: [256]u8 = undefined;
+                var writer = stream.writer(io, &out);
+                try writer.interface.print("HTTP/1.1 {d} X\r\ncontent-length: {d}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{s}", .{ answer.status, answer.body.len, answer.body });
+                try writer.interface.flush();
+                try stream.shutdown(io, .send);
             }
-            try api.seen.append(api.a, try api.a.print("{s} {s}", .{ line.?, authorization }));
-            var out: [256]u8 = undefined;
-            var writer = stream.writer(io, &out);
-            try writer.interface.print("HTTP/1.1 {d} X\r\ncontent-length: {d}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{s}", .{ answer.status, answer.body.len, answer.body });
-            try writer.interface.flush();
-            try stream.shutdown(io, .send);
         }
+
+        /// `answers` served to `jobPages` of run 7 attempt 2 of o/r with token t, no wait
+        /// between tries: the listing, the requests the API saw and the context's errors.
+        fn read(gpa: std.mem.Allocator, answers: []const Answer) !struct { ?src.Value, []const []const u8, usize } {
+            const io = std.testing.io;
+            const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+            var server = try address.listen(io, .{});
+            defer server.deinit(io);
+            var seen: std.ArrayList([]const u8) = .empty;
+            const serving = try std.Thread.spawn(.{}, serve, .{ &server, answers, &seen, gpa });
+            var c: src.Context = .{ .a = gpa, .io = io };
+            const run: Run = .{ .api = try gpa.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()}), .repository = "o/r", .id = "7", .attempt = "2", .token = "t" };
+            const pages = try jobPages(&c, run, &.{ .zero, .zero });
+            serving.join();
+            return .{ pages, seen.items, c.errors };
+        }
+    };
+    // A 502, then a whole first page (100 jobs, one unserved) and a second with the 101st.
+    {
+        var first: std.Io.Writer.Allocating = .init(a);
+        try first.writer.writeAll("{\"total_count\":101,\"jobs\":[");
+        for (0..per_page) |i| try first.writer.print("{s}{{\"name\":\"job {d}\",\"conclusion\":\"{s}\",\"runner_id\":{d},\"steps\":[],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T11:00:00Z\"}}", .{ if (i == 0) "" else ",", i, if (i == 42) "cancelled" else "success", @as(u32, if (i == 42) 0 else 9) });
+        try first.writer.writeAll("]}");
+        const second = "{\"total_count\":101,\"jobs\":[{\"name\":\"job 100\",\"conclusion\":\"success\",\"runner_id\":9,\"steps\":[{\"name\":\"Set up job\"}],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T10:05:00Z\"}]}";
+        const pages, const seen, const errors = try Fake.read(a, &.{
+            .{ .status = 502, .body = "{\"message\":\"Server Error\"}" },
+            .{ .status = 200, .body = first.written() },
+            .{ .status = 200, .body = second },
+        });
+        try std.testing.expectEqual(@as(usize, 0), errors);
+        try std.testing.expectEqual(@as(usize, 3), seen.len);
+        const one = "GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=1 HTTP/1.1 Bearer t";
+        try std.testing.expectEqualStrings(one, seen[0]);
+        try std.testing.expectEqualStrings(one, seen[1]);
+        try std.testing.expectEqualStrings("GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=2 HTTP/1.1 Bearer t", seen[2]);
+        try std.testing.expectEqual(@as(usize, 2), (try src.items(pages.?)).len);
+        const found = try unserved(a, pages.?);
+        try std.testing.expectEqual(@as(usize, 1), found.len);
+        try std.testing.expectEqualStrings("job 42", found[0].name);
+        try std.testing.expectEqual(@as(i64, 60), found[0].minutes);
     }
-};
-
-/// `answers` served to `jobPages` of run 7 attempt 2 of o/r with token t, no wait between tries;
-/// the listing, the requests the API saw and the context's errors.
-fn fromFake(a: std.mem.Allocator, answers: []const Answer) !struct { ?src.Value, []const []const u8, usize } {
-    const io = std.testing.io;
-    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
-    var api: FakeApi = .{ .server = try address.listen(io, .{}), .answers = answers, .a = a };
-    defer api.server.deinit(io);
-    const serving = try std.Thread.spawn(.{}, FakeApi.serve, .{&api});
-    var c: src.Context = .{ .a = a, .io = io };
-    const run: Run = .{ .api = try a.print("http://127.0.0.1:{d}", .{api.server.socket.address.getPort()}), .repository = "o/r", .id = "7", .attempt = "2", .token = "t" };
-    const no_wait: std.Io.Duration = .fromSeconds(0);
-    const pages = try jobPages(&c, run, &.{ no_wait, no_wait });
-    serving.join();
-    return .{ pages, api.seen.items, c.errors };
-}
-
-test "a page of the jobs GitHub answers 502 is asked again, and every page is read" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // A whole first page (100 jobs, one unserved) and a second with the 101st.
-    var first: std.Io.Writer.Allocating = .init(a);
-    try first.writer.writeAll("{\"total_count\":101,\"jobs\":[");
-    for (0..per_page) |i| try first.writer.print("{s}{{\"name\":\"job {d}\",\"conclusion\":\"{s}\",\"runner_id\":{d},\"steps\":[],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T11:00:00Z\"}}", .{ if (i == 0) "" else ",", i, if (i == 42) "cancelled" else "success", @as(u32, if (i == 42) 0 else 9) });
-    try first.writer.writeAll("]}");
-    const second = "{\"total_count\":101,\"jobs\":[{\"name\":\"job 100\",\"conclusion\":\"success\",\"runner_id\":9,\"steps\":[{\"name\":\"Set up job\"}],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T10:05:00Z\"}]}";
-    const pages, const seen, const errors = try fromFake(a, &.{
-        .{ .status = 502, .body = "{\"message\":\"Server Error\"}" },
-        .{ .status = 200, .body = first.written() },
-        .{ .status = 200, .body = second },
-    });
-    try std.testing.expectEqual(@as(usize, 0), errors);
-    try std.testing.expectEqual(@as(usize, 3), seen.len);
-    const one = "GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=1 HTTP/1.1 Bearer t";
-    try std.testing.expectEqualStrings(one, seen[0]);
-    try std.testing.expectEqualStrings(one, seen[1]);
-    try std.testing.expectEqualStrings("GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=2 HTTP/1.1 Bearer t", seen[2]);
-    try std.testing.expectEqual(@as(usize, 2), (try src.items(pages.?)).len);
-    const found = try unserved(a, pages.?);
-    try std.testing.expectEqual(@as(usize, 1), found.len);
-    try std.testing.expectEqualStrings("job 42", found[0].name);
-    try std.testing.expectEqual(@as(i64, 60), found[0].minutes);
-}
-
-test "the jobs read fails named on a status no retry mends, and after its last 5xx" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
     // A 404 is the listing's answer: asked once.
     {
-        const pages, const seen, const errors = try fromFake(a, &.{.{ .status = 404, .body = "{\"message\":\"Not Found\"}" }});
+        const pages, const seen, const errors = try Fake.read(a, &.{.{ .status = 404, .body = "{\"message\":\"Not Found\"}" }});
         try std.testing.expect(pages == null);
         try std.testing.expectEqual(@as(usize, 1), seen.len);
         try std.testing.expectEqual(@as(usize, 1), errors);
     }
     // 5xx on every try: three asks, then the failure.
     {
-        const pages, const seen, const errors = try fromFake(a, &.{ .{ .status = 502, .body = "" }, .{ .status = 503, .body = "" }, .{ .status = 500, .body = "" } });
+        const pages, const seen, const errors = try Fake.read(a, &.{ .{ .status = 502, .body = "" }, .{ .status = 503, .body = "" }, .{ .status = 500, .body = "" } });
         try std.testing.expect(pages == null);
         try std.testing.expectEqual(@as(usize, 3), seen.len);
         try std.testing.expectEqual(@as(usize, 1), errors);

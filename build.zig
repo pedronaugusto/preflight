@@ -146,6 +146,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "an error one test logs fails that test alone, and a fuzz test after it runs" },
     .{ .part = 2, .name = "a fuzz test that skips in the fuzzing build fails the campaign by name instead of being selected forever" },
     .{ .part = 1, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" },
+    .{ .part = 1, .name = "a fuzz input's group tasks on std.testing.io are freed before its leaks are counted" },
     .{ .part = 1, .name = "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" },
     .{ .part = 2, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 1, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },

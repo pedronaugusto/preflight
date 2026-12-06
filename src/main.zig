@@ -237,7 +237,9 @@ fn fixedSources(c: *src.Context, config: src.Value) ![]const src.Source {
 fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     const a = c.a;
     var config = try c.options(args.config);
-    // The file as written, before the lint adds what it reads beside it.
+    // The file as written, before the lint adds what it reads beside it: glint's policy reads
+    // these bytes, as comlink reads them for the editor.
+    const config_text: ?[]const u8 = if (try c.exists(args.config)) try c.read(args.config) else null;
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
     if (args.zig_exe) |zig| c.zig = zig;
     // A caller other than generate makes would have the hosted runs check other jobs than
@@ -316,7 +318,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         defer timer.end(c.*, log);
         break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
     };
-    try lint(c, init.gpa, config, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, log);
+    try lint(c, init.gpa, config, config_text, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, log);
     try facts.revisions.check(c, &snapshot.config, snapshot.package, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
@@ -558,7 +560,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, skip_glint: bool = false, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text: ?[]const u8, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, skip_glint: bool = false, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
@@ -567,7 +569,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []c
     // Without glint (`-Dci-lint=false`) the rest of the source checks still run.
     if (!mode.skip_glint) {
         const timer = stage(c, "glint");
-        try checks.glint.check(c, .{ .gpa = gpa, .config = config, .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
+        try checks.glint.check(c, .{ .gpa = gpa, .config = config_text, .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
         timer.end(c.*, log);
         if (c.errors != 0) return;
     }

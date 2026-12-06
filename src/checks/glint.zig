@@ -6,44 +6,20 @@ const std = @import("std");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const fetched = @import("manifest.zig");
-pub const policy = @import("glint/policy.zig");
+const families = @import("../family.zig");
+/// The package's glint configuration, resolved as comlink resolves it for the editor.
+pub const policy = @import("lint_policy");
 pub const assembly = @import("glint/assembly.zig");
 
 test {
-    _ = policy;
     _ = assembly;
-}
-
-test "the project's compiled rules are refused by name where glint would refuse the whole run" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
-    const none = struct {
-        fn check(_: *glint.RuleContext) glint.RuleContext.Error!void {}
-    }.check;
-    const declared = [_]glint.RuleDefinition{.{ .id = @fromBackingInt(@intCast(2000)), .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } }};
-    const good = [_]glint.ProjectRule{.{ .definition = .{ .id = @fromBackingInt(@intCast(1000)), .name = "OWN_RULE", .group = .family_policy, .purpose = "p", .version = 1 }, .check = none }};
-    try std.testing.expectEqual(@as(usize, 1), projectDefinitions(&c, &good, &declared).len);
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
-    const bad = [_]glint.ProjectRule{
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(999)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1001)), .name = "Z_FORM", .group = .family_policy, .purpose = "p" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1002)), .name = "bad-name", .group = .family_policy, .purpose = "p" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1003)), .name = "NO_PURPOSE", .group = .family_policy, .purpose = "" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1004)), .name = "NO_VERSION", .group = .family_policy, .purpose = "p", .version = 0 }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1005)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(2000)), .name = "SAME_ID", .group = .family_policy, .purpose = "p" }, .check = none },
-        .{ .definition = .{ .id = @fromBackingInt(@intCast(1006)), .name = "A007", .group = .family_policy, .purpose = "p" }, .check = none },
-    };
-    _ = projectDefinitions(&c, &bad, &declared);
-    try std.testing.expectEqual(@as(usize, bad.len), c.errors);
 }
 
 pub const Inputs = struct {
     gpa: std.mem.Allocator,
-    /// `ci/preflight.json`.
-    config: src.Value,
+    /// `ci/preflight.json`'s bytes (or the file the lint was given in its place); null where the
+    /// package has none.
+    config: ?[]const u8,
     build: assembly.Build = .{},
     /// Apply the findings' fixes to the package's sources (`zig build fix`).
     fix: bool = false,
@@ -68,15 +44,7 @@ const printed = 25;
 /// budget for, a site a gating rule could not decide, a suppression that
 /// suppresses nothing.
 pub fn check(c: *src.Context, inputs: Inputs) !void {
-    const shipped = fetched.shippedPaths(c) catch |err| switch (err) {
-        error.InvalidManifest => return,
-        error.FileNotFound => {
-            c.fail("build.zig.zon: not found: what it ships is the danger rules' scope", .{});
-            return;
-        },
-        else => return err,
-    };
-    var chosen = (try policy.parse(c, inputs.config, shipped)) orelse return;
+    var chosen = (try resolvePolicy(c, inputs.config)) orelse return;
     const paths = (try assembly.select(c, chosen)) orelse return;
     var assembled = (try assembly.assemble(c, inputs.gpa, chosen, paths, inputs.build)) orelse return;
     defer assembled.deinit();
@@ -90,8 +58,10 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
             return;
         },
     };
-    const project_definitions = projectDefinitions(c, inputs.project_rules, declared);
-    try chosen.resolve(c, declared, project_definitions);
+    var problems: policy.Problems = .{ .a = c.a };
+    const project_definitions = try policy.projectDefinitions(&problems, inputs.project_rules, declared);
+    try chosen.resolve(&problems, declared, project_definitions);
+    forward(c, problems);
     if (c.errors != errors) return;
     var files: std.ArrayList(glint.FileConfig) = .empty;
     for (assembled.selected, 0..) |file, index| {
@@ -121,28 +91,43 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     assertions(c, &assembled.project, &report);
 }
 
-/// The definitions of the project's compiled rules, each refused by name where glint would
-/// refuse the whole run: an id below 1000, which glint keeps for its own rules; a name of
-/// glint's form (a letter and digits, as Z001), not letters, digits and underscores, or over 64
-/// bytes; no purpose; version 0; an id or a name another project rule or a package's rule has.
-pub fn projectDefinitions(c: *src.Context, rules: []const glint.ProjectRule, declared: []const glint.RuleDefinition) []const glint.RuleDefinition {
-    const definitions = c.a.alloc(glint.RuleDefinition, rules.len) catch @panic("OOM");
-    for (rules, definitions, 0..) |rule, *definition, i| {
-        definition.* = rule.definition;
-        const name = definition.name;
-        const id = @backingInt(definition.id);
-        if (id < 1000) c.fail("glint: the project rule {s} has id {d}: glint keeps the ids below 1000 for its own rules", .{ name, id });
-        const formed = name.len != 0 and name.len <= 64 and for (name) |byte| {
-            if (!std.ascii.isAlphanumeric(byte) and byte != '_') break false;
-        } else true;
-        if (!formed) c.fail("glint: the project rule `{s}`: a name is 1 to 64 letters, digits and underscores", .{name});
-        if (glint.parseRule(name, &.{}) != null or (name.len != 0 and std.mem.findScalar(u8, "ZPD", name[0]) != null)) c.fail("glint: the project rule {s}: a name starting Z, P or D is of glint's own form", .{name});
-        if (definition.purpose.len == 0) c.fail("glint: the project rule {s} says no purpose", .{name});
-        if (definition.version == 0) c.fail("glint: the project rule {s} has version 0: a rule's version starts at 1", .{name});
-        for (definitions[0..i]) |earlier| if (earlier.id == definition.id or std.mem.eql(u8, earlier.name, name)) c.fail("glint: the project rules {s} and {s} share an id or a name", .{ earlier.name, name });
-        for (declared) |other| if (other.id == definition.id or std.mem.eql(u8, other.name, name)) c.fail("glint: the project rule {s} has the id or the name of {s}, which {s} declares", .{ name, other.name, if (other.declared) |by| by.package else "a package" });
-    }
-    return definitions;
+/// The package's policy before its packages are read, from its files as `policy.read` takes
+/// them (`config` the configuration's bytes the lint read), as comlink resolves it for the
+/// editor. Null, its refusals failed, where one cannot be honoured.
+pub fn resolvePolicy(c: *src.Context, config: ?[]const u8) !?policy.Policy {
+    const manifest = c.read(policy.manifest_path) catch |err| switch (err) {
+        error.FileNotFound => {
+            c.fail("build.zig.zon: not found: what it ships is the danger rules' scope", .{});
+            return null;
+        },
+        else => return err,
+    };
+    const glint_json = seam.document(c.io, c.directory(), policy.glint_path, c.a, .source) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    var problems: policy.Problems = .{ .a = c.a };
+    const chosen = policy.read(&problems, .{ .config = config, .glint = glint_json, .manifest = manifest }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            forward(c, problems);
+            c.fail("glint: {s}: a setting is of the wrong type ({t})", .{ policy.config_path, err });
+            return null;
+        },
+    };
+    forward(c, problems);
+    return chosen;
+}
+
+/// Each problem the policy met, in its order: a refusal fails the run, a note is shown.
+fn forward(c: *src.Context, problems: policy.Problems) void {
+    for (problems.list.items) |problem| switch (problem.kind) {
+        .refusal => c.fail("{s}", .{problem.message}),
+        .note => {
+            c.report("{s}\n", .{problem.message});
+            c.notes += 1;
+        },
+    };
 }
 
 /// Writes each source glint's fixes change (`zig build fix`): the deterministic answers and an
@@ -228,7 +213,7 @@ fn judge(c: *src.Context, chosen: policy.Policy, project: *const glint.Project, 
             continue;
         };
         all.writer.writeByte('\n') catch @panic("OOM");
-        const fails = d.level == .gate or chosen.fails(d.rule) or (release and chosen.shippedBan(d.rule));
+        const fails = chosen.failing(d.rule, d.level, release);
         const seen = shown.getOrPutValue(c.a, d.rule, 0) catch null;
         if (seen) |count| {
             count.value_ptr.* += 1;
@@ -398,10 +383,6 @@ fn appendTo(c: src.Context, dir: std.Io.Dir, path: []const u8, text: []const u8)
     try writer.interface.flush();
 }
 
-fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return try src.parseValue(a, text);
-}
-
 const Fixture = struct {
     arena: std.heap.ArenaAllocator,
     tmp: std.testing.TmpDir,
@@ -480,10 +461,72 @@ const Fixture = struct {
     /// them; the errors it counted.
     fn run(self: *Fixture, config: []const u8, build: assembly.Build) !usize {
         self.c.errors = 0;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .config = try parsed(self.c.a, config), .build = build, .compiled = try self.compiled() });
+        try check(&self.c, .{ .gpa = std.testing.allocator, .config = config, .build = build, .compiled = try self.compiled() });
         return self.c.errors;
     }
 };
+
+test "the policy's copies of the family's key and the test patterns are family.zig's and source.zig's, which builds without glint read" {
+    const samples = [_]std.json.Value{ .null, .{ .string = "family" }, .{ .string = "famliy" }, .{ .bool = true }, .{ .integer = 1 } };
+    for (samples) |value| {
+        const named: ?bool = if (families.of(value)) |kind| kind == .family else |_| null;
+        try std.testing.expectEqual(named, policy.familyOf(value));
+    }
+    try std.testing.expectEqualStrings(families.refusal, policy.family_refusal);
+    try std.testing.expectEqualStrings(families.key, "policy");
+    try std.testing.expectEqualDeep(&src.test_files, &policy.test_files);
+    try std.testing.expectEqualDeep(&src.default_support, &policy.default_support);
+}
+
+test "the lint and the editor's one function choose the same rules for every file of a real package" {
+    // preflight's own: the family's policy, glint.json's seams, rules raised by name and rules
+    // its packages declare (aegis's A001 and A004).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var root = try std.Io.Dir.cwd().openDir(io, @import("test_options").root, .{});
+    defer root.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(root) };
+    // The lint's way: its Context reads the package's files through the checks' input seam.
+    const config = try c.read(policy.config_path);
+    var linted = (try resolvePolicy(&c, config)).?;
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    // The editor's way: the bytes as any reader reads them, into the same function.
+    const limit: std.Io.Limit = .limited(1 << 20);
+    var problems: policy.Problems = .{ .a = a };
+    var edited = (try policy.read(&problems, .{
+        .config = try root.readFileAlloc(io, policy.config_path, a, limit),
+        .glint = try root.readFileAlloc(io, policy.glint_path, a, limit),
+        .manifest = try root.readFileAlloc(io, policy.manifest_path, a, limit),
+    })).?;
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
+    try std.testing.expect(linted.family and edited.family);
+    try std.testing.expect(linted.base.seams.len != 0);
+    // The rules the run's packages declare, as glint reads them from aegis: the same table
+    // resolves both.
+    const declared = [_]glint.RuleDefinition{
+        .{ .id = @fromBackingInt(@intCast(2000)), .name = "A001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
+        .{ .id = @fromBackingInt(@intCast(2001)), .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true, .root = 0 } },
+    };
+    try linted.resolve(&problems, &declared, &.{});
+    try edited.resolve(&problems, &declared, &.{});
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
+    try std.testing.expectEqualSlices(glint.Rule, linted.findings, edited.findings);
+    const paths = (try assembly.select(&c, linted)).?;
+    try std.testing.expect(paths.len > 100);
+    var rules: std.ArrayList(glint.Rule) = .empty;
+    try rules.appendSlice(a, std.enums.values(glint.Rule));
+    for (declared) |definition| try rules.append(a, definition.id);
+    for (paths) |path| {
+        const by_lint = try linted.forFile(a, path);
+        const by_editor = try edited.forFile(a, path);
+        try std.testing.expectEqual(by_lint.max_function_lines, by_editor.max_function_lines);
+        try std.testing.expectEqualDeep(by_lint.function_exceptions, by_editor.function_exceptions);
+        try std.testing.expectEqual(linted.kind(path), edited.kind(path));
+        for (rules.items) |rule| try std.testing.expectEqual(by_lint.level(rule), by_editor.level(rule));
+    }
+}
 
 test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
     const f = try Fixture.init();
@@ -811,7 +854,7 @@ test "a cancel while glint builds the project or runs its rules ends the check w
     var canceled: Canceled = .init(std.testing.io, 0);
     f.c.io = canceled.io();
     f.c.errors = 0;
-    try std.testing.expectError(error.Canceled, check(&f.c, .{ .gpa = std.testing.allocator, .config = try parsed(f.c.a, "{\"glint_paths\":[\"src\"]}") }));
+    try std.testing.expectError(error.Canceled, check(&f.c, .{ .gpa = std.testing.allocator, .config = "{\"glint_paths\":[\"src\"]}" }));
     try std.testing.expect(f.c.errors == 0);
     f.c.io = std.testing.io;
     try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
@@ -827,7 +870,7 @@ test "a file that cannot be read fails the run with the cause, never a pass" {
         defer faults.deinit();
         f.c.io = faults.io();
         f.c.errors = 0;
-        const result = check(&f.c, .{ .gpa = std.testing.allocator, .config = try parsed(f.c.a, "{\"glint_paths\":[\"src\"]}") });
+        const result = check(&f.c, .{ .gpa = std.testing.allocator, .config = "{\"glint_paths\":[\"src\"]}" });
         try std.testing.expectError(failure, result);
         try std.testing.expectEqual(@as(u64, 1), faults.count(.dirOpenFile));
     }

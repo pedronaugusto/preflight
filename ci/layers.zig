@@ -5,6 +5,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "ZON sources", .patterns = &.{"src/zon.zig"} },
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
+    .{ .name = "lint policy", .patterns = &.{"src/lint_policy.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/whole.zig" } },
     .{ .name = "test runner", .patterns = &.{ "src/runner/input.zig", "src/runner/tree.zig", "src/runner/dispatch.zig", "src/runner/debug_io.zig", "src/runner.zig", "src/bounded.zig", "src/bound.zig" } },
     .{ .name = "test machine", .patterns = &.{ "src/vm/input.zig", "src/vm/freebsd/input.zig", "src/vm/account.zig", "src/vm/identity.zig", "src/vm/cpio.zig", "src/vm/iso9660.zig", "src/vm/gzip.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/freebsd.zig", "src/vm/ending.zig", "src/vm/host.zig" } },
@@ -31,6 +32,7 @@ pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "checks", .path = "src/checks.zig" },
     .{ .name = "facts", .path = "src/facts.zig" },
     .{ .name = "preflight_project_rules", .path = "src/project_rules.zig" },
+    .{ .name = "lint_policy", .path = "src/lint_policy.zig" },
 };
 const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named dependencies", .unresolved_only = true, .except_targets = &.{
     "std",

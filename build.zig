@@ -24,6 +24,14 @@ pub const addNestedBuild = ci.nested.add;
 /// What `addNestedBuild` assembles and runs.
 pub const NestedBuild = ci.nested.Options;
 
+/// The `lint_policy` module: a package's glint configuration as preflight's lint resolves it
+/// (`read`, then `Policy.resolve` with the rules its packages declare, then `Policy.forFile`),
+/// so a tool that runs glint over the package (comlink's diagnostics) flags what the gate
+/// flags. Built on the caller's `glint` and `gantry`, from the dependency named `preflight`.
+pub fn lintPolicy(b: *std.Build, glint: *std.Build.Module, gantry: *std.Build.Module) *std.Build.Module {
+    return ci.lintPolicyModule(b, b.dependency("preflight", .{}).builder, glint, gantry);
+}
+
 /// What a package that depends on preflight, and the hosted runner, build: the
 /// preflight program, built from gantry and glint, and the commands the runner
 /// calls in the repository it checks. preflight's own tests and gate are `dev`'s.
@@ -218,7 +226,10 @@ pub fn dev(b: *std.Build, _: type) void {
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
     const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand } };
+    // The package's glint configuration as the lint resolves it, a module of its own that comlink
+    // builds on its glint and gantry.
+    const lint_policy = ci.lintPolicyModule(b, package, glint, gantry);
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "lint_policy", .module = lint_policy } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
@@ -351,6 +362,14 @@ pub fn dev(b: *std.Build, _: type) void {
     // runner imports is the runner module's, and a test root naming it by path would hold it twice.
     const cputime = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/cputime_test.zig"), .target = target, .optimize = .debug }), .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(cputime).step);
+    // The lint's policy, tested as the module comlink imports: std, glint and gantry alone.
+    const policy_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = package.path("src/lint_policy.zig"),
+        .target = target,
+        .optimize = .debug,
+        .imports = &.{ .{ .name = "glint", .module = glint }, .{ .name = "gantry", .module = gantry } },
+    }), .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(policy_tests).step);
     const watch = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = package.path("src/watchdog_test.zig"),
         .target = target,
@@ -382,6 +401,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const check = b.step("check", "Compile the shared checks and runner without running tests");
     check.dependOn(&tests.step);
     check.dependOn(&order.step);
+    check.dependOn(&policy_tests.step);
     check.dependOn(&executable.step);
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
@@ -565,7 +585,7 @@ fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.Resolv
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
     const conduit = package.dependency("conduit", .{ .target = target, .optimize = optimize }).module("conduit");
     const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) } };
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) }, .{ .name = "lint_policy", .module = ci.lintPolicyModule(b, package, glint, gantry) } };
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },

@@ -1,12 +1,88 @@
-//! What glint's rules weigh in preflight's default policy, and where the exceptions are.
-//! glint decides what a rule finds; this decides which rules run, at which
-//! level, on which file, from `ci/preflight.json`.
+//! A package's glint configuration as preflight's lint resolves it: preflight's default
+//! policy (the family's, or the adapting one), amended by `ci/preflight.json`'s `glint.rules`,
+//! with the code options of the package's `glint.json` and the scope its `build.zig.zon`
+//! ships, then the rules the run's packages declare. One function for every reader, so an
+//! editor flags what the gate flags (as gopls runs vet's analyzers and rust-analyzer runs
+//! clippy with the project's own configuration): preflight's lint and comlink both call
+//! `read`, then `Policy.resolve`. Bytes in, a `Policy` and its `Problems` out: the caller
+//! reads the files, and says what is wrong where it says anything.
+//!
+//! It imports std, glint and gantry alone. The family's policy key and the test-file
+//! patterns are also read by preflight's build script and structure runner, which build no
+//! glint; preflight's checks suite holds them equal to this file's (`family.zig`,
+//! `checks/source.zig`).
 const std = @import("std");
 const gantry = @import("gantry");
 const glint = @import("glint");
-const src = @import("../source.zig");
-const seam = @import("../input.zig");
-const family = @import("../../family.zig");
+
+/// Where a configuration's file is read from, relative to the package.
+pub const config_path = "ci/preflight.json";
+pub const glint_path = "glint.json";
+pub const manifest_path = "build.zig.zon";
+
+/// Test files by name, wherever they sit.
+pub const test_files = [_][]const u8{ "*_test.zig", "test_*.zig", "tests.zig" };
+/// Test support when `test_support` is not configured.
+pub const default_support = [_][]const u8{"src/testing/**"};
+/// The source directories when `sources` names none.
+pub const default_sources = [_][]const u8{"src"};
+
+/// What a configuration says that cannot be honoured (a refusal: the policy is null, and the
+/// lint fails) and what the lint shows without failing (a note), in the order read, each with
+/// the file it is about.
+pub const Problems = struct {
+    a: std.mem.Allocator,
+    list: std.ArrayList(Problem) = .empty,
+
+    pub const Problem = struct { kind: Kind, file: File, message: []const u8 };
+    pub const Kind = enum { refusal, note };
+    pub const File = enum {
+        /// `ci/preflight.json`, or the file the lint was given in its place.
+        config,
+        /// `glint.json`.
+        glint,
+        /// `build.zig.zon`.
+        manifest,
+        /// The project's compiled rules (`Config.lint_rules`), a build's input.
+        project_rules,
+
+        /// The file's path in the package; the compiled rules have none.
+        pub fn path(file: File) ?[]const u8 {
+            return switch (file) {
+                .config => config_path,
+                .glint => glint_path,
+                .manifest => manifest_path,
+                .project_rules => null,
+            };
+        }
+    };
+
+    pub fn refusals(problems: Problems) usize {
+        var count: usize = 0;
+        for (problems.list.items) |problem| count += @intFromBool(problem.kind == .refusal);
+        return count;
+    }
+
+    fn refuse(problems: *Problems, file: File, comptime fmt: []const u8, args: anytype) std.mem.Allocator.Error!void {
+        try problems.list.append(problems.a, .{ .kind = .refusal, .file = file, .message = try problems.a.print(fmt, args) });
+    }
+
+    fn note(problems: *Problems, file: File, comptime fmt: []const u8, args: anytype) std.mem.Allocator.Error!void {
+        try problems.list.append(problems.a, .{ .kind = .note, .file = file, .message = try problems.a.print(fmt, args) });
+    }
+};
+
+/// The files `read` resolves a policy from, as bytes the caller read.
+pub const Inputs = struct {
+    /// `ci/preflight.json`; null where the package has none, which is every default.
+    config: ?[]const u8,
+    /// `glint.json`; null where the package has none.
+    glint: ?[]const u8,
+    /// `build.zig.zon`: what its `.paths` ships is the danger rules' scope.
+    manifest: []const u8,
+};
+
+pub const Error = std.mem.Allocator.Error || gantry.rules.CompileError || error{InvalidConfiguration};
 
 /// How a rule weighs on the gate.
 ///
@@ -64,7 +140,7 @@ const defaults = [_]Entry{
 
 /// The family's bans that hold what a package ships: glint's P007, P008 and P009. The rules the
 /// run's packages declare hold it too (`Policy.declared`).
-const shipped_bans = [_]glint.Rule{ .P007, .P008, .P009 };
+pub const shipped_bans = [_]glint.Rule{ .P007, .P008, .P009 };
 
 const glint_keys = [_][]const u8{"rules"};
 
@@ -110,7 +186,7 @@ pub const Policy = struct {
     shipped: []const []const u8,
 
     /// Whether `path` is in what the package ships.
-    fn ships(policy: Policy, path: []const u8) bool {
+    pub fn ships(policy: Policy, path: []const u8) bool {
         for (policy.shipped) |entry| {
             if (std.mem.eql(u8, path, entry)) return true;
             if (std.mem.startsWith(u8, path, entry) and path.len > entry.len and path[entry.len] == '/') return true;
@@ -150,14 +226,20 @@ pub const Policy = struct {
         return false;
     }
 
+    /// Whether a finding of `rule` fails the gate: one glint gates, one the policy weighs as a
+    /// finding, and at the release tier every shipped ban's.
+    pub fn failing(policy: Policy, rule: glint.Rule, level: glint.Config.Level, release: bool) bool {
+        return level == .gate or policy.fails(rule) or (release and policy.shippedBan(rule));
+    }
+
     /// The policy once the run's packages are read: each rule they declare at its weight (a ban
     /// a finding, hygiene a report, each off where it is off by default), amended by what the
     /// repository named; each of the project's compiled rules a finding, or the level the
     /// repository named for it, which the family's floor does not bound, the rule being the
     /// project's own; then each name glint itself does not have resolved against them. A name
-    /// no rule of the run has fails here.
-    pub fn resolve(policy: *Policy, c: *src.Context, definitions: []const glint.RuleDefinition, compiled: []const glint.RuleDefinition) !void {
-        const a = c.a;
+    /// no rule of the run has is refused.
+    pub fn resolve(policy: *Policy, problems: *Problems, definitions: []const glint.RuleDefinition, compiled: []const glint.RuleDefinition) std.mem.Allocator.Error!void {
+        const a = problems.a;
         policy.declared = definitions;
         policy.compiled = compiled;
         var findings: std.ArrayList(glint.Rule) = .empty;
@@ -167,12 +249,8 @@ pub const Policy = struct {
             const default: Weight = if (!declared.default) .off else if (declared.kind == .ban) .finding else .report;
             var weight = default;
             for (policy.pending) |named| if (std.mem.eql(u8, named.name, definition.name)) {
-                const asked: Weight = switch (named.level) {
-                    .gate => .gate,
-                    .report => .report,
-                    .off => .off,
-                };
-                if (rank(asked) >= rank(default) or !policy.family) weight = asked else c.fail("glint: {s} is {t} by its package's default, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ definition.name, default, named.level });
+                const asked = weightOf(named.level);
+                if (rank(asked) >= rank(default) or !policy.family) weight = asked else try problems.refuse(.config, "glint: {s} is {t} by its package's default, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ definition.name, default, named.level });
             };
             if (weight == .finding) try findings.append(a, definition.id);
             policy.base = try withLevel(a, policy.base, definition.id, levelOf(weight));
@@ -180,11 +258,7 @@ pub const Policy = struct {
         for (compiled) |definition| {
             var weight: Weight = .finding;
             for (policy.pending) |named| if (std.mem.eql(u8, named.name, definition.name)) {
-                weight = switch (named.level) {
-                    .gate => .gate,
-                    .report => .report,
-                    .off => .off,
-                };
+                weight = weightOf(named.level);
             };
             if (weight == .finding) try findings.append(a, definition.id);
             policy.base = try withLevel(a, policy.base, definition.id, levelOf(weight));
@@ -195,7 +269,7 @@ pub const Policy = struct {
             } else for (compiled) |each| {
                 if (std.mem.eql(u8, each.name, named.name)) break true;
             } else false;
-            if (!resolvable) c.fail("glint: {s}", .{refusal(c, named.name)});
+            if (!resolvable) try problems.refuse(.config, "glint: {s}", .{try refusal(a, named.name)});
         }
         policy.findings = findings.items;
     }
@@ -282,15 +356,32 @@ fn levelOf(weight: Weight) glint.Config.Level {
     };
 }
 
-/// Reads the default policy and the repository's amendments to it. Anything
-/// the repository wrote that cannot be honoured is reported and yields null:
-/// a setting that is ignored is a gate that is not there.
-pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?Policy {
-    const a = c.a;
-    const before = c.errors;
-    const policy_kind = family.of(src.get(config, family.key)) catch fail: {
-        c.fail("{s}", .{family.refusal});
-        break :fail .family;
+fn weightOf(level: glint.Config.Level) Weight {
+    return switch (level) {
+        .gate => .gate,
+        .report => .report,
+        .off => .off,
+    };
+}
+
+/// The default policy and the repository's amendments to it, from the package's files.
+/// Anything the repository wrote that cannot be honoured is a refusal in `problems`, and
+/// yields null: a setting that is ignored is a gate that is not there. The rules the run's
+/// packages declare join it in `Policy.resolve`.
+pub fn read(problems: *Problems, inputs: Inputs) Error!?Policy {
+    const a = problems.a;
+    const before = problems.refusals();
+    const shipped = (try shippedPaths(problems, inputs.manifest)) orelse return null;
+    const config: std.json.Value = if (inputs.config) |text| std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            try problems.refuse(.config, "{s}: not JSON ({t})", .{ config_path, err });
+            return null;
+        },
+    } else .{ .object = .empty };
+    const family = familyOf(get(config, "policy")) orelse fail: {
+        try problems.refuse(.config, "{s}", .{family_refusal});
+        break :fail true;
     };
 
     var base: glint.Config = glint.Config.none();
@@ -300,22 +391,21 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
     // without preflight reads too: its seams, test inputs, limits and disallowed
     // declarations. Its profile and rules are the glint command line's selection, which
     // preflight's policy replaces.
-    try glintOptions(c, &base);
+    if (inputs.glint) |bytes| try glintOptions(problems, &base, bytes);
 
-    const block = src.get(config, "glint");
+    const block = get(config, "glint");
     var chosen: std.ArrayList(glint.Config.Selection) = .empty;
     var pending: std.ArrayList(Pending) = .empty;
-    if (block != .null_value and block != .object) c.fail("glint: the `glint` setting is an object", .{});
+    if (block != .null and block != .object) try problems.refuse(.config, "glint: the `glint` setting is an object", .{});
     if (block == .object) {
-        for (block.object) |member| {
-            const key = member.key;
+        for (block.object.keys()) |key| {
             if (std.mem.eql(u8, key, "profile")) {
-                c.fail("glint: `profile` is not a setting: the default policy is preflight's, and a repository amends it by rule in `rules`", .{});
-            } else if (!known(&glint_keys, key)) c.fail("glint: unknown setting `{s}`", .{key});
+                try problems.refuse(.config, "glint: `profile` is not a setting: the default policy is preflight's, and a repository amends it by rule in `rules`", .{});
+            } else if (!known(&glint_keys, key)) try problems.refuse(.config, "glint: unknown setting `{s}`", .{key});
         }
-        try parseBlock(c, block, &chosen, &pending);
+        try parseBlock(problems, block, &chosen, &pending);
     }
-    if (c.errors != before) return null;
+    if (problems.refusals() != before) return null;
 
     // The default rules at their weight, each amended by the repository's
     // choice; then the rules only the repository chose.
@@ -325,24 +415,19 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
         // The family's shipped bans are findings under its policy; elsewhere they report, as a
         // project outside the family has not taken them on.
         var entry = listed;
-        if (policy_kind != .family and std.mem.findScalar(glint.Rule, &shipped_bans, entry.rule) != null) entry.weight = .report;
+        if (!family and std.mem.findScalar(glint.Rule, &shipped_bans, entry.rule) != null) entry.weight = .report;
         var weight = entry.weight;
         for (chosen.items) |amendment| if (amendment.rule == entry.rule) {
             // Under the family's policy a repository may only raise a rule: a lower level would
             // be a hole in the family's bar. Without it a project sets any level, and the lint
             // shows each one below the default, so the choice is seen.
-            const asked: Weight = switch (amendment.level) {
-                .gate => .gate,
-                .report => .report,
-                .off => .off,
-            };
+            const asked = weightOf(amendment.level);
             if (rank(asked) >= rank(entry.weight)) {
                 weight = asked;
-            } else if (policy_kind == .family) {
-                c.fail("glint: {s} is {t} in preflight's default policy, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ nameOf(entry.rule), entry.weight, amendment.level });
+            } else if (family) {
+                try problems.refuse(.config, "glint: {s} is {t} in preflight's default policy, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ @tagName(entry.rule), entry.weight, amendment.level });
             } else {
-                c.report("glint: {s} is set to {t}, below preflight's default ({t})\n", .{ nameOf(entry.rule), amendment.level, entry.weight });
-                c.notes += 1;
+                try problems.note(.config, "glint: {s} is set to {t}, below preflight's default ({t})", .{ @tagName(entry.rule), amendment.level, entry.weight });
                 weight = asked;
             }
         };
@@ -356,7 +441,7 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
     }
     base.selections = try all.toOwnedSlice(a);
     base.validate() catch {
-        c.fail("glint: the `glint` setting is not valid: a rule is listed twice, or a disallowed declaration lacks its reason or replacement, or names a symbol with dots", .{});
+        try problems.refuse(.config, "glint: the `glint` setting is not valid: a rule is listed twice, or a disallowed declaration lacks its reason or replacement, or names a symbol with dots", .{});
         return null;
     };
 
@@ -364,28 +449,138 @@ pub fn parse(c: *src.Context, config: src.Value, shipped: []const []const u8) !?
     var policy: Policy = .{
         .base = base,
         .findings = findings.items,
-        .family = policy_kind == .family,
+        .family = family,
         .function_limit = 120,
-        .sources = try src.roots(a, config),
+        .sources = try sourceRoots(a, try stringsOf(get(config, "sources"))),
         .limits = &.{},
         .exceptions = &.{},
         .vendored = &.{},
-        .tests = try globs.list(.path, try src.testPaths(a, config)),
-        .named_tests = try globs.list(.path, &src.test_files),
+        .tests = try globs.list(.path, try testPaths(a, try supportOf(get(config, "test_support")))),
+        .named_tests = try globs.list(.path, &test_files),
         .paths = null,
         .shipped = shipped,
     };
-    const limit = src.get(config, "function_limit");
-    if (limit != .null_value) {
-        const lines = src.integer(limit) orelse 0;
-        if (lines < 1 or lines > std.math.maxInt(u32)) c.fail("glint: function_limit is a positive line count", .{}) else policy.function_limit = @intCast(lines);
+    const limit = get(config, "function_limit");
+    if (limit != .null) {
+        const lines = integer(limit) orelse 0;
+        if (lines < 1 or lines > std.math.maxInt(u32)) try problems.refuse(.config, "glint: function_limit is a positive line count", .{}) else policy.function_limit = @intCast(lines);
     }
-    policy.limits = try parseLimits(c, &globs, src.get(config, "function_limits"));
-    policy.exceptions = try parseExceptions(c, src.get(config, "function_exceptions"));
-    policy.vendored = try parseVendored(c, src.get(config, "vendored"));
-    policy.paths = try parsePaths(c, src.get(config, "glint_paths"));
+    policy.limits = try parseLimits(problems, &globs, get(config, "function_limits"));
+    policy.exceptions = try parseExceptions(problems, get(config, "function_exceptions"));
+    policy.vendored = try parseVendored(problems, get(config, "vendored"));
+    policy.paths = try parsePaths(problems, get(config, "glint_paths"));
     policy.pending = pending.items;
-    return if (c.errors == before) policy else null;
+    return if (problems.refusals() == before) policy else null;
+}
+
+/// The refusal of a `policy` that names none, as `family.zig` words it.
+pub const family_refusal = "policy: the one policy is \"family\" (`\"policy\": \"family\"` in ci/preflight.json); without the key preflight adapts to the project";
+
+/// Whether `value` names the family's policy: false when it is absent, null for anything else
+/// (`family.zig`'s `of`, for std's JSON value).
+pub fn familyOf(value: std.json.Value) ?bool {
+    return switch (value) {
+        .null => false,
+        .string => |name| if (std.mem.eql(u8, name, "family")) true else null,
+        else => null,
+    };
+}
+
+/// The patterns of test code: test files by name, and `support` (the `test_support` setting),
+/// `default_support` where it is absent.
+pub fn testPaths(a: std.mem.Allocator, support: ?[]const []const u8) std.mem.Allocator.Error![]const []const u8 {
+    return std.mem.concat(a, []const u8, &.{ &test_files, support orelse &default_support });
+}
+
+/// The source directories `sources` names, `default_sources` when it names none.
+pub fn sourceRoots(a: std.mem.Allocator, sources: ?[]const []const u8) std.mem.Allocator.Error![]const []const u8 {
+    return a.dupe([]const u8, sources orelse &default_sources);
+}
+
+/// What `build.zig.zon`'s `.paths` ships: the danger rules' scope. Null, refused, for a
+/// manifest Zig would not read.
+pub fn shippedPaths(problems: *Problems, manifest: []const u8) std.mem.Allocator.Error!?[]const []const u8 {
+    const a = problems.a;
+    if (!std.unicode.utf8ValidateSlice(manifest)) {
+        try problems.refuse(.manifest, "{s}: not UTF-8", .{manifest_path});
+        return null;
+    }
+    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
+    const parsed = std.zon.parse.fromSlice(struct { paths: []const []const u8 }, .{
+        .gpa = a,
+        .arena = a,
+        .source = try a.dupeSentinel(u8, manifest, 0),
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => {
+            try problems.refuse(.manifest, "{f}", .{diagnostics.fmt(manifest_path)});
+            return null;
+        },
+    };
+    return parsed.paths;
+}
+
+/// The definitions of the project's compiled rules, each refused by name where glint would
+/// refuse the whole run: an id below 1000, which glint keeps for its own rules; a name of
+/// glint's form (a letter and digits, as Z001), not letters, digits and underscores, or over 64
+/// bytes; no purpose; version 0; an id or a name another project rule or a package's rule has.
+pub fn projectDefinitions(problems: *Problems, rules: []const glint.ProjectRule, declared: []const glint.RuleDefinition) std.mem.Allocator.Error![]const glint.RuleDefinition {
+    const definitions = try problems.a.alloc(glint.RuleDefinition, rules.len);
+    for (rules, definitions, 0..) |rule, *definition, i| {
+        definition.* = rule.definition;
+        const name = definition.name;
+        const id = @backingInt(definition.id);
+        if (id < 1000) try problems.refuse(.project_rules, "glint: the project rule {s} has id {d}: glint keeps the ids below 1000 for its own rules", .{ name, id });
+        const formed = name.len != 0 and name.len <= 64 and for (name) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and byte != '_') break false;
+        } else true;
+        if (!formed) try problems.refuse(.project_rules, "glint: the project rule `{s}`: a name is 1 to 64 letters, digits and underscores", .{name});
+        if (glint.parseRule(name, &.{}) != null or (name.len != 0 and std.mem.findScalar(u8, "ZPD", name[0]) != null)) try problems.refuse(.project_rules, "glint: the project rule {s}: a name starting Z, P or D is of glint's own form", .{name});
+        if (definition.purpose.len == 0) try problems.refuse(.project_rules, "glint: the project rule {s} says no purpose", .{name});
+        if (definition.version == 0) try problems.refuse(.project_rules, "glint: the project rule {s} has version 0: a rule's version starts at 1", .{name});
+        for (definitions[0..i]) |earlier| if (earlier.id == definition.id or std.mem.eql(u8, earlier.name, name)) try problems.refuse(.project_rules, "glint: the project rules {s} and {s} share an id or a name", .{ earlier.name, name });
+        for (declared) |other| if (other.id == definition.id or std.mem.eql(u8, other.name, name)) try problems.refuse(.project_rules, "glint: the project rule {s} has the id or the name of {s}, which {s} declares", .{ name, other.name, if (other.declared) |by| by.package else "a package" });
+    }
+    return definitions;
+}
+
+fn get(v: std.json.Value, key: []const u8) std.json.Value {
+    if (v != .object) return .null;
+    return v.object.get(key) orelse .null;
+}
+
+/// The whole number `v` writes, or null for any other value, a fraction or an exponent among them.
+fn integer(v: std.json.Value) ?i64 {
+    return if (v == .integer) v.integer else null;
+}
+
+/// The string `v`, or `fallback` when it is absent (`null`); any other value is refused.
+fn string(v: std.json.Value, fallback: []const u8) error{InvalidConfiguration}![]const u8 {
+    return switch (v) {
+        .string => |text| text,
+        .null => fallback,
+        else => error.InvalidConfiguration,
+    };
+}
+
+/// The strings of an array, null when it is absent; anything else is refused.
+fn stringsOf(v: std.json.Value) error{InvalidConfiguration}!?[]const []const u8 {
+    if (v == .null) return null;
+    if (v != .array) return error.InvalidConfiguration;
+    const out = v.array.allocator.alloc([]const u8, v.array.items.len) catch return error.InvalidConfiguration;
+    for (v.array.items, out) |item, *text| text.* = try string(item, "src");
+    return out;
+}
+
+/// `test_support`'s patterns, null when it is absent; anything but strings is refused.
+fn supportOf(v: std.json.Value) error{InvalidConfiguration}!?[]const []const u8 {
+    if (v == .null) return null;
+    if (v != .array) return error.InvalidConfiguration;
+    const out = v.array.allocator.alloc([]const u8, v.array.items.len) catch return error.InvalidConfiguration;
+    for (v.array.items, out) |item, *text| text.* = if (item == .string) item.string else return error.InvalidConfiguration;
+    return out;
 }
 
 fn known(names: []const []const u8, key: []const u8) bool {
@@ -393,56 +588,51 @@ fn known(names: []const []const u8, key: []const u8) bool {
     return false;
 }
 
-fn parseBlock(c: *src.Context, block: src.Value, selections: *std.ArrayList(glint.Config.Selection), pending: *std.ArrayList(Pending)) !void {
-    const a = c.a;
-    const rules = src.get(block, "rules");
-    if (rules != .null_value and rules != .array) c.fail("glint: `rules` is a list of {{id, level}}", .{});
-    for (try src.items(rules)) |entry| {
-        const id = src.get(entry, "id");
-        const named = src.get(entry, "level");
+fn parseBlock(problems: *Problems, block: std.json.Value, selections: *std.ArrayList(glint.Config.Selection), pending: *std.ArrayList(Pending)) Error!void {
+    const a = problems.a;
+    const rules = get(block, "rules");
+    if (rules != .null and rules != .array) try problems.refuse(.config, "glint: `rules` is a list of {{id, level}}", .{});
+    const listed: []const std.json.Value = if (rules == .array) rules.array.items else &.{};
+    for (listed) |entry| {
+        const id = get(entry, "id");
+        const named = get(entry, "level");
         if (id != .string or named != .string) {
-            c.fail("glint: a rule needs an `id` and a `level` (off, report or gate)", .{});
+            try problems.refuse(.config, "glint: a rule needs an `id` and a `level` (off, report or gate)", .{});
             continue;
         }
         const chosen = std.meta.stringToEnum(glint.Config.Level, named.string) orelse {
-            c.fail("glint: {s}: level `{s}` is not off, report or gate", .{ id.string, named.string });
+            try problems.refuse(.config, "glint: {s}: level `{s}` is not off, report or gate", .{ id.string, named.string });
             continue;
         };
         const rule = glint.parseRule(id.string, &.{}) orelse {
             // A name of glint's own form that glint does not have is no package's either.
             if (glintForm(id.string)) {
-                c.fail("glint: {s}", .{refusal(c, id.string)});
+                try problems.refuse(.config, "glint: {s}", .{try refusal(a, id.string)});
                 continue;
             }
-            for (pending.items) |earlier| if (std.mem.eql(u8, earlier.name, id.string)) c.fail("glint: {s} is listed twice", .{id.string});
+            for (pending.items) |earlier| if (std.mem.eql(u8, earlier.name, id.string)) try problems.refuse(.config, "glint: {s} is listed twice", .{id.string});
             try pending.append(a, .{ .name = id.string, .level = chosen });
             continue;
         };
-        for (selections.items) |earlier| if (earlier.rule == rule) c.fail("glint: {s} is listed twice", .{id.string});
+        for (selections.items) |earlier| if (earlier.rule == rule) try problems.refuse(.config, "glint: {s} is listed twice", .{id.string});
         try selections.append(a, .{ .rule = rule, .level = chosen });
     }
-}
-
-/// A rule's id as a configuration writes it.
-fn nameOf(rule: glint.Rule) []const u8 {
-    return @tagName(rule);
 }
 
 /// The options the repository's glint.json sets, onto `base`, read as glint reads them
 /// (`glint.cli.configure`: a key it does not hold, a profile it does not have and a limit out
 /// of range are refused there). A key glint.json leaves out is glint's default, which is
-/// preflight's too, so preflight's defaults hold where it is silent. No glint.json sets none.
-fn glintOptions(c: *src.Context, base: *glint.Config) !void {
-    const bytes = seam.document(c.io, c.directory(), "glint.json", c.a, .source) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    const configured = glint.cli.configure(c.a, bytes) catch |err| {
-        c.fail("glint.json: not a configuration glint reads ({t})", .{err});
-        return;
+/// preflight's too, so preflight's defaults hold where it is silent.
+fn glintOptions(problems: *Problems, base: *glint.Config, bytes: []const u8) std.mem.Allocator.Error!void {
+    const configured = glint.cli.configure(problems.a, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            try problems.refuse(.glint, "glint.json: not a configuration glint reads ({t})", .{err});
+            return;
+        },
     };
     if (configured.refused_profile) |profile| {
-        c.fail("glint.json: profile `{s}` is not one glint has: `core`, `none` or `reviewed`", .{profile});
+        try problems.refuse(.glint, "glint.json: profile `{s}` is not one glint has: `core`, `none` or `reviewed`", .{profile});
         return;
     }
     const options = configured.config;
@@ -456,17 +646,16 @@ fn glintOptions(c: *src.Context, base: *glint.Config) !void {
     // The function-length options are preflight's (`function_limit`, `function_exceptions`):
     // one home for each.
     const unset: glint.Config = .{};
-    if (options.max_function_lines != unset.max_function_lines) c.fail("glint.json: `max_function_lines` is set in ci/preflight.json (`function_limit`), its one home under preflight", .{});
-    if (options.function_exceptions.len != 0) c.fail("glint.json: `function_exceptions` is set in ci/preflight.json (`function_exceptions`), its one home under preflight", .{});
+    if (options.max_function_lines != unset.max_function_lines) try problems.refuse(.glint, "glint.json: `max_function_lines` is set in ci/preflight.json (`function_limit`), its one home under preflight", .{});
+    if (options.function_exceptions.len != 0) try problems.refuse(.glint, "glint.json: `function_exceptions` is set in ci/preflight.json (`function_exceptions`), its one home under preflight", .{});
     if (configured.settings.len != 0 or !configured.package_defaults or !std.meta.eql(options.enabled, unset.enabled)) {
-        c.report("glint.json: its profile and rules are the glint command line's; preflight's policy sets the levels (`glint.rules` in ci/preflight.json)\n", .{});
-        c.notes += 1;
+        try problems.note(.glint, "glint.json: its profile and rules are the glint command line's; preflight's policy sets the levels (`glint.rules` in ci/preflight.json)", .{});
     }
 }
 
 /// What a configuration naming `name`, which no rule of the run has, is told.
-fn refusal(c: *src.Context, name: []const u8) []const u8 {
-    return c.a.print("`{s}` is not a rule glint has", .{name}) catch @panic("OOM");
+fn refusal(a: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error![]const u8 {
+    return a.print("`{s}` is not a rule glint has", .{name});
 }
 
 /// Whether `name` is of glint's own form (Z, P or D and a number), which no package may declare.
@@ -476,116 +665,122 @@ fn glintForm(name: []const u8) bool {
     return true;
 }
 
-fn parseLimits(c: *src.Context, globs: *gantry.rules.Globs, value: src.Value) ![]const Limit {
-    if (value == .null_value) return &.{};
+fn parseLimits(problems: *Problems, globs: *gantry.rules.Globs, value: std.json.Value) Error![]const Limit {
+    if (value == .null) return &.{};
     if (value != .object) {
-        c.fail("glint: function_limits maps path patterns to line counts", .{});
+        try problems.refuse(.config, "glint: function_limits maps path patterns to line counts", .{});
         return &.{};
     }
     var out: std.ArrayList(Limit) = .empty;
-    for (value.object) |member| {
-        const given = src.integer(member.value) orelse 0;
+    var members = value.object.iterator();
+    while (members.next()) |member| {
+        const given = integer(member.value_ptr.*) orelse 0;
         const count: u32 = if (given >= 1) std.math.cast(u32, given) orelse 0 else 0;
         if (count == 0) {
-            c.fail("glint: function_limits: {s}: a positive line count", .{member.key});
+            try problems.refuse(.config, "glint: function_limits: {s}: a positive line count", .{member.key_ptr.*});
             continue;
         }
-        try out.append(c.a, .{ .pattern = try globs.get(.path, member.key), .lines = count });
+        try out.append(problems.a, .{ .pattern = try globs.get(.path, member.key_ptr.*), .lines = count });
     }
     return out.items;
 }
 
-fn parseExceptions(c: *src.Context, value: src.Value) ![]const Exception {
-    if (value == .null_value) return &.{};
+fn parseExceptions(problems: *Problems, value: std.json.Value) Error![]const Exception {
+    if (value == .null) return &.{};
     if (value != .object) {
-        c.fail("glint: function_exceptions maps `path:function` to a ceiling and a reason", .{});
+        try problems.refuse(.config, "glint: function_exceptions maps `path:function` to a ceiling and a reason", .{});
         return &.{};
     }
     var out: std.ArrayList(Exception) = .empty;
-    for (value.object) |member| {
-        const label = member.key;
+    var members = value.object.iterator();
+    while (members.next()) |member| {
+        const label = member.key_ptr.*;
         const split = std.mem.findScalarLast(u8, label, ':') orelse {
-            c.fail("glint: function_exceptions: {s}: name it `path:function`", .{label});
+            try problems.refuse(.config, "glint: function_exceptions: {s}: name it `path:function`", .{label});
             continue;
         };
-        const lines = src.get(member.value, "lines");
-        const reason = std.mem.trim(u8, try src.string(src.get(member.value, "reason"), ""), " \t\r\n");
-        const ceiling = src.integer(lines) orelse 0;
+        const lines = get(member.value_ptr.*, "lines");
+        const reason = std.mem.trim(u8, try string(get(member.value_ptr.*, "reason"), ""), " \t\r\n");
+        const ceiling = integer(lines) orelse 0;
         if (ceiling < 1 or ceiling > std.math.maxInt(u32) or reason.len == 0 or split == 0 or split + 1 == label.len) {
-            c.fail("glint: function_exceptions: {s}: needs a line ceiling and a reason", .{label});
+            try problems.refuse(.config, "glint: function_exceptions: {s}: needs a line ceiling and a reason", .{label});
             continue;
         }
-        try out.append(c.a, .{ .path = label[0..split], .function = label[split + 1 ..], .lines = @intCast(ceiling), .reason = reason });
+        try out.append(problems.a, .{ .path = label[0..split], .function = label[split + 1 ..], .lines = @intCast(ceiling), .reason = reason });
     }
     return out.items;
 }
 
-fn parseVendored(c: *src.Context, value: src.Value) ![]const Vendored {
-    if (value == .null_value) return &.{};
+fn parseVendored(problems: *Problems, value: std.json.Value) Error![]const Vendored {
+    if (value == .null) return &.{};
     if (value != .object) {
-        c.fail("glint: vendored maps a path to its upstream, how it is verified and its SHA-256", .{});
+        try problems.refuse(.config, "glint: vendored maps a path to its upstream, how it is verified and its SHA-256", .{});
         return &.{};
     }
     var out: std.ArrayList(Vendored) = .empty;
-    for (value.object) |member| {
-        const path = member.key;
-        const upstream = std.mem.trim(u8, try src.string(src.get(member.value, "upstream"), ""), " \t\r\n");
-        const verification = std.mem.trim(u8, try src.string(src.get(member.value, "verification"), ""), " \t\r\n");
+    var members = value.object.iterator();
+    while (members.next()) |member| {
+        const path = member.key_ptr.*;
+        const entry = member.value_ptr.*;
+        const upstream = std.mem.trim(u8, try string(get(entry, "upstream"), ""), " \t\r\n");
+        const verification = std.mem.trim(u8, try string(get(entry, "verification"), ""), " \t\r\n");
         var sha256: [32]u8 = undefined;
-        const digest = try src.string(src.get(member.value, "sha256"), "");
+        const digest = try string(get(entry, "sha256"), "");
         const hex = digest.len == 64 and if (std.fmt.hexToBytes(&sha256, digest)) |_| true else |_| false;
-        if (member.value != .object or upstream.len == 0 or verification.len == 0 or !hex) {
-            c.fail("vendored: {s} needs its upstream, its verification and the SHA-256 of the upstream file, 64 hex digits", .{path});
+        if (entry != .object or upstream.len == 0 or verification.len == 0 or !hex) {
+            try problems.refuse(.config, "vendored: {s} needs its upstream, its verification and the SHA-256 of the upstream file, 64 hex digits", .{path});
             continue;
         }
-        try out.append(c.a, .{ .path = path, .upstream = upstream, .verification = verification, .sha256 = sha256 });
+        try out.append(problems.a, .{ .path = path, .upstream = upstream, .verification = verification, .sha256 = sha256 });
     }
     return out.items;
 }
 
-fn parsePaths(c: *src.Context, value: src.Value) !?[]const []const u8 {
-    if (value == .null_value) return null;
-    if (value != .array or value.array.len == 0) {
-        c.fail("glint: glint_paths is a nonempty list of files and directories", .{});
+fn parsePaths(problems: *Problems, value: std.json.Value) std.mem.Allocator.Error!?[]const []const u8 {
+    if (value == .null) return null;
+    if (value != .array or value.array.items.len == 0) {
+        try problems.refuse(.config, "glint: glint_paths is a nonempty list of files and directories", .{});
         return null;
     }
     var out: std.ArrayList([]const u8) = .empty;
-    for (value.array) |item| {
+    for (value.array.items) |item| {
         if (item != .string or item.string.len == 0) {
-            c.fail("glint: glint_paths names files and directories", .{});
+            try problems.refuse(.config, "glint: glint_paths names files and directories", .{});
             continue;
         }
-        try out.append(c.a, item.string);
+        try out.append(problems.a, item.string);
     }
     return out.items;
 }
 
-fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
-    return try src.parseValue(a, text);
-}
-
 /// What a package of the tests ships, as most do: its build files and its sources.
-const test_shipped: []const []const u8 = &.{ "build.zig", "build.zig.zon", "src" };
+const test_manifest = ".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ \"build.zig\", \"build.zig.zon\", \"src\" } }\n";
+
+/// The policy `config` and `glint_json` resolve to beside the test manifest, or null with its
+/// refusals in `problems`.
+fn readTest(problems: *Problems, config: []const u8) !?Policy {
+    return read(problems, .{ .config = config, .glint = null, .manifest = test_manifest });
+}
 
 test "the default policy reports P015's per-element teardowns, which glint leaves off until a run names the rule" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    var problems: Problems = .{ .a = arena.allocator() };
     try std.testing.expect(glint.Rule.P015.optIn());
     for ([_][]const u8{ "{}", "{\"policy\":\"family\"}" }) |text| {
-        const policy = (try parse(&c, try parsed(c.a, text), test_shipped)).?;
+        const policy = (try readTest(&problems, text)).?;
         try std.testing.expectEqual(.report, policy.base.level(.P015));
         try std.testing.expect(!policy.fails(.P015));
     }
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
 }
 
 test "the default policy gates correctness, weighs the shipped bans as findings under the family's policy, and reports the rest" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
-    const policy = (try parse(&c, try parsed(c.a, "{}"), test_shipped)).?;
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    var problems: Problems = .{ .a = arena.allocator() };
+    const policy = (try readTest(&problems, "{}")).?;
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
     try std.testing.expect(policy.base.strict_suppressions);
     for ([_]glint.Rule{ .Z003, .Z013, .Z026, .Z034 }) |rule| try std.testing.expectEqual(.gate, policy.base.level(rule));
     for ([_]glint.Rule{ .P003, .Z011, .P005, .Z012, .Z016, .Z001, .Z006, .Z032, .D001 }) |rule| try std.testing.expectEqual(.report, policy.base.level(rule));
@@ -597,7 +792,7 @@ test "the default policy gates correctness, weighs the shipped bans as findings 
     try std.testing.expectEqual(.gate, policy.base.level(.P006));
     try std.testing.expectEqual(@as(usize, 0), policy.base.disallowed.len);
     try std.testing.expect(!policy.family);
-    const family_policy = (try parse(&c, try parsed(c.a, "{\"policy\":\"family\"}"), test_shipped)).?;
+    const family_policy = (try readTest(&problems, "{\"policy\":\"family\"}")).?;
     try std.testing.expectEqual(@as(usize, 0), family_policy.base.disallowed.len);
     try std.testing.expect(family_policy.family);
     try std.testing.expect(policy.fails(.Z011) and policy.fails(.P005));
@@ -607,12 +802,16 @@ test "the default policy gates correctness, weighs the shipped bans as findings 
         try std.testing.expect(!policy.fails(rule));
         try std.testing.expect(family_policy.fails(rule));
     }
+    // No ci/preflight.json is every default.
+    const none = (try read(&problems, .{ .config = null, .glint = null, .manifest = test_manifest })).?;
+    try std.testing.expect(!none.family);
+    try std.testing.expectEqualDeep(policy.base.selections, none.base.selections);
 }
 
-test "a package's rules join the policy at its weights once the run's table is read, amended by name; a name no rule of the run has fails" {
+test "a package's rules join the policy at its weights once the run's table is read, amended by name; a name no rule of the run has is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    var problems: Problems = .{ .a = arena.allocator() };
     const ban: glint.Rule = @fromBackingInt(@intCast(2000));
     const hygiene: glint.Rule = @fromBackingInt(@intCast(2001));
     const opt_in: glint.Rule = @fromBackingInt(@intCast(2002));
@@ -621,32 +820,33 @@ test "a package's rules join the policy at its weights once the run's table is r
         .{ .id = hygiene, .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true, .root = 0 } },
         .{ .id = opt_in, .name = "A012", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
-    var policy = (try parse(&c, try parsed(c.a,
+    var policy = (try readTest(&problems,
         \\{"glint":{"rules":[{"id":"A004","level":"gate"}]}}
-    ), test_shipped)).?;
+    )).?;
     try std.testing.expectEqual(@as(usize, 1), policy.pending.len);
-    try policy.resolve(&c, &table, &.{});
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try policy.resolve(&problems, &table, &.{});
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
     try std.testing.expectEqual(.report, policy.base.level(ban));
     try std.testing.expect(policy.fails(ban));
     try std.testing.expectEqual(.gate, policy.base.level(hygiene));
     try std.testing.expectEqual(.off, policy.base.level(opt_in));
     // The package's rules hold what it ships, as P007, P008 and P009 do.
     try std.testing.expect(policy.shippedBan(ban) and policy.shippedBan(.P007) and !policy.shippedBan(.Z026));
-    try std.testing.expectEqual(.off, (try policy.forFile(c.a, "bench/main.zig")).level(ban));
-    var unknown = (try parse(&c, try parsed(c.a, "{\"glint\":{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}}"), test_shipped)).?;
-    try unknown.resolve(&c, &table, &.{});
-    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expectEqual(.off, (try policy.forFile(problems.a, "bench/main.zig")).level(ban));
+    var unknown = (try readTest(&problems, "{\"glint\":{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}}")).?;
+    try unknown.resolve(&problems, &table, &.{});
+    try std.testing.expectEqual(@as(usize, 1), problems.refusals());
     // Under the family's policy a package's rule may only be raised.
-    var family_policy = (try parse(&c, try parsed(c.a, "{\"policy\":\"family\",\"glint\":{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"}]}}"), test_shipped)).?;
-    try family_policy.resolve(&c, &table, &.{});
-    try std.testing.expectEqual(@as(usize, 2), c.errors);
+    var family_policy = (try readTest(&problems, "{\"policy\":\"family\",\"glint\":{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"}]}}")).?;
+    try family_policy.resolve(&problems, &table, &.{});
+    try std.testing.expectEqual(@as(usize, 2), problems.refusals());
+    try std.testing.expectEqual(Problems.File.config, problems.list.items[1].file);
 }
 
 test "the project's compiled rules join the policy as findings, at any level the repository names, over every file it reads" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
+    var problems: Problems = .{ .a = arena.allocator() };
     const own: glint.Rule = @fromBackingInt(@intCast(1000));
     const quiet: glint.Rule = @fromBackingInt(@intCast(1001));
     const compiled = [_]glint.RuleDefinition{
@@ -655,30 +855,56 @@ test "the project's compiled rules join the policy as findings, at any level the
     };
     // Under the family's policy too: the floor bounds what a package declares, not the
     // project's own rules.
-    var policy = (try parse(&c, try parsed(c.a,
+    var policy = (try readTest(&problems,
         \\{"policy":"family","glint":{"rules":[{"id":"QUIET_RULE","level":"off"}]}}
-    ), test_shipped)).?;
-    try policy.resolve(&c, &.{}, &compiled);
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    )).?;
+    try policy.resolve(&problems, &.{}, &compiled);
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
     try std.testing.expectEqual(.report, policy.base.level(own));
     try std.testing.expect(policy.fails(own));
     try std.testing.expectEqual(.off, policy.base.level(quiet));
     try std.testing.expect(!policy.fails(quiet));
     try std.testing.expect(!policy.shippedBan(own));
-    try std.testing.expectEqual(.report, (try policy.forFile(c.a, "bench/main.zig")).level(own));
-    var unknown = (try parse(&c, try parsed(c.a, "{\"glint\":{\"rules\":[{\"id\":\"OWN_RULX\",\"level\":\"gate\"}]}}"), test_shipped)).?;
-    try unknown.resolve(&c, &.{}, &compiled);
-    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expectEqual(.report, (try policy.forFile(problems.a, "bench/main.zig")).level(own));
+    var unknown = (try readTest(&problems, "{\"glint\":{\"rules\":[{\"id\":\"OWN_RULX\",\"level\":\"gate\"}]}}")).?;
+    try unknown.resolve(&problems, &.{}, &compiled);
+    try std.testing.expectEqual(@as(usize, 1), problems.refusals());
+}
+
+test "the project's compiled rules are refused by name where glint would refuse the whole run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problems: Problems = .{ .a = arena.allocator() };
+    const none = struct {
+        fn check(_: *glint.RuleContext) glint.RuleContext.Error!void {}
+    }.check;
+    const declared = [_]glint.RuleDefinition{.{ .id = @fromBackingInt(@intCast(2000)), .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } }};
+    const good = [_]glint.ProjectRule{.{ .definition = .{ .id = @fromBackingInt(@intCast(1000)), .name = "OWN_RULE", .group = .family_policy, .purpose = "p", .version = 1 }, .check = none }};
+    try std.testing.expectEqual(@as(usize, 1), (try projectDefinitions(&problems, &good, &declared)).len);
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
+    const bad = [_]glint.ProjectRule{
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(999)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1001)), .name = "Z_FORM", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1002)), .name = "bad-name", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1003)), .name = "NO_PURPOSE", .group = .family_policy, .purpose = "" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1004)), .name = "NO_VERSION", .group = .family_policy, .purpose = "p", .version = 0 }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1005)), .name = "LOW_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(2000)), .name = "SAME_ID", .group = .family_policy, .purpose = "p" }, .check = none },
+        .{ .definition = .{ .id = @fromBackingInt(@intCast(1006)), .name = "A007", .group = .family_policy, .purpose = "p" }, .check = none },
+    };
+    _ = try projectDefinitions(&problems, &bad, &declared);
+    try std.testing.expectEqual(@as(usize, bad.len), problems.refusals());
+    for (problems.list.items) |problem| try std.testing.expectEqual(Problems.File.project_rules, problem.file);
 }
 
 test "a repository amends the policy by rule and cannot swap it for another profile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
-    const amended = (try parse(&c, try parsed(c.a,
+    var problems: Problems = .{ .a = arena.allocator() };
+    const amended = (try readTest(&problems,
         \\{"glint":{"rules":[{"id":"Z006","level":"gate"},{"id":"Z024","level":"report"},{"id":"Z026","level":"gate"}]}}
-    ), test_shipped)).?;
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    )).?;
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
     try std.testing.expectEqual(.gate, amended.base.level(.Z006));
     try std.testing.expectEqual(.report, amended.base.level(.Z024));
     try std.testing.expect(amended.fails(.P005) and amended.fails(.Z011));
@@ -702,6 +928,7 @@ test "a repository amends the policy by rule and cannot swap it for another prof
         "{\"function_exceptions\":{\"src/a.zig:f\":{\"lines\":9,\"reason\":\" \"}}}",
         "{\"function_exceptions\":{\"nocolon\":{\"lines\":9,\"reason\":\"why\"}}}",
         "{\"function_limit\":0}",
+        "{\"function_limit\":20.0}",
         "{\"vendored\":{\"src/a.zig\":\"\"}}",
         "{\"vendored\":{\"src/a.zig\":\"upstream, verified\"}}",
         "{\"vendored\":{\"src/a.zig\":{\"upstream\":\"u\",\"verification\":\"v\"}}}",
@@ -710,43 +937,44 @@ test "a repository amends the policy by rule and cannot swap it for another prof
         "{\"vendored\":{\"src/a.zig\":{\"upstream\":\"u\",\"verification\":\"v\",\"sha256\":\"zzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}",
         // A policy misspelt holds the project to none.
         "{\"policy\":\"famliy\"}",
+        "{\"policy\":",
     }) |text| {
-        c.errors = 0;
-        try std.testing.expectEqual(@as(?Policy, null), try parse(&c, try parsed(c.a, text), test_shipped));
-        try std.testing.expect(c.errors != 0);
+        problems.list.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(?Policy, null), try readTest(&problems, text));
+        try std.testing.expect(problems.refusals() != 0);
     }
 }
 
 test "without the family's policy a project lowers a rule, even to off, and the lint shows each one lowered" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
-    var held: std.Io.Writer.Allocating = .init(c.a);
-    c.held = &held;
-    const lowered = (try parse(&c, try parsed(c.a,
+    var problems: Problems = .{ .a = arena.allocator() };
+    const lowered = (try readTest(&problems,
         \\{"glint":{"rules":[{"id":"P005","level":"off"},{"id":"Z011","level":"report"},{"id":"Z006","level":"gate"}]}}
-    ), test_shipped)).?;
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    )).?;
+    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
     try std.testing.expectEqual(.off, lowered.base.level(.P005));
     try std.testing.expect(!lowered.fails(.P005) and !lowered.fails(.Z011));
     try std.testing.expectEqual(.gate, lowered.base.level(.Z006));
     // Two lowered, each shown; the raised one is no note.
-    try std.testing.expectEqual(@as(usize, 2), c.notes);
-    try std.testing.expect(std.mem.find(u8, held.written(), "glint: P005 is set to off, below preflight's default") != null);
-    try std.testing.expect(std.mem.find(u8, held.written(), "glint: Z011 is set to report, below preflight's default") != null);
+    try std.testing.expectEqual(@as(usize, 2), problems.list.items.len);
+    // In the default policy's order.
+    try std.testing.expectEqualStrings("glint: Z011 is set to report, below preflight's default (finding)", problems.list.items[0].message);
+    try std.testing.expectEqualStrings("glint: P005 is set to off, below preflight's default (finding)", problems.list.items[1].message);
+    for (problems.list.items) |problem| try std.testing.expectEqual(Problems.Kind.note, problem.kind);
 }
 
 test "a file is configured by its path: ceilings, exceptions, vendored forks and test support" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io };
-    const policy = (try parse(&c, try parsed(c.a,
+    var problems: Problems = .{ .a = arena.allocator() };
+    const policy = (try readTest(&problems,
         \\{"glint":{"rules":[{"id":"P003","level":"gate"}]},
         \\ "function_limit":100,"function_limits":{"src/fold/*.zig":60,"src/**":90},"vendored":{"src/tls.zig":{"upstream":"std's tls client","verification":"check-tls","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
         \\ "test_support":["src/testing/**"],
         \\ "function_exceptions":{"src/big.zig:compress":{"lines":150,"reason":"one asm block"}}}
-    ), test_shipped)).?;
-    const a = c.a;
+    )).?;
+    const a = problems.a;
     try std.testing.expectEqual(@as(u32, 60), (try policy.forFile(a, "src/fold/crc.zig")).max_function_lines);
     try std.testing.expectEqual(@as(u32, 90), (try policy.forFile(a, "src/other.zig")).max_function_lines);
     try std.testing.expectEqual(@as(u32, 90), (try policy.forFile(a, "src/main.zig")).max_function_lines);
@@ -780,4 +1008,30 @@ test "a file is configured by its path: ceilings, exceptions, vendored forks and
     try std.testing.expectEqual(Policy.Kind.test_file, policy.kind("src/tests.zig"));
     try std.testing.expectEqual(Policy.Kind.support, policy.kind("src/testing/lfs/harness.zig"));
     try std.testing.expectEqual(Policy.Kind.production, policy.kind("src/testing.zig"));
+}
+
+test "glint.json's code options join the base and its function-length options are refused, each named against glint.json" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problems: Problems = .{ .a = arena.allocator() };
+    const policy = (try read(&problems, .{ .config = "{}", .glint = "{\"max_line_length\":99}", .manifest = test_manifest })).?;
+    try std.testing.expectEqual(@as(usize, 99), policy.base.max_line_length);
+    try std.testing.expectEqual(@as(?Policy, null), try read(&problems, .{ .config = "{}", .glint = "{\"max_function_lines\":10}", .manifest = test_manifest }));
+    try std.testing.expectEqual(Problems.File.glint, problems.list.items[0].file);
+    problems.list.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(?Policy, null), try read(&problems, .{ .config = "{}", .glint = "{\"fact_budget\":4000000}", .manifest = test_manifest }));
+    try std.testing.expectEqual(Problems.File.glint, problems.list.items[0].file);
+}
+
+test "the manifest's paths are the danger rules' scope, and a manifest Zig would not read is refused against it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problems: Problems = .{ .a = arena.allocator() };
+    const policy = (try readTest(&problems, "{}")).?;
+    try std.testing.expect(policy.ships("src/a.zig") and policy.ships("build.zig") and !policy.ships("srcx/a.zig") and !policy.ships("bench/a.zig"));
+    for ([_][]const u8{ ".{ .paths = .{ \"src\" }", "\xff", ".{ .name = .x }" }) |manifest| {
+        problems.list.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(?Policy, null), try read(&problems, .{ .config = "{}", .glint = null, .manifest = manifest }));
+        try std.testing.expectEqual(Problems.File.manifest, problems.list.items[0].file);
+    }
 }

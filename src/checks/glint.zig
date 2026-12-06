@@ -483,6 +483,12 @@ const Fixture = struct {
         try check(&self.c, .{ .gpa = std.testing.allocator, .config = try parsed(self.c.a, config), .build = build, .compiled = try self.compiled() });
         return self.c.errors;
     }
+    /// As `run`, with glint's fixes written (`zig build fix`); the errors of the run before them.
+    fn fixing(self: *Fixture, config: []const u8) !usize {
+        self.c.errors = 0;
+        try check(&self.c, .{ .gpa = std.testing.allocator, .config = try parsed(self.c.a, config), .build = .{}, .compiled = try self.compiled(), .fix = true });
+        return self.c.errors;
+    }
 };
 
 test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
@@ -602,6 +608,32 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     vendored = .fixed(&buffer);
     try vendored.print(entry, .{&digest});
     try std.testing.expectEqual(@as(usize, 0), try f.run(vendored.buffered(), .{}));
+}
+
+test "fix leaves an upstream's unchanged copy as its upstream wrote it, and every finding there is its upstream's" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    // fiat-crypto's generated files read `@import("builtin").mode`, which this Zig deprecates.
+    const deprecated = "const mode = @import(\"builtin\").mode;\npub fn checked() bool {\n    return mode == .Debug;\n}\n";
+    // And a discarded error, which the family's policy gates: every finding of the copy is its
+    // upstream's, whatever the rule.
+    const copy = deprecated ++ "pub fn drop(f: anytype) void {\n    f() catch {};\n}\n";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(copy, &digest, .{});
+    var buffer: [512]u8 = undefined;
+    var config: std.Io.Writer = .fixed(&buffer);
+    try config.print("{{\"policy\":\"family\",\"glint_paths\":[\"src\"],\"vendored\":{{\"src/vendor/fiat.zig\":{{\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}}}}}", .{&digest});
+    try f.file("src/vendor/fiat.zig", copy);
+    try f.file("src/root.zig", deprecated);
+    _ = try f.fixing(config.buffered());
+    // The package's own file takes the fix; the copy keeps the upstream's bytes, which its
+    // entry's SHA-256 names: an edit of them would make it the package's own code.
+    try std.testing.expectEqualStrings(copy, try f.c.read("src/vendor/fiat.zig"));
+    try std.testing.expect(!std.mem.eql(u8, deprecated, try f.c.read("src/root.zig")));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(config.buffered(), .{}));
+    // The package's own deprecated spelling still fails.
+    try f.file("src/root.zig", deprecated);
+    try std.testing.expect(try f.run(config.buffered(), .{}) != 0);
 }
 
 test "the list of every finding names a vendored file's carried sites as carried" {

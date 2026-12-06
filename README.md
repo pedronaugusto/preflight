@@ -75,7 +75,7 @@ the gate runs are a step of `b`, complete when `addCi` is called: it gives each 
 finds there preflight's runner, and the gate refuses one added after, by name.
 
 Every push to a `land/` branch and every pull request then runs the ci tier on that commit
-(the source checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, and the
+(the source checks, the suite in Debug on Linux, macOS and Windows, and the
 package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
 (`docs/**`, top-level Markdown), and a landing fast-forwards main only from a green head. main
 runs no ci of its own: it takes those fast-forwards, whose commits ran it already. The release tier, the release modes and links,
@@ -645,16 +645,20 @@ these bounds by name.
 
 - **ci**: what every push to a `land/` branch and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken
-  snippet), the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the
-  package's compile in each of its `configurations`, and its own jobs that name the tier.
-  ReleaseSafe keeps every safety check and runs a suite in about half Debug's time there:
-  warp's macOS Debug suite outran the ten minutes by runner speed, while Linux compiles its
-  Debug suite fastest. It has no cross compile: its suites compile the package for each system a landing can break, and
+  snippet), the suite in Debug on every host, the package's compile in each of its
+  `configurations`, and its own jobs that name the tier. A job's `shards` divide its run, never
+  its compile, which each shard does whole, so the ten minutes go to the mode that compiles
+  fastest and smallest: relic's suite compiled in a minute at 4.35 GB in Debug, and in four at
+  6.9 GB in ReleaseSafe, past what the 7 GB macOS runner holds. A Debug run is about twice
+  ReleaseSafe's (warp's macOS suite: 682 s against 308), and a package whose run is long takes
+  `shards`. It has no cross compile: its suites compile the package for each system a landing can break, and
   every configured target compiles in the release tier alone, which a tag cannot skip. Main is
   kept green: a red push is fixed forward at once.
 - **release**: dispatched on the head a release is cut from: the ci tier's jobs (its source
-  checks at the release bar), the ReleaseSafe suite on Linux (macOS's and Windows' are the ci
-  tier's), the ReleaseFast suite on Linux, which runs each benchmark once as it is built to
+  checks at the release bar) with the macOS and Windows suites in ReleaseSafe in place of
+  Debug, which the head's ci run ran on that commit, and the ReleaseSafe suite on Linux beside
+  its Debug one, so ReleaseSafe, which keeps every safety check, on every host; the ReleaseFast
+  suite on Linux, which runs each benchmark once as it is built to
   run, the one cross job, one link job per system whose
   SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS

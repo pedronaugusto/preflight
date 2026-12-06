@@ -541,10 +541,9 @@ test "a manifest and a CHANGELOG at different releases are refused, naming both"
 const package_modules = [_]surface.Module{.{ .name = "pkg", .root = "src/a.zig" }};
 
 /// A package tagged v0.1.0 whose `src/a.zig`, its module's root, declares `run`.
-fn tagged() !*Fixture {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const f = try Fixture.init(tmp.dir, "0.1.0");
+/// A package tagged v0.1.0, in `dir`, which the calling test owns.
+fn tagged(dir: std.Io.Dir) !*Fixture {
+    const f = try Fixture.init(dir, "0.1.0");
     try f.write("src/a.zig", "pub const a = 1;\npub fn run(size: usize) void { _ = size; }\n");
     try f.commit("Run");
     try f.git(&.{ "tag", "v0.1.0" });
@@ -552,7 +551,9 @@ fn tagged() !*Fixture {
 }
 
 test "a changed public declaration needs a breaking entry, in [Unreleased] or in a release since the tag" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     try f.write("src/a.zig", "pub const a = 1;\npub fn run(size: u32) void { _ = size; }\n");
     try f.unreleased("### Changed\n\n- A smaller size.\n");
@@ -573,7 +574,9 @@ test "a changed public declaration needs a breaking entry, in [Unreleased] or in
 }
 
 test "an added public declaration needs an entry; one that only adds needs no breaking one" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     try f.write("src/a.zig", "pub const a = 1;\npub fn run(length: usize) void { _ = length; }\npub fn more() void {}\n");
     try f.commit("More");
@@ -588,7 +591,9 @@ test "an added public declaration needs an entry; one that only adds needs no br
 }
 
 test "a change inside a function, and a package with no tag, need nothing; an entry under no group is refused" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     try f.write("src/a.zig", "pub const a = 1;\npub fn run(size: usize) void { _ = size + 1; }\n");
     try f.commit("Inside");
@@ -611,7 +616,9 @@ test "a change inside a function, and a package with no tag, need nothing; an en
 }
 
 test "a module moved or gone since the tag is compared where the tag's build rooted it" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     // The module's root moves, and `run` with it is gone.
     try f.write("src/b.zig", "pub const a = 1;\n");
@@ -638,7 +645,9 @@ test "a module moved or gone since the tag is compared where the tag's build roo
 }
 
 test "a release whose tag the clone lacks fails; a commit that releases is compared with the release before" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     // Work after 0.1.0 in a clone without its tag: the removal would pass unseen (review-1029 M7).
     try f.write("src/a.zig", "pub const a = 1;\n");
@@ -660,7 +669,9 @@ test "a release whose tag the clone lacks fails; a commit that releases is compa
 }
 
 test "the newest tag in history is the base whatever the headings say, and a CHANGELOG must name it" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     try f.write("src/a.zig", "pub const a = 1;\n");
     // Headings that name no release resolving to the tag: without brackets, with a v, or none
@@ -701,7 +712,9 @@ test "the newest tag in history is the base whatever the headings say, and a CHA
 }
 
 test "a shallow clone and a failing git are errors, never a surface compared with nothing" {
-    const f = try tagged();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
     defer f.deinit();
     const origin = try f.dir.get().realPathFileAlloc(std.testing.io, ".", f.arena.allocator());
     try f.git(&.{ "clone", "--quiet", "--depth", "1", try f.arena.allocator().print("file://{s}", .{origin}), "shallow" });

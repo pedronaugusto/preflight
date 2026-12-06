@@ -181,6 +181,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "toolchain hardened leaves a module that takes its artifact's mode taking it" },
     .{ .part = 1, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
     .{ .part = 1, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
+    .{ .part = 2, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

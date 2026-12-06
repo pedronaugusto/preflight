@@ -163,16 +163,24 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
     try nonBlocking(a, body, "${{ matrix.advisory == true }}");
     try contains(body, "      - name: Report\n        uses: ./.preflight/.github/actions/advisory-report\n        if: always() && matrix.advisory == true\n");
     // The run has the plan's run_timeout; the steps that can run on a declared job but it --
-    // none a machine's or a fuzz step's -- total the plan's advisory_overhead_minutes, so the
-    // job's bound (run_timeout and that) is never met first.
+    // none a machine's or a named step's, none a declared job never runs, nor one that runs on
+    // the outcome of a step those leave out -- total the plan's advisory_overhead_minutes, so
+    // the job's bound (run_timeout and that) is never met first.
     try contains(body, "      - name: Run the gate\n        id: suite\n");
     try contains(body, "        timeout-minutes: ${{ matrix.run_timeout || 360 }}\n");
     var total: usize = 0;
+    var left_out: std.ArrayList([]const u8) = .empty;
     var steps = std.mem.splitSequence(u8, body, "\n      - ");
     _ = steps.next();
     while (steps.next()) |step| {
         if (std.mem.startsWith(u8, step, "name: Run the gate\n")) continue;
-        if (std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.step ==") != null) continue;
+        const after = for (left_out.items) |id| {
+            if (std.mem.find(u8, step, try a.print("steps.{s}.", .{id})) != null) break true;
+        } else false;
+        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
+            if (std.mem.find(u8, step, "\n        id: ")) |at| try left_out.append(a, step[at + 13 .. std.mem.findScalarPos(u8, step, at + 13, '\n') orelse step.len]);
+            continue;
+        }
         const at = (std.mem.find(u8, step, "\n        timeout-minutes: ") orelse return error.TestExpectedBudget) + 26;
         const value = step[at .. std.mem.findScalarPos(u8, step, at, '\n') orelse step.len];
         total += if (std.mem.eql(u8, value, first_attempt)) 30 else try std.fmt.parseInt(usize, value, 10);

@@ -22,7 +22,7 @@ pub const Cli = struct {
         run,
         skip: Skip,
         attest,
-        runners: Runners,
+        runners,
         fuzz_campaign: Campaign,
         fuzz_budget: Budget,
         held_git: HeldGit,
@@ -47,6 +47,7 @@ pub const Cli = struct {
             .fetch = .{ .help = "Fetch the package's dependencies, retried, for the build arguments in BUILD_ARGS" },
             .run = .{ .help = "Run a hosted job: STEP with BUILD_ARGS, its setup first, timed" },
             .attest = .{ .help = "Whether the commit has green full and nightly runs, by their proof artifacts: bay release asks it before it tags" },
+            .runners = .{ .help = "The run's jobs GitHub never gave a runner, each named with its minutes queued, read from the Actions API with GITHUB_TOKEN: the run's last job fails on any" },
         },
     };
 };
@@ -236,16 +237,6 @@ pub const Snippets = struct {
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Check the documented snippets alone: a lint that fails, or refuses its configuration, never hides a broken one",
         .options = .{ .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `docs` names the snippets" }, .zig_exe = zig_exe },
-    };
-};
-
-pub const Runners = struct {
-    jobs: []const u8,
-    pub const spec: ensign.Spec(@This()) = .{
-        .about = "The run's jobs GitHub never gave a runner, each named with its minutes queued: the run's last job fails on any",
-        .options = .{
-            .jobs = .{ .value_name = "FILE", .hint = .file, .help = "The run attempt's jobs as the Actions API lists them, its pages in one array (gh api --paginate --slurp)" },
-        },
     };
 };
 
@@ -452,14 +443,13 @@ test "the hosted workflows' commands" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_][]const u8{ "skip", "attest", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
+    for ([_][]const u8{ "skip", "attest", "runners", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
     try std.testing.expect((try parsed(a, &.{ "prepare", "--held-git" })).command.prepare.held_git);
     try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.held_git);
     try std.testing.expect((try parsed(a, &.{ "prepare", "--find-git" })).command.prepare.find_git);
     try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.find_git);
     const pin = (try parsed(a, &.{ "pin", "--ref", "c2f1d775a45316a76daf72dcb750c6e343044669" })).command.pin;
     try std.testing.expectEqualStrings("build.zig.zon", pin.manifest);
-    try std.testing.expectEqualStrings("jobs.json", (try parsed(a, &.{ "runners", "--jobs", "jobs.json" })).command.runners.jobs);
 }
 
 test "the build's helper commands" {

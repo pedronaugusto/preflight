@@ -588,8 +588,8 @@ jobs:
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is
   # no job's red, and the run could end with a platform's tests never run
   # and nothing failing by name (hull 43891655054, cairn 43896073872, strand 43877949215).
-  # This job names each, with its minutes queued, and fails; nothing is retried. It reads the
-  # jobs with the token's actions: read.
+  # This job names each, with its minutes queued, and fails; the run is never retried. preflight
+  # reads the jobs from the API with the token's actions: read, asking a 5xx again.
   runners:
     needs: [toolchain, pinned, gate, proof]
     if: always() && needs.toolchain.result == 'success'
@@ -604,8 +604,7 @@ jobs:
           path: .preflight-bin
       - name: Every job had a runner
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
           chmod +x .preflight-bin/linux/preflight
-          .preflight-bin/linux/preflight runners --jobs "$RUNNER_TEMP/jobs.json"
+          .preflight-bin/linux/preflight runners

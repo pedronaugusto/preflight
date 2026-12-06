@@ -486,10 +486,11 @@ The run's last job, `runners`, names each job GitHub never gave a runner. A job 
 until GitHub cancelled it ("not acquired by Runner") ends cancelled with no runner and no
 step, and a cancelled result is no job's red, and the run could end with
 a platform's tests never run and nothing failing by name. `runners` reads the run attempt's
-jobs with the token's `actions: read` (`preflight runners --jobs`) and fails on each, with
-the minutes it was queued; a non-blocking job (Zig master's, an advisory declared job's) is
-reported and fails nothing. A non-blocking job's own failure is its report's to name.
-Nothing is retried: the run is dispatched again by whoever reads why.
+jobs from the Actions API itself (`preflight runners`, with `GITHUB_TOKEN`'s `actions: read`)
+and fails on each, with the minutes it was queued; a non-blocking job (Zig master's, an
+advisory declared job's) is reported and fails nothing. A non-blocking job's own failure is
+its report's to name. A page of the listing GitHub answers 5xx is asked again, three tries
+in all; the run itself is never retried: whoever reads why dispatches it again.
 The shared runner shuffles test order using the test seed in every tier and in local
 runs. A direct run prints the seed; under `zig build` a passing run prints
 nothing, each failure line names the seed, and a crash shows it as the failed

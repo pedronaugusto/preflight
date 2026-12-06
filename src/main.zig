@@ -68,9 +68,9 @@ pub fn main(init: std.process.Init) !void {
             if (args.held_git) return;
             if (try setupStep(c, init.environ_map)) |step| try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));
         },
-        .runners => |args| {
+        .runners => {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
-            try checks.runners.check(&c, args.jobs);
+            try checks.runners.check(&c, init.environ_map);
         },
         .fetch => for (try checks.command.fetches(a, c.buildCommand(), init.environ_map.get("BUILD_ARGS") orelse "")) |argv| try checks.command.retry(c, "fetch", argv),
         .fuzz_campaign => |args| {

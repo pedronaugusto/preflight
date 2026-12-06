@@ -4,13 +4,16 @@
 //! step; its gate result is then `cancelled`, which no later job reads as red, so a release
 //! run could end with a platform's tests never run and nothing failing by name (hull's run
 //! 43891655054, cairn's 43896073872, strand's 43877949215: macOS jobs queued 78 to 111
-//! minutes). The job reads the run's jobs as the Actions API lists them (the token's
-//! `actions: read`) and fails on each such job, with the minutes it was queued. Nothing is
-//! retried: a run is dispatched again by a person, who sees why.
+//! minutes). The job reads the run's jobs from the Actions API itself (the token's
+//! `actions: read`) and fails on each such job, with the minutes it was queued. The run is
+//! never retried: a person dispatches it again, who sees why. A read of the listing that
+//! GitHub answers 5xx is asked again, a bounded number of times: one 502 to a shell
+//! `gh api` call turned relic's all-green gate red (run 47230952269).
 const std = @import("std");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
 const src = @import("source.zig");
+const command = @import("command.zig");
 
 /// A job GitHub cancelled before any runner took it.
 pub const Unserved = struct {
@@ -21,8 +24,8 @@ pub const Unserved = struct {
     blocking: bool,
 };
 
-/// The jobs of `pages` (the Actions API's job listings of one run attempt, as
-/// `gh api --paginate --slurp` writes them: an array of pages, each with its `jobs`)
+/// The jobs of `pages` (the Actions API's job listings of one run attempt, as `jobPages` reads
+/// them: an array of pages, each with its `jobs`)
 /// that ended cancelled with no runner and no step after a minute or more queued.
 pub fn unserved(a: std.mem.Allocator, pages: src.Value) ![]const Unserved {
     var found: std.ArrayList(Unserved) = .empty;
@@ -48,10 +51,98 @@ fn blocking(name: []const u8) bool {
     return std.mem.find(u8, name, "non-blocking") == null;
 }
 
-/// `runners`: fails on each job of the listing at `path` that GitHub never gave a runner. A
-/// non-blocking job's own failure is its advisory report's to name, in the summary and a warning.
-pub fn check(c: *src.Context, path: []const u8) !void {
-    const pages = try c.json(path);
+/// The run attempt whose jobs the job reads: the API's base, the repository, the run, its
+/// attempt and the job's token.
+pub const Run = struct {
+    api: []const u8,
+    repository: []const u8,
+    id: []const u8,
+    attempt: []const u8,
+    token: []const u8,
+
+    /// The run of the job `env` is the environment of: the variables GitHub sets in every job
+    /// (`GITHUB_API_URL` its API, a server's own where it is not github.com) and the token the
+    /// caller passes as `GITHUB_TOKEN`. A variable not set is named, and null returned.
+    pub fn ofJob(c: *src.Context, env: *const std.process.Environ.Map) ?Run {
+        var missing = false;
+        var run: Run = undefined;
+        inline for (.{ .{ "repository", "GITHUB_REPOSITORY" }, .{ "id", "GITHUB_RUN_ID" }, .{ "attempt", "GITHUB_RUN_ATTEMPT" }, .{ "token", "GITHUB_TOKEN" } }) |each| {
+            @field(run, each[0]) = env.get(each[1]) orelse blk: {
+                c.fail("runners: {s} is not set: the job reads its run's jobs from the Actions API, with the token's actions: read", .{each[1]});
+                missing = true;
+                break :blk "";
+            };
+        }
+        run.api = env.get("GITHUB_API_URL") orelse "https://api.github.com";
+        return if (missing) null else run;
+    }
+};
+
+/// The jobs on one page of the listing, the API's most.
+const per_page = 100;
+
+/// Every page of `run`'s jobs as the Actions API lists them, in one array, as `unserved` reads
+/// them. A page GitHub answers 5xx, or whose transfer fails, is asked again after each of
+/// `waits`. Any other status, or the last try's failure, is the job's own failure, named with
+/// its page; the result is then null.
+pub fn jobPages(c: *src.Context, run: Run, waits: []const std.Io.Duration) !?src.Value {
+    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    defer client.deinit();
+    var pages: std.ArrayList(src.Value) = .empty;
+    var listed: usize = 0;
+    var page: usize = 1;
+    while (true) : (page += 1) {
+        const url = try c.a.print("{s}/repos/{s}/actions/runs/{s}/attempts/{s}/jobs?per_page={d}&page={d}", .{ run.api, run.repository, run.id, run.attempt, per_page, page });
+        const value = (try pageOf(c, &client, run.token, url, waits)) orelse return null;
+        try pages.append(c.a, value);
+        const jobs = (try src.items(src.get(value, "jobs"))).len;
+        listed += jobs;
+        // The last page is the one short of a whole, or the one that reaches the count.
+        if (jobs < per_page or listed >= try src.number(src.get(value, "total_count"), 0)) break;
+    }
+    return .{ .array = pages.items };
+}
+
+/// One page of the listing at `url`, asked again after each of `waits` while GitHub answers
+/// 5xx or the transfer fails; null, its failure named, on any other status or the last try.
+fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []const u8, waits: []const std.Io.Duration) !?src.Value {
+    for (0..waits.len + 1) |attempt| {
+        if (attempt != 0) try std.Io.sleep(c.io, waits[attempt - 1], .awake);
+        const last = attempt == waits.len;
+        var output: std.Io.Writer.Allocating = .init(c.a);
+        const result = client.fetch(.{
+            .location = .{ .url = url },
+            .response_writer = &output.writer,
+            .extra_headers = &.{ .{ .name = "Accept", .value = "application/vnd.github+json" }, .{ .name = "User-Agent", .value = "preflight" } },
+            .privileged_headers = &.{.{ .name = "Authorization", .value = try c.a.print("Bearer {s}", .{token}) }},
+        }) catch |err| {
+            if (last) {
+                c.fail("runners: {s}: {t}, {d} times", .{ url, err, attempt + 1 });
+                return null;
+            }
+            c.report("runners: {s}: {t}; try {d}/{d}\n", .{ url, err, attempt + 2, waits.len + 1 });
+            continue;
+        };
+        if (result.status == .ok) return try src.parseValue(c.a, output.written());
+        if (result.status.class() != .server_error) {
+            c.fail("runners: {s} answered {d}: {s}", .{ url, @backingInt(result.status), output.written() });
+            return null;
+        }
+        if (last) {
+            c.fail("runners: {s} answered {d}, {d} times", .{ url, @backingInt(result.status), attempt + 1 });
+            return null;
+        }
+        c.report("runners: {s} answered {d}; try {d}/{d}\n", .{ url, @backingInt(result.status), attempt + 2, waits.len + 1 });
+    }
+    unreachable;
+}
+
+/// `runners`: fails on each job of its run that GitHub never gave a runner, the run's jobs read
+/// from the Actions API. A non-blocking job's own failure is its advisory report's to name, in
+/// the summary and a warning.
+pub fn check(c: *src.Context, env: *const std.process.Environ.Map) !void {
+    const run = Run.ofJob(c, env) orelse return;
+    const pages = (try jobPages(c, run, &command.backoff)) orelse return;
     const listed = try unserved(c.a, pages);
     for (listed) |job| if (job.blocking) {
         c.fail("runners: {s}: queued {d} min and cancelled before any runner took it; its tests never ran. Dispatch the run again", .{ job.name, job.minutes });
@@ -110,4 +201,124 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     try std.testing.expectEqual(@as(i64, 6), found[2].minutes);
     try std.testing.expect(!found[2].blocking);
     try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try src.parseValue(a, "[{\"jobs\":[]}]"))).len);
+}
+
+/// A response the fake API gives: its status and body.
+const Answer = struct { status: u16, body: []const u8 };
+
+/// The fake Actions API: one connection per answer, in order. Each request's line and
+/// Authorization header are kept in `seen`, for the test to read.
+const FakeApi = struct {
+    server: std.Io.net.Server,
+    answers: []const Answer,
+    seen: std.ArrayList([]const u8) = .empty,
+    a: std.mem.Allocator,
+
+    fn serve(api: *FakeApi) !void {
+        const io = std.testing.io;
+        for (api.answers) |answer| {
+            const stream = try api.server.accept(io);
+            defer stream.close(io);
+            var in: [4096]u8 = undefined;
+            var reader = stream.reader(io, &in);
+            // The request is read whole before the answer: a connection closed with it unread
+            // resets under the response.
+            var line: ?[]const u8 = null;
+            var authorization: []const u8 = "";
+            while (true) {
+                const header = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
+                if (header.len == 0) break;
+                if (line == null) line = try api.a.dupe(u8, header) else if (std.ascii.startsWithIgnoreCase(header, "authorization: ")) authorization = try api.a.dupe(u8, header["authorization: ".len..]);
+            }
+            try api.seen.append(api.a, try api.a.print("{s} {s}", .{ line.?, authorization }));
+            var out: [256]u8 = undefined;
+            var writer = stream.writer(io, &out);
+            try writer.interface.print("HTTP/1.1 {d} X\r\ncontent-length: {d}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{s}", .{ answer.status, answer.body.len, answer.body });
+            try writer.interface.flush();
+            try stream.shutdown(io, .send);
+        }
+    }
+};
+
+/// `answers` served to `jobPages` of run 7 attempt 2 of o/r with token t, no wait between tries;
+/// the listing, the requests the API saw and the context's errors.
+fn fromFake(a: std.mem.Allocator, answers: []const Answer) !struct { ?src.Value, []const []const u8, usize } {
+    const io = std.testing.io;
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var api: FakeApi = .{ .server = try address.listen(io, .{}), .answers = answers, .a = a };
+    defer api.server.deinit(io);
+    const serving = try std.Thread.spawn(.{}, FakeApi.serve, .{&api});
+    var c: src.Context = .{ .a = a, .io = io };
+    const run: Run = .{ .api = try a.print("http://127.0.0.1:{d}", .{api.server.socket.address.getPort()}), .repository = "o/r", .id = "7", .attempt = "2", .token = "t" };
+    const no_wait: std.Io.Duration = .fromSeconds(0);
+    const pages = try jobPages(&c, run, &.{ no_wait, no_wait });
+    serving.join();
+    return .{ pages, api.seen.items, c.errors };
+}
+
+test "a page of the jobs GitHub answers 502 is asked again, and every page is read" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A whole first page (100 jobs, one unserved) and a second with the 101st.
+    var first: std.Io.Writer.Allocating = .init(a);
+    try first.writer.writeAll("{\"total_count\":101,\"jobs\":[");
+    for (0..per_page) |i| try first.writer.print("{s}{{\"name\":\"job {d}\",\"conclusion\":\"{s}\",\"runner_id\":{d},\"steps\":[],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T11:00:00Z\"}}", .{ if (i == 0) "" else ",", i, if (i == 42) "cancelled" else "success", @as(u32, if (i == 42) 0 else 9) });
+    try first.writer.writeAll("]}");
+    const second = "{\"total_count\":101,\"jobs\":[{\"name\":\"job 100\",\"conclusion\":\"success\",\"runner_id\":9,\"steps\":[{\"name\":\"Set up job\"}],\"created_at\":\"2026-12-01T10:00:00Z\",\"completed_at\":\"2026-12-01T10:05:00Z\"}]}";
+    const pages, const seen, const errors = try fromFake(a, &.{
+        .{ .status = 502, .body = "{\"message\":\"Server Error\"}" },
+        .{ .status = 200, .body = first.written() },
+        .{ .status = 200, .body = second },
+    });
+    try std.testing.expectEqual(@as(usize, 0), errors);
+    try std.testing.expectEqual(@as(usize, 3), seen.len);
+    const one = "GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=1 HTTP/1.1 Bearer t";
+    try std.testing.expectEqualStrings(one, seen[0]);
+    try std.testing.expectEqualStrings(one, seen[1]);
+    try std.testing.expectEqualStrings("GET /repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100&page=2 HTTP/1.1 Bearer t", seen[2]);
+    try std.testing.expectEqual(@as(usize, 2), (try src.items(pages.?)).len);
+    const found = try unserved(a, pages.?);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("job 42", found[0].name);
+    try std.testing.expectEqual(@as(i64, 60), found[0].minutes);
+}
+
+test "the jobs read fails named on a status no retry mends, and after its last 5xx" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A 404 is the listing's answer: asked once.
+    {
+        const pages, const seen, const errors = try fromFake(a, &.{.{ .status = 404, .body = "{\"message\":\"Not Found\"}" }});
+        try std.testing.expect(pages == null);
+        try std.testing.expectEqual(@as(usize, 1), seen.len);
+        try std.testing.expectEqual(@as(usize, 1), errors);
+    }
+    // 5xx on every try: three asks, then the failure.
+    {
+        const pages, const seen, const errors = try fromFake(a, &.{ .{ .status = 502, .body = "" }, .{ .status = 503, .body = "" }, .{ .status = 500, .body = "" } });
+        try std.testing.expect(pages == null);
+        try std.testing.expectEqual(@as(usize, 3), seen.len);
+        try std.testing.expectEqual(@as(usize, 1), errors);
+    }
+}
+
+test "the job's run is read from the variables GitHub sets, and each one missing is named" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    var c: src.Context = .{ .a = a, .io = std.testing.io };
+    try env.put("GITHUB_REPOSITORY", "o/r");
+    try env.put("GITHUB_RUN_ID", "7");
+    try std.testing.expect(Run.ofJob(&c, &env) == null);
+    try std.testing.expectEqual(@as(usize, 2), c.errors);
+    try env.put("GITHUB_RUN_ATTEMPT", "2");
+    try env.put("GITHUB_TOKEN", "t");
+    c.errors = 0;
+    const run = Run.ofJob(&c, &env).?;
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings("https://api.github.com", run.api);
+    try std.testing.expectEqualStrings("2", run.attempt);
 }

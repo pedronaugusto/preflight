@@ -21,6 +21,14 @@ pub fn name(c: *src.Context) ![]const u8 {
     return try c.a.dupe(u8, value.enum_literal.get(manifest.zoir));
 }
 
+/// The package's version, as its manifest declares it.
+pub fn version(c: *src.Context) ![]const u8 {
+    const manifest = try parsed(c);
+    const value = field(manifest, "version") orelse return error.InvalidManifest;
+    if (value != .string_literal) return error.InvalidManifest;
+    return try c.a.dupe(u8, value.string_literal);
+}
+
 /// The packages the manifest's `.coexist` names, bay's field (which Zig
 /// ignores): packages of which an artifact may link two revisions.
 pub fn coexist(c: *src.Context) ![]const []const u8 {

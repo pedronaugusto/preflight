@@ -9,6 +9,8 @@ pub const consumer = @import("consumer.zig");
 pub const nested = @import("nested.zig");
 const bench = @import("bench.zig");
 const fuzz = @import("fuzz.zig");
+const coverage = @import("coverage.zig");
+const apidocs = @import("apidocs.zig");
 const hardened = @import("hardened.zig");
 const held = @import("held.zig");
 const vm = @import("vm.zig");
@@ -116,6 +118,9 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
     const ensign = pkg.dependencyLazy("ensign", .{ .target = target, .optimize = .safe }) catch return null;
     const conduit = pkg.dependencyLazy("conduit", .{ .target = target, .optimize = .safe }) catch return null;
     const strand = pkg.dependencyLazy("strand", .{ .target = target, .optimize = .safe }) catch return null;
+    // The site's docs archive (`checks/pages.zig`): the family's tar and gzip.
+    const hold = pkg.dependencyLazy("hold", .{ .target = target, .optimize = .safe }) catch return null;
+    const warp = pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null;
     // CHANGELOG.md read as bay, which releases from it, reads it.
     const bay = pkg.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch return null;
     // preflight's own aegis (its whole-file read): bay selects one for the whole graph.
@@ -129,7 +134,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         .target = target,
         .optimize = .safe,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
     });
 }
 
@@ -325,9 +330,11 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded });
+        const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);
+        coverage.add(b, package, config.tests, if (steps.profile_options.coverage) roots else null, executable);
+        apidocs.add(b, package, executable);
         fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable);
         held.add(b, package, pkg, executable);
         hardened.add(b, package, config.tests, config.hardened, steps.profile_options, executable);

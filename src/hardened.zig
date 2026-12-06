@@ -20,6 +20,8 @@ pub const Options = struct {
     tsan: bool,
     /// `-Dci-fuzzing`: this build is a fuzzing session's, which the fuzz steps ask for by name.
     fuzzing: bool = false,
+    /// `-Dci-coverage`: this build is the coverage job's, which `ci-coverage` asks for by name.
+    coverage: bool = false,
 };
 
 pub fn declare(b: *std.Build) Options {
@@ -27,6 +29,7 @@ pub fn declare(b: *std.Build) Options {
         .active = b.option(bool, "ci-hardened", "Runtime safety enabled for this opt-in test configuration") orelse false,
         .tsan = b.option(bool, "ci-tsan", "Execute native x86_64 or aarch64 Linux or macOS tests with ThreadSanitizer") orelse false,
         .fuzzing = b.option(bool, "ci-fuzzing", "A fuzzing session's build, as the fuzz and ci-fuzz steps ask for it: the tests the fuzz step runs are built with LLVM, whose coverage Zig's fuzzer reads") orelse false,
+        .coverage = b.option(bool, "ci-coverage", "The coverage job's build, as ci-coverage asks for it: the package's modules compiled from its sources instrumented with counters, each run dumping the ones it set") orelse false,
     };
 }
 
@@ -118,7 +121,7 @@ pub fn sanitized(target: std.Target) bool {
 /// package's `.zig-cache`, and compiled there from cold what this build had compiled (preflight's
 /// runner and checks, the tests), three to four minutes on a busy machine. Behind `args`, where
 /// bay passes it on after its own and Zig takes the last one given.
-fn again(b: *std.Build, package: *std.Build, args: []const []const u8) *std.Build.Step.Run {
+pub fn again(b: *std.Build, package: *std.Build, args: []const []const u8) *std.Build.Step.Run {
     const run = b.addSystemCommand(configure.rerun(b, package));
     run.addArgs(args);
     run.addArg("--cache-dir");
@@ -179,10 +182,10 @@ fn llvm(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*s
     for (step.dependencies.items) |dep| llvm(b, dep, seen);
 }
 
-fn forward(b: *std.Build, run: *std.Build.Step.Run) void {
+pub fn forward(b: *std.Build, run: *std.Build.Step.Run) void {
     for (b.user_input_options.keys(), b.user_input_options.values()) |name, value| {
         var control = false;
-        for ([_][]const u8{ "ci-hardened", "ci-tsan", "ci-fuzzing", "ci-lint", "ci-bench-smoke" }) |key| if (std.mem.eql(u8, name, key)) {
+        for ([_][]const u8{ "ci-hardened", "ci-tsan", "ci-fuzzing", "ci-coverage", "ci-lint", "ci-bench-smoke" }) |key| if (std.mem.eql(u8, name, key)) {
             control = true;
         };
         if (control) continue;

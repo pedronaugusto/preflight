@@ -55,11 +55,11 @@ pub const Tier = enum {
     release,
     /// The heavy legs and the extra runners, nightly: the riscv64 suite on its kernel under QEMU
     /// and the hardened fuzz run, both in ReleaseSafe, FreeBSD's suite under KVM,
-    /// ThreadSanitizer, the fuzz job, the ARM runners' suites (`suiteMode`) and each configured
-    /// target's on its runner, the package's own jobs that name it and Zig master, each job
-    /// within twenty minutes. With them, every job the release tier runs and the ci tier does
-    /// not, as the release run would (the source checks at the release bar, the cross job, the
-    /// ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites, the
+    /// ThreadSanitizer, the fuzz job, the coverage job, the ARM runners' suites (`suiteMode`) and
+    /// each configured target's on its runner, the package's own jobs that name it and Zig
+    /// master, each job within twenty minutes. With them, every job the release tier runs and the
+    /// ci tier does not, as the release run would (the source checks at the release bar, the
+    /// cross job, the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites, the
     /// links, the hardened run, the package's own jobs that name release and not ci), so that a
     /// release run meets nothing for the first time.
     nightly,
@@ -220,6 +220,23 @@ fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
         .setup = true,
     });
 }
+
+/// The coverage leg (`ci-coverage`): the suite built from the package's sources instrumented
+/// with counters, then the package's lines and branches its runs ran, per file
+/// (`coverage.zig`). Nightly, one leg of the Linux release legs' job (`release_legs`), on the
+/// runner those legs hold; its summary is the job's artifact, which the pages job publishes.
+fn coverageJob(a: std.mem.Allocator, config: src.Value) !Job {
+    return single(.nightly, .{
+        .os = hosts[0],
+        .name = coverage_leg,
+        .step = "ci-coverage",
+        .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(config, "build_args"))}),
+        .setup = true,
+    });
+}
+
+/// The coverage leg's name, before it folds into the Linux release legs' job.
+const coverage_leg = "coverage";
 
 fn shardCount(value: src.Value) !usize {
     if (value == .null_value) return 1;
@@ -422,6 +439,8 @@ const release_legs = [_]struct { job: []const u8, label: []const u8 }{
     .{ .job = "test (ubuntu-latest, ReleaseSafe)", .label = "ReleaseSafe" },
     .{ .job = "test (ubuntu-latest, ReleaseFast)", .label = "ReleaseFast" },
     .{ .job = "hardened", .label = "hardened" },
+    // The nightly's alone.
+    .{ .job = coverage_leg, .label = "coverage" },
 };
 
 /// What the job of the release tier's Linux legs is named, before the legs it holds.
@@ -534,6 +553,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             try freebsdJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .nightly);
             if (try fuzzJob(a, config, tier)) |job| try out.append(a, job);
+            try out.append(a, try coverageJob(a, config));
         },
         .fuzz => unreachable,
     }
@@ -728,6 +748,8 @@ fn single(tier: Tier, job: Job) Job {
 }
 
 /// Refuses a run of more jobs, or macOS jobs, than its tier's `limits`, naming each runner's.
+/// The jobs before the matrix (the toolchain's) and after it (the proof, the pages job, the
+/// runners') hold a runner only while no job of the matrix does, so none counts.
 fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     const limit = limits(tier);
     var macos: usize = 0;
@@ -1617,12 +1639,12 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
-        "source checks",                                              "Cross compile",
-        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",    "test (macos-latest, ReleaseSafe)",
-        "test (windows-latest, ReleaseSafe)",                         "test (ubuntu-24.04-arm, Debug)",
-        "test (windows-11-arm, ReleaseSafe)",                         "test (x86_64-linux-musl on ubuntu-latest, Debug)",
-        "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)", "test (x86_64-freebsd on its kernel under KVM, Debug)",
-        "hardened-tsan",                                              "hardened-fuzz",
+        "source checks",                                                     "Cross compile",
+        "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)", "test (macos-latest, ReleaseSafe)",
+        "test (windows-latest, ReleaseSafe)",                                "test (ubuntu-24.04-arm, Debug)",
+        "test (windows-11-arm, ReleaseSafe)",                                "test (x86_64-linux-musl on ubuntu-latest, Debug)",
+        "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",        "test (x86_64-freebsd on its kernel under KVM, Debug)",
+        "hardened-tsan",                                                     "hardened-fuzz",
         "fuzz",
     });
     // The emulated suite, windows-11-arm's and the fuzz campaign run in ReleaseSafe.
@@ -1652,15 +1674,18 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
             if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args)) break true;
         } else false;
         if (in_ci) continue;
+        // The Linux release legs' job holds the nightly's coverage leg too, which its name says.
+        const legs = std.mem.startsWith(u8, job.name, release_legs_name);
         const in_nightly = for (nightly) |other| {
-            if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args) and std.mem.eql(u8, other.step, job.step)) break true;
+            const named = std.mem.eql(u8, other.name, job.name) or (legs and std.mem.startsWith(u8, other.name, release_legs_name));
+            if (named and std.mem.eql(u8, other.args, job.args) and std.mem.eql(u8, other.step, job.step)) break true;
         } else false;
         if (!in_nightly) std.debug.print("the release tier's {s} runs in no nightly job\n", .{job.name});
         try std.testing.expect(in_nightly);
     }
     // The release bar's source checks, the cross job with its built CPU, the links, and the
     // package's job that names release alone, among them.
-    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "Linux release legs (ReleaseSafe, ReleaseFast, hardened)", "report formats" }) |name| {
+    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)", "report formats" }) |name| {
         for (nightly) |job| {
             if (std.mem.eql(u8, job.name, name)) break;
         } else {

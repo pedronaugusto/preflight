@@ -482,9 +482,74 @@ pub fn main(init: std.process.Init.Minimal) void {
     order = order_module.init(io, init, args, builtin.test_functions, !listen, options.unsharded) catch |err| std.debug.panic("test runner seed, shard and order: {t}", .{err});
     job_deadline = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
     FuzzNames.read(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_FUZZ_NAMES: {t}", .{err});
+    Coverage.read(init.environ) catch |err| std.debug.panic("test runner {s}: {t}", .{ Coverage.variable, err });
     if (!listen) return terminal(init) catch |err| std.debug.panic("preflight test runner: {t}", .{err});
     serve(init) catch |err| std.debug.panic("preflight test runner: {t}", .{err});
 }
+
+/// A coverage build's (`-Dci-coverage`): its package's files instrumented with counters
+/// (`checks/instrument.zig`), each a byte of the counters module, which the tests' process
+/// dumps as it ends into the directory `PREFLIGHT_COVERAGE` names, read before any test runs:
+/// `<id>.map`, the map the counters are numbered by, once for every process of the build, and
+/// `<random>.counts`, this process's (`checks/coverage.zig` reads both). Each file appears whole
+/// or not at all. A coverage build run with no directory set dumps nothing, as a test run
+/// outside `ci-coverage` does.
+const Coverage = struct {
+    const counters = if (options.coverage) @import("preflight_coverage") else struct {};
+    const variable = "PREFLIGHT_COVERAGE";
+    /// A dump's first line, which names its form; then the map's id, then a byte per counter.
+    const header = "preflight coverage counts 1\n";
+    var directory: ?[]const u8 = null;
+    var directory_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+
+    fn read(environ: std.process.Environ) !void {
+        if (!options.coverage) return;
+        var env = try environ.createMap(std.heap.page_allocator);
+        defer env.deinit();
+        const value = env.get(variable) orelse return;
+        if (value.len == 0) return;
+        if (value.len > directory_buffer.len) return error.NameTooLong;
+        @memcpy(directory_buffer[0..value.len], value);
+        directory = directory_buffer[0..value.len];
+    }
+
+    /// This process's dump, once its tests have run: a dump that cannot be written fails the
+    /// run, as a report missing a process's counters would be wrong, not short.
+    fn write() void {
+        if (!options.coverage) return;
+        const path = directory orelse return;
+        dump(path) catch |err| {
+            report("preflight: the coverage dump in {s}: {t}\n", .{ path, err });
+            std.process.exit(1);
+        };
+    }
+
+    fn dump(path: []const u8) !void {
+        var dir = try std.Io.Dir.cwd().createDirPathOpen(io, path, .{});
+        defer dir.close(io);
+        var name: [64]u8 = undefined;
+        // The map, by its id: the first process of the build to end leaves it, the rest find it.
+        var map = try dir.createFileAtomic(io, try std.mem.print(&name, "{s}.map", .{counters.id}), .{});
+        defer map.deinit(io);
+        try map.file.writeStreamingAll(io, counters.map);
+        map.link(io) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => |e| return e,
+        };
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        var counts = try dir.createFileAtomic(io, try std.mem.print(&name, "{x}.counts", .{&random}), .{});
+        defer counts.deinit(io);
+        var buffer: [4096]u8 = undefined;
+        var out = counts.file.writerStreaming(io, &buffer);
+        try out.interface.writeAll(header);
+        try out.interface.print("{s}\n", .{counters.id});
+        // A thread a test left running may still set a counter: each is read as one byte.
+        for (&counters.counts) |*counter| try out.interface.writeByte(@atomicLoad(u8, counter, .monotonic));
+        try out.interface.flush();
+        try counts.link(io);
+    }
+};
 
 /// A fuzz campaign's claims on its fuzz tests' names. Zig keeps a fuzz
 /// test's corpus by the test's name alone, so two test binaries of one
@@ -588,6 +653,7 @@ fn serve(init: std.process.Init.Minimal) !void {
         const header = try server.receiveMessage();
         switch (header.tag) {
             .exit => {
+                Coverage.write();
                 if (dispatcher) |d| {
                     d.finish();
                     progress.line(io, "{d} tests across {d} workers in {d:.1}s", .{ order.len, d.workers.len, seconds(started.untilNow(io).raw.nanoseconds) });
@@ -1348,6 +1414,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         watchdog.phase.store(.reporting, .release);
         if (std.mem.eql(u8, status, "fail") or leaks != 0 or errors.load(.monotonic) != 0) failures += 1;
     }
+    Coverage.write();
     if (failures != 0) {
         report("preflight: {d} failed tests; seed {d}\n", .{ failures, testing.random_seed });
         std.process.exit(1);

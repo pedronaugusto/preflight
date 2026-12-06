@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- `ConsumerOptions.packages` is gone (`addConsumerCheck`'s `.packages`): the consumer's build reads what a fetch of the package brings, its manifest's dependencies (`.dependencies`, never a development build's), each with what it depends on, gathered from Zig's package graph. A list by hand drifted from the manifest: cloak's named aegis and ladar and not almanac, which its code imports, so its consumer could not build with fetching off. Migration: drop `.packages` from the call.
 - The `deprecations` step and the `preflight deprecations` command are gone: `zig build fix` (`bay fix`) migrates a package to the Zig release that builds it, as glint's Z011 fixes what that release deprecates, read from std's own source and its release set (glint 0.9: an alias's target, a forwarding function's replacement call, `copyForwards` as `@memmove`, `builtin.os` as `builtin.target.os`). A package that ran `zig build deprecations -- --write` runs `zig build fix`.
 
 ### Added

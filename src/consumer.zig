@@ -22,9 +22,6 @@ pub const Options = struct {
     /// Modules the program imports. Empty means the package name alone. A configuration
     /// whose options leave one out names its own.
     modules: []const []const u8 = &.{},
-    /// Packages the consumer's build may read: the package's own dependencies. Each
-    /// brings the packages it depends on in turn, as a fetch would.
-    packages: []const *std.Build.Dependency = &.{},
     /// Options the consumer gives the package, as `b.dependency(name, .{ ... })` does: `.http = false`
     /// proves a build without a feature the package makes optional. The base of every configuration.
     options: []const Option = &.{},
@@ -134,11 +131,12 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
             .{ .name = "conduit", .module = conduit_module },
         },
     }) });
+    // The packages a consumer's build reads are what a fetch of the package brings: its
+    // manifest's dependencies (a development build's are bay's, never Zig's), each with what
+    // it depends on in turn. Without bay the package's own build holds preflight, which is
+    // among them.
     var closure: std.array_hash_map.String(void) = .empty;
-    for (options.packages) |dependency| gather(b, &closure, dependency.builder.pkg_hash);
-    // Without bay the package's own build holds preflight, so a consumer fetches preflight and
-    // what it depends on.
-    if (package == b) gather(b, &closure, pkg.pkg_hash);
+    for (package.available_deps) |dependency| gather(b, &closure, dependency[1]);
     // Each package by its hash and where it is, which the program gathers for the consumer's
     // build. Not copied here: the build hashes every file it copies, every run, and preflight's
     // own closure is a gigabyte (25 s of a check on the Mac).

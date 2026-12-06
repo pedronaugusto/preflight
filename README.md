@@ -168,8 +168,9 @@ directory and no `.bench` fails its tests by name.
 `preflight.addConsumerCheck(b, package, .{ .package = "name", .program = package.path("ci/consumer.zig") })`
 adds `check-consumer`: it builds a generated project that depends on the package
 by path with fetching off and a Zig cache of its own, so the build a consumer gets
-cannot reach the package's CI dependencies or anything cached for them. `.modules` names the modules the program imports,
-and `.packages` the dependencies the package itself needs. `.options` gives the package
+cannot reach the package's CI dependencies or anything cached for them. Its packages are what a
+fetch of the package brings, read from the package's manifest. `.modules` names the modules the
+program imports. `.options` gives the package
 the options a consumer would (`.{ .name = "http", .value = .{ .flag = false } }` builds it
 without its optional HTTP), so that a feature a package makes optional is built both ways.
 The consumer builds for the host in Debug.

@@ -9,6 +9,7 @@
 //! preflight's dependencies is fetched, and `generate` records with the same names here.
 const std = @import("std");
 const Io = std.Io;
+const input = @import("held_toolchain/input.zig");
 
 /// Where a release's assets are downloaded from: `<releases>/<tag>/<asset>`.
 pub const releases = "https://github.com/pedronaugusto/preflight/releases/download";
@@ -46,7 +47,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, envi
     var said: []const u8 = "";
     for (0..attempts) |attempt| {
         if (attempt != 0) try Io.sleep(io, backoff[attempt - 1], .awake);
-        const ran = try std.process.run(a, io, .{ .argv = &.{ zig, "fetch", at }, .environ_map = environ, .stdout_limit = .limited(4096), .stderr_limit = .limited(64 * 1024) });
+        const ran = try input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch);
         const hash = std.mem.trim(u8, ran.stdout, " \t\r\n");
         if (ran.term == .exited and ran.term.exited == 0 and isHash(hash)) return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");

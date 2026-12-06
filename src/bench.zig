@@ -114,13 +114,13 @@ fn provenance(b: *std.Build) []const u8 {
     const directory = lines.next() orelse return "source-archive";
     const common = lines.next() orelse return "source-archive";
     const head_path = b.fmt("{s}/HEAD", .{directory});
-    b.dependOnFileContents(.{ .cwd_relative = head_path });
+    b.dependOnFileContents(b.graph.cwdRelativePath(head_path));
     const head = input.file(b.graph.io, std.Io.Dir.cwd(), head_path, b.allocator, .head) catch return "source-archive";
     // A nested package still records its repository's real commit. Both loose
     // and packed refs are configuration inputs, rather than cached git guesses.
     if (std.mem.startsWith(u8, head, "ref: ")) {
         const ref = b.fmt("{s}/{s}", .{ common, std.mem.trim(u8, head[5..], "\r\n") });
-        if (std.Io.Dir.cwd().access(b.graph.io, ref, .{})) |_| b.dependOnFileContents(.{ .cwd_relative = ref }) else |err| switch (err) {
+        if (std.Io.Dir.cwd().access(b.graph.io, ref, .{})) |_| b.dependOnFileContents(b.graph.cwdRelativePath(ref)) else |err| switch (err) {
             // A ref git keeps packed has no file of its own: packed-refs, below, holds it.
             error.FileNotFound => {},
             // A ref the build cannot declare could change unseen, and the commit with it.
@@ -130,11 +130,11 @@ fn provenance(b: *std.Build) []const u8 {
         // exists, since packing prunes the empty ones (`refs/heads/wip/` of `wip/x`), and a
         // missing path is no input Zig can watch.
         const made = nearestDirectory(b.graph.io, std.Io.Dir.path.dirname(ref).?, common) catch return "source-archive";
-        b.dependOnDirectoryMetadata(.{ .cwd_relative = made });
+        b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(made));
     }
-    b.dependOnDirectoryMetadata(.{ .cwd_relative = directory });
+    b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(directory));
     const packed_path = b.fmt("{s}/packed-refs", .{common});
-    if (std.Io.Dir.cwd().access(b.graph.io, packed_path, .{})) |_| b.dependOnFileContents(.{ .cwd_relative = packed_path }) else |err| switch (err) {
+    if (std.Io.Dir.cwd().access(b.graph.io, packed_path, .{})) |_| b.dependOnFileContents(b.graph.cwdRelativePath(packed_path)) else |err| switch (err) {
         // A repository whose refs are all loose has none.
         error.FileNotFound => {},
         else => return "source-archive",

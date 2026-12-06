@@ -211,7 +211,7 @@ const Roots = struct {
             // In the module's own mode: std compiles other layouts in Debug than under -Ofast,
             // and a program may assert them at compile time (aegis's ci/a67_parity.zig). Never
             // stripped, as a release mode would by default: the DWARF is what glint reads.
-            const api_module = r.b.createModule(.{ .root_source_file = written, .target = target, .optimize = module.optimize orelse .Debug, .strip = false });
+            const api_module = r.b.createModule(.{ .root_source_file = written, .target = target, .optimize = module.optimize orelse .debug, .strip = false });
             api_module.addImport("reached", module);
             api_module.addImport("poisoned", r.b.createModule(.{ .root_source_file = listed }));
             r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, &.{}, null);
@@ -238,7 +238,7 @@ const Roots = struct {
                 w.print("        pub const build_root = \"{f}\";\n", .{std.zig.fmtString(entry.build_root)}) catch @panic("OOM");
                 if (entry.run_build != null) {
                     w.print("        pub const build_zig = @import(\"{s}\");\n", .{hash}) catch @panic("OOM");
-                    const script = b.createModule(.{ .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ entry.build_root, "build.zig" }) }, .target = target, .optimize = .Debug });
+                    const script = b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ entry.build_root, "build.zig" })), .target = target, .optimize = .debug });
                     modules.put(b.allocator, hash, script) catch @panic("OOM");
                 }
                 w.writeAll("        pub const deps: []const struct { []const u8, []const u8 } = &.{") catch @panic("OOM");
@@ -254,9 +254,9 @@ const Roots = struct {
             const script = modules.get(hash) orelse continue;
             for (entry.deps) |dependency| if (modules.get(dependency[1])) |imported| script.addImport(dependency[0], imported);
         }
-        const root_script = b.createModule(.{ .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ b.root.toString(b.allocator) catch @panic("OOM"), "build.zig" }) }, .target = target, .optimize = .Debug });
+        const root_script = b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ b.root.toString(b.allocator) catch @panic("OOM"), "build.zig" })), .target = target, .optimize = .debug });
         for (b.available_deps) |dependency| if (modules.get(dependency[1])) |imported| root_script.addImport(dependency[0], imported);
-        const dependencies = b.createModule(.{ .root_source_file = b.addWriteFiles().add("dependencies.zig", listing.written()), .target = target, .optimize = .Debug });
+        const dependencies = b.createModule(.{ .root_source_file = b.addWriteFiles().add("dependencies.zig", listing.written()), .target = target, .optimize = .debug });
         for (modules.keys(), modules.values()) |hash, script| dependencies.addImport(hash, script);
         root_script.addImport("@dependencies", dependencies);
         // The package's own script: the root's, or a dependency's where bay runs the build.
@@ -269,7 +269,7 @@ const Roots = struct {
                 if (std.mem.eql(u8, at, wanted)) own = modules.get(hash) orelse root_script;
             }
         }
-        const root_module = b.createModule(.{ .root_source_file = b.addWriteFiles().add("compiled-build.zig", scripts_source), .target = target, .optimize = .Debug });
+        const root_module = b.createModule(.{ .root_source_file = b.addWriteFiles().add("compiled-build.zig", scripts_source), .target = target, .optimize = .debug });
         root_module.addImport("@build", root_script);
         root_module.addImport("@dependencies", dependencies);
         root_module.addImport("own", own);

@@ -97,9 +97,9 @@ const Projection = struct {
         for (compiled.getCompileDependencies(true)) |dependency| for (dependency.root_module.getGraph().modules) |mod| {
             const applied = p.sdks.getOrPut(p.b.allocator, mod) catch @panic("OOM");
             if (applied.found_existing) continue;
-            mod.addSystemFrameworkPath(.{ .cwd_relative = p.b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
-            mod.addSystemIncludePath(.{ .cwd_relative = p.b.pathJoin(&.{ sdk, "usr/include" }) });
-            mod.addLibraryPath(.{ .cwd_relative = p.b.pathJoin(&.{ sdk, "usr/lib" }) });
+            mod.addSystemFrameworkPath(p.b.graph.cwdRelativePath(p.b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
+            mod.addSystemIncludePath(p.b.graph.cwdRelativePath(p.b.pathJoin(&.{ sdk, "usr/include" })));
+            mod.addLibraryPath(p.b.graph.cwdRelativePath(p.b.pathJoin(&.{ sdk, "usr/lib" })));
         };
     }
 
@@ -189,7 +189,7 @@ const Projection = struct {
         // the original modules used by ci-link, ci and ci-build.
         const copy = p.b.allocator.create(std.Build.Module) catch @panic("OOM");
         copy.* = original.*;
-        if (p.debug) copy.optimize = .Debug;
+        if (p.debug) copy.optimize = .debug;
         if (p.libc) copy.link_libc = true;
         copy.root_source_file = p.source(original.root_source_file);
         copy.cached_graph = .{ .modules = &.{}, .names = &.{} };

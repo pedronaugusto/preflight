@@ -217,7 +217,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // shard spends its minutes on its tests. Unset, as at hand, the build compiles them.
     const held_checks = ci.prebuilt(b, ci.prebuilt_checks);
     const held_bay = ci.prebuilt(b, ci.prebuilt_bay);
-    const bay_program: std.Build.LazyPath = if (held_bay) |path| .{ .cwd_relative = path } else bay.artifact("bay").getEmittedBin();
+    const bay_program: std.Build.LazyPath = if (held_bay) |path| b.graph.cwdRelativePath(path) else bay.artifact("bay").getEmittedBin();
     const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
@@ -241,7 +241,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The gate's tests run the preflight program as its user does, and the facts' tests a
     // stand-in for a bay that cannot locate the development build.
     const executable = program(b, package, target) orelse return;
-    options.addOptionPath("preflight", if (held_checks) |path| .{ .cwd_relative = path } else executable.getEmittedBin());
+    options.addOptionPath("preflight", if (held_checks) |path| b.graph.cwdRelativePath(path) else executable.getEmittedBin());
     // What a fixture's build is handed (`-Dci-checks`), where the run holds it.
     options.addOption(?[]const u8, "checks", held_checks);
     const fake = b.addExecutable(.{ .name = "bay", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/bay.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "ensign", .module = ensign }} }) });
@@ -544,7 +544,7 @@ fn addCommands(b: *std.Build, executable: Program, root: []const u8) void {
             .prebuilt => |path| b.addSystemCommand(&.{path}),
         };
         command.addArg(name);
-        command.setCwd(.{ .cwd_relative = root });
+        command.setCwd(b.graph.cwdRelativePath(root));
         command.addPassthruArgs();
         b.step(name, name).dependOn(&command.step);
     }

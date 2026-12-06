@@ -84,7 +84,7 @@ pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: [
     }
     const inputs = try a.alloc(glint.Project.Input, paths.items.len);
     for (inputs, paths.items, texts.items) |*input, path, text| input.* = .{ .name = path, .bytes = text };
-    var project = try glint.Project.init(gpa, inputs, edges.items, .{ .lowering = false, .io = io });
+    var project = try glint.Project.init(gpa, try migrated(a, gpa, io, inputs, edges.items), edges.items, .{ .lowering = false, .io = io });
     defer project.deinit();
 
     // Twice: first to learn the public path each container is listed under, then to list the
@@ -104,6 +104,27 @@ pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: [
     var unique: std.ArrayList([]const u8) = .empty;
     for (lines) |line| if (unique.items.len == 0 or !std.mem.eql(u8, unique.items[unique.items.len - 1], line)) try unique.append(a, line);
     return unique.items;
+}
+
+/// `inputs` as this Zig spells them: Z011's fixes made, so a declaration a release respelt
+/// (`builtin.os` as `builtin.target.os`, which `bay fix` writes) is the one it was, read alike on
+/// both sides of a comparison. The fixes read these files alone: `@import("builtin")`'s renames
+/// and what the package's own declarations deprecate; what std deprecates needs std's source,
+/// which a surface does not read (`@import("std")` is a line).
+fn migrated(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, inputs: []glint.Project.Input, edges: []const glint.Project.Import) ![]const glint.Project.Input {
+    var project = try glint.Project.init(gpa, inputs, edges, .{ .lowering = false, .io = io });
+    defer project.deinit();
+    var config: glint.Config = .none();
+    config.set(.Z011, true);
+    var report = try glint.run(gpa, &project, .{ .config = config, .io = io });
+    defer report.deinit();
+    for (try glint.Fix.apply(a, &project, &report)) |file| {
+        const name = project.at(file.file).input.name;
+        for (inputs) |*input| if (std.mem.eql(u8, input.name, name)) {
+            input.bytes = file.bytes;
+        };
+    }
+    return inputs;
 }
 
 /// The modules a `build.zig` exports, as its text says them: each `addModule("name", .{

@@ -28,7 +28,17 @@ pub const Packages = struct {
     global: aegis.own.Unowned(std.Io.Dir),
     /// The Zig that fetches a pin the cache lacks, or null to fetch nothing.
     zig: ?[]const u8 = null,
+    /// preflight's bound program (`bound.zig`), each fetch run under it, ended once it makes no
+    /// progress for `stall`; null runs a fetch with no bound but the job's.
+    bound: ?[]const u8 = null,
+    stall: std.Io.Duration = fetch_stall,
 };
+
+/// How long a fetch may make no progress (its processes use no CPU time) before it is ended:
+/// Zig's fetch has no read timeout, so a download GitHub stops answering waits, silent, until the
+/// job's time runs out (uplink's cold consumer, 60 minutes on a stalled read locally). The
+/// fetch phase's attempts have the same (`checks/command.zig`'s `stall`).
+pub const fetch_stall: std.Io.Duration = .fromSeconds(60);
 
 /// The packages the graph of the package whose manifest is `root`, named
 /// `name`, holds at more than one revision, but for those its `.coexist`
@@ -90,7 +100,13 @@ fn published(a: std.mem.Allocator, io: std.Io, packages: Packages, pin: nested.P
     if (try cached(a, io, packages.global.get(), pin.hash)) |text| return .{ .manifest = text orelse return .none };
     const zig = packages.zig orelse return .none;
     if (pin.lazy) return .none;
-    const fetched = try input.run(a, io, .{ .argv = &.{ zig, "fetch", pin.url } }, .report);
+    const fetch: []const []const u8 = &.{ zig, "fetch", pin.url };
+    // Under the bound, a stalled fetch exits 1 and its stderr names the stall and the command.
+    const argv = if (packages.bound) |bound|
+        try std.mem.concat(a, []const u8, &.{ &.{ bound, try a.print("{d}", .{packages.stall.nanoseconds}), "check-consumer's fetch", "--" }, fetch })
+    else
+        fetch;
+    const fetched = try input.run(a, io, .{ .argv = argv }, .report);
     if (fetched.term != .exited or fetched.term.exited != 0) return .{ .failed = .{ .url = pin.url, .term = fetched.term, .stderr = fetched.stderr } };
     const text = try cached(a, io, packages.global.get(), pin.hash) orelse return error.FetchedPackageMissing;
     return .{ .manifest = text orelse return .none };

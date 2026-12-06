@@ -180,6 +180,8 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
         build.addArgs(packages.items);
         build.addArgs(configuration.modules orelse names);
         build.has_side_effects = true;
+        // Each `zig fetch` of the plain graph is ended once it stalls (`plain.fetch_stall`), named.
+        run_bound.give(build);
         // A consumer build that hangs is ended at the job's deadline, named.
         run_bound.job(b, build);
         step.dependOn(&build.step);
@@ -268,6 +270,9 @@ const Arguments = struct {
     /// A package the consumer's build takes, `<hash>=<path>`.
     package_place: []const []const u8 = &.{},
     modules: []const []const u8 = &.{},
+    /// preflight's bound program, which ends each `zig fetch` of the plain graph once it stalls;
+    /// none where the build bounds no run.
+    bound: ?[]const u8 = null,
 
     pub const spec: ensign.Spec(@This()) = .{
         .name = "preflight-consumer",
@@ -284,6 +289,7 @@ const Arguments = struct {
             .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
             .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
             .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
+            .bound = .{ .value_name = "PATH", .hint = .file, .help = "preflight's bound program, which ends a stalled zig fetch" },
         },
     };
 };
@@ -328,7 +334,7 @@ pub fn main(init: std.process.Init) !void {
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
     const package_manifest = try input.file(io, cwd, try std.Io.Dir.path.join(a, &.{ root, "build.zig.zon" }), a, .manifest);
-    switch (try plain.conflicts(a, io, package_manifest, shape.package, .{ .global = .of(global.borrow().*), .zig = args.zig })) {
+    switch (try plain.conflicts(a, io, package_manifest, shape.package, .{ .global = .of(global.borrow().*), .zig = args.zig, .bound = args.bound })) {
         .conflicts => |found| if (found.len != 0) {
             var buffer: [1024]u8 = undefined;
             var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);

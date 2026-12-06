@@ -116,8 +116,9 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
         },
     };
     defer report.deinit();
-    if (inputs.fix) try applyFixes(c, &assembled.project, &report);
-    judge(c, chosen, &assembled.project, &report, inputs.release);
+    const kept = upstreamCopies(c, chosen);
+    if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
+    judge(c, chosen, kept, &assembled.project, &report, inputs.release);
     assertions(c, &assembled.project, &report);
 }
 
@@ -147,13 +148,19 @@ pub fn projectDefinitions(c: *src.Context, rules: []const glint.ProjectRule, dec
 
 /// Writes each source glint's fixes change (`zig build fix`): the deterministic answers and an
 /// unused escape gone. The run's report is the one before them; the next lint reads what is
-/// left.
-fn applyFixes(c: *src.Context, project: *const glint.Project, report: *const glint.Report) !void {
+/// left. An upstream's unchanged copy (`kept`) is left as its upstream wrote it: edited, it
+/// would be the package's own code, its entry's SHA-256 another file's.
+fn applyFixes(c: *src.Context, kept: []const policy.Vendored, project: *const glint.Project, report: *const glint.Report) !void {
     const changed = try glint.Fix.apply(c.a, project, report);
     var made: usize = 0;
     for (changed) |file| {
-        c.directory().writeFile(c.io, .{ .sub_path = project.at(file.file).input.name, .data = file.bytes }) catch |err| {
-            c.fail("glint: {s}: the fixed source was not written ({t})", .{ project.at(file.file).input.name, err });
+        const path = project.at(file.file).input.name;
+        if (copyOf(kept, path)) |entry| {
+            c.report("preflight: fix: {s}: {s}'s file, kept as it wrote it: its {d} sites are its upstream's to change\n", .{ path, entry.upstream, file.edits });
+            continue;
+        }
+        c.directory().writeFile(c.io, .{ .sub_path = path, .data = file.bytes }) catch |err| {
+            c.fail("glint: {s}: the fixed source was not written ({t})", .{ path, err });
             continue;
         };
         made += file.edits;
@@ -164,12 +171,17 @@ fn applyFixes(c: *src.Context, project: *const glint.Project, report: *const gli
 /// `zig build fix`'s first act: each source in a form this Zig release took out of the language
 /// (`a ** n`), which does not parse, rewritten by glint (`glint.Dropped`) and written, before the
 /// configured build or the compiled roots read it, as neither could. A site glint does not
-/// rewrite is named; the lint after it reports the file as Zig's parser does.
-pub fn repairDropped(c: *src.Context, sources: []const src.Source) !void {
+/// rewrite is named; the lint after it reports the file as Zig's parser does. An upstream's
+/// unchanged copy among `copies` is left as its upstream wrote it, and named.
+pub fn repairDropped(c: *src.Context, sources: []const src.Source, copies: []const policy.Vendored) !void {
     var rewritten: usize = 0;
     var files: usize = 0;
     for (sources) |source| {
         if (source.tree.errors.len == 0) continue;
+        if (copyOf(copies, source.path)) |entry| if (entry.unchanged(source.text)) {
+            c.report("preflight: fix: {s}: {s}'s file, kept as it wrote it: a new copy of its upstream changes it\n", .{ source.path, entry.upstream });
+            continue;
+        };
         const repaired = try glint.Dropped.repair(c.a, source.text);
         for (repaired.left) |site| {
             const line = 1 + std.mem.count(u8, source.text[0..site.offset], "\n");
@@ -206,27 +218,28 @@ fn assertions(c: *src.Context, project: *const glint.Project, report: *const gli
     appendTo(c.*, c.directory(), path, text.written()) catch |err| c.report("preflight: assertions: the job's summary {s} was not written ({t})\n", .{ path, err });
 }
 
-fn judge(c: *src.Context, chosen: policy.Policy, project: *const glint.Project, report: *const glint.Report, release: bool) void {
+fn judge(c: *src.Context, chosen: policy.Policy, kept: []const policy.Vendored, project: *const glint.Project, report: *const glint.Report, release: bool) void {
     var failing: usize = 0;
     var warned: usize = 0;
     var shown: std.AutoHashMapUnmanaged(glint.Rule, usize) = .empty;
     // Every finding, where the run prints the first `printed` of a rule.
     var all: std.Io.Writer.Allocating = .init(c.a);
     var held = false;
-    const kept = upstreamCopies(c, chosen);
     const carried = c.a.alloc(usize, kept.len) catch @panic("OOM");
     @memset(carried, 0);
     for (report.diagnostics) |d| {
         const file = project.at(d.span.file).input.name;
         all.writer.print("{s}: {s}:{d}:{d}: {s}", .{ d.name, file, d.span.line, d.span.column, d.message }) catch @panic("OOM");
-        // A danger site of an upstream's unchanged file carries the upstream's verification.
-        if (chosen.shippedBan(d.rule)) if (for (kept, 0..) |entry, i| {
+        // A finding in an upstream's unchanged file is the upstream's, which its verification
+        // carries: whatever the rule, the copy is its upstream's text, as go vet and cargo leave
+        // vendored code to its authors.
+        if (for (kept, 0..) |entry, i| {
             if (std.mem.eql(u8, entry.path, file)) break i;
         } else null) |at| {
             all.writer.print(" (vendored: carried by {s}'s verification)\n", .{kept[at].upstream}) catch @panic("OOM");
             carried[at] += 1;
             continue;
-        };
+        }
         all.writer.writeByte('\n') catch @panic("OOM");
         const fails = d.level == .gate or chosen.fails(d.rule) or (release and chosen.shippedBan(d.rule));
         const seen = shown.getOrPutValue(c.a, d.rule, 0) catch null;
@@ -248,7 +261,7 @@ fn judge(c: *src.Context, chosen: policy.Policy, project: *const glint.Project, 
         }
     }
 
-    for (kept, carried) |entry, count| c.report("preflight: vendored: {s}: {d} danger sites, their reason {s}'s verification: {s}\n", .{ entry.path, count, entry.upstream, entry.verification });
+    for (kept, carried) |entry, count| c.report("preflight: vendored: {s}: {d} findings, carried by {s}'s verification: {s}\n", .{ entry.path, count, entry.upstream, entry.verification });
     // Every list is the run's own, written whether or not the run prints all of it: a list
     // an earlier run left would read as this run's.
     const findings_at = writeList(c, findings_path, all.written());
@@ -329,15 +342,21 @@ fn upstreamCopies(c: *src.Context, chosen: policy.Policy) []const policy.Vendore
             c.fail("vendored: {s}: not read ({t})", .{ entry.path, err });
             continue;
         };
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        if (!std.mem.eql(u8, &digest, &entry.sha256)) {
+        if (!entry.unchanged(bytes)) {
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
             c.fail("vendored: {s}: its SHA-256 is {x}, not the {x} of {s}'s file its entry records; changed, it is the package's own code", .{ entry.path, &digest, &entry.sha256, entry.upstream });
             continue;
         }
         out.append(c.a, entry) catch @panic("OOM");
     }
     return out.items;
+}
+
+/// The entry of `copies` whose file is `path`.
+fn copyOf(copies: []const policy.Vendored, path: []const u8) ?policy.Vendored {
+    for (copies) |entry| if (std.mem.eql(u8, entry.path, path)) return entry;
+    return null;
 }
 
 /// Each shipped ban's findings, counted: the line a sizing or a review reads (P007, P008, P009,
@@ -500,7 +519,7 @@ test "fix rewrites a source in a form this Zig took out of the language before a
         try .parse(f.c.a, "src/root.zig", old),
         try .parse(f.c.a, "src/clean.zig", "const c = 1;\n"),
     };
-    try repairDropped(&f.c, &sources);
+    try repairDropped(&f.c, &sources, &.{});
     try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst b = [_]u8{ 1, 2 } ** 2;\n", try f.tmp.dir.readFileAlloc(f.c.io, "src/root.zig", f.c.a, .limited(1 << 16)));
     // src/clean.zig parses: it is not written, and does not exist.
     try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.c.io, "src/clean.zig", .{}));
@@ -634,6 +653,24 @@ test "fix leaves an upstream's unchanged copy as its upstream wrote it, and ever
     // The package's own deprecated spelling still fails.
     try f.file("src/root.zig", deprecated);
     try std.testing.expect(try f.run(config.buffered(), .{}) != 0);
+}
+
+test "fix leaves an upstream's unchanged copy in a form this Zig took out of the language as its upstream wrote it" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const old = "const a = [_]u8{0} ** 4;\n";
+    try f.file("src/vendor/up.zig", old);
+    try f.file("src/root.zig", old);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(old, &digest, .{});
+    const copies = [_]policy.Vendored{.{ .path = "src/vendor/up.zig", .upstream = "up", .verification = "up's CI", .sha256 = digest }};
+    const sources = [_]src.Source{
+        try .parse(f.c.a, "src/vendor/up.zig", old),
+        try .parse(f.c.a, "src/root.zig", old),
+    };
+    try repairDropped(&f.c, &sources, &copies);
+    try std.testing.expectEqualStrings(old, try f.c.read("src/vendor/up.zig"));
+    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\n", try f.c.read("src/root.zig"));
 }
 
 test "the list of every finding names a vendored file's carried sites as carried" {

@@ -247,7 +247,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const log = checks.phases.Log.init(init.environ_map);
     // `fix`: a form this Zig took out of the language does not parse, so neither the configured
     // build nor the compiled roots would read its file; glint's rewrite of it goes first.
-    if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, config));
+    if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, config), try checks.glint.policy.vendoredCopies(c.a, config));
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);

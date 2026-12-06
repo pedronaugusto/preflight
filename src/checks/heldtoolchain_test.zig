@@ -9,7 +9,7 @@ const seam = @import("input.zig");
 const src = @import("source.zig");
 const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
-const held = @import("../held_toolchain.zig");
+const held = @import("../held/toolchain.zig");
 
 /// A `.tar.gz` of `files` (name, bytes), as the release tier packs a runner's toolchain.
 fn tarball(a: std.mem.Allocator, files: []const [2][]const u8) ![]const u8 {

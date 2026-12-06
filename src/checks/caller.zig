@@ -11,7 +11,7 @@ const workflow = @import("workflow.zig");
 const matrix = @import("matrix.zig");
 const attributes = @import("attributes.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
-const held_toolchain = @import("../held_toolchain.zig");
+const held_toolchain = @import("../held/toolchain.zig");
 
 /// Adds `sdk_targets` and `fuzzed` to a gate configuration, read from the build in the gate's directory.
 pub const Sdk = *const fn (*src.Context, *src.Value, []const u8) anyerror!void;

@@ -6,6 +6,7 @@ const root = @import("test_options").root;
 const held_checks = @import("test_options").checks;
 const command = @import("command.zig");
 const campaign = @import("campaign.zig");
+const coverage = @import("coverage.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const paths = @import("paths.zig");
@@ -2476,6 +2477,79 @@ test "a fuzz input's group tasks on std.testing.io are freed before its leaks ar
     if (!try fuzzerRan(fuzzed)) return;
     if (!command.succeeded(fuzzed)) std.debug.print("{s}", .{fuzzed.stderr});
     try std.testing.expect(command.succeeded(fuzzed));
+}
+
+test "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The probe: classify(20, null, 2) takes the if's then, the switch's else, the for's body
+    // and orelse's right; never its else, the 0 prong, the while's body or catch's right, and
+    // never calls `never`.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\fn classify(x: u32, o: ?u32, e: anyerror!u32) u32 {
+        \\    var n: u32 = 0;
+        \\    if (x > 10) {
+        \\        n += 1;
+        \\    } else {
+        \\        n += 2;
+        \\    }
+        \\    switch (x) {
+        \\        0 => n += 3,
+        \\        else => n += 4,
+        \\    }
+        \\    while (n < 3) n += 1;
+        \\    for (0..2) |_| {
+        \\        n += 1;
+        \\    }
+        \\    n += o orelse 7;
+        \\    n += e catch 9;
+        \\    return n;
+        \\}
+        \\fn never() u32 {
+        \\    return 1;
+        \\}
+        \\test "classifies" {
+        \\    try std.testing.expectEqual(@as(u32, 16), classify(20, null, 2));
+        \\}
+        \\
+    });
+    var env = try std.testing.environ.createMap(a);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-coverage"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // The summary the package's site publishes, in the package.
+    const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
+    var report: coverage.Report = .{};
+    try coverage.merge(a, &report, summary);
+    const covered = report.files.get("src/testing/hardened.zig") orelse {
+        std.debug.print("{s}", .{result.stderr});
+        return error.TestExpectedFile;
+    };
+    // A line ran where any code on it ran (a prong's `0 =>` is the switch's): the else's body
+    // and `never`'s are the lines no test reaches.
+    for ([_]u32{ 3, 4, 5, 9, 10, 11, 13, 14, 15, 17, 18, 19 }) |line| {
+        if (covered.lines.get(line) != true) std.debug.print("line {d}: {?}\n{s}", .{ line, covered.lines.get(line), summary });
+        try std.testing.expectEqual(@as(?bool, true), covered.lines.get(line));
+    }
+    for ([_]u32{ 7, 22 }) |line| try std.testing.expectEqual(@as(?bool, false), covered.lines.get(line));
+    // The test's own lines are no line of the package's code.
+    for ([_]u32{ 1, 2, 24, 25 }) |line| try std.testing.expectEqual(@as(?bool, null), covered.lines.get(line));
+    // Each arm where it starts: the if's then and else, the two prongs, the while's and the
+    // for's bodies, orelse's and catch's right.
+    const arms = [_]struct { u32, u32, bool }{ .{ 4, 17, true }, .{ 6, 12, false }, .{ 10, 14, false }, .{ 11, 17, true }, .{ 13, 19, false }, .{ 14, 20, true }, .{ 17, 19, true }, .{ 18, 18, false } };
+    for (arms) |arm| {
+        const got = covered.branches.get(.{ .line = arm[0], .column = arm[1], .ordinal = 0 });
+        if (got != arm[2]) std.debug.print("arm {d}:{d}: {?}\n{s}", .{ arm[0], arm[1], got, summary });
+        try std.testing.expectEqual(@as(?bool, arm[2]), got);
+    }
+    try std.testing.expectEqual(arms.len, covered.branches.count());
+    try std.testing.expect(std.mem.find(u8, result.stderr, "src/testing/hardened.zig") != null);
 }
 
 test "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" {

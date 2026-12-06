@@ -73,9 +73,22 @@ pub const Limit = struct { pattern: *const gantry.rules.Pattern, lines: u32 };
 pub const Pending = struct { name: []const u8, level: glint.Config.Level = .report };
 pub const Exception = struct { path: []const u8, function: []const u8, lines: u32, reason: []const u8 };
 /// A file kept as its upstream wrote it: where it comes from, how the upstream's copy is
-/// verified, and the SHA-256 of that copy. While the file is the copy, its verification is the
-/// reason every danger site in it carries, as an escape's is for its line.
-pub const Vendored = struct { path: []const u8, upstream: []const u8, verification: []const u8, sha256: [32]u8 };
+/// verified, and the SHA-256 of that copy. While the file is the copy (`unchanged`), its
+/// verification is the reason every danger site in it carries, as an escape's is for its line,
+/// and its text is the upstream's: no fix writes it.
+pub const Vendored = struct {
+    path: []const u8,
+    upstream: []const u8,
+    verification: []const u8,
+    sha256: [32]u8,
+
+    /// Whether `bytes`, the file's, are the upstream's file the entry records.
+    pub fn unchanged(entry: Vendored, bytes: []const u8) bool {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        return std.mem.eql(u8, &digest, &entry.sha256);
+    }
+};
 
 pub const Policy = struct {
     /// glint's configuration for a file nothing below sets apart.
@@ -528,19 +541,33 @@ fn parseVendored(c: *src.Context, value: src.Value) ![]const Vendored {
     }
     var out: std.ArrayList(Vendored) = .empty;
     for (value.object) |member| {
-        const path = member.key;
-        const upstream = std.mem.trim(u8, try src.string(src.get(member.value, "upstream"), ""), " \t\r\n");
-        const verification = std.mem.trim(u8, try src.string(src.get(member.value, "verification"), ""), " \t\r\n");
-        var sha256: [32]u8 = undefined;
-        const digest = try src.string(src.get(member.value, "sha256"), "");
-        const hex = digest.len == 64 and if (std.fmt.hexToBytes(&sha256, digest)) |_| true else |_| false;
-        if (member.value != .object or upstream.len == 0 or verification.len == 0 or !hex) {
-            c.fail("vendored: {s} needs its upstream, its verification and the SHA-256 of the upstream file, 64 hex digits", .{path});
+        const entry = (try vendoredEntry(member)) orelse {
+            c.fail("vendored: {s} needs its upstream, its verification and the SHA-256 of the upstream file, 64 hex digits", .{member.key});
             continue;
-        }
-        try out.append(c.a, .{ .path = path, .upstream = upstream, .verification = verification, .sha256 = sha256 });
+        };
+        try out.append(c.a, entry);
     }
     return out.items;
+}
+
+/// The configuration's well-formed vendored entries, for `zig build fix`'s first act, which runs
+/// before the lint's policy: the lint names an entry this leaves out.
+pub fn vendoredCopies(a: std.mem.Allocator, config: src.Value) ![]const Vendored {
+    const value = src.get(config, "vendored");
+    if (value != .object) return &.{};
+    var out: std.ArrayList(Vendored) = .empty;
+    for (value.object) |member| if (try vendoredEntry(member)) |entry| try out.append(a, entry);
+    return out.items;
+}
+
+fn vendoredEntry(member: src.Member) !?Vendored {
+    const upstream = std.mem.trim(u8, try src.string(src.get(member.value, "upstream"), ""), " \t\r\n");
+    const verification = std.mem.trim(u8, try src.string(src.get(member.value, "verification"), ""), " \t\r\n");
+    var sha256: [32]u8 = undefined;
+    const digest = try src.string(src.get(member.value, "sha256"), "");
+    const hex = digest.len == 64 and if (std.fmt.hexToBytes(&sha256, digest)) |_| true else |_| false;
+    if (member.value != .object or upstream.len == 0 or verification.len == 0 or !hex) return null;
+    return .{ .path = member.key, .upstream = upstream, .verification = verification, .sha256 = sha256 };
 }
 
 fn parsePaths(c: *src.Context, value: src.Value) !?[]const []const u8 {

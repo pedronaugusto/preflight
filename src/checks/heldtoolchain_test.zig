@@ -135,15 +135,21 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, ".", false, "ci.yml", 0));
 }
 
-test "a release generate cannot fetch stops it, naming the asset and what Zig said" {
+test "a release generate cannot fetch stops it, naming the asset, what Zig said and how to publish the release" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
+    var said: std.Io.Writer.Allocating = .init(a);
+    c.held = &said;
     try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v9.9.9", &.{"linux"}, "/nonexistent/preflight-releases"));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
+    for ([_][]const u8{ "/nonexistent/preflight-releases/v9.9.9/toolchain-linux.tar.gz could not be fetched", "its GitHub Release must hold toolchain-linux.tar.gz", "publish it with `bay release` at v9.9.9 in preflight" }) |part| {
+        if (std.mem.find(u8, said.written(), part) == null) std.debug.print("expected {s} in:\n{s}\n", .{ part, said.written() });
+        try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
+    }
     // Nothing recorded from a fetch that failed.
     try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
 }

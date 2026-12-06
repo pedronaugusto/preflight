@@ -2398,6 +2398,40 @@ test "a fuzz test that skips in the fuzzing build fails the campaign by name ins
     try std.testing.expect(std.mem.find(u8, bad.stderr, "preflight: fuzz test hardened.test.skips when fuzzing skipped without calling std.testing.fuzz in the fuzzing build") != null);
 }
 
+test "a fuzz input's group tasks on std.testing.io are freed before its leaks are counted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Each input awaits group tasks, as warp's parallel decoders do: a task wakes its
+    // awaiter before it frees itself on its worker, so an input's leaks counted while
+    // the Io's threads live found tasks still held (warp's nightly 47483561216).
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\fn nothing() void {}
+        \\test "awaits group tasks" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [8]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\            for (0..64) |_| {
+        \\                var group: std.Io.Group = .init;
+        \\                for (0..4) |_| group.async(std.testing.io, nothing, .{});
+        \\                try group.await(std.testing.io);
+        \\            }
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    const fuzzed = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir } });
+    if (!try fuzzerRan(fuzzed)) return;
+    if (!command.succeeded(fuzzed)) std.debug.print("{s}", .{fuzzed.stderr});
+    try std.testing.expect(command.succeeded(fuzzed));
+}
+
 test "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

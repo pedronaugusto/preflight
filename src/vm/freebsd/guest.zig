@@ -24,6 +24,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const tree = @import("tree.zig");
 const account = @import("account");
 const c = std.c;
 const Io = std.Io;
@@ -221,27 +222,18 @@ fn makeRoot(io: Io, gpa: std.mem.Allocator) !void {
     try mount("tmpfs", new_root ++ "/var/tmp", "tmpfs", &.{.{ "mode", "1777" }}, 0);
 }
 
-/// A copy of the machine's directory `from` at the directory `to`: its files, each with
-/// its mode, its links and its directories.
+/// A copy of the machine's directory `from` at the directory `to` (tree.zig): its files, each
+/// with its mode, its links and its directories.
 fn copyTree(io: Io, gpa: std.mem.Allocator, from: []const u8, to: []const u8) !void {
     const cwd = Io.Dir.cwd();
     var source = try cwd.openDir(io, from, .{ .iterate = true });
     defer source.close(io);
     var target = try cwd.openDir(io, to, .{});
     defer target.close(io);
-    var walker = try source.walk(gpa);
-    defer walker.deinit();
-    while (try walker.next(io)) |found| switch (found.kind) {
-        .directory => try target.createDirPath(io, found.path),
-        .file => try source.copyFile(found.path, target, found.path, io, .{}),
-        .sym_link => {
-            var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-            try target.symLink(io, try seam.link(io, source, found.path, &buffer), found.path, .{});
-        },
-        else => {
-            say("{s}/{s}: a {t}, which the copy does not make", .{ from, found.path, found.kind });
-            return error.CopyKind;
-        },
+    var refused: ?tree.Refused = null;
+    tree.copy(io, gpa, source, target, &refused) catch |err| {
+        if (refused) |found| say("{s}/{s}: a {t}, which the copy does not make", .{ from, found.path, found.kind });
+        return err;
     };
 }
 

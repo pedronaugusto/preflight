@@ -49,6 +49,7 @@ test {
     _ = @import("vm/freebsd.zig");
     _ = @import("vm/ending.zig");
     _ = @import("vm/freebsd/probe_test.zig");
+    _ = @import("vm/freebsd/tree.zig");
     _ = @import("vm/account.zig");
     _ = @import("vm/iso9660.zig");
     _ = @import("vm/gzip.zig");

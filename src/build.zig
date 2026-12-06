@@ -333,8 +333,7 @@ const Steps = struct {
         const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);
-        if (steps.profile_options.coverage) coverage.instrument(b, package, roots, executable);
-        coverage.add(b, package, config.tests, executable);
+        coverage.add(b, package, config.tests, if (steps.profile_options.coverage) roots else null, executable);
         apidocs.add(b, package, executable);
         fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable);
         held.add(b, package, pkg, executable);

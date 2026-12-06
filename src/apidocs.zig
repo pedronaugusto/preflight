@@ -22,11 +22,11 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     for (names.items) |name| {
         const module = package.modules.get(name).?;
         const root = module.root_source_file orelse continue;
-        const docs_root = b.createModule(.{ .root_source_file = root, .target = module.resolved_target orelse b.graph.host, .optimize = .Debug });
+        const docs_root = b.createModule(.{ .root_source_file = root, .target = module.resolved_target orelse b.graph.host, .optimize = .debug });
         for (module.import_table.keys(), module.import_table.values()) |imported, by| docs_root.addImport(imported, by);
         const object = b.addObject(.{ .name = objectName(b, name), .root_module = docs_root });
         run.addArg("--module");
-        run.addPrefixedDirectoryArg(b.fmt("{s}=", .{name}), object.getEmittedDocs());
+        run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });
         documented += 1;
     }
     run.has_side_effects = true;

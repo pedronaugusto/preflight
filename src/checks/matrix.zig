@@ -720,26 +720,16 @@ fn single(tier: Tier, job: Job) Job {
     return each;
 }
 
-/// The jobs a run of `tier` takes beside its matrix's: the pages job, which publishes the
-/// package's site (the release tier's API docs, the nightly's coverage report) on a Linux
-/// runner of its own, as GitHub's deployment asks.
-pub fn pagesJobs(tier: Tier) usize {
-    return switch (tier) {
-        .release, .nightly => 1,
-        .ci, .fuzz => 0,
-    };
-}
-
-/// Refuses a run of more jobs, or macOS jobs, than its tier's `limits`, naming each runner's;
-/// the pages job counts among them.
+/// Refuses a run of more jobs, or macOS jobs, than its tier's `limits`, naming each runner's.
+/// The jobs before the matrix (the toolchain's) and after it (the proof, the pages job, the
+/// runners') hold a runner only while no job of the matrix does, so none counts.
 fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     const limit = limits(tier);
     var macos: usize = 0;
     for (jobs) |job| if (std.mem.eql(u8, job.os, hosts[1])) {
         macos += 1;
     };
-    const asked = jobs.len + pagesJobs(tier);
-    if (asked <= limit.jobs and macos <= limit.macos) return;
+    if (jobs.len <= limit.jobs and macos <= limit.macos) return;
     var each: std.Io.Writer.Allocating = .init(a);
     for (every_host) |host| {
         var count: usize = 0;
@@ -748,9 +738,8 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
         };
         if (count != 0) try each.writer.print("{s}{s} {d}", .{ if (each.written().len == 0) "" else ", ", host, count });
     }
-    if (pagesJobs(tier) != 0) try each.writer.print(", pages {d}", .{pagesJobs(tier)});
-    problem = if (asked > limit.jobs)
-        try a.print("the {t} tier asks for {d} jobs ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, asked, each.written(), limit.jobs, tier, max_jobs })
+    problem = if (jobs.len > limit.jobs)
+        try a.print("the {t} tier asks for {d} jobs ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, jobs.len, each.written(), limit.jobs, tier, max_jobs })
     else
         try a.print("the {t} tier asks for {d} macOS jobs, more than the {d} a {t} run may of the account's {d}; lower `shards.macos`, or move a macOS job of the package's own to another tier", .{ tier, macos, limit.macos, tier, max_macos_jobs });
     return error.TooManyJobs;

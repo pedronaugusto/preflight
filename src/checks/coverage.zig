@@ -11,6 +11,7 @@
 //! package's site publishes (`pages.zig`); summaries merge (`merge`), a line or arm having run
 //! where it ran in any.
 const std = @import("std");
+const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const budget = @import("budget.zig");
@@ -175,7 +176,7 @@ pub fn parseDump(bytes: []const u8) error{InvalidDump}!Dump {
 /// Adds what `ran` (one byte per counter, set where any run set it) says of `map` to `report`:
 /// each line, run where any of its counters ran, and each arm.
 pub fn add(gpa: std.mem.Allocator, report: *Report, map: Map, ran: []const u8) !void {
-    std.debug.assert(ran.len == map.counters);
+    aegis.assert.invariant(ran.len == map.counters, "a dump holds one byte per counter of its map");
     for (map.files) |mapped| {
         const file = try report.file(gpa, mapped.path);
         for (mapped.lines) |line| {

@@ -380,6 +380,7 @@ jobs:
         id: api_docs
         if: inputs.tier == 'release' && matrix.step == 'lint' && steps.suite.outcome == 'success'
         timeout-minutes: 10
+        continue-on-error: ${{ matrix.advisory == true }}
         working-directory: ${{ matrix.directory || inputs.working-directory }}
         env:
           STEP: ci-api-docs
@@ -390,6 +391,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.api_docs.outcome == 'success'
         timeout-minutes: 5
+        continue-on-error: ${{ matrix.advisory == true }}
         with:
           name: preflight-api-docs-${{ github.sha }}
           path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages
@@ -397,7 +399,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && inputs.tier == 'nightly' && steps.setup.outcome == 'success'
+        if: always() && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:

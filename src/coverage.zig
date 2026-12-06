@@ -18,8 +18,10 @@ const counters_module = "preflight_coverage";
 const counters_root = ".preflight-coverage/counters.zig";
 
 /// The step, `ci-coverage`: the tests (`tests`, the tests alone where it is the package's
-/// tests step) run again in a coverage build on this build's cache, then the report.
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool) void {
+/// tests step) run again in a coverage build on this build's cache, then the report. In that
+/// coverage build (`-Dci-coverage`), `instrumented` are the steps whose tests it instruments.
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, instrumented: ?[]const *std.Build.Step, tool: Tool) void {
+    if (instrumented) |roots| instrument(b, package, roots, tool);
     const run = tool.run(b);
     run.addArgs(&.{ "coverage", "--package" });
     run.addDirectoryArg2(package.path("."), .{});
@@ -43,7 +45,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
 /// The tree is written at every run, as its sources are the package's files, which no input of a
 /// run states. Each run of a test runs whatever the cache holds: a run Zig took from it would
 /// dump nothing.
-pub fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step, tool: Tool) void {
+fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step, tool: Tool) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var found: Found = .{};
     for (roots) |step| walk(b, package, step, &seen, &found);
@@ -52,7 +54,7 @@ pub fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.
     run.addArgs(&.{ "instrument", "--package" });
     run.addDirectoryArg2(package.path("."), .{});
     run.addArg("--out");
-    const tree = run.addOutputDirectoryArg("tree");
+    const tree = run.addOutputDirectoryArg2("tree", .{});
     for (found.modules.values()) |root| run.addArgs(&.{ "--root", root });
     run.has_side_effects = true;
     const counters = b.createModule(.{ .root_source_file = tree.path(b, counters_root) });
@@ -72,7 +74,7 @@ pub fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.
 /// What a coverage build instruments: the package's modules by their roots under it, the tests
 /// that compile them, and every compile whose graph may hold one.
 const Found = struct {
-    modules: std.AutoArrayHashMapUnmanaged(*std.Build.Module, []const u8) = .empty,
+    modules: std.array_hash_map.Auto(*std.Build.Module, []const u8) = .empty,
     tests: std.ArrayList(*std.Build.Step.Compile) = .empty,
     compiles: std.ArrayList(*std.Build.Step.Compile) = .empty,
 };

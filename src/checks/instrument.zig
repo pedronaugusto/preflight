@@ -25,6 +25,7 @@ const std = @import("std");
 const glint = @import("glint");
 const surface = @import("surface.zig");
 const src = @import("source.zig");
+const seam = @import("input.zig");
 const Ast = std.zig.Ast;
 const Edit = glint.Report.Edit;
 
@@ -80,7 +81,7 @@ const Walk = struct {
     }
 
     fn hit(w: *Walk, counter: usize) ![]const u8 {
-        return std.fmt.allocPrint(w.a, "if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{w.first + counter});
+        return w.a.print("if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{w.first + counter});
     }
 
     fn newCounter(w: *Walk) !usize {
@@ -100,7 +101,7 @@ const Walk = struct {
         w.counters.items[c].arm = s;
         // Openers at one offset go outer first, closers inner first.
         const width: i64 = e - s;
-        const open = try std.fmt.allocPrint(w.a, "{{ {s}", .{try w.hit(c)});
+        const open = try w.a.print("{{ {s}", .{try w.hit(c)});
         if (statement) {
             try w.statements.put(w.a, n, {});
             // A switch, if or loop whose arms are blocks ends with `}` and takes no `;`.
@@ -118,7 +119,7 @@ const Walk = struct {
             try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
         } else {
             w.labels += 1;
-            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = try std.fmt.allocPrint(w.a, "pfcov_{d}: {{ {s}break :pfcov_{d} ", .{ w.labels, try w.hit(c), w.labels }) });
+            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = try w.a.print("pfcov_{d}: {{ {s}break :pfcov_{d} ", .{ w.labels, try w.hit(c), w.labels }) });
             try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
         }
     }
@@ -352,7 +353,7 @@ fn lines(a: std.mem.Allocator, w: *const Walk) ![]const Line {
             return x.start < y.start or (x.start == y.start and x.end > y.end);
         }
     }.before);
-    var by_line: std.AutoArrayHashMapUnmanaged(u32, std.ArrayList(u32)) = .empty;
+    var by_line: std.array_hash_map.Auto(u32, std.ArrayList(u32)) = .empty;
     var open: std.ArrayList(Span) = .empty;
     var next: usize = 0;
     for (0..tree.tokens.len) |t| {
@@ -412,7 +413,7 @@ pub fn writeMap(w: *std.Io.Writer, total: u32, files: []const Mapped) !void {
 /// The counters module's root: the map's id (its bytes' hash, which each dump names), the map
 /// itself, and the counters.
 pub fn countersModule(a: std.mem.Allocator, id: []const u8, total: u32) ![]const u8 {
-    return std.fmt.allocPrint(a,
+    return a.print(
         \\//! preflight's coverage counters, made by `preflight instrument` for this build alone.
         \\pub const id = "{s}";
         \\pub const map = @embedFile("{s}");
@@ -467,7 +468,7 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
     }
     var next: usize = 0;
     while (next < paths.items.len) : (next += 1) {
-        const bytes = from.readFileAlloc(c.io, paths.items[next], a, .limited(64 << 20)) catch |err| switch (err) {
+        const bytes = seam.packageFile(c.io, from, paths.items[next], a) catch |err| switch (err) {
             // An import of no file is the build's to report.
             error.FileNotFound => {
                 try texts.append(a, "");
@@ -476,7 +477,11 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
             else => |e| return e,
         };
         try texts.append(a, bytes);
-        const facts = glint.token.scan(a, bytes, null) catch continue;
+        const facts = glint.token.scan(a, bytes, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // A file Zig's tokenizer refuses is the build's to report: its imports reach nothing.
+            error.InvalidLiteral, error.SourceTooLarge => continue,
+        };
         for (facts.imports) |import| {
             if (!std.mem.endsWith(u8, import.name, ".zig")) continue;
             const target = surface.normalize(a, std.Io.Dir.path.dirname(paths.items[next]) orelse "", import.name) catch |err| switch (err) {
@@ -549,7 +554,7 @@ fn instrumentedForTests(a: std.mem.Allocator, source: []const u8) !Instrumented 
     project.deinit();
     const tree = try Ast.parse(a, try a.dupeSentinel(u8, bytes, 0), .{});
     if (tree.errors.len != 0) {
-        std.debug.print("instrumented, it does not parse:\n{s}\n", .{bytes});
+        std.log.err("instrumented, it does not parse:\n{s}", .{bytes});
         return error.TestUnexpectedResult;
     }
     return .{ .bytes = bytes, .counters = instrumented.counters, .lines = instrumented.lines, .arms = instrumented.arms };

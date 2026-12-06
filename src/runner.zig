@@ -458,7 +458,7 @@ const Coverage = struct {
         defer dir.close(io);
         var name: [64]u8 = undefined;
         // The map, by its id: the first process of the build to end leaves it, the rest find it.
-        var map = try dir.createFileAtomic(io, try std.fmt.bufPrint(&name, "{s}.map", .{counters.id}), .{});
+        var map = try dir.createFileAtomic(io, try std.mem.print(&name, "{s}.map", .{counters.id}), .{});
         defer map.deinit(io);
         try map.file.writeStreamingAll(io, counters.map);
         map.link(io) catch |err| switch (err) {
@@ -467,7 +467,7 @@ const Coverage = struct {
         };
         var random: [8]u8 = undefined;
         io.random(&random);
-        var counts = try dir.createFileAtomic(io, try std.fmt.bufPrint(&name, "{x}.counts", .{&random}), .{});
+        var counts = try dir.createFileAtomic(io, try std.mem.print(&name, "{x}.counts", .{&random}), .{});
         defer counts.deinit(io);
         var buffer: [4096]u8 = undefined;
         var out = counts.file.writerStreaming(io, &buffer);

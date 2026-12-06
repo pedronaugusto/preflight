@@ -55,11 +55,11 @@ pub const Tier = enum {
     release,
     /// The heavy legs and the extra runners, nightly: the riscv64 suite on its kernel under QEMU
     /// and the hardened fuzz run, both in ReleaseSafe, FreeBSD's suite under KVM,
-    /// ThreadSanitizer, the fuzz job, the ReleaseFast suite on macOS and Windows, the ARM
-    /// runners' suites (`suiteMode`) and each configured target's on its runner, the package's
-    /// own jobs that name it and Zig master, each job within twenty minutes. With them, every
-    /// job the release tier runs and the ci tier does not, as the release run would (the source
-    /// checks at the release bar, the cross job, Linux's ReleaseSafe and ReleaseFast suites, the
+    /// ThreadSanitizer, the fuzz job, the ARM runners' suites (`suiteMode`) and each configured
+    /// target's on its runner, the package's own jobs that name it and Zig master, each job
+    /// within twenty minutes. With them, every job the release tier runs and the ci tier does
+    /// not, as the release run would (the source checks at the release bar, the cross job, the
+    /// ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites, the
     /// links, the hardened run, the package's own jobs that name release and not ci), so that a
     /// release run meets nothing for the first time.
     nightly,
@@ -518,14 +518,16 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
         },
         .nightly => {
             // Every job the release tier runs and the ci tier does not runs nightly too, as the
-            // release run would: the source checks at the release bar, the cross job, Linux's
-            // ReleaseSafe and ReleaseFast suites, the links and the safety-on hardened run. A
-            // release run then meets nothing for the first time on a release's head.
+            // release run would: the source checks at the release bar, the cross job, the
+            // ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast
+            // suites, the links and the safety-on hardened run. A release run then meets nothing
+            // for the first time on a release's head. ReleaseFast runs on Linux: macOS's three
+            // nightly jobs hold one mode's shards, and the one that ships is ReleaseSafe.
             try out.append(a, try lintJob(a, config, .release));
             try crossJobs(a, out, .release, try src.items(src.get(config, "targets")));
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
-            for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{.fast});
+            for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
             for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
             try ownTargetJobs(a, config, out);
             try emulatedJobs(a, config, out);
@@ -1608,7 +1610,7 @@ test "the toolchain is built for the runners a tier's jobs run on, and Linux, on
     for (try plan(a, config, .nightly)) |job| try std.testing.expect(job.toolchain == null);
 }
 
-test "the nightly tier is the heavy legs: ReleaseFast on macOS and Windows, the ARM runners, riscv64 and FreeBSD on their kernels, ThreadSanitizer, the fuzz runs" {
+test "the nightly tier is the heavy legs: the release suites on macOS and Windows, the ARM runners, riscv64 and FreeBSD on their kernels, ThreadSanitizer, the fuzz runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1616,8 +1618,8 @@ test "the nightly tier is the heavy legs: ReleaseFast on macOS and Windows, the 
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
         "source checks",                                              "Cross compile",
-        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",    "test (macos-latest, ReleaseFast)",
-        "test (windows-latest, ReleaseFast)",                         "test (ubuntu-24.04-arm, Debug)",
+        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",    "test (macos-latest, ReleaseSafe)",
+        "test (windows-latest, ReleaseSafe)",                         "test (ubuntu-24.04-arm, Debug)",
         "test (windows-11-arm, ReleaseSafe)",                         "test (x86_64-linux-musl on ubuntu-latest, Debug)",
         "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)", "test (x86_64-freebsd on its kernel under KVM, Debug)",
         "hardened-tsan",                                              "hardened-fuzz",
@@ -2049,7 +2051,7 @@ test "a package's own job run within another of its runner is a step of that job
         \\{"jobs":[
         \\ {"name":"suite","step":"verify","os":["ubuntu-latest"],"tiers":["nightly"],"setup":false},
         \\ {"name":"sample","step":"ci","directory":"sample/bay","os":["ubuntu-latest"],"tiers":["nightly"],"args":["-Dx=1"],"within":"suite"},
-        \\ {"name":"zero","step":"ci","directory":"sample/zero","os":["macos-latest"],"tiers":["nightly"],"setup":false,"within":"test (macos-latest, ReleaseFast)"}]}
+        \\ {"name":"zero","step":"ci","directory":"sample/zero","os":["macos-latest"],"tiers":["nightly"],"setup":false,"within":"test (macos-latest, ReleaseSafe)"}]}
     );
     const nightly = try plan(a, config, .nightly);
     try std.testing.expectEqual(@as(usize, 0), jobsNamed(nightly, "sample") + jobsNamed(nightly, "zero"));
@@ -2062,11 +2064,11 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqualStrings("-Dx=1", suite.then.?[0].args);
     try std.testing.expect(suite.then.?[0].setup);
     // A standard job of the tier takes one too.
-    const fast = for (nightly) |job| {
-        if (std.mem.eql(u8, job.name, "test (macos-latest, ReleaseFast)")) break job;
+    const macos = for (nightly) |job| {
+        if (std.mem.eql(u8, job.name, "test (macos-latest, ReleaseSafe)")) break job;
     } else return error.TestExpectedMacosJob;
-    try std.testing.expectEqualStrings("sample/zero", fast.then.?[0].directory);
-    try std.testing.expect(!fast.then.?[0].setup);
+    try std.testing.expectEqualStrings("sample/zero", macos.then.?[0].directory);
+    try std.testing.expect(!macos.then.?[0].setup);
     // The matrix carries them, and a job with none carries no field.
     const written = try include(a, nightly);
     try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true}]") != null);
@@ -2076,8 +2078,8 @@ test "a package's own job run within another of its runner is a step of that job
     for (try plan(a, config, .release)) |job| if (job.then) |folded| for (folded) |each| try std.testing.expect(each.directory.len == 0);
     // A job that names none of the tier on its runner, or keeps shards of its own, is refused by name.
     problem = "";
-    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"os\":[\"windows-latest\"],\"tiers\":[\"nightly\"],\"within\":\"test (macos-latest, ReleaseFast)\"}]}"), .nightly));
-    try std.testing.expectEqualStrings("jobs: x: `within` names `test (macos-latest, ReleaseFast)`, which is no job of the nightly tier on windows-latest", problem);
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"os\":[\"windows-latest\"],\"tiers\":[\"nightly\"],\"within\":\"test (macos-latest, ReleaseSafe)\"}]}"), .nightly));
+    try std.testing.expectEqualStrings("jobs: x: `within` names `test (macos-latest, ReleaseSafe)`, which is no job of the nightly tier on windows-latest", problem);
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"shards\":2,\"within\":\"hardened\"}]}"), .nightly));
     try std.testing.expectEqualStrings("jobs: x: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", problem);
 }
@@ -2284,12 +2286,18 @@ test "a compile is keyed on what changes it: release's source checks save the ke
     const release = try plan(a, plain, .release);
     // Every ci job's compile key is a release job's of the same step and name: a release run on
     // main saves each key a landing's ci run restores, the source checks' though release's
-    // run them at its bar (`-Dci-release`, which only the checks' run takes).
+    // run them at its bar (`-Dci-release`, which only the checks' run takes). macOS's and
+    // Windows' Debug suites are the ci tier's alone (`suiteMode`): the weekly ci run on main
+    // saves their keys.
     for (ci) |job| {
         try std.testing.expect(job.compile_key.?.len == 16);
         const same = for (release) |other| {
             if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.step, job.step)) break other;
-        } else return error.NoReleaseJob;
+        } else {
+            const ci_only = std.mem.eql(u8, job.step, "ci-test") and suiteMode(job.os, .ci) != suiteMode(job.os, .release);
+            if (!ci_only) return error.NoReleaseJob;
+            continue;
+        };
         try std.testing.expectEqualStrings(job.compile_key.?, same.compile_key.?);
         if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(!std.mem.eql(u8, job.args, same.args));
     }

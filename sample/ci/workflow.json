@@ -9,7 +9,7 @@
     {"name": "preflight's own suite on Windows, part 1 of 2", "step": "verify", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=1/2"], "tiers": ["nightly"], "setup": false},
     {"name": "preflight's own suite on Windows, part 2 of 2", "step": "verify", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=2/2"], "tiers": ["nightly"], "setup": false},
     {"name": "a project with no configuration", "step": "ci", "directory": "sample/zero", "os": ["ubuntu-latest"], "tiers": ["ci"]},
-    {"name": "a project with no configuration on macOS", "step": "ci", "directory": "sample/zero", "os": ["macos-latest"], "tiers": ["nightly"], "within": "test (macos-latest, ReleaseFast)"},
+    {"name": "a project with no configuration on macOS", "step": "ci", "directory": "sample/zero", "os": ["macos-latest"], "tiers": ["nightly"], "within": "test (macos-latest, ReleaseSafe)"},
     {"name": "a project developed with bay", "step": "ci", "directory": "sample/bay", "os": ["ubuntu-latest"], "tiers": ["nightly"], "within": "preflight's own suite on Linux"},
     {"name": "a project developed with bay on Windows", "step": "ci", "directory": "sample/bay", "os": ["windows-latest"], "tiers": ["nightly"], "within": "preflight's own suite on Windows, part 2 of 2"}
   ]

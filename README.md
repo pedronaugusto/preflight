@@ -666,7 +666,7 @@ these bounds by name.
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
   and the package's own jobs that name the tier.
 - **nightly**: the heavy legs, nightly at the package's own minute and on the head a release
-  is cut from: the ReleaseFast suite on macOS and Windows, the suites of the ARM runners (Linux
+  is cut from: the suites of the ARM runners (Linux
   on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
   Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
@@ -675,7 +675,8 @@ these bounds by name.
   properties, where it declares shakedown), the package's own jobs that name the tier, and the
   Debug suite on Linux with Zig master. With them, every job the release tier runs and the ci
   tier does not, as the release run would: the source checks at the release bar, the cross job,
-  Linux's ReleaseSafe and ReleaseFast suites, the links, the hardened safety-on run and the
+  the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites (the
+  macOS runner's three nightly jobs hold one mode's shards, and ReleaseSafe is what ships), the links, the hardened safety-on run and the
   package's own jobs that name release and not ci, so that a release run meets nothing for the
   first time. A package whose nightly cannot hold them is refused by name, as any tier past its
   share of the runners is.
@@ -759,7 +760,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   the job's own runner (one of the planner's, or another declared job), and the job runs inside
   it as a step, after that job's own step, in its directory and with its packages fetched first:
   a small job takes no runner of its own (preflight's sample builds run so, inside its own suite
-  jobs and the macOS ReleaseFast job). Such a job has no `shards`, `timeout`, `zig` or
+  jobs and the macOS ReleaseSafe job). Such a job has no `shards`, `timeout`, `zig` or
   `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
   Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.

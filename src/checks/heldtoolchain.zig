@@ -1,7 +1,7 @@
 //! The held toolchain a package pinned to a preflight release by its tag records in
 //! `ci/workflow.json`, `"toolchain": {"tag": "v0.20.0", "hashes": {"linux": ..., ...}}`: the
 //! release, and the package hash of the asset that holds each runner's toolchain, for every
-//! runner the package's jobs take theirs on (`held_toolchain.zig` names the assets). The record
+//! runner the package's jobs take theirs on (`held/toolchain.zig` names the assets). The record
 //! follows the pin: `generate` fetches and records it whenever the release the manifest pins
 //! is not the one recorded, or a runner the jobs take is missing, and lets it go under a commit
 //! pin, which builds the toolchain; elsewhere it is read, never fetched. The caller carries it
@@ -9,7 +9,7 @@
 //! hash differs; a record that does not follow the pin is refused by name.
 const std = @import("std");
 const src = @import("source.zig");
-const held = @import("../held_toolchain.zig");
+const held = @import("../held/toolchain.zig");
 
 /// The record's key in `ci/workflow.json`.
 pub const key = "toolchain";

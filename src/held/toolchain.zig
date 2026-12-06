@@ -9,7 +9,7 @@
 //! preflight's dependencies is fetched, and `generate` records with the same names here.
 const std = @import("std");
 const Io = std.Io;
-const input = @import("held_toolchain/input.zig");
+const input = @import("toolchain/input.zig");
 
 /// Where a release's assets are downloaded from: `<releases>/<tag>/<asset>`.
 pub const releases = "https://github.com/pedronaugusto/preflight/releases/download";

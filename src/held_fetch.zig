@@ -3,10 +3,10 @@
 //! toolchain for `runner` with `zig fetch` (from BASE, the releases' URL unless a test gives a
 //! directory), refuses it unless its package hash is the one the caller records (`--record`,
 //! the caller's `held-toolchain`, as `generate` wrote it from ci/workflow.json), naming the
-//! asset, the release and both hashes, and unpacks it into `into`. `held_toolchain.zig` holds
+//! asset, the release and both hashes, and unpacks it into `into`. `held/toolchain.zig` holds
 //! the names. Std alone: run with `zig run` before any of preflight's dependencies is fetched.
 const std = @import("std");
-const held = @import("held_toolchain.zig");
+const held = @import("held/toolchain.zig");
 
 const usage = "held-fetch: usage: <runner> <into> --record <json> [--zig ZIG] [--cache DIR] [--from BASE]";
 

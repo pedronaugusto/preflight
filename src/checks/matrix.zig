@@ -311,7 +311,7 @@ pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
 
 /// Every runner preflight builds a toolchain for, and each other Zig a job of `jobs` builds
 /// with, as `toolchainRunners` lists them: what preflight's own release run builds, and so
-/// the release carries (`held_toolchain.zig`), whether its own jobs take a runner's or only
+/// the release carries (`held/toolchain.zig`), whether its own jobs take a runner's or only
 /// its nightly's do.
 pub fn everyToolchainRunner(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     return src.writeJson(a, try toolchainRunnerNames(a, jobs, .every), .{});

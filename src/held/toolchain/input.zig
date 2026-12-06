@@ -1,6 +1,6 @@
 //! The held toolchain's input seam, std alone as `held_fetch.zig` is, which the toolchain job
 //! runs with `zig run` before any of preflight's dependencies is fetched: the programs whose
-//! output it reads (`zig fetch`), each stream held to a limit named here. `held_toolchain.zig`
+//! output it reads (`zig fetch`), each stream held to a limit named here. `held/toolchain.zig`
 //! parses the bytes it hands back.
 const std = @import("std");
 

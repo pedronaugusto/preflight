@@ -456,6 +456,67 @@ parser is fuzzed when a test that runs a `check` property or `std.testing.fuzz` 
 by name, a few calls deep. `fuzz.trusted` names a parser whose input is the package's own,
 with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache file" } }`.
 
+### Coverage
+
+The nightly tier reports which of the package's lines and branches its tests run, per file:
+`zig build ci-coverage`, a leg of the nightly's Linux release legs job. It runs the tests again
+in a coverage build (`-Dci-coverage=true`), whose modules (the package's own, each a test
+compiles) are compiled from its sources instrumented as `go test -cover` instruments a package:
+`preflight instrument` copies the module roots' directories into the build's cache and gives
+each file they reach by a relative import its counters, read with glint's parser and written
+with glint's edits (`glint.Fix.edit`). A counter is set before each run of statements in a
+function's body, up to the next that may transfer control, and first in each arm of a branch:
+an `if`'s and its `else`'s, each switch prong, a loop's body and its `else`, the right of
+`catch` and `orelse`, a `defer`'s or `errdefer`'s expression. An arm that is no block is wrapped
+in one (`{ hit; arm; }`, or `label: { hit; break :label arm; }` where its value is used). Each
+counter is a byte of one counters module the instrumented modules and the runner import, set
+behind `if (!@inComptime())`, so an evaluation at compile time sets none. A test's body (the
+code under test's caller, as Go leaves `_test.go` files out), a `comptime` block, `@TypeOf`'s
+operand, a naked function and a function that returns a `type` or a comptime number hold none.
+
+As each run's tests end, preflight's runner dumps its counters into the directory
+`PREFLIGHT_COVERAGE` names, beside the map the instrumentation numbered them by. `preflight
+coverage` reads them: a line counts where a counter's code is on it and ran where any of them
+ran, as gcov counts lines (a prong's `0 =>` is its switch's, so its line ran where the switch
+did); a branch is an arm, run where its counter was set. Every line of a function's body counts,
+whether a test compiled the function or not, as Go counts a package's statements; only the
+package's own files count, never a dependency's.
+
+The report prints the package's lines and branches and each file's in the job's log and its
+summary, and writes `.zig-cache/preflight-pages/coverage.txt` in the package, a line per line
+and per branch, which the package's site publishes. The instrumentation is the source's, so the
+step runs on any host and backend. It judges nothing: no threshold fails a job, and a test that
+fails fails it as any suite's does, after the report of what ran.
+
+### The package's site
+
+Each package publishes its API docs and its coverage report to its GitHub Pages site, at
+`https://<owner>.github.io/<repo>/`, by one path: the run's `pages` job (`preflight pages`),
+in the release and nightly tiers, from the default branch. The release tier builds the docs in
+its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-femit-docs`)
+of each module the package exports (`b.addModule`), gathered into
+`.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
+kept as the run's artifact `preflight-api-docs-<commit>` for bay to attach to the tag's GitHub
+Release. The nightly's coverage leg leaves its summary as the artifact `preflight-coverage`.
+The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
+latest release's `api-docs.tar.gz`, a release takes the coverage from the last nightly's
+artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
+alone before any nightly, coverage alone before any release). The site is `index.html`,
+`docs/<module>/`, `coverage/` (the report, and its `coverage.txt`) and `site.json`, which the
+family's catalogue reads:
+
+```json
+{"name": "warp", "version": "0.5.1", "commit": "<the run's commit>",
+ "docs": {"path": "docs/", "modules": ["warp"]},
+ "coverage": {"path": "coverage/", "lines": {"ran": 9120, "of": 11034}, "branches": {"ran": 6233, "of": 8410}}}
+```
+
+`docs` and `coverage` are null where the site has none yet. The repository's Pages source is
+GitHub Actions (Settings, Pages, Build and deployment), and the `github-pages` environment
+deploys the default branch, as GitHub sets it; the generated caller grants the gate
+`pages: write` and `id-token: write`, which the pages job alone takes. The pages job counts
+among a run's jobs: a release asks for at most 13 more, a nightly 18.
+
 ### Hardened profile
 
 Under the family's policy every package runs the hardened profile (aegis's design §7), and without it a package that says `"hardened": true` in `ci/workflow.json` (see "The family's policy"); only a configuration that runs no native tests (a freestanding target) sets `Config.hardened = null`, visibly. `Config.hardened` chooses its steps: `.{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }`, by default `test` for both. A package with nothing to fuzz says so, `.fuzz_step = null`, and its campaign has nothing to run. Under the family's policy the planner schedules the hardened jobs for every package, the safety-on run in the release tier and ThreadSanitizer and the fuzz campaign in the nightly tier, and `"hardened"` in `ci/workflow.json` may only be `true`. Dedicated steps must execute tests. A package whose fuzz step finds no fuzz tests receives Zig's `no fuzz tests found` failure rather than a compile-only green campaign. The fuzz step's tests run on preflight's runner, as `tests` do. A fuzz test that ends without calling `std.testing.fuzz` in the fuzzing build (one that skips when `builtin.fuzz` is set) fails the campaign by name: the build found it a fuzz test in the unfuzzed build, and the fuzzer would select it forever. A property that is not the fuzzer's says so where it is written (shakedown's `.fuzz = false`).

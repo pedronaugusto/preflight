@@ -1,0 +1,637 @@
+//! Coverage instrumentation, as `go test -cover` instruments a package: each file the package's
+//! modules reach is rewritten with counters where its code runs, and the coverage build compiles
+//! the tests from the rewritten tree (`coverage.zig`'s `instrument`). The files are read with
+//! glint's parser (a `glint.Project` of them) and rewritten with glint's edits (`glint.Fix.edit`).
+//!
+//! What a counter marks, in a function's body:
+//! - a run of statements, from one up to the next that may transfer control (one holding a
+//!   `return`, `break`, `continue`, `try`, `unreachable` or a branch), set before the first;
+//! - each arm a branch takes: an `if`'s and its `else`'s, a loop's body and its `else`, each
+//!   switch prong, the right of `catch` and `orelse`, a `defer`'s or `errdefer`'s expression.
+//!   An arm that is a block is counted by its first run; any other is wrapped in a block that
+//!   sets its counter first: `{ hit; arm; }` where the arm is a statement or never returns,
+//!   `label: { hit; break :label arm; }` where its value is used.
+//! A counter is a byte the code sets to 1 (`@atomicStore`, as two threads may set it at once),
+//! behind `if (!@inComptime())`: an evaluation at compile time sets none. Code no run reaches
+//! holds none: a `comptime` block, `@TypeOf`'s operand, a naked function's body, the body of a
+//! function that returns a `type` or a comptime number, and a test's body, which is the code
+//! under test's caller (as Go leaves out `_test.go` files).
+//!
+//! The map (`writeMap`) says, per file, each line's counters (a token's counter is the innermost
+//! whose code holds it, and a line ran where any of its counters ran, as gcov counts lines) and
+//! each arm's counter, where it starts; the report (`coverage.zig` in checks) reads it with the
+//! counters the runs dump.
+const std = @import("std");
+const glint = @import("glint");
+const surface = @import("surface.zig");
+const src = @import("source.zig");
+const seam = @import("input.zig");
+const Ast = std.zig.Ast;
+const Edit = glint.Report.Edit;
+
+/// The module every instrumented file imports for its counters, and the runner for its dump.
+pub const module = "preflight_coverage";
+/// Under the tree, the counters module's directory: its root and the map it embeds.
+pub const counters_directory = ".preflight-coverage";
+pub const counters_root = counters_directory ++ "/counters.zig";
+pub const map_name = "coverage.map";
+/// The map's first line, which names its form.
+pub const map_header = "preflight coverage map 1\n";
+
+/// glint's parsed file, as a project holds it.
+pub const File = @typeInfo(@FieldType(glint.Project.Source, "file")).pointer.child;
+
+/// A line's counters, by their numbers across the package.
+pub const Line = struct { line: u32, counters: []const u32 };
+/// An arm: where it starts, and its counter.
+pub const Arm = struct { line: u32, column: u32, counter: u32 };
+
+/// A file instrumented: its bytes, how many counters it holds (numbered from the `first` it was
+/// given), its lines and its arms, each line and column 1-based.
+pub const Instrumented = struct { bytes: []const u8, counters: u32, lines: []const Line, arms: []const Arm };
+
+const Kind = enum { body, excluded, container };
+const Region = struct { start: u32, end: u32, kind: Kind };
+/// Text put in at `at`; at one offset, by `order`. A closer that ends a statement's arm takes
+/// the statement's `;` into the arm's block (`semicolon`).
+const Insert = struct { at: u32, order: i64, text: []const u8, semicolon: bool = false };
+const Counter = struct { spans: std.ArrayList([2]u32) = .empty, arm: ?u32 = null };
+
+const Walk = struct {
+    a: std.mem.Allocator,
+    file: *const File,
+    tree: *const Ast,
+    first: u32,
+    regions: std.ArrayList(Region) = .empty,
+    /// Nodes in a statement's place: a block's statements, and arms of those that are.
+    statements: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
+    /// Blocks that are an arm: their first run's counter is the arm's.
+    arm_blocks: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
+    inserts: std.ArrayList(Insert) = .empty,
+    counters: std.ArrayList(Counter) = .empty,
+    labels: u32 = 0,
+
+    fn start(w: *const Walk, n: Ast.Node.Index) u32 {
+        return w.tree.tokenStart(w.tree.firstToken(n));
+    }
+
+    fn end(w: *const Walk, n: Ast.Node.Index) u32 {
+        const last = w.tree.lastToken(n);
+        return w.tree.tokenStart(last) + @as(u32, @intCast(w.tree.tokenSlice(last).len)); // safe: a token ends within the file, whose length glint holds in u32
+    }
+
+    fn hit(w: *Walk, counter: usize) ![]const u8 {
+        return w.a.print("if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{w.first + counter});
+    }
+
+    fn newCounter(w: *Walk) !usize {
+        try w.counters.append(w.a, .{});
+        return w.counters.items.len - 1;
+    }
+
+    /// An arm: a block is counted by its first run (`blocks`); any other expression is wrapped.
+    fn arm(w: *Walk, n: Ast.Node.Index, statement: bool) !void {
+        const tree = w.tree;
+        const tag = tree.nodeTag(n);
+        if (isBlock(tag)) return w.arm_blocks.put(w.a, n, {});
+        const c = try w.newCounter();
+        const s = w.start(n);
+        const e = w.end(n);
+        try w.counters.items[c].spans.append(w.a, .{ s, e });
+        w.counters.items[c].arm = s;
+        // Openers at one offset go outer first, closers inner first.
+        const width: i64 = e - s;
+        const open = try w.a.print("{{ {s}", .{try w.hit(c)});
+        if (statement) {
+            try w.statements.put(w.a, n, {});
+            // A switch, if or loop whose arms are blocks ends with `}` and takes no `;`.
+            const braced = tree.fullIf(n) != null or tree.fullWhile(n) != null or tree.fullFor(n) != null or tree.fullSwitch(n) != null;
+            const close: []const u8 = if (braced) " }" else "; }";
+            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = open });
+            // The statement's own `;`, where it ends with the arm, goes inside the arm's block.
+            const next = tree.lastToken(n) + 1;
+            if (next < tree.tokens.len and tree.tokenTag(next) == .semicolon) {
+                try w.inserts.append(w.a, .{ .at = tree.tokenStart(next), .order = width, .text = close, .semicolon = true });
+            } else try w.inserts.append(w.a, .{ .at = e, .order = width, .text = close });
+        } else if (noreturnish(tree, n) or assignment(tag)) {
+            // `x catch return e;`: the statement's `;` stays the statement's.
+            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = open });
+            try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
+        } else {
+            w.labels += 1;
+            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = try w.a.print("pfcov_{d}: {{ {s}break :pfcov_{d} ", .{ w.labels, try w.hit(c), w.labels }) });
+            try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
+        }
+    }
+
+    /// A block's runs of statements, each counted from its first; an empty block counts
+    /// itself.
+    fn block(w: *Walk, n: Ast.Node.Index) !void {
+        const tree = w.tree;
+        var buffer: [2]Ast.Node.Index = undefined;
+        const statements = tree.blockStatements(&buffer, n).?;
+        const is_arm = w.arm_blocks.contains(n);
+        if (statements.len == 0) {
+            const c = try w.newCounter();
+            if (is_arm) w.counters.items[c].arm = w.start(n);
+            try w.inserts.append(w.a, .{ .at = tree.tokenStart(tree.nodeMainToken(n)) + 1, .order = std.math.minInt(i64), .text = try w.hit(c) });
+            return;
+        }
+        var k: usize = 0;
+        while (k < statements.len) {
+            const c = try w.newCounter();
+            if (k == 0 and is_arm) w.counters.items[c].arm = w.start(n);
+            const run_start = w.start(statements[k]);
+            var at = run_start;
+            // `@branchHint` stays its block's first statement: the counter goes after it.
+            if (k == 0 and std.mem.eql(u8, tree.tokenSlice(tree.firstToken(statements[0])), "@branchHint")) {
+                at = tree.tokenStart(tree.lastToken(statements[0]) + 1) + 1;
+            }
+            var j = k;
+            while (j + 1 < statements.len and !w.transfers(statements[j])) j += 1;
+            try w.counters.items[c].spans.append(w.a, .{ run_start, w.end(statements[j]) });
+            try w.inserts.append(w.a, .{ .at = at, .order = std.math.minInt(i64) + 1, .text = try w.hit(c) });
+            k = j + 1;
+        }
+    }
+
+    /// Whether a statement may end its run: one holding a jump or a branch.
+    fn transfers(w: *const Walk, n: Ast.Node.Index) bool {
+        var t = w.tree.firstToken(n);
+        const last = w.tree.lastToken(n);
+        while (t <= last) : (t += 1) switch (w.tree.tokenTag(t)) {
+            .keyword_return, .keyword_break, .keyword_continue, .keyword_try, .keyword_unreachable, .keyword_if, .keyword_while, .keyword_for, .keyword_switch, .keyword_catch, .keyword_orelse => return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// The regions no counter goes in, and the containers between them and a function's body.
+    fn findRegions(w: *Walk) !void {
+        const tree = w.tree;
+        for (0..tree.nodes.len) |i| {
+            const n: Ast.Node.Index = @fromBackingInt(@intCast(i));
+            switch (tree.nodeTag(n)) {
+                .fn_decl => {
+                    const proto, const body = tree.nodeData(n).node_and_node;
+                    try w.regions.append(w.a, .{ .start = w.start(body), .end = w.end(body), .kind = if (w.runs(proto)) .body else .excluded });
+                },
+                .test_decl => {
+                    _, const body = tree.nodeData(n).opt_token_and_node;
+                    try w.regions.append(w.a, .{ .start = w.start(body), .end = w.end(body), .kind = .excluded });
+                },
+                .@"comptime" => try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .excluded }),
+                .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
+                    if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(n)), "@TypeOf"))
+                        try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .excluded });
+                },
+                .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing, .tagged_union, .tagged_union_trailing, .tagged_union_two, .tagged_union_two_trailing, .tagged_union_enum_tag, .tagged_union_enum_tag_trailing => try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .container }),
+                else => {},
+            }
+        }
+        std.mem.sort(Region, w.regions.items, {}, outerFirst);
+    }
+
+    /// Whether a function's body runs when the program does: not a naked function's, whose
+    /// body is the assembly alone, nor one's that returns a `type` or a comptime number, which
+    /// only an evaluation at compile time calls.
+    fn runs(w: *const Walk, proto: Ast.Node.Index) bool {
+        const tree = w.tree;
+        var buffer: [1]Ast.Node.Index = undefined;
+        const full = tree.fullFnProto(&buffer, proto) orelse return true;
+        if (full.ast.callconv_expr.unwrap()) |convention| {
+            var t = tree.firstToken(convention);
+            while (t <= tree.lastToken(convention)) : (t += 1) {
+                if (tree.tokenTag(t) == .identifier and std.mem.eql(u8, tree.tokenSlice(t), "naked")) return false;
+            }
+        }
+        if (full.ast.return_type.unwrap()) |returned| if (tree.nodeTag(returned) == .identifier) {
+            const name = tree.tokenSlice(tree.nodeMainToken(returned));
+            for ([_][]const u8{ "type", "comptime_int", "comptime_float" }) |only| if (std.mem.eql(u8, name, only)) return false;
+        };
+        return true;
+    }
+};
+
+fn outerFirst(_: void, x: Region, y: Region) bool {
+    return x.start < y.start or (x.start == y.start and x.end > y.end);
+}
+
+/// The innermost region at each offset, asked in order: regions nest as the syntax does.
+const Sweep = struct {
+    regions: []const Region,
+    next: usize = 0,
+    open: std.ArrayList(Region) = .empty,
+
+    fn kind(s: *Sweep, a: std.mem.Allocator, offset: u32) !?Kind {
+        while (s.next < s.regions.len and s.regions[s.next].start <= offset) : (s.next += 1) {
+            const r = s.regions[s.next];
+            while (s.open.items.len != 0 and s.open.items[s.open.items.len - 1].end <= r.start) _ = s.open.pop();
+            try s.open.append(a, r);
+        }
+        while (s.open.items.len != 0 and s.open.items[s.open.items.len - 1].end <= offset) _ = s.open.pop();
+        return if (s.open.items.len == 0) null else s.open.items[s.open.items.len - 1].kind;
+    }
+};
+
+fn isBlock(tag: Ast.Node.Tag) bool {
+    return switch (tag) {
+        .block, .block_two, .block_semicolon, .block_two_semicolon => true,
+        else => false,
+    };
+}
+
+/// An expression that never gives a value: `return`, `break`, `continue`, `unreachable`,
+/// `@panic`, `@trap`, `@compileError`.
+fn noreturnish(tree: *const Ast, n: Ast.Node.Index) bool {
+    return switch (tree.nodeTag(n)) {
+        .@"return", .@"break", .@"continue", .unreachable_literal => true,
+        .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
+            const name = tree.tokenSlice(tree.nodeMainToken(n));
+            for ([_][]const u8{ "@compileError", "@panic", "@trap" }) |never| if (std.mem.eql(u8, name, never)) return true;
+            return false;
+        },
+        else => false,
+    };
+}
+
+fn assignment(tag: Ast.Node.Tag) bool {
+    return switch (tag) {
+        .assign, .assign_mul, .assign_div, .assign_mod, .assign_add, .assign_sub, .assign_shl, .assign_shl_sat, .assign_shr, .assign_bit_and, .assign_bit_xor, .assign_bit_or, .assign_mul_wrap, .assign_add_wrap, .assign_sub_wrap, .assign_mul_sat, .assign_add_sat, .assign_sub_sat, .assign_destructure => true,
+        else => false,
+    };
+}
+
+/// `file` instrumented, its counters numbered from `first`. A file glint cannot parse is left as
+/// it is, with none: its build reports it.
+pub fn instrument(a: std.mem.Allocator, file: *const File, first: u32) !Instrumented {
+    if (file.status == .invalid_syntax or file.tree.errors.len != 0) return .{ .bytes = file.source, .counters = 0, .lines = &.{}, .arms = &.{} };
+    var w: Walk = .{ .a = a, .file = file, .tree = &file.tree, .first = first };
+    const tree = w.tree;
+    try w.findRegions();
+    // Statement places: each block's statements.
+    var buffer: [2]Ast.Node.Index = undefined;
+    for (0..tree.nodes.len) |i| {
+        const n: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.blockStatements(&buffer, n)) |statements| for (statements) |s| try w.statements.put(a, s, {});
+    }
+    // Every node but the root by where it starts, the wider first: an arm's statement place
+    // comes from the branch it belongs to, which is met first.
+    const by_position = try a.alloc(Ast.Node.Index, tree.nodes.len - 1);
+    for (by_position, 1..) |*n, i| n.* = @fromBackingInt(@intCast(i));
+    std.mem.sort(Ast.Node.Index, by_position, &w, struct {
+        fn before(walk: *const Walk, x: Ast.Node.Index, y: Ast.Node.Index) bool {
+            const xs = walk.start(x);
+            const ys = walk.start(y);
+            if (xs != ys) return xs < ys;
+            return walk.end(x) > walk.end(y);
+        }
+    }.before);
+    var arms: Sweep = .{ .regions = w.regions.items };
+    for (by_position) |n| {
+        if (try arms.kind(a, w.start(n)) != .body) continue;
+        const statement = w.statements.contains(n);
+        if (tree.fullIf(n)) |full| {
+            try w.arm(full.ast.then_expr, statement);
+            if (full.ast.else_expr.unwrap()) |e| {
+                // An `else if` is no arm of its own: its arms are.
+                if (tree.fullIf(e) == null) try w.arm(e, statement) else if (statement) try w.statements.put(a, e, {});
+            }
+        } else if (tree.fullWhile(n)) |full| {
+            try w.arm(full.ast.then_expr, true);
+            if (full.ast.else_expr.unwrap()) |e| try w.arm(e, statement);
+        } else if (tree.fullFor(n)) |full| {
+            try w.arm(full.ast.then_expr, true);
+            if (full.ast.else_expr.unwrap()) |e| try w.arm(e, statement);
+        } else if (tree.fullSwitch(n)) |full| {
+            for (full.ast.cases) |case| try w.arm(tree.fullSwitchCase(case).?.ast.target_expr, statement);
+        } else switch (tree.nodeTag(n)) {
+            .@"catch", .@"orelse" => {
+                _, const rhs = tree.nodeData(n).node_and_node;
+                try w.arm(rhs, false);
+            },
+            .@"defer", .@"errdefer" => try w.arm(tree.nodeData(n).node, true),
+            else => {},
+        }
+    }
+    var blocks: Sweep = .{ .regions = w.regions.items };
+    for (by_position) |n| {
+        if (!isBlock(tree.nodeTag(n))) continue;
+        if (try blocks.kind(a, w.start(n)) != .body) continue;
+        try w.block(n);
+    }
+    // The edits: the inserts in order, the first closer at a `;` taking it, any other there
+    // closing after it.
+    std.mem.sort(Insert, w.inserts.items, {}, struct {
+        fn before(_: void, x: Insert, y: Insert) bool {
+            return x.at < y.at or (x.at == y.at and x.order < y.order);
+        }
+    }.before);
+    const edits = try a.alloc(Edit, w.inserts.items.len);
+    var taken: ?u32 = null;
+    for (w.inserts.items, edits) |insert, *edit| {
+        edit.* = if (!insert.semicolon)
+            .{ .start = insert.at, .end = insert.at, .text = insert.text, .nests = true }
+        else if (taken == insert.at)
+            .{ .start = insert.at + 1, .end = insert.at + 1, .text = " }", .nests = true }
+        else
+            .{ .start = insert.at, .end = insert.at + 1, .text = insert.text, .nests = true };
+        if (insert.semicolon) taken = insert.at;
+    }
+    const edited = try glint.Fix.edit(a, file.source, edits);
+    return .{ .bytes = edited.bytes, .counters = @intCast(w.counters.items.len), .lines = try lines(a, &w), .arms = try armsOf(a, &w) };
+}
+
+/// Each line's counters: each token's is the innermost counter whose code holds it.
+fn lines(a: std.mem.Allocator, w: *const Walk) ![]const Line {
+    const tree = w.tree;
+    const Span = struct { start: u32, end: u32, counter: u32 };
+    var spans: std.ArrayList(Span) = .empty;
+    for (w.counters.items, 0..) |c, i| for (c.spans.items) |span| try spans.append(a, .{ .start = span[0], .end = span[1], .counter = @intCast(i) });
+    std.mem.sort(Span, spans.items, {}, struct {
+        fn before(_: void, x: Span, y: Span) bool {
+            return x.start < y.start or (x.start == y.start and x.end > y.end);
+        }
+    }.before);
+    var by_line: std.array_hash_map.Auto(u32, std.ArrayList(u32)) = .empty;
+    var open: std.ArrayList(Span) = .empty;
+    var next: usize = 0;
+    for (0..tree.tokens.len) |t| {
+        const token: Ast.TokenIndex = @intCast(t);
+        const at = tree.tokenStart(token);
+        while (next < spans.items.len and spans.items[next].start <= at) : (next += 1) {
+            const span = spans.items[next];
+            while (open.items.len != 0 and open.items[open.items.len - 1].end <= span.start) _ = open.pop();
+            try open.append(a, span);
+        }
+        while (open.items.len != 0 and open.items[open.items.len - 1].end <= at) _ = open.pop();
+        if (open.items.len == 0) continue;
+        switch (tree.tokenTag(token)) {
+            .l_brace, .r_brace, .semicolon, .comma, .r_paren, .doc_comment, .container_doc_comment, .eof => continue,
+            else => {},
+        }
+        const counter = w.first + open.items[open.items.len - 1].counter;
+        const entry = try by_line.getOrPut(a, w.file.line(at) + 1);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        if (std.mem.findScalar(u32, entry.value_ptr.items, counter) == null) try entry.value_ptr.append(a, counter);
+    }
+    const out = try a.alloc(Line, by_line.count());
+    for (out, by_line.keys(), by_line.values()) |*line, number, counters| line.* = .{ .line = number, .counters = counters.items };
+    return out;
+}
+
+fn armsOf(a: std.mem.Allocator, w: *const Walk) ![]const Arm {
+    var out: std.ArrayList(Arm) = .empty;
+    for (w.counters.items, 0..) |c, i| if (c.arm) |at| try out.append(a, .{ .line = w.file.line(at) + 1, .column = w.file.column(at), .counter = w.first + @as(u32, @intCast(i)) });
+    std.mem.sort(Arm, out.items, {}, struct {
+        fn before(_: void, x: Arm, y: Arm) bool {
+            return x.line < y.line or (x.line == y.line and x.column < y.column);
+        }
+    }.before);
+    return out.items;
+}
+
+/// One instrumented file of the map: its path under the package, and what `instrument` gave.
+pub const Mapped = struct { path: []const u8, instrumented: Instrumented };
+
+/// The map: its header, the package's counters, then each file (`F <path>`), its lines
+/// (`L <line> <counter>...`) and arms (`A <line> <column> <counter>`).
+pub fn writeMap(w: *std.Io.Writer, total: u32, files: []const Mapped) !void {
+    try w.writeAll(map_header);
+    try w.print("counters {d}\n", .{total});
+    for (files) |f| {
+        try w.print("F {s}\n", .{f.path});
+        for (f.instrumented.lines) |line| {
+            try w.print("L {d}", .{line.line});
+            for (line.counters) |c| try w.print(" {d}", .{c});
+            try w.writeByte('\n');
+        }
+        for (f.instrumented.arms) |arm_| try w.print("A {d} {d} {d}\n", .{ arm_.line, arm_.column, arm_.counter });
+    }
+}
+
+/// The counters module's root: the map's id (its bytes' hash, which each dump names), the map
+/// itself, and the counters.
+pub fn countersModule(a: std.mem.Allocator, id: []const u8, total: u32) ![]const u8 {
+    return a.print(
+        \\//! preflight's coverage counters, made by `preflight instrument` for this build alone.
+        \\pub const id = "{s}";
+        \\pub const map = @embedFile("{s}");
+        \\pub var counts: [{d}]u8 = @splat(0);
+        \\
+    , .{ id, map_name, total });
+}
+
+/// A map's id: the first 16 bytes of its SHA-256, in hex.
+pub fn mapId(map: []const u8) [32]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(map, &digest, .{});
+    return std.fmt.bytesToHex(digest[0..16].*, .lower);
+}
+
+/// Directories under a module root's that hold no source of its: caches and fetched packages.
+const skipped = [_][]const u8{ ".zig-cache", "zig-out", "zig-pkg", ".git" };
+
+/// `preflight instrument`: the package at `package`, its module roots `roots` (paths under it),
+/// copied into `out` with each Zig file the roots reach by a relative import instrumented, and the
+/// counters module and its map under `out/.preflight-coverage`. A file only embedded keeps its
+/// bytes.
+pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: []const []const u8) !void {
+    const a = c.a;
+    const cwd = std.Io.Dir.cwd();
+    var from = try cwd.openDir(c.io, package, .{ .iterate = true });
+    defer from.close(c.io);
+    try cwd.deleteTree(c.io, out);
+    var into = try cwd.createDirPathOpen(c.io, out, .{});
+    defer into.close(c.io);
+    // The roots' directories, each copied once: one under another is in it.
+    var directories: std.ArrayList([]const u8) = .empty;
+    for (roots) |root| try directories.append(a, std.Io.Dir.path.dirname(try surface.normalize(a, "", root)) orelse "");
+    std.mem.sort([]const u8, directories.items, {}, shorterFirst);
+    var copied: std.ArrayList([]const u8) = .empty;
+    for (directories.items) |directory| {
+        const inside = for (copied.items) |done| {
+            if (done.len == 0 or std.mem.eql(u8, done, directory) or (std.mem.startsWith(u8, directory, done) and directory[done.len] == '/')) break true;
+        } else false;
+        if (inside) continue;
+        try copied.append(a, directory);
+        try copyTree(c, from, into, directory);
+    }
+    // The files the roots reach, by relative imports.
+    var paths: std.ArrayList([]const u8) = .empty;
+    var texts: std.ArrayList([]const u8) = .empty;
+    var index: std.StringHashMapUnmanaged(void) = .empty;
+    for (roots) |root| {
+        const path = try surface.normalize(a, "", root);
+        if ((try index.getOrPut(a, path)).found_existing) continue;
+        try paths.append(a, path);
+    }
+    var next: usize = 0;
+    while (next < paths.items.len) : (next += 1) {
+        const bytes = seam.packageFile(c.io, from, paths.items[next], a) catch |err| switch (err) {
+            // An import of no file is the build's to report.
+            error.FileNotFound => {
+                try texts.append(a, "");
+                continue;
+            },
+            else => |e| return e,
+        };
+        try texts.append(a, bytes);
+        const facts = glint.token.scan(a, bytes, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // A file Zig's tokenizer refuses is the build's to report: its imports reach nothing.
+            error.InvalidLiteral, error.SourceTooLarge => continue,
+        };
+        for (facts.imports) |import| {
+            if (!std.mem.endsWith(u8, import.name, ".zig")) continue;
+            const target = surface.normalize(a, std.Io.Dir.path.dirname(paths.items[next]) orelse "", import.name) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            if ((try index.getOrPut(a, target)).found_existing) continue;
+            try paths.append(a, target);
+        }
+    }
+    const inputs = try a.alloc(glint.Project.Input, paths.items.len);
+    for (inputs, paths.items, texts.items) |*input, path, text| input.* = .{ .name = path, .bytes = text };
+    var project = try glint.Project.init(c.a, inputs, &.{}, .{ .lowering = false, .io = c.io });
+    defer project.deinit();
+    var mapped: std.ArrayList(Mapped) = .empty;
+    var total: u32 = 0;
+    for (paths.items, texts.items, 0..) |path, text, position| {
+        if (text.len == 0) continue;
+        const file = project.at(try project.fileAt(position)).file;
+        const instrumented = try instrument(a, file, total);
+        total += instrumented.counters;
+        try mapped.append(a, .{ .path = path, .instrumented = instrumented });
+        if (std.Io.Dir.path.dirname(path)) |parent| try into.createDirPath(c.io, parent);
+        try into.writeFile(c.io, .{ .sub_path = path, .data = instrumented.bytes });
+    }
+    var map: std.Io.Writer.Allocating = .init(a);
+    try writeMap(&map.writer, total, mapped.items);
+    const id = mapId(map.written());
+    try into.createDirPath(c.io, counters_directory);
+    try into.writeFile(c.io, .{ .sub_path = counters_directory ++ "/" ++ map_name, .data = map.written() });
+    try into.writeFile(c.io, .{ .sub_path = counters_root, .data = try countersModule(a, &id, total) });
+    c.report("instrument: {d} files, {d} counters\n", .{ mapped.items.len, total });
+}
+
+fn shorterFirst(_: void, x: []const u8, y: []const u8) bool {
+    return x.len < y.len or (x.len == y.len and std.mem.lessThan(u8, x, y));
+}
+
+/// `under` (a directory under the package, "" for its own) copied from `from` into `to`, the
+/// caches and fetched packages at any depth left out.
+fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8) !void {
+    var source = try from.openDir(c.io, if (under.len == 0) "." else under, .{ .iterate = true });
+    defer source.close(c.io);
+    if (under.len != 0) try to.createDirPath(c.io, under);
+    var walker = try source.walkSelectively(c.a);
+    defer walker.deinit();
+    while (try walker.next(c.io)) |entry| {
+        const path = if (under.len == 0) try c.a.dupe(u8, entry.path) else try std.Io.Dir.path.join(c.a, &.{ under, entry.path });
+        switch (entry.kind) {
+            .directory => {
+                const skip = for (skipped) |name| {
+                    if (std.mem.eql(u8, entry.basename, name)) break true;
+                } else false;
+                if (skip) continue;
+                try to.createDirPath(c.io, path);
+                try walker.enter(c.io, entry);
+            },
+            .file => try entry.dir.copyFile(entry.basename, to, path, c.io, .{}),
+            else => {},
+        }
+    }
+}
+
+/// `source` instrumented as the one file of a project, its counters from 0.
+fn instrumentedForTests(a: std.mem.Allocator, source: []const u8) !Instrumented {
+    var project = try glint.Project.init(a, &.{.{ .name = "probe.zig", .bytes = source }}, &.{}, .{ .lowering = false, .io = std.testing.io });
+    const instrumented = try instrument(a, project.at(try project.fileAt(0)).file, 0);
+    // The project's file is the edits' source: the bytes made of it outlive it.
+    const bytes = try a.dupe(u8, instrumented.bytes);
+    project.deinit();
+    const tree = try Ast.parse(a, try a.dupeSentinel(u8, bytes, 0), .{});
+    if (tree.errors.len != 0) {
+        std.log.err("instrumented, it does not parse:\n{s}", .{bytes});
+        return error.TestUnexpectedResult;
+    }
+    return .{ .bytes = bytes, .counters = instrumented.counters, .lines = instrumented.lines, .arms = instrumented.arms };
+}
+
+const probe =
+    \\const std = @import("std");
+    \\fn probe(x: u32, o: ?u32, e: anyerror!u32) !u32 {
+    \\    var n: u32 = 0;
+    \\    if (x > 10) {
+    \\        n += 1;
+    \\    } else n += 2;
+    \\    switch (x) {
+    \\        0 => n += 3,
+    \\        else => {},
+    \\    }
+    \\    while (n < 3) n += 1;
+    \\    for (0..x) |_| {
+    \\        n += 1;
+    \\    }
+    \\    n += o orelse 7;
+    \\    n += e catch 9;
+    \\    const k = if (x == 1) @as(u32, 4) else 5;
+    \\    errdefer n = 0;
+    \\    return n + k;
+    \\}
+    \\fn Wrapper(comptime T: type) type {
+    \\    return struct { t: T };
+    \\}
+    \\test "probe" {
+    \\    _ = try probe(1, null, 2);
+    \\}
+    \\
+;
+
+test "each arm is counted where it starts, a body's lines by their runs, and no test's or type function's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try instrumentedForTests(arena.allocator(), probe);
+    // if's then (a block) and else; two prongs; the while's body; the for's; orelse's and
+    // catch's right; the value if's two arms; errdefer's expression.
+    const want = [_][2]u32{ .{ 4, 17 }, .{ 6, 12 }, .{ 8, 14 }, .{ 9, 17 }, .{ 11, 19 }, .{ 12, 20 }, .{ 15, 19 }, .{ 16, 18 }, .{ 17, 27 }, .{ 17, 44 }, .{ 18, 14 } };
+    var arms: [want.len][2]u32 = undefined;
+    try std.testing.expectEqual(want.len, got.arms.len);
+    for (got.arms, &arms) |arm, *at| at.* = .{ arm.line, arm.column };
+    try std.testing.expectEqualSlices([2]u32, &want, &arms);
+    // Every line of probe's body holds a counter; its signature, the type function and the
+    // test hold none.
+    var counted: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (got.lines) |line| try counted.put(std.testing.allocator, line.line, {});
+    defer counted.deinit(std.testing.allocator);
+    for (3..20) |line| if (line != 10 and line != 14) {
+        if (!counted.contains(@intCast(line))) std.debug.print("line {d} holds no counter\n{s}\n", .{ line, got.bytes });
+        try std.testing.expect(counted.contains(@intCast(line)));
+    };
+    for ([_]u32{ 1, 2, 10, 14, 20, 21, 22, 23, 24, 25, 26 }) |line| try std.testing.expect(!counted.contains(line));
+}
+
+test "a statement's arm takes its `;` into the block it is wrapped in, an arm's value is its block's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try instrumentedForTests(arena.allocator(),
+        \\fn f(c: bool) u8 {
+        \\    if (c) g() else if (!c) g();
+        \\    defer if (c) g();
+        \\    return if (c) 1 else h() catch unreachable;
+        \\}
+    );
+    // The arms are numbered first, in the order they start, then each block's runs.
+    const want = comptime "fn f(c: bool) u8 {\n" ++
+        "    " ++ hitForTests(7) ++ "if (c) { " ++ hitForTests(0) ++ "g(); } else if (!c) { " ++ hitForTests(1) ++ "g(); }\n" ++
+        "    " ++ hitForTests(8) ++ "defer { " ++ hitForTests(2) ++ "if (c) { " ++ hitForTests(3) ++ "g(); } }\n" ++
+        "    " ++ hitForTests(9) ++ "return if (c) pfcov_1: { " ++ hitForTests(4) ++ "break :pfcov_1 1; } else pfcov_2: { " ++
+        hitForTests(5) ++ "break :pfcov_2 h() catch { " ++ hitForTests(6) ++ "unreachable; }; };\n}";
+    try std.testing.expectEqualStrings(want, got.bytes);
+}
+
+fn hitForTests(comptime counter: u32) []const u8 {
+    return std.fmt.comptimePrint("if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{counter});
+}

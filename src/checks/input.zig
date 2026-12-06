@@ -50,11 +50,19 @@ pub const Limit = enum {
     /// A program the held git's build made, read for what it links, or a portable build the
     /// held git's store keeps: git's largest program is tens of MB, a portable build under 100.
     program,
+    /// A coverage build's dump of one run's counters, a byte each, or the map they are numbered
+    /// by (`coverage.zig`): a few MB for the largest package's hundred thousand counters.
+    coverage,
+    /// A file of the package's site (`pages.zig`): an autodoc's sources archive, its docs'
+    /// archive whole.
+    site,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
             .record => 1024 * 1024,
             .program => 512 * 1024 * 1024,
+            .coverage => 64 * 1024 * 1024,
+            .site => 256 * 1024 * 1024,
         });
     }
 };
@@ -68,10 +76,16 @@ pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocato
 pub const Output = enum {
     /// A line or a few (`git --version`, `xcrun --show-sdk-path`).
     line,
+    /// A listing GitHub's API answers (`gh api`, a page of a run's artifacts).
+    listing,
+    /// An archive a program writes to its output (`gh api` of an artifact's zip).
+    archive,
 
     fn limit(output: Output) usize {
         return switch (output) {
             .line => 64 * 1024,
+            .listing => 4 * 1024 * 1024,
+            .archive => 256 * 1024 * 1024,
         };
     }
 };

@@ -83,6 +83,10 @@ pub fn main(init: std.process.Init) !void {
             const minutes = try checks.budget.minutes(&c, args.minutes, try c.options("ci/workflow.json"));
             try checks.budget.run(&c, checks.budget.Span.literal("1m").saturatingMul(minutes), args.store, args.fuzzer);
         },
+        .coverage => |args| try coverageCommand(&c, init, args),
+        .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.out, args.root),
+        .api_docs => |args| try checks.pages.apiDocs(&c, args.out, args.module),
+        .pages => |args| try pagesCommand(&c, init, args),
         .held_git => |args| try heldGitCommand(&c, init.environ_map, args),
         .held_git_pin => |args| try checks.heldgit.pin(&c, args.config, args.version),
         .pin => |args| try checks.workflow.checkPin(&c, args.manifest, args.config, args.ref),
@@ -119,6 +123,20 @@ pub fn main(init: std.process.Init) !void {
         },
     }
     if (c.errors != 0) return error.CheckFailed;
+}
+
+/// `coverage`: the coverage job's report of what its tests ran, in the job's summary too.
+fn coverageCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "coverage")) !void {
+    c.environ_map = init.environ_map;
+    c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+    try checks.coverage.run(c, args.package, args.cache, args.build);
+}
+
+/// `pages`: the package's site, assembled for the run's pages job, which says so in its summary.
+fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "pages")) !void {
+    c.environ_map = init.environ_map;
+    c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+    try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
 }
 
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,

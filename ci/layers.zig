@@ -4,6 +4,7 @@ const gantry = @import("gantry");
 pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "ZON sources", .patterns = &.{"src/zon.zig"} },
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
+    .{ .name = "held toolchain", .patterns = &.{ "src/held_toolchain.zig", "src/held_fetch.zig" } },
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/whole.zig" } },
     .{ .name = "test runner", .patterns = &.{ "src/runner/input.zig", "src/runner/tree.zig", "src/runner/dispatch.zig", "src/runner/debug_io.zig", "src/runner.zig", "src/bounded.zig", "src/bound.zig" } },
@@ -21,7 +22,7 @@ pub const layers: []const gantry.rules.Layer = &.{
 };
 pub const required = [_][]const u8{ "src/main.zig", "src/structure.zig", "src/build.zig", "src/runner.zig", "src/order.zig", "src/timings.zig", "src/watchdog.zig" };
 /// Roots a build compiles; nothing imports them.
-pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig" };
+pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig", "src/held_fetch.zig" };
 /// The modules the build helper injects into a package's test binaries.
 pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "preflight_order", .path = "src/order.zig" },

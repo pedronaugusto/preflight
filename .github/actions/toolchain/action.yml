@@ -1,5 +1,5 @@
 name: Toolchain
-description: Put preflight's checks and bay, built for one hosted runner, in .preflight-bin/<runner>; compiled once per pinned commit and runner, and never by the jobs that use them
+description: Put preflight's checks and bay, built for one hosted runner, in .preflight-bin/<runner>; fetched from the release a package pins by its tag, else compiled once per pinned commit and runner, and never by the jobs that use them
 inputs:
   preflight-ref:
     description: The preflight commit the caller is pinned to, checked out at .preflight
@@ -7,17 +7,38 @@ inputs:
   runner:
     description: The runner to build for (linux, linux-arm, macos, windows or windows-arm, or <runner>-zig-<version> for the jobs that build with that Zig); the toolchain job runs once per runner the tier's jobs run on
     required: true
+  held:
+    description: The caller's held-toolchain, the release's tag and each runner's asset's package hash as ci/workflow.json records them, under a pin by tag; empty under a pin by commit
+    required: false
+    default: ''
 outputs:
   source:
-    description: Where the toolchain came from, cache, published or built
-    value: ${{ steps.cache.outputs.cache-hit == 'true' && 'cache' || steps.published.outputs.found == 'true' && 'published' || 'built' }}
+    description: Where the toolchain came from, release, cache, published or built
+    value: ${{ inputs.held != '' && 'release' || steps.cache.outputs.cache-hit == 'true' && 'cache' || steps.published.outputs.found == 'true' && 'published' || 'built' }}
 runs:
   using: composite
   steps:
+    # A package pinned to a release by its tag runs the toolchain that release carries, the one
+    # its release tier ran: `zig fetch`ed, refused where its package hash is not the one the
+    # caller records (naming the asset, the release and both hashes), and nothing built. The
+    # pin's kind picks the path; neither is the other's fallback.
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      if: inputs.held != ''
+      with:
+        version: 0.17.0
+        use-cache: false
+    - name: Fetch the toolchain the pinned release carries
+      if: inputs.held != ''
+      shell: bash
+      env:
+        RUNNER: ${{ inputs.runner }}
+        HELD: ${{ inputs.held }}
+      run: zig run .preflight/src/held_fetch.zig -- "$RUNNER" ".preflight-bin/$RUNNER" --record "$HELD" --cache "$RUNNER_TEMP/held-fetch"
     # One runner's build per key: a release or nightly run of a commit takes the runners its
     # ci run built, and builds only the ones that run had no job on.
     - name: Restore the toolchain of this commit and runner
       id: cache
+      if: inputs.held == ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: .preflight-bin
@@ -26,7 +47,7 @@ runs:
     # one artifact per runner under this name, so the callers pinned to the commit take it.
     - name: Take the toolchain preflight built for this commit and runner
       id: published
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -46,12 +67,12 @@ runs:
     # Zig, one verified release each (src/zig_version.zig's `releases`), which the build refuses
     # any other Zig to make.
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      if: steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
+      if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
       with:
         version: ${{ endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' || '0.17.0' }}
         use-cache: false
     - name: Build the toolchain for the runner
-      if: steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
+      if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
       shell: bash
       env:
         RUNNER: ${{ inputs.runner }}
@@ -63,7 +84,7 @@ runs:
       shell: bash
       run: chmod +x .preflight-bin/*/*
     - name: Keep the toolchain for the next run of this commit and runner
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: .preflight-bin

@@ -614,6 +614,25 @@ iconv (the platform's own) and, on macOS, the fsmonitor daemon. Perl's, Python's
 commands, translations, PCRE and expat are left out, and a test that asks for one fails by
 the command's name.
 
+### Held toolchain
+
+A package that pins preflight by a release tag (`?ref=vX.Y.Z#<commit>`) runs the checks and
+bay that release carries, the ones its release tier ran, and builds none of them. preflight's
+own release and nightly runs pack each runner's toolchain as `toolchain-<runner>.tar.gz`, and
+`bay release` attaches each to the GitHub Release. `bay generate` records the release's tag
+and each runner's package hash in `ci/workflow.json`, fetching the assets once when the pin
+moves to another tag:
+
+```json
+{"toolchain": {"tag": "v0.20.0", "hashes": {"linux": "N-V-__8A...", "macos": "N-V-__8A..."}}}
+```
+
+and copies the record into the caller. The toolchain job `zig fetch`es its runner's asset and
+refuses one whose package hash is not the recorded one, naming the asset, the tag and both
+hashes. A package pinned by a commit records nothing and builds or takes the toolchain of
+that commit as before. The pin's kind picks the path, and neither is the other's fallback.
+The lint refuses a record for another tag, one under a commit pin, and none under a tag pin.
+
 ### Hosted gate
 
 The gate has three tiers, and a dispatched fuzz run. Every job of the ci tier ends within ten

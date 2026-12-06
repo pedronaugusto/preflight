@@ -47,6 +47,16 @@ pub fn with(a: std.mem.Allocator, v: Value, key: []const u8, member: Value) !Val
     };
     return .{ .object = try std.mem.concat(a, Member, &.{ members, &.{.{ .key = key, .value = member }} }) };
 }
+
+/// The object `v` without `key`, its other members in their order; `v` itself where it has no
+/// such key. As `with`, a new value, never `v` changed in place.
+pub fn without(a: std.mem.Allocator, v: Value, key: []const u8) !Value {
+    const members: []const Member = if (v == .object) v.object else return v;
+    var kept: std.ArrayList(Member) = .empty;
+    for (members) |member| if (!std.mem.eql(u8, member.key, key)) try kept.append(a, member);
+    if (kept.items.len == members.len) return v;
+    return .{ .object = kept.items };
+}
 /// What a context is lent is owned where it is opened (`owned.zig`).
 pub const OwnedDir = @import("../owned.zig").OwnedDir;
 pub const OwnedFile = @import("../owned.zig").OwnedFile;

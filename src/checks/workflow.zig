@@ -5,6 +5,7 @@ const src = @import("source.zig");
 const zon = @import("../zon.zig");
 const matrix = @import("matrix.zig");
 const heldgit = @import("heldgit.zig");
+const heldtoolchain = @import("heldtoolchain.zig");
 const family = @import("../family.zig");
 
 const template = @embedFile("caller.yml");
@@ -103,7 +104,12 @@ pub fn fingerprint(c: src.Context, manifest_path: []const u8) !u64 {
     return manifest.fingerprint;
 }
 
-pub fn pinned(c: src.Context, manifest_path: []const u8) ![]const u8 {
+/// A manifest's preflight pin: the commit the caller runs, and the release's tag where it pins
+/// one (`?ref=<tag>#<commit>`), whose runs fetch the toolchain the release carries; null for a
+/// pin by commit alone, whose runs build it.
+pub const Pin = struct { commit: []const u8, tag: ?[]const u8 = null };
+
+pub fn pinned(c: src.Context, manifest_path: []const u8) !Pin {
     var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
     const manifest = try std.zon.parse.fromSlice(Manifest, .{
         .gpa = c.a,
@@ -118,15 +124,15 @@ pub fn pinned(c: src.Context, manifest_path: []const u8) ![]const u8 {
     // A pin by release names the tag before the commit (`?ref=v0.2.0#<commit>`), as
     // `zig fetch` and bay write it; the commit after `#` is what the caller pins.
     const pinned_ref = url[repository.len..];
-    const pin = if (std.mem.startsWith(u8, pinned_ref, "#"))
-        pinned_ref[1..]
+    const pin: Pin = if (std.mem.startsWith(u8, pinned_ref, "#"))
+        .{ .commit = pinned_ref[1..] }
     else if (std.mem.startsWith(u8, pinned_ref, "?ref=")) tagged: {
         const hash = std.mem.findScalar(u8, pinned_ref, '#') orelse return error.InvalidPreflightPin;
         if (hash == "?ref=".len) return error.InvalidPreflightPin;
-        break :tagged pinned_ref[hash + 1 ..];
+        break :tagged .{ .commit = pinned_ref[hash + 1 ..], .tag = pinned_ref["?ref=".len..hash] };
     } else return error.InvalidPreflightRepository;
-    if (pin.len != 40) return error.InvalidPreflightPin;
-    for (pin) |byte| if (!std.ascii.isHex(byte) or std.ascii.isUpper(byte)) return error.InvalidPreflightPin;
+    if (pin.commit.len != 40) return error.InvalidPreflightPin;
+    for (pin.commit) |byte| if (!std.ascii.isHex(byte) or std.ascii.isUpper(byte)) return error.InvalidPreflightPin;
     return pin;
 }
 
@@ -135,8 +141,10 @@ pub fn pinned(c: src.Context, manifest_path: []const u8) ![]const u8 {
 /// preflight than the package's build calls (shakedown's run 43546396875: `lint --skip-glint`
 /// unknown to the caller's 132fb179, the build pinning c2f1d775), so a run refuses it by name
 /// before anything is built. A manifest naming preflight by path (preflight's own sample) runs
-/// the preflight it sits in, and is not compared.
-pub fn checkPin(c: *src.Context, manifest_path: []const u8, ref: []const u8) !void {
+/// the preflight it sits in, and is not compared. The toolchain the configuration at
+/// `config_path` records is the pinned release's, and none under a commit pin
+/// (`heldtoolchain.follows`): the run's toolchain job fetched the recorded release's.
+pub fn checkPin(c: *src.Context, manifest_path: []const u8, config_path: []const u8, ref: []const u8) !void {
     const pin = pinned(c.*, manifest_path) catch |err| switch (err) {
         error.MissingPublishedPreflightPin => {
             c.report("pin: {s} pins no published preflight; the run's is the caller's, {s}\n", .{ manifest_path, ref });
@@ -144,12 +152,25 @@ pub fn checkPin(c: *src.Context, manifest_path: []const u8, ref: []const u8) !vo
         },
         else => |e| return e,
     };
-    if (std.mem.eql(u8, pin, ref)) {
-        c.report("pin: {s} pins preflight {s}, the caller's\n", .{ manifest_path, ref });
-        return;
+    if (!std.mem.eql(u8, pin.commit, ref)) {
+        c.fail("pin: {s} pins preflight {s}, and the caller runs {s}: the caller was not made again at the re-pin, so this run would check the package with another preflight than its build calls; make it again (`bay generate`, or `zig build generate`) and commit it", .{ manifest_path, pin.commit, ref });
+        return error.StaleCaller;
     }
-    c.fail("pin: {s} pins preflight {s}, and the caller runs {s}: the caller was not made again at the re-pin, so this run would check the package with another preflight than its build calls; make it again (`bay generate`, or `zig build generate`) and commit it", .{ manifest_path, pin, ref });
-    return error.StaleCaller;
+    const recorded = heldtoolchain.parse(c.a, try c.options(config_path)) catch |err| switch (err) {
+        error.InvalidHeldToolchain => {
+            c.fail("pin: {s}: {s}", .{ config_path, heldtoolchain.problem });
+            return error.StaleCaller;
+        },
+        else => |e| return e,
+    };
+    heldtoolchain.follows(c.a, recorded, pin.tag, null) catch |err| switch (err) {
+        error.StaleHeldToolchain => {
+            c.fail("pin: {s}: {s}, and commit it with the caller it makes", .{ config_path, heldtoolchain.problem });
+            return error.StaleCaller;
+        },
+        else => |e| return e,
+    };
+    c.report("pin: {s} pins preflight {s}{s}, the caller's\n", .{ manifest_path, ref, if (pin.tag) |tag| try c.a.print(" ({s}, its toolchain recorded)", .{tag}) else "" });
 }
 
 /// The configuration at `path`, with the policy of the `preflight.json` beside it.
@@ -179,7 +200,7 @@ pub fn configuration(c: src.Context, path: []const u8) !src.Value {
 /// headed with `label`. With `existing`, the caller it replaces, a job of that caller the
 /// configuration does not declare, and `drops` does not name, refuses it.
 pub fn generate(c: src.Context, config: src.Value, manifest: []const u8, directory: []const u8, own: bool, label: []const u8, existing: ?[]const u8, drops: []const []const u8) ![]const u8 {
-    const pin = if (own) "" else try pinned(c, manifest);
+    const pin: Pin = if (own) .{ .commit = "" } else try pinned(c, manifest);
     const text = try render(c.a, config, pin, directory, own, label, try fingerprint(c, manifest));
     if (existing) |old| try keepsEveryJob(old, text, drops);
     return text;
@@ -256,7 +277,7 @@ fn minuteOfDay(seed: u64) u64 {
 
 /// The caller of `config`, pinned to `pin` (to the commit under test with `own`), gated in
 /// `directory`, its nightly tier at the time `seed` (the manifest's fingerprint) gives.
-pub fn render(a: std.mem.Allocator, config: src.Value, pin: []const u8, directory: []const u8, own: bool, workflow: []const u8, seed: u64) ![]const u8 {
+pub fn render(a: std.mem.Allocator, config: src.Value, pin: Pin, directory: []const u8, own: bool, workflow: []const u8, seed: u64) ![]const u8 {
     // Every writer in renderAllocating is memory-backed. Its only write
     // failure is allocation exhaustion; preserve the allocator error contract.
     return renderAllocating(a, config, pin, directory, own, workflow, seed) catch |err| switch (err) {
@@ -265,22 +286,24 @@ pub fn render(a: std.mem.Allocator, config: src.Value, pin: []const u8, director
     };
 }
 
-fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: []const u8, directory: []const u8, own: bool, workflow: []const u8, seed: u64) ![]const u8 {
+fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory: []const u8, own: bool, workflow: []const u8, seed: u64) ![]const u8 {
     if (config != .object) return error.InvalidWorkflowConfig;
     if (!own) {
-        if (pin.len != 40) return error.InvalidPreflightPin;
-        for (pin) |byte| if (!std.ascii.isHex(byte) or std.ascii.isUpper(byte)) return error.InvalidPreflightPin;
+        if (pin.commit.len != 40) return error.InvalidPreflightPin;
+        for (pin.commit) |byte| if (!std.ascii.isHex(byte) or std.ascii.isUpper(byte)) return error.InvalidPreflightPin;
     }
     try relative(directory, true);
     var matrices: std.Io.Writer.Allocating = .init(a);
     defer matrices.deinit();
     for (std.enums.values(matrix.Tier)) |tier| {
         const jobs = try matrix.plan(a, config, tier);
-        try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, try matrix.toolchainRunners(a, jobs) });
+        // preflight's own release run builds every runner's toolchain, which its release carries.
+        const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
+        try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, runners });
     }
-    const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin});
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@" };
-    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin, try src.writeJson(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config) };
+    const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@" };
+    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin.commit, try src.writeJson(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config), try heldToolchain(a, config, if (own) null else pin.tag) };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -307,6 +330,29 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: []const u8, di
 fn heldGit(a: std.mem.Allocator, config: src.Value) ![]const u8 {
     const held = (try heldgit.parse(config)) orelse return "''";
     return a.print("'{s}-{s}'", .{ held.version, held.sha256[0..12] });
+}
+
+/// The caller's `held-toolchain`: the toolchain recorded for the release the manifest pins
+/// (`tag`), for each runner the package's jobs take theirs on, which its toolchain job fetches;
+/// empty under a commit pin, whose toolchain job builds it. A record that does not follow the
+/// pin is refused by name (`matrix.problem`): `generate` records it.
+fn heldToolchain(a: std.mem.Allocator, config: src.Value, tag: ?[]const u8) ![]const u8 {
+    const recorded = heldtoolchain.parse(a, config) catch |err| {
+        if (err == error.InvalidHeldToolchain) matrix.problem = heldtoolchain.problem;
+        return err;
+    };
+    return heldtoolchain.caller(a, recorded, tag, try toolchainRunners(a, config)) catch |err| {
+        if (err == error.StaleHeldToolchain) matrix.problem = heldtoolchain.problem;
+        return err;
+    };
+}
+
+/// The runners the package's jobs take their toolchain on, in any tier, in the toolchain's
+/// order: what the held toolchain is recorded for.
+pub fn toolchainRunners(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
+    var jobs: std.ArrayList(matrix.Job) = .empty;
+    for (std.enums.values(matrix.Tier)) |tier| try jobs.appendSlice(a, try matrix.plan(a, config, tier));
+    return matrix.toolchainRunnerNames(a, jobs.items, .taken);
 }
 
 fn relative(path: []const u8, directory: bool) !void {
@@ -361,9 +407,9 @@ test "caller generation validates pins and output paths before replacing files" 
     for ([_][]const u8{ "../kept.yml", "/kept.yml", ".git/kept.yml", "kept.txt", "sub//kept.yml" }) |path| try std.testing.expectError(error.InvalidWorkflowPath, write(c, path, "changed"));
     try std.testing.expectEqualStrings("kept\n", try c.read("kept.yml"));
     const config = try src.parseValue(a, "{}");
-    try std.testing.expectError(error.InvalidPreflightPin, render(a, config, "main", ".", false, "ci.yml", 0));
-    try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null_value, "", ".", false, "ci.yml", 0));
-    try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d", "../escape", false, "ci.yml", 0));
+    try std.testing.expectError(error.InvalidPreflightPin, render(a, config, .{ .commit = "main" }, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null_value, .{ .commit = "" }, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, "../escape", false, "ci.yml", 0));
 }
 
 test "caller generation is deterministic with all tier matrices and refreshes its manifest pin" {
@@ -373,9 +419,9 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     const config = try src.parseValue(a, "{\"targets\":[\"x86_64-macos\",\"aarch64-macos\"],\"shards\":{\"windows\":2}}");
     const first_pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     const next_pin = "76b1366323da4700bc0dcd3e24f2d7c4ee0e0ce9";
-    const first = try render(a, config, first_pin, ".", false, "ci.yml", 0);
-    try std.testing.expectEqualStrings(first, try render(a, config, first_pin, ".", false, "ci.yml", 0));
-    const second = try render(a, config, next_pin, ".", false, "ci.yml", 0);
+    const first = try render(a, config, .{ .commit = first_pin }, ".", false, "ci.yml", 0);
+    try std.testing.expectEqualStrings(first, try render(a, config, .{ .commit = first_pin }, ".", false, "ci.yml", 0));
+    const second = try render(a, config, .{ .commit = next_pin }, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, second, first_pin) == null);
     try std.testing.expect(std.mem.find(u8, second, next_pin) != null);
     for (std.enums.values(matrix.Tier)) |tier| {
@@ -391,7 +437,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     }
     // A pin by release: the tag, then the commit the caller pins.
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dependencies = .{{ .preflight = .{{ .url = \"{s}?ref=v0.2.0#{s}\" }} }} }}", .{ repository, first_pin }) });
-    try std.testing.expectEqualStrings(first_pin, try pinned(c, "build.zig.zon"));
+    try std.testing.expectEqualStrings(first_pin, (try pinned(c, "build.zig.zon")).commit);
     for ([_][]const u8{ "?ref=v0.2.0", "?ref=#" ++ first_pin, "?ref=v0.2.0#main" }) |bad| {
         try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dependencies = .{{ .preflight = .{{ .url = \"{s}{s}\" }} }} }}", .{ repository, bad }) });
         try std.testing.expectError(error.InvalidPreflightPin, pinned(c, "build.zig.zon"));
@@ -404,16 +450,16 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     try std.testing.expectError(error.MissingPublishedPreflightPin, pinned(c, "build.zig.zon"));
     // A package developed with bay pins preflight as a dev dependency.
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dependencies = .{{}}, .dev_dependencies = .{{ .preflight = .{{ .url = \"{s}#{s}\" }} }} }}", .{ repository, first_pin }) });
-    try std.testing.expectEqualStrings(first_pin, try pinned(c, "build.zig.zon"));
+    try std.testing.expectEqualStrings(first_pin, (try pinned(c, "build.zig.zon")).commit);
     // A run's caller and its manifest name one preflight, or the run stops before it builds.
     var checked = c;
-    try checkPin(&checked, "build.zig.zon", first_pin);
-    try std.testing.expectError(error.StaleCaller, checkPin(&checked, "build.zig.zon", next_pin));
+    try checkPin(&checked, "build.zig.zon", "ci/workflow.json", first_pin);
+    try std.testing.expectError(error.StaleCaller, checkPin(&checked, "build.zig.zon", "ci/workflow.json", next_pin));
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dependencies = .{ .preflight = .{ .path = \"..\" } } }" });
-    try checkPin(&checked, "build.zig.zon", next_pin);
+    try checkPin(&checked, "build.zig.zon", "ci/workflow.json", next_pin);
     // A key the file does not hold is refused by name, never read as nothing.
     const unknown = try src.parseValue(a, "{\"test_job_timeout\":30}");
-    try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, first_pin, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, .{ .commit = first_pin }, ".", false, "ci.yml", 0));
     try std.testing.expect(std.mem.find(u8, matrix.problem, "test_job_timeout") != null);
 }
 
@@ -449,7 +495,7 @@ fn allocationRender(a: std.mem.Allocator) !void {
     // arena's growth, and verify its error cleanup against the leak checker.
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
-    const output = try render(arena.allocator(), parsed.value, "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d", ".", false, "ci.yml", 0);
+    const output = try render(arena.allocator(), parsed.value, .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, output, "nightly-matrix") != null);
 }
 
@@ -464,7 +510,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const base = try render(a, try src.parseValue(a, "{}"), pin, ".", false, "ci.yml", 0);
+    const base = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
     try keepsEveryJob("", base, &.{});
     try keepsEveryJob(base, base, &.{});
     // What an earlier generator wrote goes with it.
@@ -472,7 +518,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     const own = try std.mem.concat(a, u8, &.{ base, "  sizes:  # kept\n    needs: gate\n    runs-on: ubuntu-latest\n" });
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, base, &.{}));
     // Declared, the job is a gate job: in the matrices, with no job of its own to keep.
-    const declared = try render(a, try src.parseValue(a, "{\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), pin, ".", false, "ci.yml", 0);
+    const declared = try render(a, try src.parseValue(a, "{\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, declared, "\"step\":\"check-sizes\"") != null);
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, declared, &.{}));
     // Named to go, it goes.
@@ -485,7 +531,7 @@ test "every caller runs the ci tier on each push to a land/ branch and pull requ
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const plain = try render(a, try src.parseValue(a, "{}"), pin, ".", false, "ci.yml", 0x1234);
+    const plain = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
     try std.testing.expect(std.mem.find(u8, plain, "    branches: ['land/**']\n") != null);
     // main takes only fast-forwards of green land/ heads: a push there would run their commits again.
     try std.testing.expect(std.mem.find(u8, plain, "branches: [main") == null);
@@ -510,7 +556,7 @@ test "every caller runs the ci tier on main weekly, Monday at 03 UTC at its nigh
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     for ([_]u64{ 0x1234, 42, 7 }) |seed| {
-        const text = try render(a, try src.parseValue(a, "{}"), pin, ".", false, "ci.yml", seed);
+        const text = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", seed);
         const week = try weekly(a, seed);
         const night = try nightly(a, seed);
         // The two schedules, the nightly's daily and the ci tier's on Mondays, are distinct crons

@@ -210,11 +210,13 @@ pub const Skip = struct {
 pub const Pin = struct {
     ref: []const u8,
     manifest: []const u8 = "build.zig.zon",
+    config: []const u8 = "ci/workflow.json",
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Whether the package's manifest pins the preflight its caller runs: a hosted run's first check, so a caller not made again at a re-pin never runs an older preflight than the build calls",
+        .about = "Whether the package's manifest pins the preflight its caller runs, and the toolchain recorded is the pinned release's: a hosted run's first check, so a caller not made again at a re-pin never runs an older preflight than the build calls",
         .options = .{
             .ref = .{ .value_name = "COMMIT", .help = "The preflight commit the caller runs (its preflight-ref)" },
             .manifest = .{ .value_name = "FILE", .hint = .file, .help = "The manifest whose preflight pin is compared" },
+            .config = .{ .value_name = "FILE", .hint = .file, .help = "The workflow configuration whose toolchain record is compared" },
         },
     };
 };

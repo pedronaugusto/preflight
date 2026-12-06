@@ -3,6 +3,7 @@ const src = @import("source.zig");
 const strand = @import("strand");
 const keys = @import("keys.zig");
 const heldgit = @import("heldgit.zig");
+const heldtoolchain = @import("heldtoolchain.zig");
 const family = @import("../family.zig");
 const zig_version = @import("../zig_version.zig");
 
@@ -286,9 +287,23 @@ fn toolchainName(a: std.mem.Allocator, job: Job) error{ UnknownHost, OutOfMemory
 /// waits for the slowest build and not for their sum. Those its jobs run on, and Linux, where
 /// the run's own jobs run. The ci tier has no ARM job, and builds no ARM toolchain.
 pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
+    return src.writeJson(a, try toolchainRunnerNames(a, jobs, .taken), .{});
+}
+
+/// Every runner preflight builds a toolchain for, and each other Zig a job of `jobs` builds
+/// with, as `toolchainRunners` lists them: what preflight's own release run builds, and so
+/// the release carries (`held_toolchain.zig`), whether its own jobs take a runner's or only
+/// its nightly's do.
+pub fn everyToolchainRunner(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
+    return src.writeJson(a, try toolchainRunnerNames(a, jobs, .every), .{});
+}
+
+/// The runners a run of `jobs` takes the toolchain for (`.taken`), or every runner (`.every`),
+/// by name, in the toolchain's order.
+pub fn toolchainRunnerNames(a: std.mem.Allocator, jobs: []const Job, which: enum { taken, every }) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     for (toolchain_names, 0..) |runner, index| {
-        const taken = index == 0 or for (jobs) |job| {
+        const taken = which == .every or index == 0 or for (jobs) |job| {
             if (std.mem.eql(u8, job.os, runner.host) and job.zig == null) break true;
         } else false;
         if (taken) try names.append(a, runner.name);
@@ -300,7 +315,7 @@ pub fn toolchainRunners(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
             } else try names.append(a, name);
         };
     }
-    return src.writeJson(a, names.items, .{});
+    return names.items;
 }
 
 /// A job's cache scope: everything that changes what it builds and runs.
@@ -1231,6 +1246,10 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     if (config != .object) return error.InvalidWorkflowConfig;
     _ = heldgit.parse(config) catch |err| {
         problem = heldgit.problem;
+        return err;
+    };
+    _ = heldtoolchain.parse(a, config) catch |err| {
+        if (err == error.InvalidHeldToolchain) problem = heldtoolchain.problem;
         return err;
     };
     for (config.object) |member| {

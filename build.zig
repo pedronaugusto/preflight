@@ -249,6 +249,9 @@ pub fn dev(b: *std.Build, _: type) void {
     // The bound's tests run its program as the build puts it before a run: Debug, as there.
     const bound = b.addExecutable(.{ .name = "preflight-bound", .root_module = b.createModule(.{ .root_source_file = package.path("src/bound.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("bound", bound.getEmittedBin());
+    // The held toolchain's tests run the program the toolchain job runs (`zig run`): Debug, as there.
+    const held_fetch = b.addExecutable(.{ .name = "preflight-held-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/held_fetch.zig"), .target = target, .optimize = .debug }) });
+    options.addOptionPath("held_fetch", held_fetch.getEmittedBin());
     // The fetch tests run the Zig the build runs, as the consumer check does.
     options.addOption([]const u8, "zig", b.graph.zig_exe);
     // The sample as every fixture takes it (src/testing/fixture_shape.zig), written before the

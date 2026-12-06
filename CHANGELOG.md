@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A package pinned to a preflight release by its tag runs the toolchain that release carries and builds none (the held toolchain): `bay generate` records the tag and each runner's package hash in ci/workflow.json (`toolchain`) and the caller (`held-toolchain`), and the toolchain job `zig fetch`es its runner's `toolchain-<runner>.tar.gz` and refuses another hash, naming the asset, the tag and both hashes. preflight's release and nightly runs offer each runner's toolchain to the release as `release-toolchain-<runner>.tar.gz`, which `bay release` attaches. A commit pin records nothing and builds as before; `preflight pin --config` reads the record, and the lint refuses one that does not follow the pin.
+  1. Run `bay generate` after pinning a release by its tag: it records the toolchain and regenerates the caller.
 - `zig build fix` rewrites each source in a form the Zig release took out of the language (`[_]T{e} ** n`, as `@as([n]T, @splat(e))`) before the configured build and the compiled roots read it, as neither could while it does not parse (`glint.Dropped`); a repetition glint does not rewrite is named for a person, line by line. The `deprecations` codemod did this as a step of its own.
 
 - The lint refuses an option ci/workflow.json hands a tier's job (in `build_args`, a tier's `suite_args`, a target's or a job's `args`) that the build does not declare, naming the job and where the option is given: the job's configure refuses it, on the hosted run and nowhere before (strand's legs passing `-Dschema` after strand dropped it). The lint dropped such an option from its reading of the job without a word.

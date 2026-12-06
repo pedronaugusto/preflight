@@ -10,6 +10,8 @@ const actions = @import("actions.zig");
 const workflow = @import("workflow.zig");
 const matrix = @import("matrix.zig");
 const attributes = @import("attributes.zig");
+const heldtoolchain = @import("heldtoolchain.zig");
+const held_toolchain = @import("../held_toolchain.zig");
 
 /// Adds `sdk_targets` and `fuzzed` to a gate configuration, read from the build in the gate's directory.
 pub const Sdk = *const fn (*src.Context, *src.Value, []const u8) anyerror!void;
@@ -225,13 +227,17 @@ fn gateOf(text: []const u8) ?[]const u8 {
 const own_ref = "preflight-ref: ${{ github.sha }}\n";
 
 /// The caller at `path` (from the repository's top), `existing` if there is one, as
-/// `generate` makes it now for the package's pins and configuration.
-fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8) ![]const u8 {
+/// `generate` makes it now for the package's pins and configuration. With `releases`, where
+/// the held toolchain is fetched from, its record is first made to follow the pin
+/// (`heldtoolchain.sync`): `generate` records it, and every other reader only reads it.
+fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8, releases: ?[]const u8) ![]const u8 {
     const given = if (std.mem.eql(u8, found.config, "ci/workflow.json")) null else found.config;
     const label = try workflow.heading(c.a, given, path, found.working_directory, own, c.stepCommand("generate"));
     var config = try workflow.configuration(c.*, found.config);
     if (sdk) |add| try add(c, &config, found.gate);
-    return workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops) catch |err| {
+    return followed(c, config, found, own, manifest, label, existing, drops, releases) catch |err| {
+        // Said where it failed.
+        if (err == error.CheckFailed) return error.CallerRefused;
         if (err == error.UndeclaredCallerJob) {
             c.fail("generate: {s} holds the job {s}, which {s} does not declare; declare it in jobs, or let it go with `generate -- --drop {s}`", .{ path, workflow.undeclared, found.config, workflow.undeclared });
         } else if (matrix.problem.len != 0) {
@@ -239,6 +245,18 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
         } else c.fail("generate: {s} cannot be generated again: {t}", .{ path, err });
         return error.CallerRefused;
     };
+}
+
+/// The caller `config` generates, its held toolchain's record first made to follow the pin
+/// where `releases` is given (`generateCaller`).
+fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8) ![]const u8 {
+    var config = given;
+    if (releases) |from| {
+        const pin: workflow.Pin = if (own) .{ .commit = "" } else try workflow.pinned(c.*, manifest);
+        const record = try heldtoolchain.sync(c, found.config, pin.tag, try workflow.toolchainRunners(c.a, config), from);
+        config = if (record) |value| try src.with(c.a, config, heldtoolchain.key, value) else try src.without(c.a, config, heldtoolchain.key);
+    }
+    return workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
 }
 
 /// `c` reading and writing from `top`, the repository's top opened.
@@ -259,7 +277,7 @@ fn requireCurrentCaller(c: *src.Context, found: Caller, sdk: ?Sdk) !void {
     const existing = try at_top.read(path);
     const own = std.mem.find(u8, existing, own_ref) != null;
     const before = c.errors;
-    if (!std.mem.eql(u8, existing, try generateCaller(c, found, sdk, path, existing, own, "build.zig.zon", &.{})))
+    if (!std.mem.eql(u8, existing, try generateCaller(c, found, sdk, path, existing, own, "build.zig.zon", &.{}, null)))
         c.fail("{s} is not what generate makes for this package's pins and {s}: run `{s}` and commit it", .{ path, found.config, c.stepCommand("generate") });
     // The checkout's line endings are generate's too: a repository without the file, or with
     // another, has a Windows checkout write CRLF into what its tests read.
@@ -318,7 +336,7 @@ pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
 /// What `generate` is given: where the planned jobs run when not the package's directory,
 /// the configuration when not the caller's, whether it is preflight's own caller, the
 /// manifest whose preflight pin the caller names, and jobs of the old caller to let go.
-pub const Request = struct { working_directory: ?[]const u8 = null, config: ?[]const u8 = null, own: bool = false, manifest: []const u8 = "build.zig.zon", drops: []const []const u8 = &.{} };
+pub const Request = struct { working_directory: ?[]const u8 = null, config: ?[]const u8 = null, own: bool = false, manifest: []const u8 = "build.zig.zon", drops: []const []const u8 = &.{}, releases: []const u8 = held_toolchain.releases };
 
 /// `generate`: the package's caller made again where it is, or, when it has none, made at
 /// `.github/workflows/ci.yml` at the repository's top, its jobs run in the package's
@@ -337,7 +355,7 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     const path = try c.a.print(".github/workflows/{s}", .{found.name});
     const existing = if (try at_top.exists(path)) try at_top.read(path) else null;
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
-    const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops);
+    const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops, request.releases);
     // The repository's .gitattributes beside it, made again where it is not what it should be.
     const wanted = try attributesFor(c, found);
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;

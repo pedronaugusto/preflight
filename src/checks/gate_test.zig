@@ -50,7 +50,7 @@ const Package = struct {
         const config = "{}\n";
         try p.write("ci/workflow.json", config);
         const parsed = try src.parseValue(a, config);
-        try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, pin, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
+        try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, ".", &problem));
         try p.git(&.{ "add", "-A" });

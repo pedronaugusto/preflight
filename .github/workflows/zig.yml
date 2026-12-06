@@ -52,6 +52,10 @@ on:
         description: The package's held git (`git` in ci/workflow.json), by its release and its tarball's hash, which names its build's cache; empty for none
         type: string
         default: ''
+      held-toolchain:
+        description: The toolchain the preflight release the package pins carries, as ci/workflow.json records it (`toolchain`, the release's tag and each runner's asset's package hash), which the toolchain job fetches and refuses where a hash differs; empty under a pin by commit, whose toolchain job builds it
+        type: string
+        default: ''
 # Each job names its own token's permissions, every one read-only.
 permissions: {}
 jobs:
@@ -91,6 +95,7 @@ jobs:
         with:
           preflight-ref: ${{ inputs.preflight-ref }}
           runner: ${{ matrix.runner }}
+          held: ${{ inputs.held-toolchain }}
       # preflight keeps its own run's toolchain ninety days, one artifact per runner, for the
       # callers pinned to its commit; a caller's run keeps it for the run.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -99,6 +104,24 @@ jobs:
           path: .preflight-bin
           include-hidden-files: true
           retention-days: ${{ github.repository == 'pedronaugusto/preflight' && 90 || 1 }}
+          overwrite: true
+      # preflight's release and nightly runs offer each runner's toolchain, the one their jobs
+      # take, to the release cut from their commit: `bay release` attaches each `release-<file>`
+      # of the runs a release names as its proof to its GitHub Release, never built again, and a
+      # package pinned to the release fetches it by the package hash it records. Either run
+      # builds every runner's (a release run every one, `generate` lists them for preflight's
+      # own caller), whichever of them the proof names.
+      - name: Pack the toolchain the release carries
+        if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: tar -czf "$RUNNER_TEMP/toolchain-$RUNNER.tar.gz" -C ".preflight-bin/$RUNNER" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
+        with:
+          name: release-toolchain-${{ matrix.runner }}.tar.gz
+          path: ${{ runner.temp }}/toolchain-${{ matrix.runner }}.tar.gz
+          retention-days: 90
           overwrite: true
   # What the run checks before its gate, with the Linux toolchain: the pin, and for a
   # dispatched ci run whether only documentation changed. A job apart from the toolchain's,

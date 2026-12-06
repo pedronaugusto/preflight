@@ -273,8 +273,45 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
     try std.testing.expectEqual(@as(usize, 1), (try matrix.plan(a, config, .fuzz)).len);
     for (std.enums.values(matrix.Tier)) |tier| {
         const jobs = try matrix.plan(a, config, tier);
-        try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, try matrix.toolchainRunners(a, jobs) }));
+        // preflight's own release run builds every runner's toolchain, which its release carries.
+        const runners = if (tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
+        try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, runners }));
     }
+    try contains(caller, "      held-toolchain: ''\n");
+}
+
+test "under a tag pin the toolchain job fetches the release's toolchain and refuses another, building nothing; preflight's release and nightly runs offer theirs to the release" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    const built = try job(workflow, "toolchain");
+    try contains(workflow, "      held-toolchain:\n");
+    try contains(built, "held: ${{ inputs.held-toolchain }}");
+    const action = try read(a, ".github/actions/toolchain/action.yml");
+    // The pin kind picks the path: a recorded toolchain is fetched by its program, which
+    // refuses another hash, and nothing is built, restored, or saved.
+    const fetch = std.mem.find(u8, action, "- name: Fetch the toolchain the pinned release carries") orelse return error.TestExpectedFetch;
+    const fetch_step = action[fetch..][0 .. std.mem.find(u8, action[fetch + 1 ..], "\n    - ") orelse action.len - fetch];
+    try contains(fetch_step, "if: inputs.held != ''");
+    // It runs on the hosted jobs' Zig, as the release built it.
+    try contains(action, try a.print("      if: inputs.held != ''\n      with:\n        version: {s}\n", .{matrix.hosted_zig}));
+    try contains(fetch_step, "zig run .preflight/src/held_fetch.zig -- \"$RUNNER\" \".preflight-bin/$RUNNER\" --record \"$HELD\"");
+    var steps = std.mem.splitSequence(u8, action, "\n    - ");
+    var built_steps: usize = 0;
+    while (steps.next()) |step| {
+        const builds = std.mem.find(u8, step, "zig build") != null or std.mem.find(u8, step, "actions/cache/") != null;
+        if (!builds) continue;
+        built_steps += 1;
+        try contains(step, "inputs.held == ''");
+    }
+    try std.testing.expect(built_steps >= 3);
+    // preflight's release and nightly runs pack each runner's toolchain and offer it as
+    // `release-toolchain-<runner>.tar.gz`, which bay release attaches as that file.
+    const own = "github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')";
+    try contains(built, try a.print("if: {s}\n", .{own}));
+    try contains(built, "tar -czf \"$RUNNER_TEMP/toolchain-$RUNNER.tar.gz\" -C \".preflight-bin/$RUNNER\" .");
+    try contains(built, "name: release-toolchain-${{ matrix.runner }}.tar.gz");
 }
 
 test "hosted prepare makes one attempt and a prepared gate keeps before-tests without repeating setup" {

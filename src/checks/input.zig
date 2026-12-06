@@ -25,7 +25,9 @@ pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || st
 
 /// `command` run to its end through conduit, which kills what it started if the run is
 /// abandoned, each stream held to `limit`; a program that writes more fails the run
-/// (`error.StreamTooLong`), as std's run did.
+/// (`error.StreamTooLong`), as std's run did. A stream something the program started still
+/// holds when the drain ends (conduit's `stdoutHeld`) is not too long: all the program wrote
+/// is there.
 fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) RunError!Ran {
     const cwd: ?[]const u8 = switch (command.cwd) {
         .inherit => null,
@@ -78,6 +80,17 @@ pub const Output = enum {
 /// program that writes more fails the run (`error.StreamTooLong`).
 pub fn run(gpa: std.mem.Allocator, io: std.Io, command: Command, output: Output) RunError!Ran {
     return collect(gpa, io, command, output.limit());
+}
+
+test "a short output something the program started still holds is the run's, not a stream too long" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    // relic's credential test on riscv64: git wrote two lines and died, and the helper it
+    // started, slow under emulation, still held its streams when the drain ended.
+    const ran = try run(std.testing.allocator, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", "printf 'two\\nlines\\n'; sleep 3 &" } }, .line);
+    defer std.testing.allocator.free(ran.stdout);
+    defer std.testing.allocator.free(ran.stderr);
+    try std.testing.expectEqualStrings("two\nlines\n", ran.stdout);
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
 }
 
 test "a read past its limit fails, and one within it is the file's bytes" {

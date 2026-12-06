@@ -109,8 +109,8 @@
         // under a deadline and bounds what it collects. Pinned at its main's commit until its
         // release, as the bootstrap rule allows.
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit#d10af841d5225fc9da6e3b9eb427db06a079280e",
-            .hash = "conduit-0.10.6-4rIA70KmFwCI_yDUecs8NxoYn9okrUTLYjpYaPPTQYa9",
+            .url = "git+https://github.com/pedronaugusto/conduit#57f07d3a4b2bdccd821dd358f19d464fad14b03a",
+            .hash = "conduit-0.10.6-4rIA75zJFwAGzkXSLw74dHj9ilAWYpuxHPKkRv5eAdMJ",
             .lazy = true,
         },
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and

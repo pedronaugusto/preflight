@@ -77,26 +77,6 @@ test "a manifest declares a package among its dependencies or its development on
     try std.testing.expect(!try declares(&c, "shakedown"));
 }
 
-/// A package by its identity: the name and fingerprint its `build.zig.zon` gives, each where
-/// written. glint knows a library (aegis) by both, under whatever name a program imports it.
-pub const Identity = struct { name: []const u8 = "", fingerprint: ?u64 = null };
-
-/// The identity `text`, a `build.zig.zon`, gives; null where it is not one.
-pub fn identity(a: std.mem.Allocator, text: []const u8) !?Identity {
-    const manifest = (try parse(a, text)) orelse return null;
-    var found: Identity = .{};
-    if (field(manifest, "name")) |value| if (value == .enum_literal) {
-        found.name = try a.dupe(u8, value.enum_literal.get(manifest.zoir));
-    };
-    if (field(manifest, "fingerprint")) |value| if (value == .int_literal) {
-        found.fingerprint = switch (value.int_literal) {
-            .small => |small| std.math.cast(u64, small),
-            .big => |big| big.toInt(u64) catch null,
-        };
-    };
-    return found;
-}
-
 const Parsed = struct { zoir: *const std.zig.Zoir, root: std.zig.Zoir.Node };
 
 fn parsed(c: *src.Context) !Parsed {

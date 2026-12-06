@@ -181,7 +181,8 @@ const Roots = struct {
     /// file), each test's root module and each of its artifacts' root modules: it references the module's public declarations and
     /// those of each public container reached through them, at any depth, so a function a
     /// library ships is compiled where nothing calls it. A generic function stays uncompiled, as
-    /// no instance of it is asked for, and a declaration whose value is a bare `@compileError`
+    /// no instance of it is asked for, and so do a type function's instance's members (a map, an
+    /// atomic of the package's type), whose methods may refuse its arguments and compile where called, and a declaration whose value is a bare `@compileError`
     /// unnamed (`preflight poisoned` lists them, read from the sources): it exists to refuse its
     /// use, and naming it fails the compile.
     fn api(r: *Roots, package: *std.Build) void {
@@ -489,6 +490,14 @@ const api_source =
     \\    return false;
     \\}
     \\
+    \\/// Whether `T` is a type function's instance, or a container declared in one: Zig names it
+    \\/// with the function's arguments. Its methods are compiled where a program calls them, as
+    \\/// Zig compiles them: some refuse its arguments (a map's `init` with a context that holds
+    \\/// state, an atomic's `fetchAdd` of an enum), so the root names none of them.
+    \\fn instance(comptime T: type) bool {
+    \\    return std.mem.indexOfScalar(u8, @typeName(T), '(') != null;
+    \\}
+    \\
     \\fn container(comptime T: type) bool {
     \\    return switch (@typeInfo(T)) {
     \\        .@"struct", .@"enum", .@"union", .@"opaque" => true,
@@ -496,7 +505,8 @@ const api_source =
     \\    };
     \\}
     \\
-    \\/// `root` and each public container reached through its public declarations, each once.
+    \\/// `root` and each public container reached through its public declarations, each once; a
+    \\/// type function's instance is reached as a type, its members unnamed (`instance`).
     \\fn closure(comptime root: type) []const type {
     \\    comptime {
     \\        @setEvalBranchQuota(100_000_000);
@@ -509,6 +519,7 @@ const api_source =
     \\                if (@TypeOf(@field(T, name)) != type) continue;
     \\                const value = @field(T, name);
     \\                if (!container(value)) continue;
+    \\                if (instance(value)) continue;
     \\                if (std.mem.indexOfScalar(type, found, value) == null) found = found ++ [_]type{value};
     \\            }
     \\        }

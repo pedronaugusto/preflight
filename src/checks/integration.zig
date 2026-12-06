@@ -531,6 +531,52 @@ test "the compiled roots wait on no program a test's options name: each path opt
     _ = try compiledRoots(a, tmp.dir);
 }
 
+test "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const source = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    // Two public instances whose methods refuse their arguments where Zig analyzes them: a map
+    // whose context holds state, so `init`, `put` and the rest cannot infer it (a package's
+    // set of names, folded or not), and a cell whose `add` refuses a type with no arithmetic
+    // (as `aegis.Atomic(E).fetchAdd` refuses an enum). Neither method is called, so neither is
+    // analyzed in a program; naming each, as the root did, failed its compile.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{
+        source,
+        \\
+        \\pub const Names = std.HashMapUnmanaged([]const u8, void, NameContext, std.hash_map.default_max_load_percentage);
+        \\pub const NameContext = struct {
+        \\    fold: bool,
+        \\    pub fn hash(c: NameContext, key: []const u8) u64 {
+        \\        _ = c;
+        \\        return std.hash.Wyhash.hash(0, key);
+        \\    }
+        \\    pub fn eql(c: NameContext, x: []const u8, y: []const u8) bool {
+        \\        _ = c;
+        \\        return std.mem.eql(u8, x, y);
+        \\    }
+        \\};
+        \\
+        \\pub fn Cell(comptime T: type) type {
+        \\    return struct {
+        \\        value: T,
+        \\        pub fn add(cell: *@This(), n: T) void {
+        \\            if (@typeInfo(T) != .int) @compileError("add needs a type with arithmetic");
+        \\            cell.value += n;
+        \\        }
+        \\    };
+        \\}
+        \\pub const Raised = enum(u8) { no, yes };
+        \\pub const Flag = Cell(Raised);
+        \\
+    }) });
+    _ = try compiledRoots(a, tmp.dir);
+}
+
 /// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
 /// x86_64 Linux as the lint configures it.
 fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {

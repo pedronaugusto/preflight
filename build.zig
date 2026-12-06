@@ -132,6 +132,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "the watchdog ends a test that deadlocks, by name, and lets a test a throttle slows run on far past its limit" },
     .{ .part = 1, .name = "the tests' process ends with the runner the build kills" },
     .{ .part = 2, .name = "the consumer check builds the package as a dependency with nothing fetched" },
+    .{ .part = 2, .name = "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" },
     .{ .part = 2, .name = "a package wired without bay, as sample/zero is, asks its consumers to fetch no preflight" },
     .{ .part = 2, .name = "a test runner of its own fails by name while the watchdog is on" },
     .{ .part = 2, .name = "a test runner of its own runs with the watchdog off, and fails by name when the tests are sharded" },

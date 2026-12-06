@@ -82,6 +82,11 @@ runs:
         echo "ZIG_GLOBAL_CACHE_DIR=${RUNNER_TEMP}/zig-global" >> "$GITHUB_ENV"
         # The store of the package's held git (`preflight held-git`), which the job caches.
         echo "PREFLIGHT_GIT_STORE=${RUNNER_TEMP}/preflight-git" >> "$GITHUB_ENV"
+        # Zig 0.17 writes a configuration into the package cache's tmp/ without making it (Maker's
+        # configure), and a run that finds its configure script compiled in a restored cache
+        # makes nothing else there first: "configuration failed: FileNotFound" (comlink's ci
+        # 47667724838). The restore keeps only what Zig addresses by content, so tmp/ is made here.
+        mkdir -p "$ZIG_LOCAL_CACHE_DIR/tmp"
         # When the job started, near enough, for the deadline its test runners keep.
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
@@ -159,7 +164,10 @@ runs:
     # earlier entry of its kind: Zig's cache is addressed by content, so what a run finds
     # only spares it work. The save prunes what no run made in 14 days and saves nothing
     # past its size (the save action); the CPU is in the key, as a host's objects are its
-    # model's.
+    # model's. It is every directory Zig keeps there by content: the objects (o), the manifests
+    # that name them (h), the ZIR (z) and the configurations (c), each manifest's output with it,
+    # as a manifest restored without its configuration is a hit on a file that is not there.
+    # The scratch directory (tmp) is made, not kept (the step that keeps Zig's caches apart).
     - name: Restore the package's compile cache
       id: compiled
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -168,6 +176,7 @@ runs:
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/o
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
+          ${{ env.ZIG_LOCAL_CACHE_DIR }}/c
         key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}
         restore-keys: |
           zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-

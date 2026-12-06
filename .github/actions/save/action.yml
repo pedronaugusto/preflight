@@ -45,6 +45,9 @@ runs:
     # time, so a restored one is as old as the run that made it, and one still in use is
     # compiled again once), and a cache past 2 GiB, near 1 GiB compressed, is not saved,
     # named in the summary. strand's macOS Debug ci-test makes 576 MiB, 141 MiB compressed.
+    # The configurations (c) are kept whatever their age: a run that uses one rewrites its
+    # manifest (h) and only reads it, so one pruned by its own age is one a kept manifest still
+    # names, which Zig reads and fails on. Each is about 100 KiB, within the bound with the rest.
     - name: Bound the package's compile cache
       id: compiled
       if: always() && inputs.compiled-hit != 'true' && inputs.compiled-key != ''
@@ -57,8 +60,9 @@ runs:
           find "$cache/$part" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2> /dev/null || true
           [ -n "$(ls -A "$cache/$part" 2> /dev/null)" ] && made=true
         done
+        [ -n "$(ls -A "$cache/c" 2> /dev/null)" ] && made=true
         if [ "$made" = true ]; then
-          kib=$(du -sk "$cache/o" "$cache/h" "$cache/z" 2> /dev/null | awk '{ total += $1 } END { print total + 0 }')
+          kib=$(du -sk "$cache/o" "$cache/h" "$cache/z" "$cache/c" 2> /dev/null | awk '{ total += $1 } END { print total + 0 }')
           if [ "$kib" -gt $((2 * 1024 * 1024)) ]; then
             echo "- compile cache: $((kib / 1024)) MiB, past the 2048 MiB a save keeps, so ${{ inputs.compiled-key }} is not saved" | tee -a "$GITHUB_STEP_SUMMARY"
             made=false
@@ -91,6 +95,7 @@ runs:
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/o
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
+          ${{ env.ZIG_LOCAL_CACHE_DIR }}/c
         key: ${{ inputs.compiled-key }}
     - name: Save external tools
       if: always() && inputs.tools-hit != 'true' && inputs.tools-key != '' && steps.made.outputs.tools == 'true'

@@ -954,7 +954,7 @@ test "a project's compiled glint rules run in its lint beside glint's, at the le
         \\pub const rules: []const glint.ProjectRule = &.{.{ .definition = .{ .id = own, .name = "OWN_RULE", .group = .family_policy, .purpose = "marks each file it reads" }, .check = check }};
         \\
     });
-    try edit(a, tmp.dir, "build.zig", ".tests = step,", try a.print(".tests = step,\n        .lint_rules = b.createModule(.{{ .root_source_file = .{{ .cwd_relative = \"{f}\" }} }}),", .{std.zig.fmtString(rules)}));
+    try edit(a, tmp.dir, "build.zig", ".tests = step,", try a.print(".tests = step,\n        .lint_rules = b.createModule(.{{ .root_source_file = b.graph.cwdRelativePath(\"{f}\") }}),", .{std.zig.fmtString(rules)}));
     // A finding by default: the lint fails on it.
     const found = try lintFixture(a, tmp.dir);
     if (command.succeeded(found) or std.mem.find(u8, found.stderr, "OWN_RULE") == null) std.debug.print("{s}\n", .{found.stderr});

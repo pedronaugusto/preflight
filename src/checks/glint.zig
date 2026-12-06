@@ -3,6 +3,7 @@
 //! project glint holds in memory, so that nothing stands between a finding
 //! and the gate, and a run that did not finish is not a run that passed.
 const std = @import("std");
+const aegis = @import("aegis");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
@@ -404,29 +405,29 @@ fn parsed(a: std.mem.Allocator, text: []const u8) !src.Value {
 
 const Fixture = struct {
     arena: std.heap.ArenaAllocator,
-    tmp: std.testing.TmpDir,
+    /// The test's temporary directory, which the test owns and cleans up (`std.testing.tmpDir`).
+    dir: aegis.own.Unowned(std.Io.Dir),
     c: src.Context,
     /// The files each run compiles as compiled roots (`compile`).
     roots: std.ArrayList([]const u8),
 
-    fn init() !*Fixture {
+    fn init(dir: std.Io.Dir) !*Fixture {
         const self = try std.testing.allocator.create(Fixture);
         self.arena = .init(std.testing.allocator);
-        self.tmp = std.testing.tmpDir(.{});
-        self.c = .{ .a = self.arena.allocator(), .io = std.testing.io, .dir = .of(self.tmp.dir) };
+        self.dir = .of(dir);
+        self.c = .{ .a = self.arena.allocator(), .io = std.testing.io, .dir = self.dir };
         self.roots = .empty;
         // What a package of the tests ships: the danger rules' scope.
-        try self.tmp.dir.writeFile(self.c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ \"build.zig\", \"build.zig.zon\", \"src\" } }\n" });
+        try self.dir.get().writeFile(self.c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ \"build.zig\", \"build.zig.zon\", \"src\" } }\n" });
         return self;
     }
     fn deinit(self: *Fixture) void {
-        self.tmp.cleanup();
         self.arena.deinit();
         std.testing.allocator.destroy(self);
     }
     fn file(self: *Fixture, path: []const u8, text: []const u8) !void {
-        if (std.Io.Dir.path.dirname(path)) |parent| try self.tmp.dir.createDirPath(self.c.io, parent);
-        try self.tmp.dir.writeFile(self.c.io, .{ .sub_path = path, .data = text });
+        if (std.Io.Dir.path.dirname(path)) |parent| try self.dir.get().createDirPath(self.c.io, parent);
+        try self.dir.get().writeFile(self.c.io, .{ .sub_path = path, .data = text });
     }
     /// Each run from now on compiles `path`, as it then reads, as the build compiles a compiled
     /// root: a test object for x86_64 Linux on Zig's own backend (no LLVM, no LLD), every
@@ -448,18 +449,18 @@ const Fixture = struct {
     fn compiled(self: *Fixture) ![]const []const u8 {
         const a = self.c.a;
         const io = self.c.io;
-        const here = try self.tmp.dir.realPathFileAlloc(io, ".", a);
+        const here = try self.dir.get().realPathFileAlloc(io, ".", a);
         var objects: std.ArrayList([]const u8) = .empty;
         for (self.roots.items, 0..) |path, i| {
-            self.tmp.dir.access(io, path, .{}) catch |err| switch (err) {
+            self.dir.get().access(io, path, .{}) catch |err| switch (err) {
                 error.FileNotFound => continue,
                 else => return err,
             };
             // The root lives apart from the sources the lint reads, and references the file as
             // a module of its own, so the file is compiled exactly as written.
-            try self.tmp.dir.createDirPath(io, ".compiled");
+            try self.dir.get().createDirPath(io, ".compiled");
             const refs = try a.print(".compiled/root{d}.zig", .{i});
-            try self.tmp.dir.writeFile(io, .{ .sub_path = refs, .data = "test {\n    @import(\"std\").testing.refAllDecls(@import(\"fixture\"));\n}\n" });
+            try self.dir.get().writeFile(io, .{ .sub_path = refs, .data = "test {\n    @import(\"std\").testing.refAllDecls(@import(\"fixture\"));\n}\n" });
             const object = try std.Io.Dir.path.join(a, &.{ here, try a.print(".compiled/root{d}.o", .{i}) });
             const argv = [_][]const u8{
                 @import("test_options").zig, "test-obj",                               "--test-no-exec",
@@ -486,7 +487,9 @@ const Fixture = struct {
 };
 
 test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     const old = "const a = [_]u8{0} ** 4;\nconst b = [_]u8{ 1, 2 } ** 2;\n";
     try f.file("src/root.zig", old);
@@ -495,13 +498,15 @@ test "fix rewrites a source in a form this Zig took out of the language before a
         try .parse(f.c.a, "src/clean.zig", "const c = 1;\n"),
     };
     try repairDropped(&f.c, &sources);
-    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst b = [_]u8{ 1, 2 } ** 2;\n", try f.tmp.dir.readFileAlloc(f.c.io, "src/root.zig", f.c.a, .limited(1 << 16)));
+    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst b = [_]u8{ 1, 2 } ** 2;\n", try f.dir.get().readFileAlloc(f.c.io, "src/root.zig", f.c.a, .limited(1 << 16)));
     // src/clean.zig parses: it is not written, and does not exist.
-    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.c.io, "src/clean.zig", .{}));
+    try std.testing.expectError(error.FileNotFound, f.dir.get().access(f.c.io, "src/clean.zig", .{}));
 }
 
 test "a clean repository passes and one finding of the policy's gate fails it" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
@@ -523,7 +528,9 @@ test "a clean repository passes and one finding of the policy's gate fails it" {
 }
 
 test "the shipped bans are findings under the family's policy and reports elsewhere" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
@@ -534,7 +541,9 @@ test "the shipped bans are findings under the family's policy and reports elsewh
 }
 
 test "a clean run leaves its lists empty, not as the run before it wrote them" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     // More findings than the run prints, a suppression, and one that suppresses nothing.
@@ -551,7 +560,9 @@ test "a clean run leaves its lists empty, not as the run before it wrote them" {
 }
 
 test "style is reported and does not fail; a repository may gate it" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.file("src/root.zig", "pub const BadName = 1;\n");
     try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
@@ -559,7 +570,9 @@ test "style is reported and does not fail; a repository may gate it" {
 }
 
 test "a shipped ban's site fails in production unless a suppression names it; tests are not shipped, a vendored file is" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.compile("src/root_test.zig");
@@ -605,7 +618,9 @@ test "a shipped ban's site fails in production unless a suppression names it; te
 }
 
 test "the list of every finding names a vendored file's carried sites as carried" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.compile("src/vendor/fiat.zig");
@@ -621,7 +636,7 @@ test "the list of every finding names a vendored file's carried sites as carried
     var config: std.Io.Writer = .fixed(&buffer);
     try config.print("{{\"policy\":\"family\",\"glint_paths\":[\"src\"],\"vendored\":{{\"src/vendor/fiat.zig\":{{\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}}}}}", .{&digest});
     try std.testing.expect(try f.run(config.buffered(), .{}) != 0);
-    const list = try f.tmp.dir.readFileAlloc(f.c.io, findings_path, f.c.a, .limited(1 << 20));
+    const list = try f.dir.get().readFileAlloc(f.c.io, findings_path, f.c.a, .limited(1 << 20));
     var lines = std.mem.splitScalar(u8, list, '\n');
     var carried: usize = 0;
     var failing: usize = 0;
@@ -639,7 +654,9 @@ test "the list of every finding names a vendored file's carried sites as carried
 }
 
 test "a site a ban cannot decide is a finding" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     // `@setRuntimeSafety` with a computed argument: P007 cannot show the checks stay on.
     try f.file("src/root.zig", "pub fn run(comptime on: bool) void {\n    @setRuntimeSafety(on);\n}\n");
@@ -647,7 +664,9 @@ test "a site a ban cannot decide is a finding" {
 }
 
 test "a typed ban's site no compiled root holds is counted and not judged; where a root holds it, it is decided" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     var held: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &held;
@@ -666,7 +685,9 @@ test "a typed ban's site no compiled root holds is counted and not judged; where
 }
 
 test "function length: the limit, a per-path ceiling and a reasoned exception that cannot grow or go stale" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     var body: std.ArrayList(u8) = .empty;
     try body.appendSlice(f.c.a, "pub fn long() void {\n");
@@ -687,7 +708,9 @@ test "function length: the limit, a per-path ceiling and a reasoned exception th
 }
 
 test "a debug print and a deprecated call are findings the standard library's declarations decide; a file's sync is no rule of preflight's" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.compile("src/deprecated.zig");
@@ -708,8 +731,8 @@ test "a debug print and a deprecated call are findings the standard library's de
     try std.testing.expect(std.mem.find(u8, held.written(), "src/root.zig:") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/deprecated.zig:") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/sync.zig:") == null);
-    try f.tmp.dir.deleteFile(f.c.io, "src/root.zig");
-    try f.tmp.dir.deleteFile(f.c.io, "src/deprecated.zig");
+    try f.dir.get().deleteFile(f.c.io, "src/root.zig");
+    try f.dir.get().deleteFile(f.c.io, "src/deprecated.zig");
     held.clearRetainingCapacity();
     try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", build));
     try std.testing.expect(std.mem.find(u8, held.written(), "src/sync.zig:") == null);
@@ -722,7 +745,9 @@ test "a debug print and a deprecated call are findings the standard library's de
 }
 
 test "an analysis glint did not finish is never a pass, whatever its findings" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     const paths = "\"glint_paths\":[\"src\"]";
     // Source Zig's parser rejects.
@@ -746,7 +771,9 @@ test "an analysis glint did not finish is never a pass, whatever its findings" {
 }
 
 test "a run counts every incomplete site, prints the first ones and lists them all in the cache and the job's summary" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     for (0..printed + 5) |i| try f.file(try f.c.a.print("src/broken{d}.zig", .{i}), "pub fn broken( {\n");
     var held: std.Io.Writer.Allocating = .init(f.c.a);
@@ -764,7 +791,9 @@ test "a run counts every incomplete site, prints the first ones and lists them a
 }
 
 test "assertions are counted by the declaration a call resolves to, never by its spelling" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     // A stub standard library: `debug.assert` is the declaration the counts look for.
     try f.file("stdlib/std.zig", "pub const debug = @import(\"debug.zig\");\n");
@@ -805,7 +834,9 @@ const Canceled = @import("shakedown").Layer(u8, .{
 });
 
 test "a cancel while glint builds the project or runs its rules ends the check with Canceled, never a failure or a pass" {
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.file("src/root.zig", "pub const x = 1;\n");
     var canceled: Canceled = .init(std.testing.io, 0);
@@ -819,7 +850,9 @@ test "a cancel while glint builds the project or runs its rules ends the check w
 
 test "a file that cannot be read fails the run with the cause, never a pass" {
     const FaultIo = @import("shakedown").FaultIo;
-    const f = try Fixture.init();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.file("src/root.zig", "pub const x = 1;\n");
     for ([_]anyerror{ error.AccessDenied, error.Canceled }) |failure| {

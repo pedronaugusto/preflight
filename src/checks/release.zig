@@ -4,6 +4,7 @@
 //! says so. bay releases (`bay release`); preflight only verifies, reading CHANGELOG.md with
 //! bay's own reader of it.
 const std = @import("std");
+const aegis = @import("aegis");
 const changelog = @import("changelog");
 const src = @import("source.zig");
 const seam = @import("input.zig");
@@ -451,21 +452,22 @@ fn changelogUnbound(c: *src.Context, modules: []const surface.Module) !void {
 
 // A package in a temporary directory with a git history of its own, away from the user's git configuration.
 const Fixture = struct {
-    tmp: std.testing.TmpDir,
+    /// The test's temporary directory, which the test owns and cleans up (`std.testing.tmpDir`).
+    dir: aegis.own.Unowned(std.Io.Dir),
     env: std.process.Environ.Map,
     arena: std.heap.ArenaAllocator,
     /// What a failed decision reports, kept here so that a passing test prints nothing.
     held: std.Io.Writer.Allocating,
 
-    fn init(version: []const u8) !*Fixture {
+    fn init(dir: std.Io.Dir, version: []const u8) !*Fixture {
         const f = try std.testing.allocator.create(Fixture);
         f.arena = .init(std.testing.allocator);
         f.held = .init(std.testing.allocator);
-        f.tmp = std.testing.tmpDir(.{});
+        f.dir = .of(dir);
         f.env = try std.testing.environ.createMap(f.arena.allocator());
         try f.env.put("GIT_CONFIG_NOSYSTEM", "1");
         try f.env.put("GIT_CONFIG_GLOBAL", "/dev/null");
-        try f.env.put("HOME", try f.tmp.dir.realPathFileAlloc(std.testing.io, ".", f.arena.allocator()));
+        try f.env.put("HOME", try f.dir.get().realPathFileAlloc(std.testing.io, ".", f.arena.allocator()));
         try f.write("build.zig.zon", try f.arena.allocator().print(".{{\n    .name = .pkg,\n    .version = \"{s}\",\n    .paths = .{{ \"build.zig\", \"build.zig.zon\", \"src\", \"CHANGELOG.md\" }},\n}}\n", .{version}));
         try f.write("build.zig", "pub fn build(b: *@import(\"std\").Build) void {\n    _ = b.addModule(\"pkg\", .{ .root_source_file = b.path(\"src/a.zig\") });\n}\n");
         try f.write("src/a.zig", "pub const a = 1;\n");
@@ -477,21 +479,20 @@ const Fixture = struct {
     }
 
     fn deinit(f: *Fixture) void {
-        f.tmp.cleanup();
         f.held.deinit();
         f.arena.deinit();
         std.testing.allocator.destroy(f);
     }
 
     fn write(f: *Fixture, path: []const u8, data: []const u8) !void {
-        if (std.Io.Dir.path.dirname(path)) |dir| try f.tmp.dir.createDirPath(std.testing.io, dir);
-        try f.tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = data });
+        if (std.Io.Dir.path.dirname(path)) |dir| try f.dir.get().createDirPath(std.testing.io, dir);
+        try f.dir.get().writeFile(std.testing.io, .{ .sub_path = path, .data = data });
     }
 
     fn git(f: *Fixture, args: []const []const u8) !void {
         const a = f.arena.allocator();
         const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-c", "user.name=Preflight", "-c", "user.email=preflight@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false" }, args });
-        const result = try seam.runReport(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = f.tmp.dir }, .environ_map = &f.env }, .text);
+        const result = try seam.runReport(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = f.dir.get() }, .environ_map = &f.env }, .text);
         if (!succeeded(result)) return error.FixtureGitFailed;
     }
 
@@ -501,11 +502,11 @@ const Fixture = struct {
     }
 
     fn context(f: *Fixture) src.Context {
-        return .{ .a = f.arena.allocator(), .io = std.testing.io, .dir = .of(f.tmp.dir), .environ_map = &f.env, .held = &f.held };
+        return .{ .a = f.arena.allocator(), .io = std.testing.io, .dir = f.dir, .environ_map = &f.env, .held = &f.held };
     }
 
     fn read(f: *Fixture, path: []const u8) ![]const u8 {
-        return seam.file(std.testing.io, f.tmp.dir, path, f.arena.allocator(), .record);
+        return seam.file(std.testing.io, f.dir.get(), path, f.arena.allocator(), .record);
     }
 
     fn unreleased(f: *Fixture, body: []const u8) !void {
@@ -515,7 +516,9 @@ const Fixture = struct {
 };
 
 test "the declared version is read from the manifest" {
-    const f = try Fixture.init("2.0.7");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "2.0.7");
     defer f.deinit();
     var c = f.context();
     try std.testing.expectEqual(std.SemanticVersion{ .major = 2, .minor = 0, .patch = 7 }, try declared(&c));
@@ -525,7 +528,9 @@ test "the declared version is read from the manifest" {
 }
 
 test "a manifest and a CHANGELOG at different releases are refused, naming both" {
-    const f = try Fixture.init("0.1.1");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.1");
     defer f.deinit();
     var c = f.context();
     try versionAgrees(&c);
@@ -537,7 +542,9 @@ const package_modules = [_]surface.Module{.{ .name = "pkg", .root = "src/a.zig" 
 
 /// A package tagged v0.1.0 whose `src/a.zig`, its module's root, declares `run`.
 fn tagged() !*Fixture {
-    const f = try Fixture.init("0.1.0");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.0");
     try f.write("src/a.zig", "pub const a = 1;\npub fn run(size: usize) void { _ = size; }\n");
     try f.commit("Run");
     try f.git(&.{ "tag", "v0.1.0" });
@@ -593,7 +600,9 @@ test "a change inside a function, and a package with no tag, need nothing; an en
     try changelogUnbound(&loose, &package_modules);
     try std.testing.expectEqual(@as(usize, 1), loose.errors);
     try std.testing.expect(std.mem.find(u8, f.held.written(), "CHANGELOG.md:5: an entry under no group") != null);
-    const fresh = try Fixture.init("0.1.0");
+    var fresh_tmp = std.testing.tmpDir(.{});
+    defer fresh_tmp.cleanup();
+    const fresh = try Fixture.init(fresh_tmp.dir, "0.1.0");
     defer fresh.deinit();
     try fresh.write("src/a.zig", "pub fn gone() void {}\n");
     var untagged = fresh.context();
@@ -684,7 +693,7 @@ test "the newest tag in history is the base whatever the headings say, and a CHA
     try f.write("sample/CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A sample.\n");
     try f.commit("Sample");
     var sample = f.context();
-    const sample_dir = try f.tmp.dir.openDir(std.testing.io, "sample", .{});
+    const sample_dir = try f.dir.get().openDir(std.testing.io, "sample", .{});
     defer sample_dir.close(std.testing.io);
     sample.dir = .of(sample_dir);
     try changelogUnbound(&sample, &package_modules);
@@ -694,10 +703,10 @@ test "the newest tag in history is the base whatever the headings say, and a CHA
 test "a shallow clone and a failing git are errors, never a surface compared with nothing" {
     const f = try tagged();
     defer f.deinit();
-    const origin = try f.tmp.dir.realPathFileAlloc(std.testing.io, ".", f.arena.allocator());
+    const origin = try f.dir.get().realPathFileAlloc(std.testing.io, ".", f.arena.allocator());
     try f.git(&.{ "clone", "--quiet", "--depth", "1", try f.arena.allocator().print("file://{s}", .{origin}), "shallow" });
     var shallow = f.context();
-    const shallow_dir = try f.tmp.dir.openDir(std.testing.io, "shallow", .{});
+    const shallow_dir = try f.dir.get().openDir(std.testing.io, "shallow", .{});
     defer shallow_dir.close(std.testing.io);
     shallow.dir = .of(shallow_dir);
     try changelogUnbound(&shallow, &package_modules);

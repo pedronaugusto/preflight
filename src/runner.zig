@@ -1,6 +1,7 @@
 //! Zig's test protocol with per-root test counts, shard selection, a
-//! watchdog and the package's log level. The fuzzer is upstream's; a fuzz test
-//! that never reaches it in the fuzzing build fails by name.
+//! watchdog and the package's log level. The fuzzer is upstream's; each fuzz
+//! input runs as a test does, on its own allocator and Io, and a fuzz test that
+//! never reaches the fuzzer in the fuzzing build fails by name.
 const std = @import("std");
 const builtin = @import("builtin");
 const upstream = @import("preflight_default_test_runner");
@@ -63,6 +64,12 @@ const Backing = struct {
     fn end() void {
         if (options.quarantine) quarantine.deinit();
     }
+
+    /// The running test's, which its fuzz inputs share.
+    fn current() std.mem.Allocator {
+        if (!options.quarantine) return std.heap.page_allocator;
+        return quarantine.allocator();
+    }
 };
 
 pub fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
@@ -90,7 +97,71 @@ pub fn fuzz(
 ) anyerror!void {
     @disableInstrumentation();
     fuzz_called = true;
-    return upstream.fuzz(context, testOne, fuzz_options);
+    if (!builtin.fuzz) return upstream.fuzz(context, testOne, fuzz_options);
+    return Inputs(@TypeOf(context), testOne).fuzz(context, fuzz_options);
+}
+
+/// A fuzz test's inputs in the fuzzing build, each checked as a test is: its own
+/// `std.testing.allocator` and its own `std.testing.io`, the Io ended before the
+/// allocator's leaks are counted. Upstream's loop gives each input a fresh allocator
+/// but keeps the test's Io, whose threads outlive the input: a task of an `Io.Group`
+/// wakes its awaiter and only then frees itself on its worker, so a group the input
+/// awaited could still hold its task when the input's leaks were counted, and that
+/// free then went to the next input's allocator (warp's nightly 47483561216, bzip2's
+/// and snappy's parallel decoders). Ending the Io joins its threads first.
+fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.testing.Smith) anyerror!void) type {
+    return struct {
+        var ctx: Context = undefined;
+        var argv0: std.Io.Threaded.Argv0 = undefined;
+        var backing: std.mem.Allocator = undefined;
+
+        fn fuzz(context: Context, fuzz_options: testing.FuzzInputOptions) anyerror!void {
+            @disableInstrumentation();
+            const abi = std.Build.abi.fuzz;
+            ctx = context;
+            argv0 = testing.io_instance.argv0;
+            backing = Backing.current();
+            // The test's own allocator and Io stand aside for the inputs, and come back
+            // for the rest of the test and its own checks.
+            testing.io_instance.deinit();
+            const test_allocator = testing.allocator_instance;
+            defer {
+                testing.allocator_instance = test_allocator;
+                testing.io_instance = .init(testing.allocator, .{ .argv0 = argv0, .environ = testing.environ });
+            }
+            abi.fuzzer_set_test(&one);
+            for (fuzz_options.corpus) |input| abi.fuzzer_new_input(.fromSlice(input));
+            abi.fuzzer_start_test();
+        }
+
+        /// One input, as the fuzzer calls it: true where the test skipped it.
+        fn one() callconv(.c) bool {
+            @disableInstrumentation();
+            testing.allocator_instance = .init(backing, allocator_options);
+            testing.io_instance = .init(testing.allocator, .{ .argv0 = argv0, .environ = testing.environ });
+            errors.store(0, .monotonic);
+            const outcome = testOne(ctx, @constCast(&testing.Smith{ .in = null }));
+            testing.io_instance.deinit();
+            const leaks = testing.allocator_instance.deinit();
+            const skipped = if (outcome) |_| false else |err| switch (err) {
+                error.SkipZigTest => true,
+                else => {
+                    if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
+                    report("preflight: fuzz input failed with error.{t}\n", .{err});
+                    std.process.exit(1);
+                },
+            };
+            if (leaks != 0) {
+                report("preflight: fuzz input leaked {d} allocations\n", .{leaks});
+                std.process.exit(1);
+            }
+            if (errors.load(.monotonic) != 0) {
+                report("preflight: fuzz input logged {d} errors\n", .{errors.load(.monotonic)});
+                std.process.exit(1);
+            }
+            return skipped;
+        }
+    };
 }
 
 /// The fuzzing build's side of the protocol. The build finds its fuzz tests

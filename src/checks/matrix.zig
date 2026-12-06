@@ -41,13 +41,15 @@ pub threadlocal var problem: []const u8 = "";
 pub const Tier = enum {
     /// Every push to a `land/` branch and every pull request, on that exact commit (main takes
     /// only the fast-forwards of green `land/` heads, and runs no ci of its own): the source
-    /// checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the package's
+    /// checks, the suite in Debug on Linux, macOS and Windows (`suiteMode`), the package's
     /// compile in each configuration and the package's own jobs that name it, each job within ten
     /// minutes. A `land/` branch fast-forwards main only when it is green.
     ci,
-    /// The release tier, on a head a release is cut from, by dispatch: the ci tier's jobs, the
-    /// cross job checking every configured target in Debug and ReleaseSmall and building one per
-    /// CPU no suite builds, the ReleaseSafe suite on Linux and the ReleaseFast one, which runs
+    /// The release tier, on a head a release is cut from, by dispatch: the ci tier's jobs with the
+    /// macOS and Windows suites in ReleaseSafe in place of Debug (the head's ci run ran Debug on
+    /// that commit), the cross job checking every configured target in Debug and ReleaseSmall
+    /// and building one per CPU no suite builds, the ReleaseSafe suite on Linux, so ReleaseSafe
+    /// on every host, and the ReleaseFast one, which runs
     /// each benchmark once as it is built to run, the links in one job per system, the hardened
     /// run and the package's own jobs that name it, each job within twenty minutes. A tag needs it green on its commit, and the last nightly run too.
     release,
@@ -367,15 +369,22 @@ fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
 /// The optimize modes the gate runs, spelled as `-Doptimize` takes them.
 const Mode = std.lang.Optimize;
 
-/// The mode a runner's suite runs in, where a ci or ARM job proves the package runs there:
-/// Debug on Linux, where it compiles fastest, and ReleaseSafe, which keeps every safety check,
-/// on macOS and Windows. warp's Debug suite outran a ci job's ten minutes on macOS by runner
-/// speed, its tests 189, 222 and 176 s a part (ci run 46882778713), and ReleaseSafe ran in about
-/// half Debug's time on macOS and Windows (release run 46777988202: 12m20 against 6m43, 7m47
-/// against 4m01); windows-11-arm's Debug suite ran out at 16 to 18 minutes (nightly run
-/// 46654453850).
-fn suiteMode(host: []const u8) Mode {
-    return if (std.mem.startsWith(u8, host, "ubuntu-")) .debug else .safe;
+/// The mode a runner's suite runs in, where a job of `tier` proves the package runs there.
+/// The ci tier's is Debug on every host: a job's shards divide its run between them, never its
+/// compile, which each shard does whole, so the ci tier's ten minutes go to the mode that
+/// compiles fastest and smallest, and a package whose Debug run is long takes `shards`. relic's
+/// quick suite compiled in 1m03 at a 4.35 GB peak in Debug and in 4m02 at 6.9 GB in ReleaseSafe
+/// (an M3 Max at -j3), and its macOS and Windows ReleaseSafe jobs were still compiling when ci
+/// run 47699890896 ended them at ten minutes: macos-latest is a 3-core M1 with 7 GB. Debug's
+/// run is the longer, about twice ReleaseSafe's (warp's release run 46777988202: 682 against
+/// 308 s on macOS, 411 against 188 on Windows), which shards divide. The release tier runs
+/// ReleaseSafe, which keeps every safety check, on every host: macOS's and Windows' suites
+/// here, Linux's beside its Debug one (`releaseJobs`), so no mode loses a host, it moves to the
+/// tier with the minutes. Elsewhere Linux runs Debug and Windows on aarch64 ReleaseSafe, whose
+/// Debug suite ran out at 16 to 18 minutes (nightly run 46654453850).
+fn suiteMode(host: []const u8, tier: Tier) Mode {
+    if (tier == .ci or std.mem.startsWith(u8, host, "ubuntu-")) return .debug;
+    return .safe;
 }
 
 /// The name a job shows for `mode`.
@@ -517,7 +526,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{.fast});
-            for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host)});
+            for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
             try ownTargetJobs(a, config, out);
             try emulatedJobs(a, config, out);
             try freebsdJobs(a, config, out);
@@ -529,15 +538,15 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
     try declaredJobs(a, config, tier, out);
 }
 
-/// The source checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe
-/// (`suiteMode`), the package's compile in
-/// each configuration: what every push and pull request runs, and what the release tier runs
+/// The source checks, each host's suite in its mode for `tier` (`suiteMode`: Debug on every
+/// host in the ci tier; macOS's and Windows' in ReleaseSafe in the release tier), the package's
+/// compile in each configuration: what every push and pull request runs, and what the release tier runs
 /// first, its source checks at the release bar, with the object compile of every configured
 /// target (`crossJobs`), the release tier's alone.
 fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     try out.append(a, try lintJob(a, config, tier));
     try out.append(a, try snippetsJob(a, config, tier));
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host)});
+    for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
     try crossJobs(a, out, tier, try src.items(src.get(config, "targets")));
     const first_configuration = out.items.len;
     try configurationJobs(a, config, out, tier);
@@ -651,16 +660,17 @@ test "one ci job compiles each option value: the first configuration's, else the
     };
 }
 
-/// What the release tier adds to the ci tier's: the ReleaseSafe suite on each runner whose ci
-/// suite runs in Debug (Linux; macOS's and Windows' run in ReleaseSafe already), so that a gate
-/// at hand on any of them proves its own system in the mode a package releases in, the
+/// What the release tier adds to the ci tier's: the ReleaseSafe suite on each runner whose
+/// release-tier suite runs in Debug (Linux; macOS's and Windows' run in ReleaseSafe there, in
+/// place of the ci tier's Debug, `suiteMode`), so that a gate at hand on any of them proves its
+/// own system in the mode a package releases in, the
 /// ReleaseFast suite on Linux, and the links. The ReleaseFast suite runs each
 /// benchmark once (`--smoke`, `-Dci-bench-smoke=true`), compiled as it is built to run: the
 /// one optimizing compile of the benchmarks, which outweighed every other object of a target
 /// when the cross jobs compiled it for each (cloak's release run 46115907167: 168 to 267 s a
 /// target, beside 14 to 151 s for its other objects).
 fn releaseJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
-    for (hosts, host_names) |host, host_name| if (suiteMode(host) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
+    for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
     const fast: Job = .{
         .os = hosts[0],
@@ -1473,17 +1483,17 @@ test "every job of a tier ends within its minutes: ten in ci, twenty in release 
     for (try plan(a, config, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
 }
 
-test "the ci tier is the source checks, the suite on Linux in Debug and on macOS and Windows in ReleaseSafe, the configurations, and no cross compile" {
+test "the ci tier is the source checks, the suite in Debug on every host, the configurations, and no cross compile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"hardened\":true,\"fuzzed\":true,\"configurations\":[{\"name\":\"plain\"}]}");
     const jobs = try plan(a, config, .ci);
-    try expectNames(a, jobs, &.{ "source checks", "documented snippets", "test (ubuntu-latest, Debug)", "test (macos-latest, ReleaseSafe)", "test (windows-latest, ReleaseSafe)", "check (plain)" });
+    try expectNames(a, jobs, &.{ "source checks", "documented snippets", "test (ubuntu-latest, Debug)", "test (macos-latest, Debug)", "test (windows-latest, Debug)", "check (plain)" });
     for (jobs) |job| {
         if (std.mem.startsWith(u8, job.name, "test (")) {
             try std.testing.expectEqualStrings("ci-test", job.step);
-            try std.testing.expectEqualStrings(if (std.mem.eql(u8, job.os, hosts[0])) "-Doptimize=debug -Dci-lint=false" else "-Doptimize=safe -Dci-lint=false", job.args);
+            try std.testing.expectEqualStrings("-Doptimize=debug -Dci-lint=false", job.args);
             try std.testing.expect(job.operation == .execute);
         }
         // The targets' objects, SDK links, benchmarks, the hardened runs and the fuzz job are the other tiers'.
@@ -1500,6 +1510,47 @@ test "the ci tier is the source checks, the suite on Linux in Debug and on macOS
     for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, Debug)")) {
         try std.testing.expectEqualStrings(jobs[2].args, job.args);
     };
+}
+
+test "a generated ci tier runs its suite in Debug on every host, and the release tier in ReleaseSafe on every host" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's shards: two macOS jobs and three Windows ones, each tier within its runners.
+    const config = try parseJson(a, "{\"shards\":{\"macos\":2,\"windows\":3},\"policy\":\"family\"}");
+    for ([_]Tier{ .ci, .release }) |tier| {
+        const jobs = try plan(a, config, tier);
+        for (hosts) |host| {
+            var debug: usize = 0;
+            var safe: usize = 0;
+            for (jobs) |job| {
+                if (!std.mem.eql(u8, job.os, host) or !std.mem.eql(u8, job.step, "ci-test") or job.declared) continue;
+                if (std.mem.find(u8, job.args, "-Dtarget=") != null) continue;
+                if (std.mem.find(u8, job.args, "-Doptimize=debug ") != null) debug += 1;
+                if (std.mem.find(u8, job.args, "-Doptimize=safe ") != null) safe += 1;
+            }
+            switch (tier) {
+                // Debug alone, on every host: the mode that compiles fastest and smallest.
+                .ci => {
+                    try std.testing.expect(debug >= 1);
+                    try std.testing.expectEqual(@as(usize, 0), safe);
+                },
+                // ReleaseSafe on every host; Linux keeps its Debug suite beside it, and macOS's
+                // and Windows' ReleaseSafe take the place of the ci tier's Debug.
+                .release => {
+                    try std.testing.expect(safe >= 1);
+                    try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, host, hosts[0])) 1 else 0), debug);
+                },
+                else => unreachable,
+            }
+        }
+    }
+    const ci = try plan(a, config, .ci);
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (macos-latest, Debug)"));
+    try std.testing.expectEqual(@as(usize, 3), jobsNamed(ci, "test (windows-latest, Debug)"));
+    const release = try plan(a, config, .release);
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(release, "test (macos-latest, ReleaseSafe)"));
+    try std.testing.expectEqual(@as(usize, 3), jobsNamed(release, "test (windows-latest, ReleaseSafe)"));
 }
 
 test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseFast on Linux, the cross job, the links and the hardened run, and none of the heavy legs" {
@@ -1633,7 +1684,8 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     try std.testing.expect(std.mem.find(u8, problem, "the ci tier asks for 3 macOS jobs, more than the 2 a ci run may of the account's 5") != null);
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":2}}"), .ci);
     // The release tier, at most 14 and 3 on macOS: Linux's Debug, ReleaseSafe and ReleaseFast
-    // each take its shards; macOS runs its ReleaseSafe suite once, the ci tier's.
+    // each take its shards; macOS runs its ReleaseSafe suite once, in place of the ci tier's
+    // Debug one.
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"linux\":4}}"), .release));
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"linux\":3}}"), .release);
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .release);
@@ -1726,7 +1778,7 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
     // The release tier, its suites planned on Linux, macOS and Windows (x86_64 and aarch64):
     // every target checked, and one target of each other CPU built, the first configured.
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host)});
+    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const suites = jobs.items.len;
     try crossJobs(a, &jobs, .release, targets);
     try std.testing.expectEqual(suites + 1, jobs.items.len);
@@ -1751,7 +1803,7 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expectEqualStrings("x86_64-linux-gnu", bare.items[2].built.?);
     // Every CPU a suite's: every target checked, none built; no target, no job.
     jobs.clearRetainingCapacity();
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host)});
+    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const native_only = try parseJson(a, "{\"targets\":[\"x86_64-linux-gnu\",\"aarch64-macos\",\"x86_64-windows-gnu\"]}");
     try crossJobs(a, &jobs, .release, try src.items(src.get(native_only, "targets")));
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-macos x86_64-windows-gnu", jobs.items[suites].targets);

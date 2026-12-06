@@ -69,6 +69,14 @@ pub fn job(b: *std.Build, run: *std.Build.Step.Run) void {
     wrap(b, bound, run, 0, &.{});
 }
 
+/// Gives `run` the bound program as `--bound=<path>`, for a program that starts children of its
+/// own that each need a bound shorter than the job's (check-consumer's fetches); nothing where
+/// runs are unbounded.
+pub fn give(run: *std.Build.Step.Run) void {
+    const bound = program orelse return;
+    run.addPrefixedArtifactArg("--bound=", bound);
+}
+
 const Walk = struct {
     b: *std.Build,
     bounds: []const RunBound,

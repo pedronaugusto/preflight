@@ -158,6 +158,18 @@ pub const Extra = struct {
     }
 };
 
+/// How long an extra check's build may make no progress (its processes use no CPU time) before
+/// it is ended, named: a check that builds a consumer from an empty cache fetches inside its
+/// nested build, where nothing of preflight's bounds the fetch, and Zig's fetch has no read
+/// timeout (uplink's check-cold-consumer waited 60 minutes on a stalled GitHub read). A build
+/// that compiles makes progress, however long it takes.
+pub const extra_stall: std.Io.Duration = .fromSeconds(300);
+
+/// Runs the build of extra checks `argv`, named `name`, ended once it stalls (`extra_stall`).
+pub fn runExtra(c: src.Context, name: []const u8, argv: []const []const u8) !void {
+    return within(c, name, argv, extra_stall);
+}
+
 /// Runs `argv` as `execute` does, ended as a failure once its tree makes no progress for `limit`.
 pub fn within(c: src.Context, name: []const u8, argv: []const []const u8, limit: std.Io.Duration) !void {
     if (!try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = limit })) return error.CommandFailed;
@@ -339,6 +351,25 @@ test "each attempt of a fetch is bounded by the stall limit, and one that ends t
     try std.testing.expectError(error.CommandFailed, attempt.result);
     try std.testing.expectEqual(backoff.len + 1, Bound.calls);
     for (Bound.limits[0..Bound.calls]) |limit| try std.testing.expectEqual(stall.nanoseconds, limit.?.nanoseconds);
+}
+
+test "an extra checks' build is bounded by its stall limit, and fails where the bound ends it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Bound = struct {
+        var limit: ?std.Io.Duration = null;
+        var name: []const u8 = "";
+        /// The bound ending the build at its limit, as a stalled fetch inside it is ended.
+        fn stalled(_: src.Context, child: src.Child) anyerror!bool {
+            limit = child.limit;
+            name = child.name;
+            return false;
+        }
+    };
+    const c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .bound = Bound.stalled };
+    try std.testing.expectError(error.CommandFailed, runExtra(c, "zig build check-cold-consumer", &.{ "zig", "build", "check-cold-consumer" }));
+    try std.testing.expectEqual(extra_stall.nanoseconds, Bound.limit.?.nanoseconds);
+    try std.testing.expectEqualStrings("zig build check-cold-consumer", Bound.name);
 }
 
 test "the extra checks with the same options are one build of all their steps, and a check with options of its own builds alone" {

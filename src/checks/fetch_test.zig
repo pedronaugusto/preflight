@@ -22,3 +22,32 @@ test "a pin no fetch reaches ends the walk naming its url, how zig fetch ended a
     try std.testing.expect(std.mem.startsWith(u8, text.written(), "zig fetch " ++ url ++ " exited "));
     try std.testing.expect(std.mem.find(u8, text.written(), failure.stderr[0..@min(failure.stderr.len, 20)]) != null);
 }
+
+test "a fetch from a server that takes the connection and never answers is ended at its stall bound, named with its url" {
+    const builtin = @import("builtin");
+    // The bound's watchdog reads the tree's CPU time, which it reads on Linux and macOS.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Listening is all it does: the system completes the connection, the request is read by no
+    // one, and no byte is ever answered, as a download GitHub stops answering.
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    const url = try a.print("http://127.0.0.1:{d}/stalled.tar.gz", .{server.socket.address.getPort()});
+    const root = try a.print(".{{ .name = .bay, .dependencies = .{{ .stalled = .{{ .url = \"{s}\", .hash = \"stalled-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\" }} }} }}", .{url});
+    const bound = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.bound, a);
+    const found = try plain.conflicts(a, io, root, "bay", .{ .global = .of(tmp.dir), .zig = test_options.zig, .bound = bound, .stall = .fromSeconds(2) });
+    const failure = found.fetch_failed;
+    try std.testing.expectEqualStrings(url, failure.url);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, failure.term);
+    var text: std.Io.Writer.Allocating = .init(a);
+    try plain.describeFetch(&text.writer, failure);
+    try std.testing.expect(std.mem.startsWith(u8, text.written(), try a.print("zig fetch {s} exited 1:", .{url})));
+    try std.testing.expect(std.mem.find(u8, text.written(), "`check-consumer's fetch` made no progress for 2s") != null);
+    try std.testing.expect(std.mem.find(u8, text.written(), try a.print("it runs {s} fetch {s}", .{ test_options.zig, url })) != null);
+}

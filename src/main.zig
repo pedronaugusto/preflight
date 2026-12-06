@@ -600,7 +600,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, sources: []c
 
 /// `extra-checks`: the configuration's `extra_checks`, after the lint and never inside it: one
 /// build of every check's step that shares its options, which Zig's build runner runs side by
-/// side, each build timed as a phase.
+/// side, each build timed as a phase and ended once it stalls (`checks.command.extra_stall`).
 fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "extra_checks")) !void {
     if (args.zig_exe) |zig| c.zig = zig;
     const config = try c.options(args.config);
@@ -610,7 +610,7 @@ fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(
         const label = try std.mem.join(c.a, " ", argv);
         const timer = checks.phases.Timer.begin(c.*, label);
         defer timer.end(c.*, log);
-        try checks.command.execute(c.*, label, argv);
+        try checks.command.runExtra(c.*, label, argv);
     }
 }
 

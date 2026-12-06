@@ -4,7 +4,7 @@ const gantry = @import("gantry");
 pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "ZON sources", .patterns = &.{"src/zon.zig"} },
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
-    .{ .name = "held toolchain", .patterns = &.{ "src/held_toolchain.zig", "src/held_fetch.zig" } },
+    .{ .name = "held toolchain", .patterns = &.{ "src/held_toolchain/input.zig", "src/held_toolchain.zig", "src/held_fetch.zig" } },
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
     .{ .name = "lint policy", .patterns = &.{"src/lint_policy.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/whole.zig" } },

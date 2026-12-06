@@ -300,7 +300,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     // The pin kind picks the path: a recorded toolchain is fetched by its program, which
     // refuses another hash, and nothing is built, restored, or saved.
     const fetch = std.mem.find(u8, action, "- name: Fetch the toolchain the pinned release carries") orelse return error.TestExpectedFetch;
-    const fetch_step = action[fetch..][0 .. std.mem.find(u8, action[fetch + 1 ..], "\n    - ") orelse action.len - fetch];
+    const fetch_step = action[fetch..][0 .. std.mem.find(u8, action[fetch + 1 ..], "\n    - ") orelse (action.len - fetch)];
     try contains(fetch_step, "if: inputs.held != ''");
     // It runs on the hosted jobs' Zig, as the release built it.
     try contains(action, try a.print("      if: inputs.held != ''\n      with:\n        version: {s}\n", .{matrix.hosted_zig}));

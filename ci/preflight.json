@@ -38,7 +38,8 @@
   },
   "fuzz": {
     "trusted": {
-      "parseDeadline": "PREFLIGHT_DEADLINE is written by preflight's own run (watchdog.jobDeadline) and read by its test runner: the package's own input, not outside data"
+      "parseDeadline": "PREFLIGHT_DEADLINE is written by preflight's own run (watchdog.jobDeadline) and read by its test runner: the package's own input, not outside data",
+      "held_toolchain.unpack": "the toolchain a preflight release carries, unpacked only once zig fetch has hashed it and the hash is the one the package recorded from that release: preflight's own build, not outside data; its tar and gzip are std's readers"
     }
   }
 }

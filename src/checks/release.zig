@@ -574,7 +574,9 @@ test "a changed public declaration needs a breaking entry, in [Unreleased] or in
 }
 
 test "a declaration this Zig respells is the one the tag had: both sides read as Z011 migrates them" {
-    const f = try Fixture.init("0.1.0");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.0");
     defer f.deinit();
     // shuttle's and reactor's public fields, typed by the target, respelt by `bay fix`.
     try f.write("src/a.zig", "const builtin = @import(\"builtin\");\npub const Context = struct { bounds: if (builtin.os.tag == .windows) u32 else void };\npub const supported = switch (builtin.cpu.arch) {\n    .x86_64, .aarch64 => true,\n    else => false,\n};\n");

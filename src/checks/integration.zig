@@ -2068,6 +2068,23 @@ test "the consumer check builds the package as a dependency with nothing fetched
     try std.testing.expect(std.mem.find(u8, broken.stderr, "no member named 'missing'") != null);
 }
 
+test "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The sample's module takes shakedown, a package its manifest fetches by hash and preflight's
+    // does not: a consumer's build, fetching nothing, finds it only if the check gathered it.
+    // cloak's check listed aegis and ladar by hand and not almanac, so its consumer could not build.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    if (b.lazyDependency(\"shakedown\", .{ .target = target, .optimize = optimize })) |shakedown| module.addImport(\"shakedown\", shakedown.module(\"shakedown\"));\n    const tests = b.addTest(.{ .root_module = module });\n");
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(command.succeeded(built));
+}
+
 test "a package wired without bay, as sample/zero is, asks its consumers to fetch no preflight" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

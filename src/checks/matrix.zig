@@ -24,8 +24,10 @@ const freebsd_host_name = "freebsd";
 /// The `shards` key of the hardened ThreadSanitizer run, several times slower than the suite;
 /// the hardened run without it takes the Linux key.
 const tsan_name = "tsan";
+/// The `shards` key of the release tier's cross job, whose targets it deals into that many jobs.
+const cross_name = "cross";
 /// Every `shards` key: a host whose suites run in that many jobs.
-pub const shard_hosts = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, tsan_name };
+pub const shard_hosts = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, tsan_name, cross_name };
 /// Every runner a job may name.
 const every_host = hosts ++ arm_hosts;
 
@@ -608,7 +610,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // ReleaseSafe and ReleaseFast suites, the links and the safety-on hardened run. A
             // release run then meets nothing for the first time on a release's head.
             try out.append(a, try lintJob(a, config, .release));
-            try crossJobs(a, out, .release, try src.items(src.get(config, "targets")));
+            try crossJobs(a, config, out, .release);
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{.fast});
@@ -634,7 +636,7 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     try out.append(a, try lintJob(a, config, tier));
     try out.append(a, try snippetsJob(a, config, tier));
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
-    try crossJobs(a, out, tier, try src.items(src.get(config, "targets")));
+    try crossJobs(a, config, out, tier);
     const first_configuration = out.items.len;
     try configurationJobs(a, config, out, tier);
     // The compile of each option value (`options`) runs in one job, beside its own work: the
@@ -1263,31 +1265,62 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
 /// run 46777988202), their objects thrown away. A tag cannot skip it. The ci tier has none: its
 /// suites compile the package for each system a landing can break. `out` holds the tier's jobs
 /// planned so far, its suites among them.
-fn crossJobs(a: std.mem.Allocator, out: *std.ArrayList(Job), tier: Tier, all: []const src.Value) !void {
+///
+/// `shards.cross` deals the targets into that many jobs, each target's builds in one, every job
+/// as near the others' count of builds as the targets allow. One job runs its builds as many at
+/// once as the runner holds (main.zig's crossCompile), and a package with more than its
+/// minutes hold takes shards: warp's nine targets are 19 builds of about 3.4 minutes each at
+/// -j1, four at once on the 4-core runner, past one job's 17 (release run 47725080938).
+fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
+    const all = try src.items(src.get(config, "targets"));
     if (tier != .release or all.len == 0) return;
-    var names: std.ArrayList(u8) = .empty;
-    var built: std.ArrayList(u8) = .empty;
+    const count = try shardsOf(a, config, cross_name);
+    if (count > all.len) {
+        problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, all.len });
+        return error.InvalidShardCount;
+    }
+    const Share = struct { names: std.ArrayList(u8) = .empty, built: std.ArrayList(u8) = .empty, builds: usize = 0 };
+    const shares = try a.alloc(Share, count);
+    @memset(shares, .{});
     var arches: std.ArrayList(std.Target.Cpu.Arch) = .empty;
     for (all) |target| {
         const name = try targetName(target);
-        if (names.items.len > 0) try names.append(a, ' ');
-        try names.appendSlice(a, name);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
-        const arch = query.cpu_arch orelse continue;
-        if (std.mem.findScalar(std.Target.Cpu.Arch, arches.items, arch) != null or suiteBuilds(arch, out.items)) continue;
-        try arches.append(a, arch);
-        if (built.items.len > 0) try built.append(a, ' ');
-        try built.appendSlice(a, name);
+        const builds_object = if (query.cpu_arch) |arch| builds: {
+            if (std.mem.findScalar(std.Target.Cpu.Arch, arches.items, arch) != null or suiteBuilds(arch, out.items)) break :builds false;
+            try arches.append(a, arch);
+            break :builds true;
+        } else false;
+        // The job with the fewest builds so far, the first of those.
+        var share = &shares[0];
+        for (shares[1..]) |*other| if (other.builds < share.builds) {
+            share = other;
+        };
+        if (share.names.items.len > 0) try share.names.append(a, ' ');
+        try share.names.appendSlice(a, name);
+        share.builds += cross_checks_per_target;
+        if (builds_object) {
+            if (share.built.items.len > 0) try share.built.append(a, ' ');
+            try share.built.appendSlice(a, name);
+            share.builds += 1;
+        }
     }
-    try out.append(a, single(tier, .{
-        .os = hosts[0],
-        .name = "Cross compile",
-        .step = "preflight-cross-release",
-        .operation = .objects,
-        .targets = names.items,
-        .built = if (built.items.len == 0) null else built.items,
-    }));
+    for (shares, 0..) |share, index| {
+        const shard = try shardName(a, index, count);
+        try out.append(a, single(tier, .{
+            .os = hosts[0],
+            .name = try a.print("Cross compile{s}{s}", .{ if (count > 1) " shard " else "", shard }),
+            .step = "preflight-cross-release",
+            .operation = .objects,
+            .targets = share.names.items,
+            .built = if (share.built.items.len == 0) null else share.built.items,
+        }));
+    }
 }
+
+/// The builds the cross job runs of each target it checks: Debug and ReleaseSmall (main.zig's
+/// `cross_checks`), beside one to objects for each CPU it compiles.
+pub const cross_checks_per_target = 2;
 
 /// The CPU each runner's suites build for: the runner's own, which a build with no `-Dtarget`
 /// takes.
@@ -1931,15 +1964,14 @@ test "the release tier's one cross job checks every target and builds one per CP
     // warp's targets.
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\",{\"target\":\"riscv64-linux-musl\",\"cpu\":\"baseline_rv64\"},\"powerpc64-linux-gnu\"]";
     const config = try parseJson(a, "{\"targets\":" ++ triples ++ "}");
-    const targets = try src.items(src.get(config, "targets"));
     // The ci tier: none.
-    try crossJobs(a, &jobs, .ci, targets);
+    try crossJobs(a, config, &jobs, .ci);
     try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
     // The release tier, its suites planned on Linux, macOS and Windows (x86_64 and aarch64):
     // every target checked, and one target of each other CPU built, the first configured.
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const suites = jobs.items.len;
-    try crossJobs(a, &jobs, .release, targets);
+    try crossJobs(a, config, &jobs, .release);
     try std.testing.expectEqual(suites + 1, jobs.items.len);
     const cross = jobs.items[suites];
     try std.testing.expectEqualStrings("Cross compile", cross.name);
@@ -1950,29 +1982,85 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expectEqualStrings("powerpc64-linux-musl riscv64-linux-musl", cross.built.?);
     // With no suite planned, each CPU's first target is built.
     var bare: std.ArrayList(Job) = .empty;
-    try crossJobs(a, &bare, .release, targets);
+    try crossJobs(a, config, &bare, .release);
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-linux-gnu powerpc64-linux-musl riscv64-linux-musl", bare.items[0].built.?);
     // A job of the package's own, or one with a target of its own, is no suite of the runner's.
     bare.clearRetainingCapacity();
     try bare.append(a, .{ .os = hosts[0], .name = "own", .declared = true });
     try bare.append(a, .{ .os = hosts[0], .name = "musl", .args = "-Doptimize=debug -Dtarget=x86_64-linux-musl" });
     const linux = try parseJson(a, "{\"targets\":[\"x86_64-linux-gnu\"]}");
-    try crossJobs(a, &bare, .release, try src.items(src.get(linux, "targets")));
+    try crossJobs(a, linux, &bare, .release);
     try std.testing.expectEqualStrings("x86_64-linux-gnu", bare.items[2].targets);
     try std.testing.expectEqualStrings("x86_64-linux-gnu", bare.items[2].built.?);
     // Every CPU a suite's: every target checked, none built; no target, no job.
     jobs.clearRetainingCapacity();
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const native_only = try parseJson(a, "{\"targets\":[\"x86_64-linux-gnu\",\"aarch64-macos\",\"x86_64-windows-gnu\"]}");
-    try crossJobs(a, &jobs, .release, try src.items(src.get(native_only, "targets")));
+    try crossJobs(a, native_only, &jobs, .release);
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-macos x86_64-windows-gnu", jobs.items[suites].targets);
     try std.testing.expect(jobs.items[suites].built == null);
     try std.testing.expect(std.mem.find(u8, try include(a, jobs.items[suites..]), "\"built\"") == null);
-    try crossJobs(a, &jobs, .release, &.{});
+    try crossJobs(a, try parseJson(a, "{\"targets\":[]}"), &jobs, .release);
     try std.testing.expectEqual(suites + 1, jobs.items.len);
     // `cross_jobs` is no key: refused by name, as any key the file does not hold.
     try std.testing.expectError(error.UnknownWorkflowOption, validate(a, try parseJson(a, "{\"cross_jobs\":2,\"targets\":[\"aarch64-linux-gnu\"]}")));
     try std.testing.expect(std.mem.find(u8, problem, "`cross_jobs`") != null);
+}
+
+test "shards.cross deals the cross job's targets into that many jobs, each target's builds in one, as even as the targets allow" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // warp's nine targets: 19 builds, past one job's minutes four at once (47725080938).
+    const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\"]";
+    for ([_]Tier{ .release, .nightly }) |tier| {
+        // The tier's one job, unsharded.
+        const one = try plan(a, try parseJson(a, "{\"targets\":" ++ triples ++ "}"), tier);
+        const whole = for (one) |job| {
+            if (job.operation == .objects) break job;
+        } else return error.TestExpectedCrossJob;
+        try std.testing.expectEqualStrings("Cross compile", whole.name);
+        const jobs = try plan(a, try parseJson(a, "{\"targets\":" ++ triples ++ ",\"shards\":{\"cross\":2}}"), tier);
+        var names: std.ArrayList([]const u8) = .empty;
+        var built: std.ArrayList([]const u8) = .empty;
+        var counts: [2]usize = .{ 0, 0 };
+        var shard: usize = 0;
+        for (jobs) |job| if (job.operation == .objects) {
+            try std.testing.expectEqualStrings(try a.print("Cross compile shard {d}/2", .{shard + 1}), job.name);
+            try std.testing.expectEqualStrings("preflight-cross-release", job.step);
+            var each = std.mem.tokenizeScalar(u8, job.targets, ' ');
+            while (each.next()) |name| {
+                try names.append(a, name);
+                counts[shard] += cross_checks_per_target;
+            }
+            if (job.built) |objects| {
+                var it = std.mem.tokenizeScalar(u8, objects, ' ');
+                while (it.next()) |name| {
+                    // A target built is one its job checks.
+                    try std.testing.expect(std.mem.find(u8, job.targets, name) != null);
+                    try built.append(a, name);
+                    counts[shard] += 1;
+                }
+            }
+            shard += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 2), shard);
+        // Every target in one job, once; the objects the one job built, built still.
+        try std.testing.expectEqual(@as(usize, 9), names.items.len);
+        for (names.items, 0..) |name, i| {
+            try std.testing.expect(std.mem.find(u8, whole.targets, name) != null);
+            for (names.items[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, name, other));
+        }
+        for (built.items) |name| try std.testing.expect(std.mem.find(u8, whole.built.?, name) != null);
+        try std.testing.expectEqual(std.mem.count(u8, whole.built.?, " ") + 1, built.items.len);
+        // As even as whole targets allow: no two jobs a target's builds and more apart.
+        try std.testing.expect(@max(counts[0], counts[1]) - @min(counts[0], counts[1]) <= cross_checks_per_target + 1);
+    }
+    // A job takes a target whole: no more jobs than targets.
+    problem = "";
+    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-freebsd\"],\"shards\":{\"cross\":2}}"), .release));
+    try std.testing.expect(std.mem.find(u8, problem, "shards.cross: 2 jobs for 1 targets") != null);
+    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-freebsd\"],\"shards\":{\"cross\":0}}"), .release));
 }
 
 test "the cross job shares its runner's cores and memory among its builds: never more at once than the cores, the memory's compiles or the builds, and their jobs never past either" {

@@ -24,6 +24,22 @@ on:
         description: Static nightly-tier matrix, zig build plan -- --tier nightly
         type: string
         default: '{"include":[]}'
+      release-compile-matrix:
+        description: The release tier's macOS suites' compiles on Linux, each taken by the suite's jobs (release-compiled-matrix); empty where its suites compile on the Mac
+        type: string
+        default: ''
+      release-compiled-matrix:
+        description: The release tier's macOS suites' jobs that take their compile (release-compile-matrix) and run
+        type: string
+        default: ''
+      nightly-compile-matrix:
+        description: The nightly tier's macOS suites' compiles on Linux, as the release tier's
+        type: string
+        default: ''
+      nightly-compiled-matrix:
+        description: The nightly tier's macOS suites' jobs that take their compile and run
+        type: string
+        default: ''
       fuzz-matrix:
         description: The fuzz job, zig build plan -- --tier fuzz; empty for a package with nothing to fuzz
         type: string
@@ -187,7 +203,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-matrix || inputs.tier == 'nightly' && inputs.nightly-matrix || inputs.tier == 'fuzz' && inputs.fuzz-matrix || inputs.ci-matrix) }}
-    steps:
+    # The compile and compiled jobs below take these steps too.
+    steps: &gate-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         id: package
         timeout-minutes: 5
@@ -217,6 +234,11 @@ jobs:
           zig-version: ${{ matrix.zig || '0.17.0' }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
+          # A macOS suite compiled on Linux: Zig's caches at one path on both systems, where
+          # the compile's objects, which hold the tests' debug information, are named.
+          cache-root: ${{ matrix.compiled && '/tmp/preflight-zig' || '' }}
+          # The suite's jobs take what the compile made.
+          compiled: ${{ matrix.operation != 'compile' && matrix.compiled || '' }}
       # riscv64 Linux runs on its own kernel under QEMU's system emulation (`-Dci-vm`). Ubuntu 26.04
       # ships qemu-system-riscv64 in a package of its own; 24.04 has it in qemu-system-misc.
       # apt's own deadlines end a stalled download and retry it; the step's is a backstop with
@@ -338,6 +360,24 @@ jobs:
           # The jobs of the package's own run inside this one (`within`), after its step.
           PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}
         run: preflight run
+      # What a macOS suite's compile made, Zig's caches but their scratch directories, for the
+      # suite's jobs; packed first, as an artifact keeps no file's mode and a test binary must
+      # run where it is unpacked.
+      - name: Pack what the compile made
+        if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
+        continue-on-error: ${{ matrix.advisory == true }}
+        timeout-minutes: 5
+        run: tar -C /tmp/preflight-zig --exclude=./local/tmp --exclude=./global/tmp -cf "$RUNNER_TEMP/compiled.tar" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
+        continue-on-error: ${{ matrix.advisory == true }}
+        timeout-minutes: 15
+        with:
+          name: ${{ matrix.compiled }}
+          path: ${{ runner.temp }}/compiled.tar
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
       - name: Save the held git
         if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.setup && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -349,8 +389,9 @@ jobs:
       # The caches the setup restored, saved whatever the gate's outcome: a job that ran out
       # of its minutes cold warms the next run's. The gate's deadline (the watchdog's
       # after_tests_s) leaves this step its minutes before the job's bound.
+      # A job that took its compile restored none of the caches, and saves none.
       - name: Save the caches
-        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.setup.outcome == 'success'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.setup.outcome == 'success' && (matrix.operation == 'compile' || !matrix.compiled)
         uses: ./.preflight/.github/actions/save
         timeout-minutes: 2
         continue-on-error: ${{ matrix.advisory == true }}
@@ -451,6 +492,33 @@ jobs:
           title: ${{ matrix.name }}
           outcome: ${{ steps.suite.outcome }}
           steps: setup ${{ steps.setup.outcome || 'not run' }}, tool setup ${{ steps.tools1.outcome == 'success' && 'success' || steps.tools2.outcome == 'success' && 'success' || steps.tools3.outcome || steps.tools1.outcome || 'not run' }}
+  # A macOS suite compiled on Linux (matrix.zig's compiledOnLinux): each compile, then the
+  # suite's jobs, which take what it made and run. Jobs of their own, as a job of one matrix
+  # cannot wait for another of it; their steps are the gate's.
+  compile:
+    needs: [toolchain, pinned]
+    if: needs.pinned.outputs.docs-only != 'true' && (inputs.tier == 'release' && inputs.release-compile-matrix != '' || inputs.tier == 'nightly' && inputs.nightly-compile-matrix != '')
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: ${{ matrix.job_timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compile-matrix || inputs.nightly-compile-matrix) }}
+    steps: *gate-steps
+  compiled:
+    needs: [toolchain, pinned, compile]
+    if: needs.compile.result == 'success'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: ${{ matrix.job_timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compiled-matrix || inputs.nightly-compiled-matrix) }}
+    steps: *gate-steps
   master:
     # Zig master (the next release in development) never blocks: its result is
     # read at each merge, and a break is a note for the next port's codemod table.
@@ -608,8 +676,8 @@ jobs:
   # A green gate's proof, named for the tier and the exact commit it tested: `bay release`
   # tags a commit only with its release and nightly proofs (`preflight attest`).
   proof:
-    needs: [toolchain, gate]
-    if: needs.gate.result == 'success' && inputs.tier != 'fuzz'
+    needs: [toolchain, gate, compile, compiled]
+    if: always() && needs.gate.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compile.result) && contains(fromJSON('["success","skipped"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -627,8 +695,8 @@ jobs:
   # environment deploys; the repository's Pages source is GitHub Actions. A release publishes
   # once its gate is green, a nightly whatever its tests did, as its report says what ran.
   pages:
-    needs: [toolchain, gate]
-    if: always() && needs.toolchain.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.tier == 'release' && needs.gate.result == 'success' || inputs.tier == 'nightly' && (needs.gate.result == 'success' || needs.gate.result == 'failure'))
+    needs: [toolchain, gate, compile, compiled]
+    if: always() && needs.toolchain.result == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.tier == 'release' && needs.gate.result == 'success' && needs.compile.result != 'failure' && needs.compiled.result != 'failure' || inputs.tier == 'nightly' && (needs.gate.result == 'success' || needs.gate.result == 'failure'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -673,7 +741,7 @@ jobs:
   # This job names each, with its minutes queued, and fails; the run is never retried. preflight
   # reads the jobs from the API with the token's actions: read, asking a 5xx again.
   runners:
-    needs: [toolchain, pinned, gate, proof, pages]
+    needs: [toolchain, pinned, gate, compile, compiled, proof, pages]
     if: always() && needs.toolchain.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5

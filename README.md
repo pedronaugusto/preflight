@@ -741,6 +741,19 @@ these bounds by name.
   first time. A package whose nightly cannot hold them is refused by name, as any tier past its
   share of the runners is.
 
+The release and nightly tiers compile their macOS suites on Linux. A macOS runner is a 3-core
+M1 with 7 GB, and a ReleaseSafe compile is the most a suite asks of a runner (relic's whole
+suite: 10.3 GB at its peak, where its macOS jobs never finished compiling). For each mode a
+macOS suite runs in, a Linux job (`compile (macos-latest, ReleaseSafe)`) builds the suite's
+step for `aarch64-macos`, the runner's own target, running none of it (`-Dci-compile-only`),
+and hands on Zig's caches as an artifact; each of the suite's jobs builds the same step with
+the same arguments, `-Dtarget=aarch64-macos` among them, finds every compile in those caches
+and only runs its shard. Both keep the caches at one path, `/tmp/preflight-zig`, as a macOS
+binary's debug information stays in the objects it names by path, so a failing test's trace
+reads as the Mac's own would. A package whose build links a framework for that target keeps
+the compile on the Mac, which only there has Apple's SDK; the ci tier's Debug suites, small
+enough for the runner, compile there too.
+
 A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
 `preflight-release-<sha>` and `preflight-nightly-<sha>`, which `preflight attest` looks for.
 

@@ -219,8 +219,13 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
         .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
+        .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
     };
 }
+
+/// The option of the planned job that compiles the tests a macOS runner runs, on Linux
+/// (`-Dci-compile-only`): `ci-test` compiles and runs nothing.
+pub const compile_only_option = "ci-compile-only";
 /// Controls accepted during a root script's lazy-discovery pass.
 pub const CiOptions = struct {
     profile_options: hardened.Options,
@@ -240,6 +245,8 @@ pub const CiOptions = struct {
     semantic: bool,
     /// Whether this planned job compiles each option value (`preflight options`).
     options: bool,
+    /// Whether `ci-test` compiles the tests and runs none (`compile_only_option`).
+    compile_only: bool,
 };
 
 const Steps = struct {
@@ -260,6 +267,7 @@ const Steps = struct {
     parts: bool,
     semantic: bool,
     options: bool,
+    compile_only: bool,
     profile_options: hardened.Options,
 
     fn create(b: *std.Build, config: Config) Steps {
@@ -271,7 +279,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .compile_only = controls.compile_only, .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -391,7 +399,7 @@ const Steps = struct {
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
-        for (config.tests.dependencies.items) |dependency| steps.tests_only.dependOn(dependency);
+        testsOnly(b, steps.tests_only, config.tests, steps.compile_only);
         for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
         // when it compiles them, so the tests take no arguments after `--`, and a run of the
@@ -615,6 +623,29 @@ fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Ste
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
     return false;
+}
+
+/// `ci-test` (`step`): what the tests depend on, or, for the planned job that compiles a macOS
+/// runner's tests on Linux (`compile_only`, `-Dci-compile-only`), every compile they reach and
+/// none of their runs: the runner's jobs build the same step with the same arguments, find
+/// each compile in the caches it hands them, and run.
+fn testsOnly(b: *std.Build, step: *std.Build.Step, tests: *std.Build.Step, compile_only: bool) void {
+    if (!compile_only) {
+        for (tests.dependencies.items) |dependency| step.dependOn(dependency);
+        return;
+    }
+    var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    dependOnCompiles(b, step, tests, &reached);
+}
+
+/// `step` depends on each compile `on` reaches, at any depth, and on nothing else of it.
+fn dependOnCompiles(b: *std.Build, step: *std.Build.Step, on: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+    for (on.dependencies.items) |dependency| {
+        const entry = seen.getOrPut(b.allocator, dependency) catch @panic("OOM");
+        if (entry.found_existing) continue;
+        if (dependency.cast(std.Build.Step.Compile) != null) step.dependOn(dependency);
+        dependOnCompiles(b, step, dependency, seen);
+    }
 }
 
 fn forceTests(step: *std.Build.Step) void {

@@ -1614,6 +1614,51 @@ test "a hosted job's tests are dispatched to a worker per core, each the next te
     if (cores > 1) try std.testing.expect(try marks(tmp.dir, "dispatched") > 1);
 }
 
+/// A sample whose tests read a path the run gives them (`--preflight-env`), each from the
+/// process it runs in: absolute, and the file the build made there.
+const given_sample =
+    \\const std = @import("std");
+    \\fn given() !void {
+    \\    var env = try std.testing.environ.createMap(std.testing.allocator);
+    \\    defer env.deinit();
+    \\    const path = env.get("SAMPLE_GIVEN") orelse return error.NotGiven;
+    \\    try std.testing.expect(std.fs.path.isAbsolute(path));
+    \\    const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .unlimited);
+    \\    defer std.testing.allocator.free(text);
+    \\    try std.testing.expectEqualStrings("made by the build\n", text);
+    \\}
+    \\test "one" { try given(); }
+    \\test "two" { try given(); }
+    \\test "three" { try given(); }
+    \\test "four" { try given(); }
+    \\
+;
+
+test "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = given_sample });
+    // relic's helper programs: a path only the build knows once it has made it, which the
+    // run hands the tests, so their compile does not wait on it.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    const run = b.addRunArtifact(tests);
+        \\    run.addPrefixedFileArg("--preflight-env=SAMPLE_GIVEN=", b.addWriteFiles().add("given.txt", "made by the build\n"));
+        \\    step.dependOn(&run.step);
+        \\
+    );
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" } }) |args| {
+        const ran = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args), .cwd = .{ .dir = tmp.dir } });
+        if (!command.succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(command.succeeded(ran));
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "4 pass (4 total)") != null);
+    }
+}
+
 /// The fixture's tests' run named by a step of its own, `unit`, beside `test`: shakedown's
 /// fuzz and tsan step.
 fn unitStep(a: std.mem.Allocator, dir: std.Io.Dir) !void {

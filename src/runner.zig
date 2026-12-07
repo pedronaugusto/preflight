@@ -198,6 +198,7 @@ const Fuzzing = if (builtin.fuzz) struct {
         var fixed: std.heap.FixedBufferAllocator = .init(&arg_buffer);
         // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
         const args = try init.args.toSlice(fixed.allocator());
+        run_args = args;
         var cache_dir: ?[]const u8 = null;
         for (args[1..]) |arg| {
             if (std.mem.startsWith(u8, arg, "--seed=")) testing.random_seed = try std.fmt.parseUnsigned(u32, arg["--seed=".len..], 0);
@@ -610,23 +611,67 @@ const FuzzNames = struct {
 /// build a test starts is a run of its own. One that inherited the shard ran its share of its
 /// tests alone and passed with the rest unrun. On Windows the environment is the process's
 /// own, so the controls leave it.
+///
+/// The run's paths (`--preflight-env=NAME=PATH`, `given_flag`) join it, each as NAME.
 fn testsEnviron(environ: std.process.Environ) std.process.Environ {
     if (tests_environ) |made| return made;
     const gpa = std.heap.page_allocator;
     var env = environ.createMap(gpa) catch |err| std.debug.panic("preflight test runner: the tests' environment: {t}", .{err});
     var controls: std.ArrayList([]const u8) = .empty;
     for (env.keys()) |name| if (std.mem.startsWith(u8, name, control_prefix)) controls.append(gpa, name) catch @panic("OOM");
+    const given = givenPaths(gpa);
     if (builtin.target.os.tag == .windows) {
-        for (controls.items) |name| {
-            const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err });
-            if (SetEnvironmentVariableW(wide, null) == .FALSE) std.debug.panic("preflight test runner: {s} stays in the tests' environment", .{name});
-        }
+        for (controls.items) |name| setProcessVariable(gpa, name, null);
+        for (given) |pair| setProcessVariable(gpa, pair[0], pair[1]);
         tests_environ = environ;
     } else {
         for (controls.items) |name| _ = env.swapRemove(name);
+        for (given) |pair| env.put(pair[0], pair[1]) catch @panic("OOM");
         tests_environ = .{ .block = env.createPosixBlock(gpa, .{}) catch @panic("OOM") };
     }
     return tests_environ.?;
+}
+
+/// Sets `name` in this process's environment, or takes it out where `value` is null: Windows',
+/// which the tests' environment is there.
+fn setProcessVariable(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
+    const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err });
+    const wide_value = if (value) |text| std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err }) else null;
+    if (SetEnvironmentVariableW(wide, wide_value) == .FALSE) std.debug.panic("preflight test runner: {s} is not set in the tests' environment as the run asks", .{name});
+}
+
+/// `--preflight-env=NAME=PATH`: a path of the run's, which the tests read from their
+/// environment as NAME. A package's build adds it to its tests' run with the path the build
+/// makes (`run.addPrefixedFileArg("--preflight-env=NAME=", helper.getEmittedBin())`), so the
+/// tests find a program the build compiles without their compile waiting on it, as a build
+/// option naming its path makes it wait: the two compile side by side. Zig writes the path
+/// relative to the directory the run starts in; the runner makes it absolute against that
+/// directory, so a test that starts a program elsewhere hands it a path that holds there. The
+/// path resolves on the machine that runs the step, as a hosted job that takes another's
+/// compiles runs it. Workers and the supervisor run with the same arguments, so each reads the
+/// same paths.
+const given_flag = "--preflight-env=";
+
+/// The run's `given_flag` arguments, each its name and its path made absolute.
+fn givenPaths(gpa: std.mem.Allocator) []const [2][]const u8 {
+    var given: std.ArrayList([2][]const u8) = .empty;
+    var start: ?[]const u8 = null;
+    for (if (run_args.len > 0) run_args[1..] else run_args) |arg| {
+        if (!std.mem.startsWith(u8, arg, given_flag)) continue;
+        const pair = arg[given_flag.len..];
+        const equals = std.mem.findScalar(u8, pair, '=') orelse std.debug.panic("preflight test runner: {s} names no path: {s}NAME=PATH", .{ arg, given_flag });
+        if (equals == 0 or equals + 1 == pair.len) std.debug.panic("preflight test runner: {s} needs a name and a path: {s}NAME=PATH", .{ arg, given_flag });
+        const path = pair[equals + 1 ..];
+        const absolute = if (std.fs.path.isAbsolute(path)) path else resolved: {
+            const here = start orelse here: {
+                start = std.process.currentPathAlloc(io, gpa) catch |err| std.debug.panic("preflight test runner: the directory {s} resolves against: {t}", .{ arg, err });
+                break :here start.?;
+            };
+            break :resolved std.fs.path.resolveAlloc(gpa, &.{ here, path }) catch @panic("OOM");
+        };
+        given.append(gpa, .{ pair[0..equals], absolute }) catch @panic("OOM");
+    }
+    return given.items;
 }
 var tests_environ: ?std.process.Environ = null;
 const control_prefix = "PREFLIGHT_";

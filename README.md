@@ -1064,7 +1064,12 @@ are the job's own, the host's CPU count read where the build configures, never r
 each binary in one process, one summary line a run. An unsharded binary, one with a test runner
 of its own, a run that captures or names an output, the machine legs and the fuzzing build run
 in one process. Tests that collide when they run at once on one machine are isolation bugs,
-fixed in their package. A package's own jobs are declared in `ci/workflow.json`
+fixed in their package. A path the tests read that only the build knows once it has made it, a
+helper program the tests start, comes with the run: `run.addPrefixedFileArg("--preflight-env=NAME=",
+helper.getEmittedBin())`, which the runner puts in the tests' environment as NAME, absolute
+against the directory the run starts in, in each worker alike. A build option naming the path
+makes the tests' compile wait on the helper's; the argument lets both compile side by side, and
+resolves where the run runs, as a job that takes another's compiles runs it. A package's own jobs are declared in `ci/workflow.json`
 `jobs` and run in the tiers they name (see the options below).
 In the release tier, the one cross job on Linux checks every configured target, each keeping its optional CPU and flags, by Zig's analysis alone (`ci-check -Dci-semantic=true`, which emits nothing: `-fno-emit-bin`), in Debug and in ReleaseSmall, and compiles to objects, in Debug, one target of each CPU no suite of the tier builds (the suites build x86_64 and aarch64; warp's powerpc64 is such a CPU). Analysis catches what a target's or a mode's branches hold, a Windows-only error and a ReleaseSmall-only one alike, but no instruction: inline assembly and C sources compile only in a build for their CPU, the suites' and the job's own. Full builds of every target took warp's job past its limit, their objects thrown away. The builds run side by side, as many at once as the runner's cores and memory hold (`PREFLIGHT_JOBS` where the plan sets it), each at its share of them as `-j`, each one's output written whole once it ends; one the system kills runs again alone once the others end. The checks run on their host's baseline CPU target, so a
 binary built once serves every runner model.

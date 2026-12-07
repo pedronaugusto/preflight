@@ -41,6 +41,7 @@ test {
     _ = @import("checks/poisoned.zig");
     _ = @import("plain.zig");
     _ = @import("record.zig");
+    _ = @import("own_options.zig");
     _ = @import("checks/counts.zig");
     _ = @import("checks/input.zig");
     _ = @import("vm.zig");

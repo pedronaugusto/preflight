@@ -652,6 +652,62 @@ test "lint names once a selected file no module of the build compiles, where it 
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, linted.stderr, said));
 }
 
+test "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // relic's quick suite: an option of the package's selecting the tests a run builds, whose
+    // quick selection leaves out a test root, and the file of the package's only it compiles.
+    try edit(a, tmp.dir, "build.zig",
+        \\    const step = b.step("test", "Run the sample tests");
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    b.step("check", "Compile the sample").dependOn(&tests.step);
+        \\
+    ,
+        \\    const step = b.step("test", "Run the sample tests");
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const check = b.step("check", "Compile the sample");
+        \\    check.dependOn(&tests.step);
+        \\    if ((b.option(enum { whole, quick }, "suite", "The tests a run selects") orelse .whole) == .whole) {
+        \\        const whole = b.createModule(.{ .root_source_file = b.path("src/whole.zig"), .target = target, .optimize = optimize });
+        \\        whole.addImport("preflight_sample", module);
+        \\        const whole_tests = b.addTest(.{ .name = "whole", .root_module = whole });
+        \\        step.dependOn(&b.addRunArtifact(whole_tests).step);
+        \\        check.dependOn(&whole_tests.step);
+        \\    }
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/whole.zig", .data = "const std = @import(\"std\");\nconst sample = @import(\"preflight_sample\");\n\ntest \"the whole suite's sum\" {\n    try std.testing.expectEqual(7, sample.sum(3, 4));\n}\n" });
+    try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/whole.zig\" } }");
+    try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"preflight_sample\" }");
+    const whole = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(whole)) std.debug.print("{s}", .{whole.stderr});
+    try std.testing.expect(command.succeeded(whole));
+    // The quick run's lint read a build whose roots leave src/whole.zig out: glint found it in
+    // no module, and the lint failed a package the whole run passes.
+    const quick = try lintFixtureWith(a, tmp.dir, &.{"-Dsuite=quick"});
+    if (!command.succeeded(quick)) std.debug.print("{s}", .{quick.stderr});
+    try std.testing.expect(command.succeeded(quick));
+    try std.testing.expect(std.mem.find(u8, quick.stderr, "no module of this build compiles it") == null);
+    try std.testing.expectEqualStrings(try findingLines(a, whole.stderr), try findingLines(a, quick.stderr));
+}
+
+/// What a lint reports of the package: its output less the phases' timings, which differ between runs.
+fn findingLines(a: std.mem.Allocator, output: []const u8) ![]const u8 {
+    var kept: std.ArrayList(u8) = .empty;
+    var lines = std.mem.tokenizeAny(u8, output, "\r\n");
+    while (lines.next()) |line| {
+        if (std.mem.find(u8, line, "phase") != null) continue;
+        try kept.appendSlice(a, line);
+        try kept.append(a, '\n');
+    }
+    return kept.items;
+}
+
 test "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

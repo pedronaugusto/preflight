@@ -19,6 +19,12 @@ inputs:
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
+  cache-root:
+    description: Where Zig's caches are (global/ and local/), one path on every system, for a macOS suite compiled on Linux, whose test binaries name the objects holding their debug information by path; empty keeps them in the runner's temporary directory
+    default: ''
+  compiled:
+    description: The artifact of a macOS suite's compile on Linux, unpacked into cache-root in place of the caches restored here
+    default: ''
 outputs:
   tools-hit:
     description: "'true' when the external tools came from the cache; on a miss the setup step builds them, which a tools attempt's limit must leave room for"
@@ -79,14 +85,21 @@ runs:
     - name: Keep Zig's own cache apart from the package's
       shell: bash
       run: |
-        echo "ZIG_GLOBAL_CACHE_DIR=${RUNNER_TEMP}/zig-global" >> "$GITHUB_ENV"
+        global="${RUNNER_TEMP}/zig-global"
+        # A macOS suite compiled on Linux: both caches under one root, the same on both systems.
+        if [ -n "$CACHE_ROOT" ]; then
+          global="$CACHE_ROOT/global"
+          ZIG_LOCAL_CACHE_DIR="$CACHE_ROOT/local"
+          echo "ZIG_LOCAL_CACHE_DIR=$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
+        fi
+        echo "ZIG_GLOBAL_CACHE_DIR=$global" >> "$GITHUB_ENV"
         # The store of the package's held git (`preflight held-git`), which the job caches.
         echo "PREFLIGHT_GIT_STORE=${RUNNER_TEMP}/preflight-git" >> "$GITHUB_ENV"
         # Zig 0.17 writes a configuration into the package cache's tmp/ without making it (Maker's
         # configure), and a run that finds its configure script compiled in a restored cache
         # makes nothing else there first: "configuration failed: FileNotFound" (comlink's ci
         # 47667724838). The restore keeps only what Zig addresses by content, so tmp/ is made here.
-        mkdir -p "$ZIG_LOCAL_CACHE_DIR/tmp"
+        mkdir -p "$ZIG_LOCAL_CACHE_DIR/tmp" "$global"
         # When the job started, near enough, for the deadline its test runners keep.
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
@@ -112,7 +125,20 @@ runs:
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
         COMPILE_KEY: ${{ inputs.compile-key }}
+        CACHE_ROOT: ${{ inputs.cache-root }}
       id: global
+    # A macOS suite's job takes what its compile on Linux made: every compile is there.
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      if: inputs.compiled != ''
+      with:
+        name: ${{ inputs.compiled }}
+        path: ${{ runner.temp }}/compiled
+    - name: Unpack what the compile made
+      if: inputs.compiled != ''
+      shell: bash
+      run: tar -C "$CACHE_ROOT" -xf "$RUNNER_TEMP/compiled/compiled.tar" && rm -rf "$RUNNER_TEMP/compiled"
+      env:
+        CACHE_ROOT: ${{ inputs.cache-root }}
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
     # a save only on success never did (a member's first run under a new pin is cold, and one
@@ -120,9 +146,10 @@ runs:
     # job ended early had made is whole where it is there at all.
     - name: Restore fetched Zig packages
       id: packages
+      if: inputs.compiled == ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ runner.temp }}/zig-global/p
+        path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
         # One entry for every kind of job on a system: the sources are addressed by their
         # hashes, so a job of any kind takes what another fetched, and a re-pin falls back to
         # the newest earlier entry and fetches only what changed. What the dependency tree no
@@ -147,13 +174,14 @@ runs:
     # of the repository's 10 GB.
     - name: Restore what Zig builds for itself
       id: products
+      if: inputs.compiled == ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
-          ${{ runner.temp }}/zig-global/o
-          ${{ runner.temp }}/zig-global/h
-          ${{ runner.temp }}/zig-global/z
-          ${{ runner.temp }}/zig-global/b
+          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/o
+          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/h
+          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/z
+          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/b
         key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}
         restore-keys: |
           zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-
@@ -170,6 +198,7 @@ runs:
     # The scratch directory (tmp) is made, not kept (the step that keeps Zig's caches apart).
     - name: Restore the package's compile cache
       id: compiled
+      if: inputs.compiled == ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
@@ -200,7 +229,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       shell: bash
       run: |
-        store="$RUNNER_TEMP/zig-global/p"
+        store="$ZIG_GLOBAL_CACHE_DIR/p"
         [ -d "$store" ] || exit 0
         # macOS's bash is 3.2: no associative arrays, so the names are a file of lines.
         named="$RUNNER_TEMP/preflight-named-packages"

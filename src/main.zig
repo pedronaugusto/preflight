@@ -164,7 +164,9 @@ fn skipCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(
 /// What the planner reads from the build in `directory`, where the gate runs, beside `config`:
 /// the macOS targets whose build links a framework, as `sdk_targets` (only their links need a
 /// Mac, with Apple's SDK; Zig links any other macOS target on Linux), each read from the build
-/// configured for that target, so a framework linked for macOS alone counts; and whether the
+/// configured for that target, so a framework linked for macOS alone counts: the configured
+/// targets, and the macOS runner's own (`matrix.macos_target`), whose suites are compiled on
+/// Linux where it links none; and whether the
 /// build has the fuzz job's step, as `fuzzed`: it has when its manifest declares shakedown,
 /// read there without configuring the build.
 fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerror!void {
@@ -176,14 +178,19 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
     // The gate's build is developed with bay or not on its own account (preflight's sample is not).
     gate.bay = if (gate.developedWithBay()) c.bay orelse "bay" else null;
     var linking: std.ArrayList(src.Value) = .empty;
-    for (try src.items(src.get(config.*, "targets"))) |target| {
+    const configured = try src.items(src.get(config.*, "targets"));
+    const runner_own: src.Value = .{ .string = checks.matrix.macos_target };
+    const listed = for (configured) |target| {
+        if (std.mem.eql(u8, try checks.matrix.targetName(target), checks.matrix.macos_target)) break true;
+    } else false;
+    for ([_][]const src.Value{ configured, if (listed) &.{} else &.{runner_own} }) |targets| for (targets) |target| {
         const options = try checks.matrix.crossOptions(c.a, config.*, target);
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         if (query.os_tag != .macos) continue;
         const snapshot = try facts.read(gate, c.zig, options);
         if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, .{ .string = name });
-    }
+    };
     config.* = try src.with(c.a, config.*, "sdk_targets", .{ .array = linking.items });
     config.* = try src.with(c.a, config.*, "fuzzed", .{ .boolean = try checks.manifest.declares(&gate, "shakedown") });
 }

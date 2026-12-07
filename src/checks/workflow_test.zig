@@ -177,7 +177,7 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
         const after = for (left_out.items) |id| {
             if (std.mem.find(u8, step, try a.print("steps.{s}.", .{id})) != null) break true;
         } else false;
-        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
+        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
             if (std.mem.find(u8, step, "\n        id: ")) |at| try left_out.append(a, step[at + 13 .. std.mem.findScalarPos(u8, step, at + 13, '\n') orelse step.len]);
             continue;
         }
@@ -262,7 +262,7 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     // continue instead (`nonBlocking`).
     try std.testing.expect(std.mem.find(u8, try job(workflow, "gate"), "\n    continue-on-error:") == null);
     // Publishing the blocking gate's proof never depends on master.
-    try contains(try job(workflow, "proof"), "needs: [toolchain, gate]");
+    try contains(try job(workflow, "proof"), "needs: [toolchain, gate, compile, compiled]");
 }
 
 test "generated caller uses the shared gate and exactly the planned matrices" {
@@ -283,7 +283,12 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
         const jobs = try matrix.plan(a, config, tier);
         // preflight's own release run builds every runner's toolchain, which its release carries.
         const runners = if (tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
-        try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, jobs), tier, runners }));
+        const parts = try matrix.split(a, jobs);
+        try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners }));
+        // The sample links no framework, so its release and nightly macOS suites are compiled
+        // on Linux, each its own matrix.
+        try std.testing.expectEqual(tier == .release or tier == .nightly, parts.compile.len != 0);
+        if (parts.compile.len != 0) try contains(caller, try a.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) }));
     }
     try contains(caller, "      held-toolchain: ''\n");
 }
@@ -479,7 +484,7 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the
     // gate's success and is named for the tier and the exact commit.
     const proof = try job(workflow, "proof");
-    try contains(proof, "if: needs.gate.result == 'success' && inputs.tier != 'fuzz'\n");
+    try contains(proof, "if: always() && needs.gate.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compile.result) && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'\n");
     try contains(proof, "name: preflight-${{ inputs.tier }}-${{ github.sha }}\n");
 }
 
@@ -527,8 +532,8 @@ test "the setup restores the package, product, compile and tool caches, and the 
     try std.testing.expectEqual(4, std.mem.count(u8, save, "uses: actions/cache/save@"));
     // A cache's version is made from its paths: each is saved under the paths it is restored from.
     for ([_][]const u8{
-        "        path: ${{ runner.temp }}/zig-global/p\n",
-        "        path: |\n          ${{ runner.temp }}/zig-global/o\n          ${{ runner.temp }}/zig-global/h\n          ${{ runner.temp }}/zig-global/z\n          ${{ runner.temp }}/zig-global/b\n",
+        "        path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p\n",
+        "        path: |\n          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/o\n          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/h\n          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/z\n          ${{ env.ZIG_GLOBAL_CACHE_DIR }}/b\n",
         "        path: ${{ runner.temp }}/preflight-tools\n",
         "        path: |\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/o\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/h\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/z\n          ${{ env.ZIG_LOCAL_CACHE_DIR }}/c\n",
     }) |path| {
@@ -564,7 +569,9 @@ test "the setup restores the package, product, compile and tool caches, and the 
     for ([_][]const u8{ "gate", "master" }) |name| {
         const body = try job(text, name);
         const run = std.mem.find(u8, body, "        id: suite\n") orelse return error.MissingRun;
-        const step = std.mem.find(u8, body, "      - name: Save the caches\n        if: always() && " ++ on_main ++ " && steps.setup.outcome == 'success'\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n") orelse return error.MissingSave;
+        // A macOS suite's job that took its compile restored none of the caches, and saves none.
+        const taken: []const u8 = if (std.mem.eql(u8, name, "gate")) " && (matrix.operation == 'compile' || !matrix.compiled)" else "";
+        const step = std.mem.find(u8, body, try std.mem.concat(a, u8, &.{ "      - name: Save the caches\n        if: always() && " ++ on_main ++ " && steps.setup.outcome == 'success'", taken, "\n        uses: ./.preflight/.github/actions/save\n        timeout-minutes: 2\n" })) orelse return error.MissingSave;
         try std.testing.expect(run < step);
         for ([_][]const u8{ "packages", "products", "compiled", "tools" }) |cache| {
             try contains(body[step..], try a.print("          {s}-key: ${{{{ steps.setup.outputs.{s}-key }}}}\n", .{ cache, cache }));

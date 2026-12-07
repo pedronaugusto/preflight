@@ -981,6 +981,11 @@ const cross_checks = [_]CrossBuild{
     .{ .optimize = "small", .label = "check ReleaseSmall", .semantic = true },
 };
 
+// The planner deals the cross job's targets by these builds' count (`matrix.crossJobs`).
+comptime {
+    std.debug.assert(cross_checks.len == checks.matrix.cross_checks_per_target);
+}
+
 /// A CPU's one build to objects, which alone compiles its instructions: inline assembly, and
 /// the C sources.
 const cross_object: CrossBuild = .{ .optimize = "debug", .label = "compile", .semantic = false };

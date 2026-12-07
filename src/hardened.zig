@@ -170,9 +170,12 @@ fn apply(b: *std.Build, step: *std.Build.Step, options: Options, seen: *std.Auto
 /// Zig's fuzzer reads a test's coverage from the PCs its instrumentation lists, and the
 /// self-hosted x86_64 backend lists none: the fuzzer stops on an empty coverage file
 /// (uplink's run 43494285972). A fuzzing build that `--fuzz` rebuilds keeps the backend.
+/// `roots` are the tests' step and the step fuzzed, last, whose test binaries run once each
+/// (`oneRunEach`).
 pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     for (roots) |step| llvm(b, step, &seen);
+    oneRunEach(b, roots[roots.len - 1]);
 }
 
 /// A fuzzing session's build reaches each test binary through one run under `fuzzed`, the step
@@ -181,16 +184,16 @@ pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step) void {
 /// fuzzer aborted, and conduit's campaign ended in "reached unreachable code" with the parts
 /// `-Dci-parts` made of one test binary under its fuzz step. A binary run more than once is named, and the step fails
 /// before the campaign starts.
-pub fn oneRunEach(b: *std.Build, fuzzed: *std.Build.Step) void {
+fn oneRunEach(b: *std.Build, fuzzed: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var runs: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, usize) = .empty;
+    var runs: std.array_hash_map.Auto(*std.Build.Step.Compile, usize) = .empty;
     countRuns(b, fuzzed, &seen, &runs);
     for (runs.keys(), runs.values()) |artifact, count| if (count > 1) {
         fuzzed.dependOn(&b.addFail(b.fmt("fuzzing: the test binary {s} has {d} runs under {s}, and Zig 0.17's fuzzer rebuilds each run's binary at once, racing on one binary's two: run it once", .{ artifact.name, count, fuzzed.name })).step);
     };
 }
 
-fn countRuns(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), runs: *std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, usize)) void {
+fn countRuns(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), runs: *std.array_hash_map.Auto(*std.Build.Step.Compile, usize)) void {
     const entry = seen.getOrPut(b.allocator, step) catch @panic("OOM");
     if (entry.found_existing) return;
     if (step.cast(std.Build.Step.Run)) |run| if (run.argv.items.len > 0 and run.argv.items[0] == .artifact and run.argv.items[0].artifact.artifact.kind == .@"test") {

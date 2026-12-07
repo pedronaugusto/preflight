@@ -226,6 +226,8 @@ jobs:
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           working-directory: ${{ matrix.directory || inputs.working-directory }}
+          # The job's limit, as its timeout-minutes: a test running at its deadline ends named.
+          job-timeout: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
           build-args: ${{ matrix.args }}
           build-key: ${{ matrix.step }}
           compile-key: ${{ matrix.compile_key }}
@@ -353,8 +355,6 @@ jobs:
           PREFLIGHT_TARGETS: ${{ matrix.targets }}
           PREFLIGHT_BUILT: ${{ matrix.built }}
           PREFLIGHT_JOB: ${{ matrix.cache_key }}
-          # With the job's start, its deadline: a test running then ends named.
-          PREFLIGHT_JOB_TIMEOUT: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
           PREFLIGHT_SETUP_STEP: ${{ matrix.prepare }}
           PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}
           # The jobs of the package's own run inside this one (`within`), after its step.
@@ -502,7 +502,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    timeout-minutes: ${{ matrix.job_timeout }}
+    timeout-minutes: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compile-matrix || inputs.nightly-compile-matrix) }}
@@ -514,7 +514,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    timeout-minutes: ${{ matrix.job_timeout }}
+    timeout-minutes: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compiled-matrix || inputs.nightly-compiled-matrix) }}
@@ -582,6 +582,7 @@ jobs:
         continue-on-error: true
         with:
           zig-version: master
+          job-timeout: ${{ inputs.held-git != '' && 137 || 107 }}
           build-args: -Doptimize=debug -Dci-lint=false
           working-directory: ${{ inputs.working-directory }}
           build-key: master-linux-debug

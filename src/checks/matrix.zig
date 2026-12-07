@@ -612,11 +612,13 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // for the first time on a release's head. ReleaseFast runs on Linux: macOS's three
             // nightly jobs hold one mode's shards, and the one that ships is ReleaseSafe.
             try out.append(a, try lintJob(a, config, .release));
-            try crossJobs(a, config, out, .release);
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
             for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
+            // After the suites, so the cross job builds objects only for a CPU none of them builds
+            // (`suiteBuilds`): planned before them, it built x86_64's and aarch64's again.
+            try crossJobs(a, config, out, .release);
             try ownTargetJobs(a, config, out);
             try emulatedJobs(a, config, out);
             try freebsdJobs(a, config, out);
@@ -1268,11 +1270,14 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
 /// suites compile the package for each system a landing can break. `out` holds the tier's jobs
 /// planned so far, its suites among them.
 ///
-/// `shards.cross` deals the targets into that many jobs, each target's builds in one, every job
-/// as near the others' count of builds as the targets allow. One job runs its builds as many at
-/// once as the runner holds (main.zig's crossCompile), and a package with more than its
-/// minutes hold takes shards: warp's nine targets are 19 builds of about 3.4 minutes each at
-/// -j1, four at once on the 4-core runner, past one job's 17 (release run 47725080938).
+/// `shards.cross` deals the targets into that many jobs, each target's builds in one, by what
+/// they weigh (`crossWeight`): the heaviest target first, each to the job that weighs least so
+/// far, the first of those; each job names its targets in the configuration's order. One job
+/// runs its builds as many at once as the runner holds, its builds to objects first
+/// (main.zig's crossCompile), and a package with more than its minutes hold takes shards:
+/// warp's nine targets, one built to objects, outran one job's 17 minutes (release run
+/// 47725080938), and dealt by their count of builds the job with that build outran them again
+/// (47731935188).
 fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const all = try src.items(src.get(config, "targets"));
     if (tier != .release or all.len == 0) return;
@@ -1281,11 +1286,10 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
         problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, all.len });
         return error.InvalidShardCount;
     }
-    const Share = struct { names: std.ArrayList(u8) = .empty, built: std.ArrayList(u8) = .empty, builds: usize = 0 };
-    const shares = try a.alloc(Share, count);
-    @memset(shares, .{});
+    const Target = struct { name: []const u8, builds_object: bool, weight: usize, share: usize = 0 };
+    const targets = try a.alloc(Target, all.len);
     var arches: std.ArrayList(std.Target.Cpu.Arch) = .empty;
-    for (all) |target| {
+    for (all, targets) |target, *into| {
         const name = try targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         const builds_object = if (query.cpu_arch) |arch| builds: {
@@ -1293,36 +1297,63 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
             try arches.append(a, arch);
             break :builds true;
         } else false;
-        // The job with the fewest builds so far, the first of those.
-        var share = &shares[0];
-        for (shares[1..]) |*other| if (other.builds < share.builds) {
-            share = other;
-        };
-        if (share.names.items.len > 0) try share.names.append(a, ' ');
-        try share.names.appendSlice(a, name);
-        share.builds += cross_checks_per_target;
-        if (builds_object) {
-            if (share.built.items.len > 0) try share.built.append(a, ' ');
-            try share.built.appendSlice(a, name);
-            share.builds += 1;
-        }
+        into.* = .{ .name = name, .builds_object = builds_object, .weight = crossWeight(builds_object) };
     }
-    for (shares, 0..) |share, index| {
-        const shard = try shardName(a, index, count);
+    // The heaviest first, equals in the configuration's order.
+    const order = try a.alloc(usize, targets.len);
+    for (order, 0..) |*slot, index| slot.* = index;
+    const Heavier = struct {
+        fn first(of: []const Target, x: usize, y: usize) bool {
+            if (of[x].weight != of[y].weight) return of[x].weight > of[y].weight;
+            return x < y;
+        }
+    };
+    std.mem.sort(usize, order, targets, Heavier.first);
+    const weights = try a.alloc(usize, count);
+    @memset(weights, 0);
+    for (order) |index| {
+        const lightest = std.mem.findMin(usize, weights);
+        targets[index].share = lightest;
+        weights[lightest] += targets[index].weight;
+    }
+    for (0..count) |share| {
+        var names: std.ArrayList(u8) = .empty;
+        var built: std.ArrayList(u8) = .empty;
+        for (targets) |target| if (target.share == share) {
+            if (names.items.len > 0) try names.append(a, ' ');
+            try names.appendSlice(a, target.name);
+            if (target.builds_object) {
+                if (built.items.len > 0) try built.append(a, ' ');
+                try built.appendSlice(a, target.name);
+            }
+        };
         try out.append(a, single(tier, .{
             .os = hosts[0],
-            .name = try a.print("Cross compile{s}{s}", .{ if (count > 1) " shard " else "", shard }),
+            .name = try a.print("Cross compile{s}{s}", .{ if (count > 1) " shard " else "", try shardName(a, share, count) }),
             .step = "preflight-cross-release",
             .operation = .objects,
-            .targets = share.names.items,
-            .built = if (share.built.items.len == 0) null else share.built.items,
+            .targets = names.items,
+            .built = if (built.items.len == 0) null else built.items,
         }));
     }
 }
 
 /// The builds the cross job runs of each target it checks: Debug and ReleaseSmall (main.zig's
 /// `cross_checks`), beside one to objects for each CPU it compiles.
-pub const cross_checks_per_target = 2;
+pub const cross_checks_per_target: usize = 2;
+
+/// What a build to objects weighs against a check, as the planner deals targets: a check is
+/// Zig's analysis alone, a build to objects its code generation too, through LLVM for the CPUs
+/// it builds (no suite runs on powerpc64 or riscv64). Measured: powerpc64-linux-musl's compile
+/// took 9m14s at -j1, its two checks 2m26s and 2m44s, the job's other checks 3m8s to 4m10s
+/// four at once (warp's release run 47731935188).
+pub const cross_object_weight: usize = 4;
+
+/// A target's weight in the cross job, in checks: its checks, and its build to objects where
+/// it has one.
+pub fn crossWeight(builds_object: bool) usize {
+    return cross_checks_per_target + if (builds_object) cross_object_weight else 0;
+}
 
 /// The CPU each runner's suites build for: the runner's own, which a build with no `-Dtarget`
 /// takes.
@@ -2009,11 +2040,12 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expect(std.mem.find(u8, problem, "`cross_jobs`") != null);
 }
 
-test "shards.cross deals the cross job's targets into that many jobs, each target's builds in one, as even as the targets allow" {
+test "shards.cross deals the cross job's targets into that many jobs, each target's builds in one, by what they weigh" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // warp's nine targets: 19 builds, past one job's minutes four at once (47725080938).
+    // warp's nine targets, powerpc64-linux-musl built to objects: dealt by their count of
+    // builds, its job took four more targets and outran its minutes (47731935188).
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\"]";
     for ([_]Tier{ .release, .nightly }) |tier| {
         // The tier's one job, unsharded.
@@ -2022,10 +2054,13 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
             if (job.operation == .objects) break job;
         } else return error.TestExpectedCrossJob;
         try std.testing.expectEqualStrings("Cross compile", whole.name);
+        // Objects only for the CPU no suite builds, the nightly's as the release's.
+        try std.testing.expectEqualStrings("powerpc64-linux-musl", whole.built.?);
         const jobs = try plan(a, try parseJson(a, "{\"targets\":" ++ triples ++ ",\"shards\":{\"cross\":2}}"), tier);
         var names: std.ArrayList([]const u8) = .empty;
         var built: std.ArrayList([]const u8) = .empty;
-        var counts: [2]usize = .{ 0, 0 };
+        var weights: [2]usize = .{ 0, 0 };
+        var shards: [2]Job = undefined;
         var shard: usize = 0;
         for (jobs) |job| if (job.operation == .objects) {
             try std.testing.expectEqualStrings(try a.print("Cross compile shard {d}/2", .{shard + 1}), job.name);
@@ -2033,7 +2068,7 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
             var each = std.mem.tokenizeScalar(u8, job.targets, ' ');
             while (each.next()) |name| {
                 try names.append(a, name);
-                counts[shard] += cross_checks_per_target;
+                weights[shard] += crossWeight(false);
             }
             if (job.built) |objects| {
                 var it = std.mem.tokenizeScalar(u8, objects, ' ');
@@ -2041,9 +2076,10 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
                     // A target built is one its job checks.
                     try std.testing.expect(std.mem.find(u8, job.targets, name) != null);
                     try built.append(a, name);
-                    counts[shard] += 1;
+                    weights[shard] += cross_object_weight;
                 }
             }
+            shards[shard] = job;
             shard += 1;
         };
         try std.testing.expectEqual(@as(usize, 2), shard);
@@ -2055,8 +2091,13 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
         }
         for (built.items) |name| try std.testing.expect(std.mem.find(u8, whole.built.?, name) != null);
         try std.testing.expectEqual(std.mem.count(u8, whole.built.?, " ") + 1, built.items.len);
-        // As even as whole targets allow: no two jobs a target's builds and more apart.
-        try std.testing.expect(@max(counts[0], counts[1]) - @min(counts[0], counts[1]) <= cross_checks_per_target + 1);
+        // The heaviest target first, then each to the lighter job: the build to objects and
+        // three targets in one (12 checks' weight), the other five in the other (10).
+        try std.testing.expectEqualStrings("x86_64-windows-gnu x86_64-macos x86_64-freebsd powerpc64-linux-musl", shards[0].targets);
+        try std.testing.expectEqualStrings("powerpc64-linux-musl", shards[0].built.?);
+        try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-musl aarch64-windows-gnu aarch64-macos", shards[1].targets);
+        try std.testing.expect(shards[1].built == null);
+        try std.testing.expectEqual([2]usize{ 12, 10 }, weights);
     }
     // A job takes a target whole: no more jobs than targets.
     problem = "";

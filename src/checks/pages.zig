@@ -96,7 +96,10 @@ fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8
         const target = try std.Io.Dir.path.join(c.a, &.{ under, entry.path });
         switch (entry.kind) {
             .directory => try to.createDirPath(c.io, target),
-            .file => try from.copyFile(entry.path, to, target, c.io, .{}),
+            .file => from.copyFile(entry.path, to, target, c.io, .{}) catch |err| {
+                c.report("api-docs: {s} not copied to {s}: {t}\n", .{ entry.path, target, err });
+                return err;
+            },
             else => {},
         }
     }

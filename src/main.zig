@@ -10,6 +10,11 @@ const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
 const Command = @FieldType(Cli, "command");
 
+/// A system call's error no std mapping names is printed with its number and where it came
+/// from, as a Debug build prints it; its error alone is `Unexpected` (warp's release run
+/// 47731935188, `api-docs` on Linux).
+pub const std_options: std.Options = .{ .unexpected_error_tracing = true };
+
 pub fn main(init: std.process.Init) !void {
     // Help and mistakes are answered here, and the program exits.
     const cli = ensign.parseOrExit(Cli, init);
@@ -940,8 +945,10 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     if (checked.len == 0) return error.MissingCrossTargets;
     const built = try namedTargets(c, targets, env.get("PREFLIGHT_BUILT") orelse "");
     var kinds: std.ArrayList(struct { target: src.Value, kind: CrossBuild }) = .empty;
-    for (checked) |target| for (cross_checks) |kind| try kinds.append(c.a, .{ .target = target, .kind = kind });
+    // The builds to objects first, each about four checks' time (`matrix.cross_object_weight`):
+    // started last, one ran alone past the job's minutes after the checks (warp 47731935188).
     for (built) |target| try kinds.append(c.a, .{ .target = target, .kind = cross_object });
+    for (checked) |target| for (cross_checks) |kind| try kinds.append(c.a, .{ .target = target, .kind = kind });
     // Memory unread runs as many at once as the cores; a build the system kills runs again alone.
     const memory = std.process.totalSystemMemory() catch null;
     const shares = checks.matrix.crossShares(cores, memory, kinds.items.len);
@@ -981,7 +988,7 @@ const cross_checks = [_]CrossBuild{
     .{ .optimize = "small", .label = "check ReleaseSmall", .semantic = true },
 };
 
-// The planner deals the cross job's targets by these builds' count (`matrix.crossJobs`).
+// The planner deals the cross job's targets by what these builds weigh (`matrix.crossWeight`).
 comptime {
     std.debug.assert(cross_checks.len == checks.matrix.cross_checks_per_target);
 }

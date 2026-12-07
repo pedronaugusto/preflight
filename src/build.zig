@@ -142,6 +142,10 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         .root_source_file = pkg.path("src/main.zig"),
         .target = target,
         .optimize = .safe,
+        // A failure names where it came from: the error's return trace beside its name, as a
+        // Debug build prints it. A hosted job's "error: Unexpected" alone named nothing (warp's
+        // release run 47731935188, `api-docs` on Linux).
+        .error_tracing = true,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
         .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules }, .{ .name = "lint_policy", .module = lintPolicyModule(b, pkg, glint.module("glint"), gantry) } },
     });

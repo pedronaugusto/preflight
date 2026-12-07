@@ -1050,10 +1050,12 @@ Each host's suites run in the jobs `"shards"` gives it, a number per host, one b
 `windows_arm`, `riscv64`, `freebsd`, and `tsan` for the hardened ThreadSanitizer run). A
 count past what the tier's caps leave is refused at `generate`, naming each runner's jobs.
 `cross` deals the release tier's cross job's targets into that many jobs, each target's
-builds (its Debug and ReleaseSmall checks, and its objects where it builds them) in one, as
-even as whole targets allow; one job runs as many builds at once as its runner holds, and a
-package with more than its minutes hold takes shards: warp's nine targets are 19 builds of
-about 3.4 minutes, four at once, past one job's 17.
+builds (its Debug and ReleaseSmall checks, and its objects where it builds them) in one, by
+what they weigh: a build to objects, code generation through LLVM for a CPU no suite builds,
+weighs four checks (warp's powerpc64 compile took 9 minutes, its checks 2 to 4). The heaviest
+target goes first, each to the lightest job, and a job starts its builds to objects first, as
+many builds at once as its runner holds. A package with more than one job's minutes takes
+shards: warp's nine targets, past one job's 17.
 Every job compiles the whole suite once, and the test runner picks its share of the test
 cases: a test runs on the shard a hash of its fully qualified name picks, so every shard
 computes the same split, each test runs exactly once, and a test's shard does not move when

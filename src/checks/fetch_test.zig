@@ -41,7 +41,7 @@ test "a fetch from a server that takes the connection and never answers is ended
     const url = try a.print("http://127.0.0.1:{d}/stalled.tar.gz", .{server.socket.address.getPort()});
     const root = try a.print(".{{ .name = .bay, .dependencies = .{{ .stalled = .{{ .url = \"{s}\", .hash = \"stalled-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\" }} }} }}", .{url});
     const bound = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.bound, a);
-    const found = try plain.conflicts(a, io, root, "bay", .{ .global = .of(tmp.dir), .zig = test_options.zig, .bound = bound, .stall = .fromSeconds(2) });
+    const found = try plain.conflicts(a, io, root, "bay", .{ .global = .of(tmp.dir), .zig = test_options.zig, .bound = bound, .stall = .literal("2s") });
     const failure = found.fetch_failed;
     try std.testing.expectEqualStrings(url, failure.url);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, failure.term);

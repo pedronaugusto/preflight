@@ -31,14 +31,17 @@ pub const Packages = struct {
     /// preflight's bound program (`bound.zig`), each fetch run under it, ended once it makes no
     /// progress for `stall`; null runs a fetch with no bound but the job's.
     bound: ?[]const u8 = null,
-    stall: std.Io.Duration = fetch_stall,
+    stall: Stall = fetch_stall,
 };
 
 /// How long a fetch may make no progress (its processes use no CPU time) before it is ended:
 /// Zig's fetch has no read timeout, so a download GitHub stops answering waits, silent, until the
 /// job's time runs out (uplink's cold consumer, 60 minutes on a stalled read locally). The
 /// fetch phase's attempts have the same (`checks/command.zig`'s `stall`).
-pub const fetch_stall: std.Io.Duration = .fromSeconds(60);
+pub const fetch_stall: Stall = .literal("60s");
+
+/// A fetch's stall bound, in the nanoseconds the bound program reads.
+pub const Stall = aegis.units.Duration(.nanosecond, u64);
 
 /// The packages the graph of the package whose manifest is `root`, named
 /// `name`, holds at more than one revision, but for those its `.coexist`
@@ -103,7 +106,7 @@ fn published(a: std.mem.Allocator, io: std.Io, packages: Packages, pin: nested.P
     const fetch: []const []const u8 = &.{ zig, "fetch", pin.url };
     // Under the bound, a stalled fetch exits 1 and its stderr names the stall and the command.
     const argv = if (packages.bound) |bound|
-        try std.mem.concat(a, []const u8, &.{ &.{ bound, try a.print("{d}", .{packages.stall.nanoseconds}), "check-consumer's fetch", "--" }, fetch })
+        try std.mem.concat(a, []const u8, &.{ &.{ bound, try a.print("{d}", .{packages.stall.raw()}), "check-consumer's fetch", "--" }, fetch })
     else
         fetch;
     const fetched = try input.run(a, io, .{ .argv = argv }, .report);

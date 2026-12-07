@@ -74,7 +74,7 @@ pub fn job(b: *std.Build, run: *std.Build.Step.Run) void {
 /// runs are unbounded.
 pub fn give(run: *std.Build.Step.Run) void {
     const bound = program orelse return;
-    run.addPrefixedArtifactArg("--bound=", bound);
+    run.addArtifactArg2(bound, .{ .prefix = "--bound=" });
 }
 
 const Walk = struct {

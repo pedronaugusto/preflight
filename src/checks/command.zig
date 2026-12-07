@@ -163,7 +163,7 @@ pub const Extra = struct {
 /// nested build, where nothing of preflight's bounds the fetch, and Zig's fetch has no read
 /// timeout (uplink's check-cold-consumer waited 60 minutes on a stalled GitHub read). A build
 /// that compiles makes progress, however long it takes.
-pub const extra_stall: std.Io.Duration = .fromSeconds(300);
+pub const extra_stall = Wait.literal("300s").toIoDuration();
 
 /// Runs the build of extra checks `argv`, named `name`, ended once it stalls (`extra_stall`).
 pub fn runExtra(c: src.Context, name: []const u8, argv: []const []const u8) !void {

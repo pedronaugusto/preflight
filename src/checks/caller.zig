@@ -230,12 +230,12 @@ const own_ref = "preflight-ref: ${{ github.sha }}\n";
 /// `generate` makes it now for the package's pins and configuration. With `releases`, where
 /// the held toolchain is fetched from, its record is first made to follow the pin
 /// (`heldtoolchain.sync`): `generate` records it, and every other reader only reads it.
-fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8, releases: ?[]const u8) ![]const u8 {
+fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) ![]const u8 {
     const given = if (std.mem.eql(u8, found.config, "ci/workflow.json")) null else found.config;
     const label = try workflow.heading(c.a, given, path, found.working_directory, own, c.stepCommand("generate"));
     var config = try workflow.configuration(c.*, found.config);
     if (sdk) |add| try add(c, &config, found.gate);
-    return followed(c, config, found, own, manifest, label, existing, drops, releases) catch |err| {
+    return followed(c, config, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
         // Said where it failed.
         if (err == error.CheckFailed) return error.CallerRefused;
         if (err == error.UndeclaredCallerJob) {
@@ -249,14 +249,17 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
 
 /// The caller `config` generates, its held toolchain's record first made to follow the pin
 /// where `releases` is given (`generateCaller`).
-fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8) ![]const u8 {
+fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) ![]const u8 {
     var config = given;
     if (releases) |from| {
         const pin: workflow.Pin = if (own) .{ .commit = "" } else try workflow.pinned(c.*, manifest);
         const record = try heldtoolchain.sync(c, found.config, pin.tag, try workflow.toolchainRunners(c.a, config), from);
         config = if (record) |value| try src.with(c.a, config, heldtoolchain.key, value) else try src.without(c.a, config, heldtoolchain.key);
     }
-    return workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
+    const text = try workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
+    // What each tier asks of the account's runners, beside its share: `generate`'s, not a check's.
+    if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, config, tier))});
+    return text;
 }
 
 /// `c` reading and writing from `top`, the repository's top opened.
@@ -277,7 +280,7 @@ fn requireCurrentCaller(c: *src.Context, found: Caller, sdk: ?Sdk) !void {
     const existing = try at_top.read(path);
     const own = std.mem.find(u8, existing, own_ref) != null;
     const before = c.errors;
-    if (!std.mem.eql(u8, existing, try generateCaller(c, found, sdk, path, existing, own, "build.zig.zon", &.{}, null)))
+    if (!std.mem.eql(u8, existing, try generateCaller(c, found, sdk, path, existing, own, "build.zig.zon", &.{}, null, false)))
         c.fail("{s} is not what generate makes for this package's pins and {s}: run `{s}` and commit it", .{ path, found.config, c.stepCommand("generate") });
     // The checkout's line endings are generate's too: a repository without the file, or with
     // another, has a Windows checkout write CRLF into what its tests read.
@@ -355,7 +358,7 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     const path = try c.a.print(".github/workflows/{s}", .{found.name});
     const existing = if (try at_top.exists(path)) try at_top.read(path) else null;
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
-    const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops, request.releases);
+    const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops, request.releases, true);
     // The repository's .gitattributes beside it, made again where it is not what it should be.
     const wanted = try attributesFor(c, found);
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;

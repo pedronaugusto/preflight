@@ -374,7 +374,7 @@ const run_only_flags = [_][]const u8{ "-Dci-release", options_flag, compile_only
 
 /// What the job that compiles a macOS suite's tests on Linux builds with beside the suite's own
 /// arguments (`-Dci-compile-only`, build.zig): it runs none of them.
-const compile_only_flag = "-Dci-compile-only";
+pub const compile_only_flag = "-Dci-compile-only";
 
 fn runOnly(word: []const u8) bool {
     for (run_only_flags) |flag| {
@@ -449,16 +449,12 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
     try addSuiteArgs(a, config, tier, jobs.items);
     if (tier == .release or tier == .nightly) {
         try releaseLegs(a, &jobs);
-        try compiledOnLinux(a, config, tier, &jobs);
+        try compiledApart(a, config, tier, &jobs);
     }
     for (jobs.items) |*job| {
         job.cache_key = try key(a, job.*);
         job.compile_key = try compileKey(a, job.*);
     }
-    // The compile and its suite's jobs share a compile key, which names what passes between them.
-    for (jobs.items) |*job| if (job.compiled != null) {
-        job.compiled = try a.print("compiled-{s}", .{job.compile_key.?});
-    };
     if (tier != .fuzz) try bounded(a, tier, jobs.items);
     return jobs.toOwnedSlice(a);
 }
@@ -466,39 +462,103 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
 /// The target a macOS runner's suites build, the runner's own, when they are compiled on Linux.
 pub const macos_target = "aarch64-macos";
 
-/// The release and nightly tiers' macOS suites, compiled on Linux. A macOS runner is a
-/// 3-core M1 with 7 GB, the account has five, and a ReleaseSafe compile is the most a suite
-/// asks of one: relic's whole suite compiled in 6m02 at a 10.3 GB peak (an M3 Max at -j3),
-/// and its macOS ReleaseSafe jobs never finished compiling (ci 47666261174). One Linux job per
-/// suite compiles its tests for `macos_target`, running none (`-Dci-compile-only`), and hands
-/// on Zig's caches (`compiled`); each of the suite's jobs builds the same step with the same
-/// arguments, `-Dtarget` among them, finds every compile there and only runs its shard. Only
-/// where the suite's build links no framework (`sdk_targets`, read from the build): linking
-/// one takes Apple's SDK, which only a Mac has; a configuration not read with its build keeps
-/// its compile on the Mac.
-fn compiledOnLinux(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+/// The steps a suite job runs that build the package's tests and run them: those a compile apart
+/// serves (`compiledApart`), where `-Dci-compile-only` compiles and runs nothing (build.zig's
+/// `testsOnly`; hardened, hardened-tsan and ci-coverage run `ci-test` in a build of their own,
+/// which takes the option as every other).
+const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage" };
+
+/// The release and nightly tiers' suites, each compiled in a job of its own and run in jobs
+/// that compile nothing. A suite's compile is the most it asks of a runner: relic's whole suite
+/// in ReleaseSafe is one LLVM module of about 15 minutes on the hosted Linux runner and 10.3 GB at
+/// its peak, past the 7 GB macOS runner, and each shard of a suite compiled it again (relic's
+/// release run 47720115330 ran out of time compiling on every host). For each suite job (each
+/// host, mode and step; each leg of the Linux legs' job), one compile job builds the job's step
+/// with its arguments and `-Dci-compile-only`, running none of it, and hands on Zig's caches
+/// (`compiled`); the job builds the same step with the same arguments, finds every compile
+/// there, and only runs. A compile job has `compile_timeout_minutes`, the package's, measured.
+///
+/// Where the compile runs is where its cache is found again. Zig's cache digest takes each
+/// input's path as its host writes it, `\` on Windows, so a compile serves only jobs on its own
+/// system, at its own paths: each hosted runner of a kind has the same ones. Windows and Linux
+/// compile on their own runner. macOS compiles on Linux, for `macos_target` (`-Dtarget`, which
+/// its jobs take too), with both caches at one path, as POSIX paths are alike (consolidate-2's
+/// proof); only where its build links no framework (`sdk_targets`), as only a Mac has Apple's
+/// SDK, else on the Mac.
+///
+/// A job takes its compiles by a pattern: its compile key (`compiled`, "compiled-<key>-*");
+/// each compile's artifact is that and its number, so the Linux legs' job takes each leg's.
+fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+    const minutes = try compileMinutes(a, config);
     const read = src.get(config, "sdk_targets");
-    if (read != .array) return;
-    for (try src.strings(a, read)) |target| if (std.mem.eql(u8, target, macos_target)) return;
+    const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
+        if (std.mem.eql(u8, target, macos_target)) break false;
+    } else true;
     var compiles: std.ArrayList(Job) = .empty;
     for (jobs.items) |*job| {
-        if (!std.mem.eql(u8, job.os, hosts[1]) or !std.mem.eql(u8, job.step, "ci-test") or job.declared or job.machine != .none or job.operation != .execute or job.target != null) continue;
-        job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
-        job.target = macos_target;
-        job.compiled = "";
-        const suite = baseName(job.name);
-        for (compiles.items) |known| {
-            if (std.mem.eql(u8, known.args, try a.print("{s} {s}=true", .{ job.args, compile_only_flag }))) break;
-        } else try compiles.append(a, single(tier, .{
-            .os = hosts[0],
-            .name = try a.print("compile{s}", .{suite[std.mem.findScalar(u8, suite, ' ').?..]}),
-            .args = try a.print("{s} {s}=true", .{ job.args, compile_only_flag }),
-            .operation = .compile,
-            .target = macos_target,
-            .compiled = "",
-        }));
+        if (job.declared or job.machine != .none or job.operation != .execute or job.target != null) continue;
+        if (!compiledStep(job.step)) continue;
+        const on_mac = std.mem.eql(u8, job.os, hosts[1]);
+        if (on_mac and mac_on_linux) {
+            job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
+            job.target = macos_target;
+        }
+        const pattern = try a.print("compiled-{s}", .{try compileKey(a, job.*)});
+        job.compiled = try a.print("{s}-*", .{pattern});
+        var parts: std.ArrayList(Job.Folded) = .empty;
+        try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
+        for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try parts.append(a, leg);
+        var number: usize = 0;
+        for (parts.items) |part| {
+            const args = try a.print("{s} {s}=true", .{ part.args, compile_only_flag });
+            const os = if (on_mac and mac_on_linux) hosts[0] else job.os;
+            const known = for (compiles.items) |known| {
+                if (std.mem.startsWith(u8, known.compiled.?, pattern) and std.mem.eql(u8, known.os, os) and std.mem.eql(u8, known.step, part.step) and std.mem.eql(u8, known.args, args) and std.mem.eql(u8, known.directory, part.directory)) break true;
+            } else false;
+            if (known) continue;
+            number += 1;
+            var compile = single(tier, .{
+                .os = os,
+                .name = try compileName(a, job.*, part, number, parts.items.len),
+                .step = part.step,
+                .args = args,
+                .directory = part.directory,
+                .operation = .compile,
+                .target = job.target,
+                .compiled = try a.print("{s}-{d}", .{ pattern, number }),
+            });
+            compile.job_timeout = minutes;
+            try compiles.append(a, compile);
+        }
     }
     try jobs.appendSlice(a, compiles.items);
+}
+
+fn compiledStep(step: []const u8) bool {
+    for (compiled_steps) |known| if (std.mem.eql(u8, known, step)) return true;
+    return false;
+}
+
+/// A compile's job name: its suite job's, `compile` in place of `test`, and the step where the
+/// job runs several (the Linux legs').
+fn compileName(a: std.mem.Allocator, job: Job, part: Job.Folded, number: usize, parts: usize) ![]const u8 {
+    const suite = baseName(job.name);
+    const rest = if (std.mem.startsWith(u8, suite, "test ")) suite["test ".len..] else suite;
+    if (parts == 1) return a.print("compile {s}", .{rest});
+    return a.print("compile {s} {d}/{d} ({s} {s})", .{ rest, number, parts, part.step, std.mem.trim(u8, part.args, " ") });
+}
+
+/// The minutes a compile job has: `compile_timeout_minutes`, the package's, set from a measured
+/// run's compile with room, or a release job's; at most GitHub's 360.
+pub fn compileMinutes(a: std.mem.Allocator, config: src.Value) !usize {
+    const value = src.get(config, "compile_timeout_minutes");
+    if (value == .null_value) return jobMinutes(.release);
+    const minutes = src.integer(value) orelse 0;
+    if (minutes < 1 or minutes > 360) {
+        problem = try a.print("compile_timeout_minutes: a whole number of minutes from 1 to 360, a compile job's limit, set from a measured run's compile", .{});
+        return error.InvalidCompileMinutes;
+    }
+    return @intCast(minutes);
 }
 
 /// The release tier's Linux legs, which the nightly runs too and each take about a minute on the
@@ -819,29 +879,43 @@ fn single(tier: Tier, job: Job) Job {
 /// runners') hold a runner only while no job of the matrix does, so none counts.
 fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     const limit = limits(tier);
-    // The runners the run holds at once. A macOS suite's compile on Linux (`compiledOnLinux`)
-    // ends before the suite's jobs start, which are at least as many, so it holds none of its
-    // own: it is not counted.
-    var held: usize = 0;
-    var macos: usize = 0;
-    for (jobs) |job| if (job.operation != .compile) {
-        held += 1;
-        if (std.mem.eql(u8, job.os, hosts[1])) macos += 1;
-    };
-    if (held <= limit.jobs and macos <= limit.macos) return;
-    var each: std.Io.Writer.Allocating = .init(a);
-    for (every_host) |host| {
-        var count: usize = 0;
-        for (jobs) |job| if (job.operation != .compile and std.mem.eql(u8, job.os, host)) {
-            count += 1;
-        };
-        if (count != 0) try each.writer.print("{s}{s} {d}", .{ if (each.written().len == 0) "" else ", ", host, count });
-    }
-    problem = if (held > limit.jobs)
-        try a.print("the {t} tier asks for {d} jobs ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, held, each.written(), limit.jobs, tier, max_jobs })
+    // Every job, the compiles apart among them (`compiledApart`).
+    const macos = hostCount(jobs, hosts[1]);
+    if (jobs.len <= limit.jobs and macos <= limit.macos) return;
+    problem = if (jobs.len > limit.jobs)
+        try a.print("the {t} tier asks for {d} jobs ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, jobs.len, try eachHost(a, jobs), limit.jobs, tier, max_jobs })
     else
         try a.print("the {t} tier asks for {d} macOS jobs, more than the {d} a {t} run may of the account's {d}; lower `shards.macos`, or move a macOS job of the package's own to another tier", .{ tier, macos, limit.macos, tier, max_macos_jobs });
     return error.TooManyJobs;
+}
+
+fn hostCount(jobs: []const Job, host: []const u8) usize {
+    var count: usize = 0;
+    for (jobs) |job| if (std.mem.eql(u8, job.os, host)) {
+        count += 1;
+    };
+    return count;
+}
+
+/// Each runner's jobs, "ubuntu-latest 7, macos-latest 2", the runners `jobs` takes alone.
+fn eachHost(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
+    var each: std.Io.Writer.Allocating = .init(a);
+    for (every_host) |host| {
+        const count = hostCount(jobs, host);
+        if (count != 0) try each.writer.print("{s}{s} {d}", .{ if (each.written().len == 0) "" else ", ", host, count });
+    }
+    return each.written();
+}
+
+/// What a tier's plan asks of the account's runners, beside its share (`limits`), as `plan` and
+/// `generate` print it: "release: 13 jobs of 14 (ubuntu-latest 8, ...), 2 of 3 on macOS, 4 compiles".
+pub fn report(a: std.mem.Allocator, tier: Tier, jobs: []const Job) ![]const u8 {
+    const limit = limits(tier);
+    var compiles: usize = 0;
+    for (jobs) |job| if (job.operation == .compile) {
+        compiles += 1;
+    };
+    return a.print("{t}: {d} jobs of {d} ({s}), {d} of {d} on macOS, {d} of them compiles", .{ tier, jobs.len, limit.jobs, try eachHost(a, jobs), hostCount(jobs, hosts[1]), limit.macos, compiles });
 }
 
 /// The package's own jobs, `jobs` in `ci/workflow.json`: each a build step run on the
@@ -1399,6 +1473,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
         }
     }
     _ = try fuzzMinutes(config);
+    _ = try compileMinutes(a, config);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
         if (value != .null_value and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;
@@ -1766,56 +1841,86 @@ test "the nightly tier is the heavy legs: ReleaseFast on macOS and Windows, the 
     };
 }
 
-test "a release or nightly macOS suite whose build links no framework is compiled on Linux, once a mode, and each of its jobs takes that compile and runs" {
+test "a release or nightly suite is compiled once a mode in a job of its own, on its own system or, for a Mac without a framework, on Linux, and its jobs take that compile and run" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2}}");
+    const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2,\"windows\":2},\"compile_timeout_minutes\":19}");
     for ([_]Tier{ .release, .nightly }) |tier| {
         const jobs = try plan(a, config, tier);
         var compiles: usize = 0;
-        var suites: usize = 0;
+        var runs: usize = 0;
+        var windows_runs: usize = 0;
         for (jobs) |job| if (job.operation == .compile) {
             compiles += 1;
-            // On Linux, the suite's step and arguments, running none of it.
-            try std.testing.expectEqualStrings(hosts[0], job.os);
-            try std.testing.expectEqualStrings("ci-test", job.step);
-            try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dtarget=" ++ macos_target ++ " " ++ compile_only_flag ++ "=true"));
-            try std.testing.expect(std.mem.startsWith(u8, job.name, "compile (" ++ hosts[1] ++ ", "));
-            try std.testing.expect(std.mem.startsWith(u8, job.compiled.?, "compiled-"));
+            // The step and arguments of a job it serves, running none of it, in its own minutes.
+            try std.testing.expect(compiledStep(job.step));
+            try std.testing.expect(std.mem.endsWith(u8, job.args, " " ++ compile_only_flag ++ "=true"));
+            try std.testing.expect(std.mem.startsWith(u8, job.name, "compile "));
+            try std.testing.expectEqual(@as(usize, 19), job.job_timeout);
+            // A Mac's on Linux, built for the Mac; every other on its own system.
+            if (job.target) |target| {
+                try std.testing.expectEqualStrings(macos_target, target);
+                try std.testing.expectEqualStrings(hosts[0], job.os);
+            }
         };
-        for (jobs) |job| if (std.mem.eql(u8, job.os, hosts[1]) and std.mem.eql(u8, job.step, "ci-test")) {
-            suites += 1;
-            // The runner's own target, named, so the Mac builds as Linux did, without its SDK.
-            try std.testing.expectEqualStrings(macos_target, job.target.?);
-            try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dtarget=" ++ macos_target));
-            // Its compile: the same arguments but the one, so the same compile key, which names it.
-            const compile = for (jobs) |other| {
-                if (other.operation == .compile and std.mem.eql(u8, other.compiled.?, job.compiled.?)) break other;
-            } else return error.TestExpectedCompile;
-            try std.testing.expectEqualStrings(try a.print("{s} {s}=true", .{ job.args, compile_only_flag }), compile.args);
-            try std.testing.expectEqualStrings(compile.compile_key.?, job.compile_key.?);
-            try std.testing.expectEqualStrings(try a.print("compiled-{s}", .{job.compile_key.?}), job.compiled.?);
-            try std.testing.expect(!std.mem.eql(u8, compile.cache_key, job.cache_key));
+        for (jobs) |job| if (job.compiled) |pattern| if (job.operation != .compile) {
+            runs += 1;
+            if (std.mem.eql(u8, job.os, hosts[2])) windows_runs += 1;
+            try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
+            try std.testing.expectEqualStrings(try a.print("compiled-{s}-*", .{job.compile_key.?}), pattern);
+            // Each step it runs has its compile: the same step and arguments but the one, keyed
+            // as the job, on the system whose cache it can use.
+            var steps: std.ArrayList(Job.Folded) = .empty;
+            try steps.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
+            for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try steps.append(a, leg);
+            for (steps.items) |part| {
+                const compile = for (jobs) |other| {
+                    if (other.operation == .compile and std.mem.startsWith(u8, other.compiled.?, pattern[0 .. pattern.len - 1]) and std.mem.eql(u8, other.step, part.step) and std.mem.eql(u8, other.args, try a.print("{s} {s}=true", .{ part.args, compile_only_flag }))) break other;
+                } else return error.TestExpectedCompile;
+                try std.testing.expectEqualStrings(if (std.mem.eql(u8, job.os, hosts[1])) hosts[0] else job.os, compile.os);
+                try std.testing.expect(!std.mem.eql(u8, compile.cache_key, job.cache_key));
+            }
+            if (std.mem.eql(u8, job.os, hosts[1])) {
+                try std.testing.expectEqualStrings(macos_target, job.target.?);
+                try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dtarget=" ++ macos_target));
+            }
         };
-        // Two shards of one mode, one compile.
-        try std.testing.expect(suites >= 2);
-        try std.testing.expectEqual(suites / 2, compiles);
+        // Two Windows shards of each of the two modes, and their compiles, one a mode on Windows.
+        try std.testing.expectEqual(@as(usize, 4), windows_runs);
+        var windows_compiles: usize = 0;
+        for (jobs) |job| if (job.operation == .compile and std.mem.eql(u8, job.os, hosts[2])) {
+            windows_compiles += 1;
+        };
+        try std.testing.expectEqual(@as(usize, 2), windows_compiles);
+        // The Linux legs' job runs three or four steps, each compiled.
+        const legs = for (jobs) |job| {
+            if (job.then != null) break job;
+        } else return error.TestExpectedLegs;
+        try std.testing.expect(legs.compiled != null);
         // The gate's matrix holds neither; each has its own.
         const parts = try split(a, jobs);
         try std.testing.expectEqual(compiles, parts.compile.len);
-        try std.testing.expectEqual(suites, parts.compiled.len);
+        try std.testing.expectEqual(runs, parts.compiled.len);
         for (parts.gate) |job| try std.testing.expect(job.compiled == null);
         try std.testing.expect(std.mem.find(u8, try include(a, parts.gate), "\"compiled\"") == null);
+        // Every job holds a runner, the compiles too, within the tier's share; the plan says so.
+        try std.testing.expect(jobs.len <= limits(tier).jobs);
+        try std.testing.expect(std.mem.find(u8, try report(a, tier, jobs), try a.print("{d} jobs of {d}", .{ jobs.len, limits(tier).jobs })) != null);
     }
-    // The ci tier's macOS suite compiles on the Mac, as does one whose build links a framework
-    // there, or whose build was not read.
-    for ([_][]const u8{ "{\"sdk_targets\":[]}", "{\"sdk_targets\":[\"" ++ macos_target ++ "\"]}", "{}" }, [_]Tier{ .ci, .release, .nightly }) |json, tier| {
-        for (try plan(a, try parseJson(a, json), tier)) |job| {
-            try std.testing.expect(job.operation != .compile and job.compiled == null);
-            if (std.mem.eql(u8, job.os, hosts[1]) and std.mem.eql(u8, job.step, "ci-test")) try std.testing.expect(job.target == null);
-        }
+    // The ci tier compiles in each job; a Mac whose build links a framework, or whose build was
+    // not read, compiles on the Mac.
+    for (try plan(a, config, .ci)) |job| try std.testing.expect(job.operation != .compile and job.compiled == null);
+    for ([_][]const u8{ "{\"sdk_targets\":[\"" ++ macos_target ++ "\"]}", "{}" }) |json| {
+        for (try plan(a, try parseJson(a, json), .release)) |job| if (std.mem.eql(u8, job.os, hosts[1])) {
+            try std.testing.expect(job.target == null);
+        };
     }
+    // A compile's minutes are the package's, measured, within GitHub's.
+    for ([_][]const u8{ "0", "361", "\"15\"" }) |minutes| {
+        try std.testing.expectError(error.InvalidCompileMinutes, plan(a, try parseJson(a, try a.print("{{\"compile_timeout_minutes\":{s}}}", .{minutes})), .release));
+    }
+    try std.testing.expectEqual(jobMinutes(.release), try compileMinutes(a, try parseJson(a, "{}")));
 }
 
 test "every job the release tier runs and the ci tier does not runs nightly too, as the release run would" {

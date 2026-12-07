@@ -357,6 +357,11 @@ const Steps = struct {
         fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable);
         held.add(b, package, pkg, executable);
         hardened.add(b, package, config.tests, config.hardened, steps.profile_options, executable);
+        // A compile apart builds the package's own ThreadSanitizer step, which hardened-tsan's
+        // build runs where it is not the tests (`testsAlone`), as it builds `ci-test`.
+        if (steps.compile_only) if (config.hardened) |given| if (b.top_level_steps.get(given.tsan_step)) |own| {
+            if (&own.step != config.tests) compilesAlone(b, &own.step);
+        };
         // `check` compiles, running nothing: here, all `ci-check` does (the tests, the programs
         // they run, an example among them, the installed artifacts, the public modules and the
         // benchmarks in Debug), so a broken benchmark fails it and not only a smoke run of
@@ -636,6 +641,20 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, tests: *std.Build.Step, compi
     }
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     dependOnCompiles(b, step, tests, &reached);
+}
+
+/// `step` made to build each compile it reached and run nothing of it: a step the planned compile
+/// apart builds (`-Dci-compile-only`) that is not `ci-test`.
+fn compilesAlone(b: *std.Build, step: *std.Build.Step) void {
+    const before = b.allocator.dupe(*std.Build.Step, step.dependencies.items) catch @panic("OOM");
+    step.dependencies.clearRetainingCapacity();
+    var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (before) |dependency| {
+        const entry = reached.getOrPut(b.allocator, dependency) catch @panic("OOM");
+        if (entry.found_existing) continue;
+        if (dependency.cast(std.Build.Step.Compile) != null) step.dependOn(dependency);
+        dependOnCompiles(b, step, dependency, &reached);
+    }
 }
 
 /// `step` depends on each compile `on` reaches, at any depth, and on nothing else of it.

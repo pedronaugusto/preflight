@@ -241,7 +241,9 @@ fn planCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     if (args.zig_exe) |zig| c.zig = zig;
     var config = try checks.workflow.configuration(c.*, args.config orelse "ci/workflow.json");
     try sdkTargets(c, &config, ".");
-    const value = try checks.matrix.include(a, try checks.matrix.plan(a, config, args.tier));
+    const jobs = try checks.matrix.plan(a, config, args.tier);
+    c.report("plan: {s}\n", .{try checks.matrix.report(a, args.tier, jobs)});
+    const value = try checks.matrix.include(a, jobs);
     const output = args.output orelse init.environ_map.get("GITHUB_OUTPUT");
     if (output) |path| {
         try append(c.*, path, try a.print("matrix={s}\n", .{value}));

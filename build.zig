@@ -95,6 +95,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
     .{ .part = 2, .name = "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it" },
     .{ .part = 1, .name = "lint names once a selected file no module of the build compiles, where it imports a module" },
+    .{ .part = 1, .name = "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" },
     .{ .part = 2, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" },
     .{ .part = 1, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
     .{ .part = 1, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },

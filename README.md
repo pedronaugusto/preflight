@@ -937,6 +937,11 @@ anything, including an older one of the package it checks. That is how a tool ch
 its CI runs the revision of itself it pins, and moving a library the tool uses never waits for
 the tool to move.
 
+The lint reads the package's build with its own options at their defaults, and only preflight's
+of the run's (`-Dci-…`): a run's selection of its tests (`-Dsuite=quick`, `-Dtest-filter`)
+changes what the run builds, not the package the lint judges, so `zig build test -Dsuite=quick`
+lints what `zig build test` does.
+
 `lint` reads the configured build and holds every artifact the package builds to two rules,
 for any project:
 

@@ -15,6 +15,7 @@ const hardened = @import("hardened.zig");
 const held = @import("held.zig");
 const vm = @import("vm.zig");
 const parts = @import("parts.zig");
+const own_options = @import("own_options.zig");
 const family = @import("family.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -450,7 +451,7 @@ const Steps = struct {
         // What the CHANGELOG must name of the public API since the last tag.
         exported(b, package, checks);
         buildScripts(b, package, checks);
-        configurationOptions(b, checks);
+        lintOptions(b, checks);
         checks.setCwd(package.path("."));
         checks.step.dependOn(&lint_structure.step);
         const lint_extras = extraChecks(b, package, config, executable, &checks.step);
@@ -463,7 +464,7 @@ const Steps = struct {
         for (test_steps) |name| source.addArgs(&.{ "--test-step", name });
         exported(b, package, source);
         buildScripts(b, package, source);
-        configurationOptions(b, source);
+        lintOptions(b, source);
         source.setCwd(package.path("."));
         source.step.dependOn(&lint_structure.step);
         const source_extras = extraChecks(b, package, config, executable, &source.step);
@@ -473,7 +474,7 @@ const Steps = struct {
         fixing.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
         for (test_steps) |name| fixing.addArgs(&.{ "--test-step", name });
         buildScripts(b, package, fixing);
-        configurationOptions(b, fixing);
+        lintOptions(b, fixing);
         fixing.setCwd(package.path("."));
         fixing.has_side_effects = true;
         // What glint takes its types from: the tests and the exported API, compiled for it.
@@ -627,7 +628,26 @@ fn forceTests(step: *std.Build.Step) void {
 }
 
 fn configurationOptions(b: *std.Build, run: *std.Build.Step.Run) void {
-    for (b.user_input_options.keys(), b.user_input_options.values()) |name, value| switch (value) {
+    passOptions(b, run, .all);
+}
+
+/// `--build-option` for each of preflight's own options the build was given (`own_options`),
+/// and none of the package's: the lint reads the package's build with its own options at their
+/// defaults, so a run's selection (`-Dsuite=quick`) never changes what the lint judges. Under
+/// relic's quick suite the lint read a build whose test root names none of the suite's files:
+/// glint found every one of them in no module, and test imports found their tests unreachable.
+fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
+    passOptions(b, run, .own);
+}
+
+comptime {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option }) |name| {
+        if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
+    }
+}
+
+fn passOptions(b: *std.Build, run: *std.Build.Step.Run, which: enum { all, own }) void {
+    for (b.user_input_options.keys(), b.user_input_options.values()) |name, value| if (which == .all or own_options.isOwn(name)) switch (value) {
         .flag => run.addArgs(&.{ "--build-option", b.fmt("-D{s}", .{name}) }),
         .scalar => |text| run.addArgs(&.{ "--build-option", b.fmt("-D{s}={s}", .{ name, text }) }),
         .list => |list| for (list.items) |text| run.addArgs(&.{ "--build-option", b.fmt("-D{s}={s}", .{ name, text }) }),

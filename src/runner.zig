@@ -636,7 +636,7 @@ fn testsEnviron(environ: std.process.Environ) std.process.Environ {
 /// which the tests' environment is there.
 fn setProcessVariable(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
     const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err });
-    const wide_value = if (value) |text| std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err }) else null;
+    const wide_value: ?[*:0]const u16 = if (value) |text| (std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err })).ptr else null;
     if (SetEnvironmentVariableW(wide, wide_value) == .FALSE) std.debug.panic("preflight test runner: {s} is not set in the tests' environment as the run asks", .{name});
 }
 

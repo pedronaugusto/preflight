@@ -32,6 +32,10 @@ pub const Packages = struct {
     /// progress for `stall`; null runs a fetch with no bound but the job's.
     bound: ?[]const u8 = null,
     stall: Stall = fetch_stall,
+    /// The environment each fetch runs in, or null for the caller's. Zig's fetch takes its proxy from
+    /// `http_proxy`, `https_proxy` and `all_proxy` and reads no `no_proxy`, so a fetch from the
+    /// machine itself under a caller's proxy goes to that proxy.
+    environ: ?*const std.process.Environ.Map = null,
 };
 
 /// How long a fetch may make no progress (its processes use no CPU time) before it is ended:
@@ -109,7 +113,7 @@ fn published(a: std.mem.Allocator, io: std.Io, packages: Packages, pin: nested.P
         try std.mem.concat(a, []const u8, &.{ &.{ bound, try a.print("{d}", .{packages.stall.raw()}), "check-consumer's fetch", "--" }, fetch })
     else
         fetch;
-    const fetched = try input.run(a, io, .{ .argv = argv }, .report);
+    const fetched = try input.run(a, io, .{ .argv = argv, .environ_map = packages.environ }, .report);
     if (fetched.term != .exited or fetched.term.exited != 0) return .{ .failed = .{ .url = pin.url, .term = fetched.term, .stderr = fetched.stderr } };
     const text = try cached(a, io, packages.global.get(), pin.hash) orelse return error.FetchedPackageMissing;
     return .{ .manifest = text orelse return .none };

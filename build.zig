@@ -127,6 +127,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "shards split the tests once between them by name" },
     .{ .part = 2, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" },
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
+    .{ .part = 2, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 2, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
     .{ .part = 2, .name = "a step other than the tests step that runs the tests' run runs every test in a hosted job" },
     .{ .part = 2, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },

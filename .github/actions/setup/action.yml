@@ -4,6 +4,9 @@ inputs:
   working-directory:
     description: Package root
     default: .
+  job-timeout:
+    description: The job's limit in minutes, its timeout-minutes, which with its start is the deadline a test run keeps; both are the job's from here, for every step that runs preflight
+    required: true
   build-key:
     description: The kind of job, which scopes the caches; no commas
     default: extras
@@ -100,8 +103,11 @@ runs:
         # makes nothing else there first: "configuration failed: FileNotFound" (comlink's ci
         # 47667724838). The restore keeps only what Zig addresses by content, so tmp/ is made here.
         mkdir -p "$ZIG_LOCAL_CACHE_DIR/tmp" "$global"
-        # When the job started, near enough, for the deadline its test runners keep.
+        # When the job started, near enough, and its limit: the deadline its test runners keep.
+        # Both are the job's, for every later step, as any may run preflight, which refuses
+        # one without the other (the release source checks' API docs, warp's 47725080938).
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
         # Zig builds its own build runner for the CPU it runs on, so what it built on one
         # model of the runners' CPUs is of no use on another.
@@ -126,6 +132,7 @@ runs:
         BUILD_ARGS: ${{ inputs.build-args }}
         COMPILE_KEY: ${{ inputs.compile-key }}
         CACHE_ROOT: ${{ inputs.cache-root }}
+        JOB_TIMEOUT: ${{ inputs.job-timeout }}
       id: global
     # A macOS suite's job takes what its compile on Linux made: every compile is there.
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

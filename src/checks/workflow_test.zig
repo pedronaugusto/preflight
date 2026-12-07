@@ -519,6 +519,42 @@ test "the held git's build is cached by its release, the recipe and the machine,
     try std.testing.expect(std.mem.find(u8, setup, "choco") == null);
 }
 
+test "every step of a job set up has the job's deadline whole: the setup writes its start and its limit, the job's own, and no step sets either" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // preflight refuses a start without a limit (`watchdog.jobDeadline`), and any step may run
+    // it: the release source checks' API docs ran with the start alone (warp's 47725080938).
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    try contains(setup, "  job-timeout:\n");
+    try contains(setup[std.mem.find(u8, setup, "  job-timeout:\n").?..], "    required: true\n");
+    try contains(setup, "|| echo \"PREFLIGHT_STARTED=$(date +%s)\" >> \"$GITHUB_ENV\"\n");
+    try contains(setup, "        echo \"PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT\" >> \"$GITHUB_ENV\"\n");
+    try contains(setup, "        JOB_TIMEOUT: ${{ inputs.job-timeout }}\n");
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    try std.testing.expect(std.mem.find(u8, workflow, "PREFLIGHT_JOB_TIMEOUT") == null);
+    try std.testing.expect(std.mem.find(u8, workflow, "PREFLIGHT_STARTED") == null);
+    const limit = struct {
+        fn of(body: []const u8) ![]const u8 {
+            const key = "\n    timeout-minutes: ";
+            const at = (std.mem.find(u8, body, key) orelse return error.TestExpectedTimeout) + key.len;
+            return body[at .. std.mem.findScalarPos(u8, body, at, '\n') orelse body.len];
+        }
+    }.of;
+    // Each job that sets up gives it its own limit; the macOS suites' compile and compiled
+    // jobs take the gate's steps, so the gate's limit.
+    const gate = try job(workflow, "gate");
+    for ([_][]const u8{ "gate", "master" }) |name| {
+        const body = try job(workflow, name);
+        try contains(body, try std.mem.concat(a, u8, &.{ "\n          job-timeout: ", try limit(body), "\n" }));
+    }
+    for ([_][]const u8{ "compile", "compiled" }) |name| {
+        const body = try job(workflow, name);
+        try contains(body, "    steps: *gate-steps\n");
+        try std.testing.expectEqualStrings(try limit(gate), try limit(body));
+    }
+}
+
 test "the setup restores the package, product, compile and tool caches, and the gate saves them after its run whatever its outcome, under the same paths and keys" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

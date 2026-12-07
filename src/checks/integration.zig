@@ -1390,9 +1390,13 @@ test "the compile check compiles a module's assembly sources for COFF, each to a
         try tmp.dir.writeFile(io, .{ .sub_path = source[0], .data = try a.print("#include \"names.h\"\n    .data\n    .globl {s}\n{s}:\n    .long WINDOWS_ABI\n", .{ source[1], source[1] }) });
     }
     try tmp.dir.writeFile(io, .{ .sub_path = "src/user.zig", .data = "const sample = @import(\"sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
-    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expect(command.succeeded(result));
+    // Emitted, and analyzed alone as the release tier's cross job checks a target: a compile
+    // that emits no object still merges its sources' into it.
+    for ([_][]const u8{ "-Dci-semantic=false", "-Dci-semantic=true" }) |semantic| {
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Dci-lint=false", semantic }), .cwd = .{ .dir = tmp.dir } });
+        if (!command.succeeded(result)) std.debug.print("{s}: {s}\n", .{ semantic, result.stderr });
+        try std.testing.expect(command.succeeded(result));
+    }
 }
 
 test "the compile check compiles a C library of several sources and no Zig root for COFF, its first source its own object's" {

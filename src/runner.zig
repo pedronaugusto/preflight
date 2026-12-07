@@ -662,12 +662,12 @@ fn givenPaths(gpa: std.mem.Allocator) []const [2][]const u8 {
         const equals = std.mem.findScalar(u8, pair, '=') orelse std.debug.panic("preflight test runner: {s} names no path: {s}NAME=PATH", .{ arg, given_flag });
         if (equals == 0 or equals + 1 == pair.len) std.debug.panic("preflight test runner: {s} needs a name and a path: {s}NAME=PATH", .{ arg, given_flag });
         const path = pair[equals + 1 ..];
-        const absolute = if (std.fs.path.isAbsolute(path)) path else resolved: {
+        const absolute = if (std.Io.Dir.path.isAbsolute(path)) path else resolved: {
             const here = start orelse here: {
                 start = std.process.currentPathAlloc(io, gpa) catch |err| std.debug.panic("preflight test runner: the directory {s} resolves against: {t}", .{ arg, err });
                 break :here start.?;
             };
-            break :resolved std.fs.path.resolveAlloc(gpa, &.{ here, path }) catch @panic("OOM");
+            break :resolved std.Io.Dir.path.resolveAlloc(gpa, &.{ here, path }) catch @panic("OOM");
         };
         given.append(gpa, .{ pair[0..equals], absolute }) catch @panic("OOM");
     }

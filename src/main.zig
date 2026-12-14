@@ -170,8 +170,11 @@ fn skipCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(
 /// the macOS targets whose build links a framework, as `sdk_targets` (only their links need a
 /// Mac, with Apple's SDK; Zig links any other macOS target on Linux), each read from the build
 /// configured for that target, so a framework linked for macOS alone counts: the configured
-/// targets, and the macOS runner's own (`matrix.macos_target`), whose suites are compiled on
-/// Linux where it links none; and whether the
+/// targets, and, for a package that compiles apart (`matrix.compileMinutes`), the macOS runner's
+/// own (`matrix.macos_target`), whose suites are compiled on Linux where it links none: no other
+/// plan reads it, and a build configured for it alone fetched what a package's development
+/// pins, which a gate needs nothing of (the gate tests' fixture pins a preflight that is not
+/// there); and whether the
 /// build has the fuzz job's step, as `fuzzed`: it has when its manifest declares shakedown,
 /// read there without configuring the build.
 fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerror!void {
@@ -185,10 +188,12 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
     var linking: std.ArrayList(src.Value) = .empty;
     const configured = try src.items(src.get(config.*, "targets"));
     const runner_own: src.Value = .{ .string = checks.matrix.macos_target };
-    const listed = for (configured) |target| {
-        if (std.mem.eql(u8, try checks.matrix.targetName(target), checks.matrix.macos_target)) break true;
-    } else false;
-    for ([_][]const src.Value{ configured, if (listed) &.{} else &.{runner_own} }) |targets| for (targets) |target| {
+    // A compile_timeout_minutes the planner refuses is refused there, by name.
+    const apart = (checks.matrix.compileMinutes(c.a, config.*) catch null) != null;
+    const read_own = apart and for (configured) |target| {
+        if (std.mem.eql(u8, try checks.matrix.targetName(target), checks.matrix.macos_target)) break false;
+    } else true;
+    for ([_][]const src.Value{ configured, if (read_own) &.{runner_own} else &.{} }) |targets| for (targets) |target| {
         const options = try checks.matrix.crossOptions(c.a, config.*, target);
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;

@@ -301,7 +301,7 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
         const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
         const parts = try matrix.split(a, jobs);
         try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners });
-        // A macOS suite compiled on Linux: its compiles and its jobs, which zig.yml runs after them.
+        // A suite compiled apart: its compiles and its jobs, which zig.yml runs after them.
         if (parts.compile.len != 0) try matrices.writer.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});

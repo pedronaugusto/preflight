@@ -25,19 +25,19 @@ on:
         type: string
         default: '{"include":[]}'
       release-compile-matrix:
-        description: The release tier's macOS suites' compiles on Linux, each taken by the suite's jobs (release-compiled-matrix); empty where its suites compile on the Mac
+        description: The release tier's compiles apart, each taken by its suite's jobs (release-compiled-matrix); empty where the suites compile in their own jobs
         type: string
         default: ''
       release-compiled-matrix:
-        description: The release tier's macOS suites' jobs that take their compile (release-compile-matrix) and run
+        description: The release tier's suite jobs that take their compiles (release-compile-matrix) and run
         type: string
         default: ''
       nightly-compile-matrix:
-        description: The nightly tier's macOS suites' compiles on Linux, as the release tier's
+        description: The nightly tier's compiles apart, as the release tier's
         type: string
         default: ''
       nightly-compiled-matrix:
-        description: The nightly tier's macOS suites' jobs that take their compile and run
+        description: The nightly tier's suite jobs that take their compiles and run
         type: string
         default: ''
       fuzz-matrix:
@@ -236,10 +236,12 @@ jobs:
           zig-version: ${{ matrix.zig || '0.17.0' }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
-          # A macOS suite compiled on Linux: Zig's caches at one path on both systems, where
-          # the compile's objects, which hold the tests' debug information, are named.
-          cache-root: ${{ matrix.compiled && '/tmp/preflight-zig' || '' }}
-          # The suite's jobs take what the compile made.
+          # A suite compiled apart: Zig's caches at one path for the compile and its jobs, as
+          # Zig's cache digest names each input by path and a macOS test binary the objects that
+          # hold its debug information. A runner of a kind has the same temporary directory;
+          # macOS and Linux, whose compile of a Mac's suite runs on Linux, share /tmp.
+          cache-root: ${{ matrix.compiled && (runner.os == 'Windows' && format('{0}\preflight-zig', runner.temp) || '/tmp/preflight-zig') || '' }}
+          # The suite's jobs take what its compiles made.
           compiled: ${{ matrix.operation != 'compile' && matrix.compiled || '' }}
       # riscv64 Linux runs on its own kernel under QEMU's system emulation (`-Dci-vm`). Ubuntu 26.04
       # ships qemu-system-riscv64 in a package of its own; 24.04 has it in qemu-system-misc.
@@ -360,21 +362,24 @@ jobs:
           # The jobs of the package's own run inside this one (`within`), after its step.
           PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}
         run: preflight run
-      # What a macOS suite's compile made, Zig's caches but their scratch directories, for the
-      # suite's jobs; packed first, as an artifact keeps no file's mode and a test binary must
-      # run where it is unpacked.
+      # What a compile apart made, Zig's caches but their scratch directories, for its suite's
+      # jobs; packed first, as an artifact keeps no file's mode and a test binary must run where
+      # it is unpacked. The archive is named as the artifact, as a job takes several into one
+      # directory, and by its name alone: GNU tar reads Windows' "D:" as a remote host.
       - name: Pack what the compile made
         if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
         continue-on-error: ${{ matrix.advisory == true }}
         timeout-minutes: 5
-        run: tar -C /tmp/preflight-zig --exclude=./local/tmp --exclude=./global/tmp -cf "$RUNNER_TEMP/compiled.tar" .
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: tar -C "$PREFLIGHT_CACHE_ROOT" --exclude=./local/tmp --exclude=./global/tmp -cf "${{ matrix.compiled }}.tar" .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
         continue-on-error: ${{ matrix.advisory == true }}
         timeout-minutes: 15
         with:
           name: ${{ matrix.compiled }}
-          path: ${{ runner.temp }}/compiled.tar
+          path: ${{ runner.temp }}/${{ matrix.compiled }}.tar
           compression-level: 1
           if-no-files-found: error
           retention-days: 1
@@ -492,8 +497,8 @@ jobs:
           title: ${{ matrix.name }}
           outcome: ${{ steps.suite.outcome }}
           steps: setup ${{ steps.setup.outcome || 'not run' }}, tool setup ${{ steps.tools1.outcome == 'success' && 'success' || steps.tools2.outcome == 'success' && 'success' || steps.tools3.outcome || steps.tools1.outcome || 'not run' }}
-  # A macOS suite compiled on Linux (matrix.zig's compiledOnLinux): each compile, then the
-  # suite's jobs, which take what it made and run. Jobs of their own, as a job of one matrix
+  # A suite compiled apart (matrix.zig's compiledApart): each compile, then the suite's
+  # jobs, which take what it made and run. Jobs of their own, as a job of one matrix
   # cannot wait for another of it; their steps are the gate's.
   compile:
     needs: [toolchain, pinned]

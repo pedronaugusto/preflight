@@ -285,10 +285,10 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
         const runners = if (tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
         const parts = try matrix.split(a, jobs);
         try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners }));
-        // The sample links no framework, so its release and nightly macOS suites are compiled
-        // on Linux, each its own matrix.
-        try std.testing.expectEqual(tier == .release or tier == .nightly, parts.compile.len != 0);
-        if (parts.compile.len != 0) try contains(caller, try a.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) }));
+        // The sample's suites compile in their own jobs (no `compile_timeout_minutes`): the
+        // caller holds no compile matrix, and zig.yml's compile and compiled jobs skip.
+        try std.testing.expectEqual(@as(usize, 0), parts.compile.len);
+        try std.testing.expect(std.mem.find(u8, caller, try a.print("{t}-compile-matrix", .{tier})) == null);
     }
     try contains(caller, "      held-toolchain: ''\n");
 }
@@ -541,8 +541,8 @@ test "every step of a job set up has the job's deadline whole: the setup writes 
             return body[at .. std.mem.findScalarPos(u8, body, at, '\n') orelse body.len];
         }
     }.of;
-    // Each job that sets up gives it its own limit; the macOS suites' compile and compiled
-    // jobs take the gate's steps, so the gate's limit.
+    // Each job that sets up gives it its own limit; the compile and compiled jobs of a suite
+    // compiled apart take the gate's steps, so the gate's limit.
     const gate = try job(workflow, "gate");
     for ([_][]const u8{ "gate", "master" }) |name| {
         const body = try job(workflow, name);

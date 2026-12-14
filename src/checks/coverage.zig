@@ -16,6 +16,7 @@ const src = @import("source.zig");
 const seam = @import("input.zig");
 const budget = @import("budget.zig");
 const instrument = @import("instrument.zig");
+const matrix = @import("matrix.zig");
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
 
@@ -354,6 +355,12 @@ pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []con
     var environ: std.process.Environ.Map = if (c.environ_map) |given| try given.clone(gpa) else .init(gpa);
     try environ.put(variable, dumps);
     const passed = try c.runChild(.{ .name = "ci-coverage", .argv = build, .cwd = c.childCwd(), .environ_map = &environ });
+    // A compile apart (`-Dci-compile-only`, matrix.zig's compiledApart): the tests built, none
+    // run, so no counters and no report; the job that takes the compile reports.
+    if (compiledOnly(build)) {
+        if (!passed) c.fail("ci-coverage: the coverage build's compile failed", .{});
+        return;
+    }
     var report: Report = .{};
     const runs = try collect(c, &report, dumps);
     std.Io.Dir.cwd().deleteTree(c.io, dumps) catch |err| c.report("preflight: coverage: {s} was not removed ({t})\n", .{ dumps, err });
@@ -370,6 +377,18 @@ pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []con
     try print(c, std.Io.Dir.path.basename(root), &report);
     c.report("coverage: {d} runs read; the site's summary is {s}\n", .{ runs, out });
     if (!passed) c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
+}
+
+/// Whether `build` compiles its tests and runs none (`-Dci-compile-only`, given or forwarded).
+fn compiledOnly(build: []const []const u8) bool {
+    for (build) |arg| if (std.mem.eql(u8, arg, matrix.compile_only_flag ++ "=true")) return true;
+    return false;
+}
+
+test "a coverage build that compiles apart reports nothing, and one that runs reports" {
+    try std.testing.expect(compiledOnly(&.{ "zig", "build", "ci-test", "-Dci-coverage=true", "-Dci-compile-only=true" }));
+    try std.testing.expect(!compiledOnly(&.{ "zig", "build", "ci-test", "-Dci-coverage=true" }));
+    try std.testing.expect(!compiledOnly(&.{ "zig", "build", "ci-test", "-Dci-compile-only=false" }));
 }
 
 test "a dump is its header, its map's id and a byte per counter, and anything else is none" {

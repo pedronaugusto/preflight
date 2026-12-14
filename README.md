@@ -742,18 +742,22 @@ these bounds by name.
   first time. A package whose nightly cannot hold them is refused by name, as any tier past its
   share of the runners is.
 
-The release and nightly tiers compile their macOS suites on Linux. A macOS runner is a 3-core
-M1 with 7 GB, and a ReleaseSafe compile is the most a suite asks of a runner (relic's whole
-suite: 10.3 GB at its peak, where its macOS jobs never finished compiling). For each mode a
-macOS suite runs in, a Linux job (`compile (macos-latest, ReleaseSafe)`) builds the suite's
-step for `aarch64-macos`, the runner's own target, running none of it (`-Dci-compile-only`),
-and hands on Zig's caches as an artifact; each of the suite's jobs builds the same step with
-the same arguments, `-Dtarget=aarch64-macos` among them, finds every compile in those caches
-and only runs its shard. Both keep the caches at one path, `/tmp/preflight-zig`, as a macOS
-binary's debug information stays in the objects it names by path, so a failing test's trace
-reads as the Mac's own would. A package whose build links a framework for that target keeps
-the compile on the Mac, which only there has Apple's SDK; the ci tier's Debug suites, small
-enough for the runner, compile there too.
+A package whose suite's compile outgrows a test job compiles apart: it sets
+`compile_timeout_minutes` in ci/workflow.json, its measured compile with room, and its release
+and nightly suites are each compiled once in a job of their own and run in jobs that compile
+nothing. relic's whole suite in ReleaseSafe is one LLVM module of about 15 minutes on the hosted
+Linux runner and 10.3 GB at its peak, past the 7 GB macOS runner, and every shard compiled it
+again. For each suite job (each host, mode and step; each leg of the Linux legs' job) a compile
+job (`compile (ubuntu-latest, ReleaseSafe)`) builds the job's step with its arguments and
+`-Dci-compile-only`, running none of it, within `compile_timeout_minutes`, and hands on Zig's
+caches as an artifact; the suite's jobs build the same step with the same arguments, find every
+compile in those caches and only run their shard. Zig's cache digest takes each input's path as
+its system writes it, so Linux and Windows compile on their own runners, and macOS on Linux for
+`aarch64-macos` (`-Dtarget`, which its jobs take too), both with the caches at one path, as a
+macOS binary's debug information stays in the objects it names by path; a package whose build
+links a framework for that target keeps the Mac's compile on the Mac, which only there has
+Apple's SDK. A compile job holds a runner of the tier's share as every other; a package without
+the key compiles in its test jobs and spends none.
 
 A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
 `preflight-release-<sha>` and `preflight-nightly-<sha>`, which `preflight attest` looks for.

@@ -23,10 +23,10 @@ inputs:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
   cache-root:
-    description: Where Zig's caches are (global/ and local/), one path on every system, for a macOS suite compiled on Linux, whose test binaries name the objects holding their debug information by path; empty keeps them in the runner's temporary directory
+    description: Where Zig's caches are (global/ and local/) for a suite compiled apart, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; empty keeps them in the runner's temporary directory
     default: ''
   compiled:
-    description: The artifact of a macOS suite's compile on Linux, unpacked into cache-root in place of the caches restored here
+    description: The pattern of the artifacts a suite compiled apart takes (compiled-<runner>-<key>-*), each compile's archive unpacked into cache-root in place of the caches restored here
     default: ''
 outputs:
   tools-hit:
@@ -89,9 +89,10 @@ runs:
       shell: bash
       run: |
         global="${RUNNER_TEMP}/zig-global"
-        # A macOS suite compiled on Linux: both caches under one root, the same on both systems.
+        # A suite compiled apart: both caches under one root, the same for the compile and its jobs.
         if [ -n "$CACHE_ROOT" ]; then
           global="$CACHE_ROOT/global"
+          echo "PREFLIGHT_CACHE_ROOT=$CACHE_ROOT" >> "$GITHUB_ENV"
           ZIG_LOCAL_CACHE_DIR="$CACHE_ROOT/local"
           echo "ZIG_LOCAL_CACHE_DIR=$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
         fi
@@ -134,18 +135,32 @@ runs:
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
       id: global
-    # A macOS suite's job takes what its compile on Linux made: every compile is there.
+    # A job whose suite compiles apart takes what its compiles made: one artifact a step it
+    # runs, each a tar named as the artifact, all found by the job's pattern.
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       if: inputs.compiled != ''
       with:
-        name: ${{ inputs.compiled }}
+        pattern: ${{ inputs.compiled }}
+        merge-multiple: true
         path: ${{ runner.temp }}/compiled
-    - name: Unpack what the compile made
+    # Each archive by its name in the directory, never by a path: GNU tar reads Windows' "D:"
+    # as a remote host.
+    - name: Unpack what the compiles made
       if: inputs.compiled != ''
       shell: bash
-      run: tar -C "$CACHE_ROOT" -xf "$RUNNER_TEMP/compiled/compiled.tar" && rm -rf "$RUNNER_TEMP/compiled"
+      run: |
+        cd "$RUNNER_TEMP/compiled"
+        unpacked=0
+        for archive in *.tar; do
+          [ -f "$archive" ] || continue
+          tar -C "$CACHE_ROOT" -xf "$archive"
+          unpacked=$((unpacked + 1))
+        done
+        [ "$unpacked" -gt 0 ] || { echo "::error::no compile's archive matched $COMPILED"; exit 1; }
+        cd .. && rm -rf compiled
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
+        COMPILED: ${{ inputs.compiled }}
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
     # a save only on success never did (a member's first run under a new pin is cold, and one

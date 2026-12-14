@@ -401,7 +401,7 @@ const Steps = struct {
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
-        testsOnly(b, steps.tests_only, config.tests, steps.compile_only);
+        testsOnly(b, steps.tests_only, config, steps.compile_only);
         for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
         // when it compiles them, so the tests take no arguments after `--`, and a run of the
@@ -627,17 +627,35 @@ fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Ste
     return false;
 }
 
-/// `ci-test` (`step`): what the tests depend on, or, for the planned job that compiles a macOS
-/// runner's tests on Linux (`compile_only`, `-Dci-compile-only`), every compile they reach and
-/// none of their runs: the runner's jobs build the same step with the same arguments, find
-/// each compile in the caches it hands them, and run.
-fn testsOnly(b: *std.Build, step: *std.Build.Step, tests: *std.Build.Step, compile_only: bool) void {
+/// `ci-test` (`step`): what the tests depend on, or, for the planned job that compiles a suite
+/// apart (`compile_only`, `-Dci-compile-only`), every compile they reach and none of their runs:
+/// the suite's jobs build the same step with the same arguments, find each compile in the
+/// caches it hands them, and run. A compile apart builds the package's own ThreadSanitizer
+/// step, where it is not the tests, the same way: hardened-tsan's build runs it.
+fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool) void {
     if (!compile_only) {
-        for (tests.dependencies.items) |dependency| step.dependOn(dependency);
+        for (config.tests.dependencies.items) |dependency| step.dependOn(dependency);
         return;
     }
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    dependOnCompiles(b, step, tests, &reached);
+    dependOnCompiles(b, step, config.tests, &reached);
+    const given = config.hardened orelse return;
+    const own = b.top_level_steps.get(given.tsan_step) orelse return;
+    if (&own.step != config.tests) compilesAlone(b, &own.step);
+}
+
+/// `step` made to build each compile it reached and run nothing of it: a step the planned compile
+/// apart builds (`-Dci-compile-only`) that is not `ci-test`.
+fn compilesAlone(b: *std.Build, step: *std.Build.Step) void {
+    const before = b.allocator.dupe(*std.Build.Step, step.dependencies.items) catch @panic("OOM");
+    step.dependencies.clearRetainingCapacity();
+    var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (before) |dependency| {
+        const entry = reached.getOrPut(b.allocator, dependency) catch @panic("OOM");
+        if (entry.found_existing) continue;
+        if (dependency.cast(std.Build.Step.Compile) != null) step.dependOn(dependency);
+        dependOnCompiles(b, step, dependency, &reached);
+    }
 }
 
 /// `step` depends on each compile `on` reaches, at any depth, and on nothing else of it.

@@ -103,7 +103,7 @@ test "a run stops before it builds when the package pins another preflight than 
     const linux = std.mem.find(u8, body, "name: toolchain-${{ inputs.preflight-ref }}-linux") orelse return error.TestExpectedToolchain;
     const check = std.mem.find(u8, body, "preflight pin --ref ${{ inputs.preflight-ref }}\n") orelse return error.TestExpectedPinCheck;
     try std.testing.expect(linux < check);
-    try contains(try job(workflow, "gate"), "needs: [toolchain, pinned]");
+    try contains(try job(workflow, "gate"), "needs: [toolchain, maker, pinned]");
 }
 
 test "the Zig master leg has bay on the path before its setup fetches through it" {

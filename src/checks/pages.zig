@@ -62,7 +62,10 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !v
     const a = c.a;
     const tree = try std.Io.Dir.path.join(a, &.{ out, docs_tree });
     try std.Io.Dir.cwd().deleteTree(c.io, tree);
-    var into = try std.Io.Dir.cwd().createDirPathOpen(c.io, tree, .{});
+    // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
+    // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected: warp's
+    // release run 47731935188), though macOS reads it.
+    var into = try std.Io.Dir.cwd().createDirPathOpen(c.io, tree, .{ .open_options = .{ .iterate = true } });
     defer into.close(c.io);
     var names: std.ArrayList([]const u8) = .empty;
     for (modules) |given| {
@@ -424,6 +427,32 @@ test "a docs archive unpacks to the tree it was packed from, and a member that l
     const bad = try a.alloc(u8, warp.Compressor.bound(tarred.written().len, .{ .container = .gzip }));
     const n = try compressor.compress(tarred.written(), bad, .{ .container = .gzip });
     try std.testing.expectError(error.InvalidDocsArchive, unpack(&c, bad[0..n], back));
+}
+
+test "api-docs gathers each module's docs into the tree, an index naming them, and archives the tree" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = a, .io = std.testing.io };
+    try tmp.dir.createDirPath(c.io, "o/1/docs_warp");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "o/1/docs_warp/index.html", .data = "<html>" });
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "o/1/docs_warp/sources.tar", .data = "tar" });
+    const root = try tmp.dir.realPathFileAlloc(c.io, ".", a);
+    const out = try std.Io.Dir.path.join(a, &.{ root, "pages" });
+    const module = try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "1", "docs_warp" })});
+    var held: std.Io.Writer.Allocating = .init(a);
+    c.held = &held;
+    try apiDocs(&c, out, &.{module});
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expect(std.mem.startsWith(u8, held.written(), "api-docs: 1 modules in "));
+    try std.testing.expectEqualStrings("tar", try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
+    try tmp.dir.access(c.io, "pages/api-docs/index.html", .{});
+    // The archive holds the tree: its index and the module's two files.
+    var back = try tmp.dir.createDirPathOpen(c.io, "back", .{});
+    defer back.close(c.io);
+    try std.testing.expectEqual(@as(usize, 3), try unpack(&c, try seam.file(c.io, tmp.dir, "pages/api-docs.tar.gz", a, .site), back));
 }
 
 test "a module's docs are NAME=DIR, its name one part of a path" {

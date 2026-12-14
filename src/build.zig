@@ -15,6 +15,7 @@ const hardened = @import("hardened.zig");
 const held = @import("held.zig");
 const vm = @import("vm.zig");
 const parts = @import("parts.zig");
+const dealt = @import("dealt.zig");
 const own_options = @import("own_options.zig");
 const family = @import("family.zig");
 const Tool = @import("tool.zig").Tool;
@@ -225,6 +226,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
         .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
+        .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
     };
 }
 
@@ -252,6 +254,8 @@ pub const CiOptions = struct {
     options: bool,
     /// Whether `ci-test` compiles the tests and runs none (`compile_only_option`).
     compile_only: bool,
+    /// A sharded hosted job's shard, `i/n` (`dealt.zig`); null for every other build.
+    shard: ?[]const u8,
 };
 
 const Steps = struct {
@@ -273,10 +277,17 @@ const Steps = struct {
     semantic: bool,
     options: bool,
     compile_only: bool,
+    /// The runs a sharded hosted job's other shards run (`dealt.zig`), read before any walk of
+    /// the tests changes their runs; none for every other build.
+    away_runs: std.AutoHashMapUnmanaged(*std.Build.Step, void),
     profile_options: hardened.Options,
 
     fn create(b: *std.Build, config: Config) Steps {
         const controls = declareCiOptions(b);
+        const shard: ?dealt.Shard = if (controls.shard) |text| dealt.Shard.parse(text) orelse refused: {
+            config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: a shard is i/n, from 1/n to n/n", .{ dealt.option, text })).step);
+            break :refused null;
+        } else null;
         const lint = configure.claim(b, "lint", "Check format, structure, Zig policy and test imports");
         const ci = configure.claim(b, "ci", "Run source checks, then the tests");
         const tests_only = configure.claim(b, "ci-test", "Run the tests alone, as the hosted test jobs do: the source checks are the source checks job's");
@@ -284,7 +295,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .compile_only = controls.compile_only, .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .compile_only = controls.compile_only, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -401,7 +412,7 @@ const Steps = struct {
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
-        testsOnly(b, steps.tests_only, config, steps.compile_only);
+        testsOnly(b, steps.tests_only, config, steps.compile_only, &steps.away_runs);
         for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
         // when it compiles them, so the tests take no arguments after `--`, and a run of the
@@ -631,10 +642,11 @@ fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Ste
 /// apart (`compile_only`, `-Dci-compile-only`), every compile they reach and none of their runs:
 /// the suite's jobs build the same step with the same arguments, find each compile in the
 /// caches it hands them, and run. A compile apart builds the package's own ThreadSanitizer
-/// step, where it is not the tests, the same way: hardened-tsan's build runs it.
-fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool) void {
+/// step, where it is not the tests, the same way: hardened-tsan's build runs it. A sharded job's
+/// leaves out the runs another shard runs (`away_runs`, `dealt.zig`).
+fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool, away_runs: *const std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
     if (!compile_only) {
-        for (config.tests.dependencies.items) |dependency| step.dependOn(dependency);
+        dealt.dependOnDealt(b, step, config.tests, away_runs);
         return;
     }
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -691,7 +703,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, dealt.option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

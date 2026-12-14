@@ -1577,6 +1577,79 @@ test "shards split the tests once between them by name" {
     for (all, seen.items) |expected, actual| try std.testing.expectEqualStrings(expected, actual);
 }
 
+test "a sharded job runs each run that holds no test on one shard, and its other shards leave it out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A program each run of which leaves a mark named for it: four runs of it under the tests,
+    // three grouped by a step of their own and one beside the tests' binary.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/once.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    var bytes: [8]u8 = undefined;
+        \\    init.io.random(&bytes);
+        \\    const name = try std.fmt.allocPrint(init.arena.allocator(), "{s}-{x}", .{ args[1], std.mem.readInt(u64, &bytes, .little) });
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = name, .data = "" });
+        \\}
+        \\
+    });
+    try tmp.dir.createDirPath(io, "marks");
+    const marked = try tmp.dir.realPathFileAlloc(io, "marks", a);
+    const runs = try a.print(
+        \\    const once = b.addExecutable(.{{ .name = "once", .root_module = b.createModule(.{{ .root_source_file = b.path("src/once.zig"), .target = target }}) }});
+        \\    const examples = b.step("examples", "Runs that hold no test");
+        \\    for ([_][]const u8{{ "alpha", "beta", "gamma", "delta" }}, 0..) |name, index| {{
+        \\        const run = b.addRunArtifact(once);
+        \\        run.setName(b.fmt("run {{s}}", .{{name}}));
+        \\        run.addArg(name);
+        \\        run.setCwd(.{{ .cwd_relative = "{f}" }});
+        \\        (if (index == 3) step else examples).dependOn(&run.step);
+        \\    }}
+        \\    step.dependOn(examples);
+        \\    preflight.addCi(b, b, .{{
+    , .{std.zig.fmtString(marked)});
+    const build = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1024 * 1024));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{\n", try a.print("{s}\n", .{runs})) });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    const names = [_][]const u8{ "alpha", "beta", "gamma", "delta" };
+    // Whole, every run runs once; then a job of two shards, each with its shard named as
+    // `preflight run` names it, runs each once between them.
+    for ([_]?usize{ null, 1, 2 }) |shard| {
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.appendSlice(a, &.{ "ci-test", "-Dci-lint=false" });
+        if (shard) |number| {
+            try env.put("PREFLIGHT_SHARD", try a.print("{d}/2", .{number}));
+            try args.append(a, try a.print("-Dci-shard={d}/2", .{number}));
+        }
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args.items), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+        if (shard == null or shard.? == 2) {
+            var dir = try tmp.dir.openDir(io, "marks", .{ .iterate = true });
+            defer dir.close(io);
+            var counts: [names.len]usize = @splat(0);
+            var listing = dir.iterate();
+            while (try listing.next(io)) |entry| for (names, &counts) |name, *count| {
+                if (std.mem.startsWith(u8, entry.name, name) and entry.name[name.len] == '-') count.* += 1;
+            };
+            for (counts) |count| try std.testing.expectEqual(@as(usize, 1), count);
+            try tmp.dir.deleteTree(io, "marks");
+            try tmp.dir.createDirPath(io, "marks");
+        }
+    }
+    // A shard that is not i/n is refused by name.
+    const refused = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-shard=3/2" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(refused));
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "-Dci-shard=3/2: a shard is i/n") != null);
+}
+
 test "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

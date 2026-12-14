@@ -42,6 +42,7 @@ test {
     _ = @import("plain.zig");
     _ = @import("record.zig");
     _ = @import("own_options.zig");
+    _ = @import("dealt.zig");
     _ = @import("checks/counts.zig");
     _ = @import("checks/input.zig");
     _ = @import("vm.zig");

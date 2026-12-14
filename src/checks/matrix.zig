@@ -303,7 +303,7 @@ pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
 }
 
 /// The toolchain's names for the hosted runners (`zig build toolchain`'s), in its order.
-const toolchain_names = [_]struct { host: []const u8, name: []const u8 }{
+pub const toolchain_names = [_]struct { host: []const u8, name: []const u8 }{
     .{ .host = hosts[0], .name = "linux" },
     .{ .host = arm_hosts[0], .name = "linux-arm" },
     .{ .host = hosts[1], .name = "macos" },

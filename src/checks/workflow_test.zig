@@ -591,8 +591,8 @@ test "the setup restores the package, product, compile and tool caches, and the 
     const prune = std.mem.find(u8, setup, "    - name: Prune the packages the dependency tree no longer names\n") orelse return error.MissingPrune;
     try std.testing.expect(prune < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
     // What Zig builds for itself and the package's compile are each kind of job's own, weekly.
-    try contains(setup, "-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
-    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.cpu }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
+    try contains(setup, "-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
+    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
     try contains(setup, "  compiled-key:\n");
     try contains(setup, "  compiled-hit:\n");
     // The compile cache is bounded before its save: 14 days of what runs made, and no save past 2 GiB.
@@ -631,8 +631,8 @@ test "only a run on main saves a cache: every save in the shared workflow is the
         saves += 1;
         try contains(step, "        if: always() && " ++ on_main ++ " && ");
     }
-    // The held git and the caches in the gate and the master job, and the fuzz corpora.
-    try std.testing.expectEqual(5, saves);
+    // The held git, the caches in the gate and the master job, Zig's Maker and the fuzz corpora.
+    try std.testing.expectEqual(6, saves);
 }
 
 test "the tools are keyed by the package's ci directory alone, and no earlier set is restored" {
@@ -644,6 +644,44 @@ test "the tools are keyed by the package's ci directory alone, and no earlier se
     try std.testing.expectEqual(1, std.mem.count(u8, setup, "key: preflight-tools-"));
     const next = std.mem.findPos(u8, setup, key, "    - name: ") orelse setup.len;
     try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
+}
+
+test "each kind of runner compiles Zig's Maker once, on a runner of its kind, and every job on it takes it before its first zig build" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zig = try read(a, ".github/workflows/zig.yml");
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    const maker = try job(zig, "maker");
+    // One job per runner the toolchain is taken for, on that runner's own kind of host.
+    try contains(maker, "        runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.tier == 'fuzz' && inputs.fuzz-runners || inputs.ci-runners) }}\n");
+    const runs_on = "    runs-on: ${{ ";
+    const at = (std.mem.find(u8, maker, runs_on) orelse return error.MissingRunsOn) + runs_on.len;
+    const hosts = maker[at..std.mem.findScalarPos(u8, maker, at, '\n').?];
+    for (matrix.toolchain_names, 0..) |runner, index| {
+        // Linux is every other name's host; each other is matched before a name it begins.
+        const matched = if (index == 0) try a.print("|| '{s}' }}}}", .{runner.host}) else try a.print("startsWith(matrix.runner, '{s}') && '{s}'", .{ runner.name, runner.host });
+        const place = std.mem.find(u8, hosts, matched) orelse return error.UnmatchedRunner;
+        for (matrix.toolchain_names[1..]) |other| if (!std.mem.eql(u8, other.name, runner.name) and std.mem.startsWith(u8, runner.name, other.name)) {
+            try std.testing.expect(place < std.mem.find(u8, hosts, try a.print("startsWith(matrix.runner, '{s}')", .{other.name})).?);
+        };
+    }
+    // Keyed on Zig's own account of the machine, saved only on main, and handed to the run.
+    try contains(maker, "zig targets | awk '/\\.native = /,0' | cksum");
+    try contains(maker, "          key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}-${{ steps.native.outputs.native }}\n");
+    try contains(maker, "          name: zig-maker-${{ matrix.runner }}\n");
+    // Every job that sets up from the gate's steps waits for it and takes its runner's.
+    try contains(try job(zig, "gate"), "    needs: [toolchain, maker, pinned]\n");
+    try contains(try job(zig, "compile"), "    needs: [toolchain, maker, pinned]\n");
+    try contains(try job(zig, "compiled"), "    needs: [toolchain, maker, pinned, compile]\n");
+    try contains(zig, "          maker: zig-maker-${{ matrix.toolchain }}\n");
+    // In Zig's global cache before the fetch, the first `zig build`.
+    const put = std.mem.find(u8, setup, "    - name: Put Zig's Maker in its global cache\n") orelse return error.MissingMaker;
+    try std.testing.expect(put < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
+    try contains(setup, "        cp -R \"$RUNNER_TEMP/zig-maker/.\" \"$ZIG_GLOBAL_CACHE_DIR/\"\n");
+    // Zig's caches are keyed on the same account of the machine, not on the CPU's name.
+    try contains(setup, "        echo \"native=$(zig targets | awk '/\\.native = /,0' | cksum | cut -d' ' -f1)\" >> \"$GITHUB_OUTPUT\"\n");
+    try std.testing.expect(std.mem.find(u8, setup, "outputs.cpu }}") == null);
 }
 
 test "the compile cache is keyed on the planner's compile key, which every gate job passes, and on the build arguments where a job has none" {
@@ -678,7 +716,7 @@ test "each job of the gate names its token's permissions, and none writes" {
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
     try contains(workflow, "\npermissions: {}\njobs:\n");
-    for ([_][]const u8{ "tier", "toolchain", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
+    for ([_][]const u8{ "tier", "toolchain", "maker", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
     try std.testing.expectEqual(0, std.mem.count(u8, workflow, "contents: write"));
     // The heavy legs' Zig master is the nightly tier's.
     try contains(try job(workflow, "master"), "if: inputs.tier == 'nightly'");

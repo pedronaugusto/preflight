@@ -339,6 +339,36 @@ pub fn testPaths(a: std.mem.Allocator, config: Value) ![]const []const u8 {
     return out.items;
 }
 
+/// A file's test blocks (`Source.testSpans`): top-level declarations, so none holds another.
+pub const TestSpans = struct {
+    spans: []const Span,
+
+    pub const Span = struct {
+        first: std.zig.Ast.TokenIndex,
+        last: std.zig.Ast.TokenIndex,
+
+        fn before(_: void, x: Span, y: Span) bool {
+            return x.first < y.first;
+        }
+    };
+
+    /// Whether a test block holds `token`.
+    pub fn holds(t: TestSpans, token: std.zig.Ast.TokenIndex) bool {
+        var low: usize = 0;
+        var high = t.spans.len;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            const span = t.spans[mid];
+            if (token < span.first) {
+                high = mid;
+            } else if (token > span.last) {
+                low = mid + 1;
+            } else return true;
+        }
+        return false;
+    }
+};
+
 pub const Source = struct {
     path: []const u8,
     text: [:0]const u8,
@@ -349,13 +379,18 @@ pub const Source = struct {
         return .{ .path = path, .text = z, .tree = try std.zig.Ast.parse(a, z, .{ .mode = .zig }) };
     }
 
-    pub fn inTest(s: Source, token: std.zig.Ast.TokenIndex) bool {
+    /// The file's test blocks, each by its first and last token, in order: read once for a
+    /// file, as a check that asks of each token whether a test holds it would otherwise read
+    /// every node for each (relic's test imports: 21 s).
+    pub fn testSpans(s: Source, a: std.mem.Allocator) !TestSpans {
+        var spans: std.ArrayList(TestSpans.Span) = .empty;
         for (s.tree.nodes.items(.tag), 0..) |tag, i| {
             if (tag != .test_decl) continue;
             const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i));
-            if (token >= s.tree.firstToken(node) and token <= s.tree.lastToken(node)) return true;
+            try spans.append(a, .{ .first = s.tree.firstToken(node), .last = s.tree.lastToken(node) });
         }
-        return false;
+        std.mem.sort(TestSpans.Span, spans.items, {}, TestSpans.Span.before);
+        return .{ .spans = spans.items };
     }
 
     pub fn hasTests(s: Source) bool {
@@ -448,9 +483,13 @@ test "parser ignores imports and braces in literals, finds named test blocks" {
     defer arena.deinit();
     const s = try Source.parse(arena.allocator(), "fixture.zig", "const x = \"@import(\\\"fake.zig\\\") {\";\n\ntest \"named\" { _ = @ptrCast(x); }\n");
     try std.testing.expect(s.hasTests());
+    const spans = try s.testSpans(arena.allocator());
     for (s.tree.tokens.items(.tag), 0..) |tag, i| {
-        if (tag == .builtin) try std.testing.expect(s.inTest(@intCast(i)));
+        if (tag == .builtin) try std.testing.expect(spans.holds(@intCast(i)));
     }
+    // `const x = ...` before the test, and the end of the file after it.
+    try std.testing.expect(!spans.holds(0));
+    try std.testing.expect(!spans.holds(@intCast(s.tree.tokens.len - 1)));
     try std.testing.expect(!try gantry.rules.matches("src/*.zig", "ci/a.zig"));
 }
 

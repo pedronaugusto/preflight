@@ -591,8 +591,8 @@ test "the setup restores the package, product, compile and tool caches, and the 
     const prune = std.mem.find(u8, setup, "    - name: Prune the packages the dependency tree no longer names\n") orelse return error.MissingPrune;
     try std.testing.expect(prune < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
     // What Zig builds for itself and the package's compile are each kind of job's own, weekly.
-    try contains(setup, "-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
-    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
+    try contains(setup, "-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
+    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
     try contains(setup, "  compiled-key:\n");
     try contains(setup, "  compiled-hit:\n");
     // The compile cache is bounded before its save: 14 days of what runs made, and no save past 2 GiB.
@@ -616,23 +616,32 @@ test "the setup restores the package, product, compile and tool caches, and the 
     }
 }
 
-test "only a run on main saves a cache: every save in the shared workflow is the default branch's alone" {
+test "only a run on main saves a cache: every save in the shared workflow and the Maker's action is the default branch's alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const text = try read(arena.allocator(), ".github/workflows/zig.yml");
-    var saves: usize = 0;
-    var at: usize = 0;
-    while (std.mem.findPos(u8, text, at, "      - name: ")) |start| {
-        const end = std.mem.findPos(u8, text, start + 1, "      - name: ") orelse text.len;
-        at = start + 1;
-        const step = text[start..end];
-        const saving = std.mem.find(u8, step, "uses: actions/cache/save@") != null or std.mem.find(u8, step, "uses: ./.preflight/.github/actions/save\n") != null;
-        if (!saving) continue;
-        saves += 1;
-        try contains(step, "        if: always() && " ++ on_main ++ " && ");
+    const a = arena.allocator();
+    // The held git, the caches in the gate and the master job, and the fuzz corpora; Zig's Maker.
+    const sources = [_]struct { path: []const u8, indent: []const u8, saves: usize }{
+        .{ .path = ".github/workflows/zig.yml", .indent = "      ", .saves = 5 },
+        .{ .path = ".github/actions/maker/action.yml", .indent = "    ", .saves = 1 },
+    };
+    for (sources) |source| {
+        const text = try read(a, source.path);
+        const name = try a.print("{s}- name: ", .{source.indent});
+        const condition = try a.print("{s}  if: always() && {s} && ", .{ source.indent, on_main });
+        var saves: usize = 0;
+        var at: usize = 0;
+        while (std.mem.findPos(u8, text, at, name)) |start| {
+            const end = std.mem.findPos(u8, text, start + 1, name) orelse text.len;
+            at = start + 1;
+            const step = text[start..end];
+            const saving = std.mem.find(u8, step, "uses: actions/cache/save@") != null or std.mem.find(u8, step, "uses: ./.preflight/.github/actions/save\n") != null;
+            if (!saving) continue;
+            saves += 1;
+            try contains(step, condition);
+        }
+        try std.testing.expectEqual(source.saves, saves);
     }
-    // The held git, the caches in the gate and the master job, Zig's Maker and the fuzz corpora.
-    try std.testing.expectEqual(6, saves);
 }
 
 test "the tools are keyed by the package's ci directory alone, and no earlier set is restored" {
@@ -646,7 +655,7 @@ test "the tools are keyed by the package's ci directory alone, and no earlier se
     try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
 }
 
-test "each kind of runner compiles Zig's Maker once, on a runner of its kind, and every job on it takes it before its first zig build" {
+test "every job takes Zig's Maker for its own machine before its first zig build: kept by the machine, else the run's when compiled on the same machine, else compiled once and kept" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -666,21 +675,46 @@ test "each kind of runner compiles Zig's Maker once, on a runner of its kind, an
             try std.testing.expect(place < std.mem.find(u8, hosts, try a.print("startsWith(matrix.runner, '{s}')", .{other.name})).?);
         };
     }
-    // Keyed on Zig's own account of the machine, saved only on main, and handed to the run.
-    try contains(maker, "zig targets | awk '/\\.native = /,0' | cksum");
-    try contains(maker, "          key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}-${{ steps.native.outputs.native }}\n");
-    try contains(maker, "          name: zig-maker-${{ matrix.runner }}\n");
-    // Every job that sets up from the gate's steps waits for it and takes its runner's.
+    // The maker job and every job's setup take the Maker one way, the maker action.
+    const action = try read(a, ".github/actions/maker/action.yml");
+    try contains(maker, "      - uses: ./.preflight/.github/actions/maker\n        with:\n          zig-version: ${{ steps.zig.outputs.version }}\n          publish: zig-maker-${{ matrix.runner }}\n");
+    try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        artifact: ${{ inputs.maker }}\n");
+    // The machine's own Maker first, kept by Zig's account of the machine; then the run's, only
+    // when it was compiled on the same machine (a runner kind's CPUs differ); else compiled once,
+    // apart, and kept on main.
+    const key = "        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}\n";
+    const restored = std.mem.find(u8, action, "      uses: actions/cache/restore@") orelse return error.MissingRestore;
+    const taken = std.mem.find(u8, action, "    - name: Take the run's Maker when it was compiled on this machine\n") orelse return error.MissingTake;
+    const compiled = std.mem.find(u8, action, "    - name: Compile Zig's Maker\n") orelse return error.MissingCompile;
+    const kept = std.mem.find(u8, action, "      uses: actions/cache/save@") orelse return error.MissingSave;
+    try std.testing.expect(restored < taken and taken < compiled and compiled < kept);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, action, key));
+    try contains(action, "        if [ \"$(cat \"$RUNNER_TEMP/zig-maker-run/native\" 2> /dev/null)\" = \"$NATIVE\" ]; then\n");
+    try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.run.outputs.taken != 'true'\n");
+    try contains(action, "      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.compile.outcome == 'success'\n");
+    // The run's Maker travels as a tar with its machine: an artifact's own archive keeps no
+    // mode, and the Maker it held could not be run (warp's 49393059125).
+    try contains(action, "        (cd \"$RUNNER_TEMP/zig-maker\" && tar -cf ../zig-maker-out/zig-maker.tar .)\n        printf %s \"$NATIVE\" > \"$RUNNER_TEMP/zig-maker-out/native\"\n");
+    try contains(action, "        name: ${{ inputs.publish }}\n        path: ${{ runner.temp }}/zig-maker-out\n");
+    try contains(action, "          (cd \"$RUNNER_TEMP/zig-maker-run\" && tar -C ../zig-maker -xf zig-maker.tar)\n");
+    // Zig's account of the machine is read from a file, and an empty one is refused: written
+    // into a Git Bash pipe on Windows it failed (WriteFailed), and every Windows machine was one.
+    try contains(action, "        zig targets > \"$RUNNER_TEMP/zig-targets.zon\"\n        grep -q '^ *\\.native = ' \"$RUNNER_TEMP/zig-targets.zon\" || { echo \"::error::zig targets named no native machine\"; exit 1; }\n");
+    for ([_][]const u8{ zig, setup, action }) |text| try std.testing.expect(std.mem.find(u8, text, "zig targets |") == null);
+    // Every job that sets up from the gate's steps waits for the maker job and names its runner's.
     try contains(try job(zig, "gate"), "    needs: [toolchain, maker, pinned]\n");
     try contains(try job(zig, "compile"), "    needs: [toolchain, maker, pinned]\n");
     try contains(try job(zig, "compiled"), "    needs: [toolchain, maker, pinned, compile]\n");
     try contains(zig, "          maker: zig-maker-${{ matrix.toolchain }}\n");
-    // In Zig's global cache before the fetch, the first `zig build`.
+    // The Maker is found before the caches it keys and put in Zig's global cache before the
+    // fetch, the first `zig build`.
+    const found = std.mem.find(u8, setup, "    - uses: ./.preflight/.github/actions/maker\n").?;
+    try std.testing.expect(found < (std.mem.find(u8, setup, "    - name: Restore what Zig builds for itself\n") orelse return error.MissingProducts));
     const put = std.mem.find(u8, setup, "    - name: Put Zig's Maker in its global cache\n") orelse return error.MissingMaker;
     try std.testing.expect(put < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
-    try contains(setup, "        cp -R \"$RUNNER_TEMP/zig-maker/.\" \"$ZIG_GLOBAL_CACHE_DIR/\"\n");
+    try contains(setup, "      if: inputs.zig-version != 'master'\n      shell: bash\n      run: |\n        cp -R \"$RUNNER_TEMP/zig-maker/.\" \"$ZIG_GLOBAL_CACHE_DIR/\"\n");
     // Zig's caches are keyed on the same account of the machine, not on the CPU's name.
-    try contains(setup, "        echo \"native=$(zig targets | awk '/\\.native = /,0' | cksum | cut -d' ' -f1)\" >> \"$GITHUB_OUTPUT\"\n");
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, setup, "${{ steps.maker.outputs.native }}"));
     try std.testing.expect(std.mem.find(u8, setup, "outputs.cpu }}") == null);
 }
 

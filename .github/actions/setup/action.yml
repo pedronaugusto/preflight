@@ -23,7 +23,7 @@ inputs:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
   maker:
-    description: The artifact holding Zig's Maker as the maker job compiled it on this kind of runner, put in Zig's global cache before the first `zig build`; empty compiles it at that build, as the Zig master leg does
+    description: The run's maker artifact for this kind of runner (the maker job's), taken when it was compiled on this machine and no cache kept one for it; empty compiles it here on a miss
     default: ''
   cache-root:
     description: Where Zig's caches are (global/ and local/) for a suite compiled apart, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; empty keeps them in the runner's temporary directory
@@ -113,13 +113,6 @@ runs:
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-        # Zig builds for the machine it runs on, and its cache digest takes that machine as Zig
-        # finds it: the system's version, the CPU's model and its features. What it built on
-        # one is of no use on another, so its caches are keyed on Zig's own account of the
-        # machine; keyed on the CPU's name alone, the jobs on a runner image's next macOS
-        # version restored the last one's, and the week's first save kept them cold (warp's
-        # macOS 26.7.2 cache on 26.7.3, 49318216413).
-        echo "native=$(zig targets | awk '/\.native = /,0' | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
         case "$RUNNER_OS" in
           # An ARM Linux names no model in /proc/cpuinfo; lscpu does.
           Linux) cpu=$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2 || true)
@@ -142,6 +135,15 @@ runs:
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
       id: global
+    # Zig's Maker for this machine, beside the global cache, and Zig's own account of the machine,
+    # which keys every cache of what Zig builds: keyed on the CPU's name alone, the jobs on a
+    # runner image's next macOS version restored the last one's, and the week's first save kept
+    # them cold (warp's macOS 26.7.2 cache on 26.7.3, 49318216413).
+    - uses: ./.preflight/.github/actions/maker
+      id: maker
+      with:
+        zig-version: ${{ inputs.zig-version }}
+        artifact: ${{ inputs.maker }}
     # A job whose suite compiles apart takes what its compiles made: one artifact a step it
     # runs, each a tar named as the artifact, all found by the job's pattern.
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -211,10 +213,10 @@ runs:
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/h
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/z
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/b
-        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}
+        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}
         restore-keys: |
-          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-
-          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-
+          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-
+          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-
     # What the package's own build compiled (.zig-cache: its tests, programs and objects),
     # four minutes of strand's macOS Debug job on every run (ci 46527913866). Each kind of
     # job, with its arguments, keeps its own, renewed weekly and falling back to the newest
@@ -235,19 +237,13 @@ runs:
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/c
-        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}
+        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}
         restore-keys: |
-          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.global.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-
-    # Zig's Maker, which its kind of runner compiled once for the run (the maker job), joins
-    # Zig's global cache before the first `zig build`, which then compiles none. Its entries are
-    # addressed by content: one already restored is the same file.
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      if: inputs.maker != ''
-      with:
-        name: ${{ inputs.maker }}
-        path: ${{ runner.temp }}/zig-maker
+          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-
+    # Zig's Maker joins Zig's global cache before the first `zig build`, which then compiles none.
+    # Its entries are addressed by content: one already restored is the same file.
     - name: Put Zig's Maker in its global cache
-      if: inputs.maker != ''
+      if: inputs.zig-version != 'master'
       shell: bash
       run: |
         cp -R "$RUNNER_TEMP/zig-maker/." "$ZIG_GLOBAL_CACHE_DIR/"

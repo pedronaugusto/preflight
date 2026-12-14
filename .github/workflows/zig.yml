@@ -150,17 +150,20 @@ jobs:
   # Before its first `zig build` Zig compiles its own build program, its Maker, into its global
   # cache, for the machine it runs on: its system and that system's version, its CPU and the
   # CPU's features, which Zig's cache digest takes. A job whose restored cache holds none for
-  # its machine compiles it, 153 s on the macOS runner (warp's 49318216413: its cache came from
-  # macOS 26.7.2, the job ran on 26.7.3), each of a run's jobs at once, inside its limit. So
+  # its machine compiles it: warp's macOS fetch took 153 s compiling it (49318216413: its cache
+  # came from macOS 26.7.2, the job ran on 26.7.3), each of a run's jobs at once, inside its limit. So
   # each kind of runner a tier's jobs run on compiles it once, on a runner of that kind, beside
-  # the toolchain's job; every job on it takes it before its first `zig build` (the setup's
-  # `maker`). A job on a machine of another CPU or system version finds none of its own and
-  # compiles it, as before. Kept from run to run by the machine, as only a run on main saves.
+  # the toolchain's job, and every job on a machine of the same CPU and system version takes it
+  # before its first `zig build` (the maker action). A runner kind's machines differ (the Linux
+  # runners' AMD CPUs are of more than one generation), so a job finds its machine's Maker kept
+  # from run to run by the machine first, and one that finds none compiles it once, apart, and on
+  # main keeps it for the next run's jobs on that machine.
   maker:
     if: contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
     name: Zig's Maker (${{ matrix.runner }})
     runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
-    permissions: {}
+    permissions:
+      contents: read
     timeout-minutes: 15
     strategy:
       matrix:
@@ -181,42 +184,16 @@ jobs:
         with:
           version: ${{ steps.zig.outputs.version }}
           use-cache: false
-      # Zig's own account of the machine it builds for, as its cache digest takes it.
-      - name: Find the machine Zig builds for
-        id: native
-        shell: bash
-        run: |
-          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-maker" >> "$GITHUB_ENV"
-          echo "native=$(zig targets | awk '/\.native = /,0' | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Restore Zig's Maker for this machine
-        id: cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          path: ${{ runner.temp }}/zig-maker
-          key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}-${{ steps.native.outputs.native }}
-      # A build of nothing: what it compiles beside its own configuration is the Maker and the
-      # compiler's runtime, in the global cache; its configuration goes with its own cache.
-      - name: Compile Zig's Maker
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          mkdir "$RUNNER_TEMP/blank" && cd "$RUNNER_TEMP/blank"
-          zig init --minimal > /dev/null
-          started=$(date +%s)
-          zig build --cache-dir "$RUNNER_TEMP/blank-cache" --list-steps > /dev/null
-          echo "- Zig's Maker for ${{ matrix.runner }}: $(($(date +%s) - started)) s, on $(zig targets | awk '/\.native = /,0' | grep -m2 -E 'triple|name' | tr -d ' ,' | paste -sd' ' -)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Keep Zig's Maker for this machine
-        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          repository: pedronaugusto/preflight
+          ref: ${{ inputs.preflight-ref }}
+          path: .preflight
+      - uses: ./.preflight/.github/actions/maker
         with:
-          path: ${{ runner.temp }}/zig-maker
-          key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}-${{ steps.native.outputs.native }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: zig-maker-${{ matrix.runner }}
-          path: ${{ runner.temp }}/zig-maker
-          retention-days: 1
-          overwrite: true
+          zig-version: ${{ steps.zig.outputs.version }}
+          publish: zig-maker-${{ matrix.runner }}
+          label: ${{ matrix.runner }}
   # What the run checks before its gate, with the Linux toolchain: the pin, and for a
   # dispatched ci run whether only documentation changed. A job apart from the toolchain's,
   # since a matrix job's outputs are whichever leg wrote last.

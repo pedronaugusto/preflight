@@ -506,6 +506,8 @@ const Walk = struct {
     names: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
     /// Whether this walk learns `names`, its lines then not yet the surface's.
     naming: bool,
+    /// Each file's identifiers and field accesses by their last token (`chainNode`).
+    chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
 
     fn handle(w: *Walk, file: glint.Project.FileId) glint.Project.Handle {
         return w.project.handle(file);
@@ -780,7 +782,7 @@ const Walk = struct {
             const place = w.enclosing(file, first) orelse return spelled;
             return w.names.get(place) orelse spelled;
         }
-        const node = chainNode(t, first, last) orelse return spelled;
+        const node = try w.chainNode(file, t, first, last) orelse return spelled;
         return switch (w.resolve(file, node, depth)) {
             .container => |place| w.names.get(place) orelse spelled,
             .expression => |place| if (place.file == file and place.node == node) spelled else {
@@ -788,6 +790,26 @@ const Walk = struct {
                 return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
             },
         };
+    }
+
+    /// The identifier or field access of `file` spanning exactly `first..last`. Each ends at a
+    /// token no other ends at (an identifier at its name, a field access at its member), so the
+    /// file's are indexed by it once, where a search of every node for each name a signature
+    /// spells made the surface of a package of relic's size a minute's work.
+    fn chainNode(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
+        const ends = w.chains.get(file) orelse made: {
+            const index = try w.a.alloc(Ast.Node.OptionalIndex, t.tokens.len);
+            @memset(index, .none);
+            for (t.nodes.items(.tag), 0..) |tag, n| {
+                if (tag != .identifier and tag != .field_access) continue;
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+                index[t.lastToken(node)] = node.toOptional();
+            }
+            try w.chains.put(w.a, file, index);
+            break :made index;
+        };
+        const node = ends[last].unwrap() orelse return null;
+        return if (t.firstToken(node) == first) node else null;
     }
 
     /// The container `@This()` at `token` of `file` names: the innermost one around it.
@@ -837,16 +859,6 @@ fn chainEnd(t: *const Ast, token: Ast.TokenIndex, last: Ast.TokenIndex) Ast.Toke
     var end = token;
     while (end + 2 <= last and t.tokenTag(end + 1) == .period and t.tokenTag(end + 2) == .identifier) end += 2;
     return end;
-}
-
-/// The identifier or field access spanning exactly `first..last`.
-fn chainNode(t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) ?Ast.Node.Index {
-    for (t.nodes.items(.tag), 0..) |tag, n| {
-        if (tag != .identifier and tag != .field_access) continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
-        if (t.firstToken(node) == first and t.lastToken(node) == last) return node;
-    }
-    return null;
 }
 
 fn isContainer(t: *const Ast, node: Ast.Node.Index) bool {

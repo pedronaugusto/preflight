@@ -1,11 +1,14 @@
 name: Zig's Maker
-description: Zig's Maker for the machine the job runs on, in a directory of its own ($RUNNER_TEMP/zig-maker) laid out as Zig's global cache, from the cache kept for that machine, else the run's maker artifact when it was compiled on the same machine, else compiled here; and Zig's own account of the machine, which keys every Zig cache
+description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else the run's maker artifact when compiled on the same machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
 inputs:
   zig-version:
     description: The job's Zig, which keys the Maker's cache; master compiles its Maker at the job's first build, as every master build is another Zig
     required: true
+  toolchain:
+    description: The prebuilt checks on the path; empty runs preflight from its source with the job's Zig, as the Zig master leg does
+    default: ''
   artifact:
-    description: The run's maker artifact for this kind of runner (the maker job's), taken when its machine is this one; empty takes none
+    description: The run's maker artifact for this kind of runner (the maker job's), taken when it was compiled on this machine; empty takes none
     default: ''
   publish:
     description: The name to upload the Maker as, for the run's jobs on this kind of runner (the maker job); empty uploads nothing
@@ -15,27 +18,24 @@ inputs:
     default: ''
 outputs:
   native:
-    description: Zig's own account of the machine (`zig targets`' native), as a checksum
+    description: Zig's own account of the machine, as a key
     value: ${{ steps.native.outputs.native }}
 runs:
   using: composite
   steps:
     # Zig compiles its Maker for the machine it runs on, and its cache digest takes that machine
-    # as Zig finds it: the system's version, the CPU's model and its features. A Maker compiled
-    # on another machine is of no use, and a runner kind's machines differ: the Linux runners'
-    # CPUs are AMD models of more than one generation (znver3 beside an EPYC 9V45 in one run,
-    # warp's 49393059125), so the Maker is kept per machine. Zig writes the account to a file:
-    # into a Git Bash pipe on Windows its write fails ("error: WriteFailed") and the account
-    # came out empty, so every Windows machine was one.
+    # as Zig finds it, by the detection preflight names it with (`checks/maker.zig`).
     - name: Find the machine Zig builds for
       id: native
       shell: bash
+      env:
+        PREBUILT: ${{ inputs.toolchain }}
       run: |
-        zig targets > "$RUNNER_TEMP/zig-targets.zon"
-        grep -q '^ *\.native = ' "$RUNNER_TEMP/zig-targets.zon" || { echo "::error::zig targets named no native machine"; exit 1; }
-        native=$(awk '/\.native = /,0' "$RUNNER_TEMP/zig-targets.zon" | cksum | cut -d' ' -f1)
-        echo "native=$native" >> "$GITHUB_OUTPUT"
-        awk '/\.native = /,0' "$RUNNER_TEMP/zig-targets.zon" | grep -m2 -E '\.(triple|name) = ' | tr -d ' ,' | paste -sd' ' - > "$RUNNER_TEMP/zig-native-name"
+        if [ -n "$PREBUILT" ]; then
+          preflight maker machine
+        else
+          zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE" maker -- machine
+        fi
     - name: Restore Zig's Maker for this machine
       id: cache
       if: inputs.zig-version != 'master'
@@ -48,45 +48,15 @@ runs:
       with:
         name: ${{ inputs.artifact }}
         path: ${{ runner.temp }}/zig-maker-run
-    # The artifact is a tar, which keeps the Maker's mode: an artifact's own archive keeps no
-    # mode, and the Maker it held could not be run ("failed to execve with AccessDenied",
-    # warp's 49393059125). Unpacked by its name in its directory: GNU tar reads Windows' "D:"
-    # as a remote host.
-    - name: Take the run's Maker when it was compiled on this machine
-      id: run
-      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && inputs.artifact != ''
-      shell: bash
-      env:
-        NATIVE: ${{ steps.native.outputs.native }}
-      run: |
-        if [ "$(cat "$RUNNER_TEMP/zig-maker-run/native" 2> /dev/null)" = "$NATIVE" ]; then
-          mkdir -p "$RUNNER_TEMP/zig-maker"
-          (cd "$RUNNER_TEMP/zig-maker-run" && tar -C ../zig-maker -xf zig-maker.tar)
-          echo "taken=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "- Zig's Maker: the run's was compiled on another machine than $(cat "$RUNNER_TEMP/zig-native-name")" | tee -a "$GITHUB_STEP_SUMMARY"
-        fi
-        rm -rf "$RUNNER_TEMP/zig-maker-run"
-    # A build of nothing: what it compiles beside its own configuration is the Maker and the
-    # compiler's runtime, in the directory's global cache. `zig init` compiles the Maker too,
-    # so the time is the two's.
-    - name: Compile Zig's Maker
-      id: compile
-      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.run.outputs.taken != 'true'
+    - name: Take the run's Maker when compiled on this machine, else compile it
+      id: take
+      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         LABEL: ${{ inputs.label }}
-      run: |
-        started=$(date +%s)
-        rm -rf "$RUNNER_TEMP/zig-maker-blank" && mkdir "$RUNNER_TEMP/zig-maker-blank" && cd "$RUNNER_TEMP/zig-maker-blank"
-        export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-maker"
-        zig init --minimal > "$RUNNER_TEMP/zig-maker-init.log"
-        zig build --cache-dir "$RUNNER_TEMP/zig-maker-blank-cache" --list-steps > "$RUNNER_TEMP/zig-maker-steps.log"
-        [ -n "$(find "$ZIG_GLOBAL_CACHE_DIR/o" -name 'maker' -o -name 'maker.exe' | head -1)" ] || { echo "::error::the build of nothing left no Maker in $ZIG_GLOBAL_CACHE_DIR/o"; exit 1; }
-        echo "- Zig's Maker${LABEL:+ for $LABEL}: compiled in $(($(date +%s) - started)) s, on $(cat "$RUNNER_TEMP/zig-native-name")" | tee -a "$GITHUB_STEP_SUMMARY"
-        cd "$RUNNER_TEMP" && rm -rf zig-maker-blank zig-maker-blank-cache
+      run: preflight maker take --dir "$RUNNER_TEMP/zig-maker" --run "$RUNNER_TEMP/zig-maker-run" --label "$LABEL"
     - name: Keep Zig's Maker for this machine
-      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.compile.outcome == 'success'
+      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.take.outputs.compiled == 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/zig-maker
@@ -94,12 +64,7 @@ runs:
     - name: Pack Zig's Maker with its machine
       if: inputs.publish != '' && inputs.zig-version != 'master'
       shell: bash
-      env:
-        NATIVE: ${{ steps.native.outputs.native }}
-      run: |
-        mkdir -p "$RUNNER_TEMP/zig-maker-out"
-        (cd "$RUNNER_TEMP/zig-maker" && tar -cf ../zig-maker-out/zig-maker.tar .)
-        printf %s "$NATIVE" > "$RUNNER_TEMP/zig-maker-out/native"
+      run: preflight maker pack --dir "$RUNNER_TEMP/zig-maker" --out "$RUNNER_TEMP/zig-maker-out"
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: inputs.publish != '' && inputs.zig-version != 'master'
       with:

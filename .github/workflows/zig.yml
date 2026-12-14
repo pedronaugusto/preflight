@@ -160,6 +160,8 @@ jobs:
   # main keeps it for the next run's jobs on that machine.
   maker:
     if: contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
+    # preflight names the machine and moves its Maker: the checks the toolchain job built.
+    needs: toolchain
     name: Zig's Maker (${{ matrix.runner }})
     runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
     permissions:
@@ -189,9 +191,13 @@ jobs:
           repository: pedronaugusto/preflight
           ref: ${{ inputs.preflight-ref }}
           path: .preflight
+      - uses: ./.preflight/.github/actions/prebuilt
+        with:
+          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
       - uses: ./.preflight/.github/actions/maker
         with:
           zig-version: ${{ steps.zig.outputs.version }}
+          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
           publish: zig-maker-${{ matrix.runner }}
           label: ${{ matrix.runner }}
   # What the run checks before its gate, with the Linux toolchain: the pin, and for a

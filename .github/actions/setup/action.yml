@@ -60,20 +60,10 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+    - uses: ./.preflight/.github/actions/prebuilt
       if: inputs.toolchain != ''
       with:
-        name: ${{ inputs.toolchain }}
-        path: .preflight-bin
-    - name: Put the prebuilt checks and bay on the path
-      if: inputs.toolchain != ''
-      shell: bash
-      run: |
-        case "$RUNNER_OS" in Linux) dir=linux ;; macOS) dir=macos ;; Windows) dir=windows ;; esac
-        # The ARM runners of Linux and Windows have checks of their own; the macOS runner is one.
-        if [ "$RUNNER_ARCH" = ARM64 ] && [ "$RUNNER_OS" != macOS ]; then dir=$dir-arm; fi
-        chmod +x .preflight-bin/$dir/* 2> /dev/null || true
-        echo "$GITHUB_WORKSPACE/.preflight-bin/$dir" >> "$GITHUB_PATH"
+        toolchain: ${{ inputs.toolchain }}
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
       with:
         version: ${{ inputs.zig-version }}
@@ -144,6 +134,7 @@ runs:
       with:
         zig-version: ${{ inputs.zig-version }}
         artifact: ${{ inputs.maker }}
+        toolchain: ${{ inputs.toolchain }}
     # A job whose suite compiles apart takes what its compiles made: one artifact a step it
     # runs, each a tar named as the artifact, all found by the job's pattern.
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -245,9 +236,7 @@ runs:
     - name: Put Zig's Maker in its global cache
       if: inputs.zig-version != 'master'
       shell: bash
-      run: |
-        cp -R "$RUNNER_TEMP/zig-maker/." "$ZIG_GLOBAL_CACHE_DIR/"
-        rm -rf "$RUNNER_TEMP/zig-maker"
+      run: preflight maker place --dir "$RUNNER_TEMP/zig-maker" --into "$ZIG_GLOBAL_CACHE_DIR"
     - name: Restore external tools
       id: tools
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

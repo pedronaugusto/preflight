@@ -32,6 +32,7 @@ pub fn main(init: std.process.Init) !void {
         .targets => |args| try targetsCommand(c, init.environ_map, args),
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
+        .maker => |args| try makerCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
             c.fail("{s}: a test runner of its own runs every shard's tests; drop the shards or the runner", .{args.name});
@@ -666,6 +667,40 @@ fn stdout(c: src.Context, text: []const u8) !void {
     var writer = std.Io.File.stdout().writerStreaming(c.io, &buffer);
     try writer.interface.writeAll(text);
     try writer.interface.flush();
+}
+
+/// `preflight maker`: each action of the hosted jobs' Maker (`checks/maker.zig`), its outputs in
+/// GITHUB_OUTPUT and what it did in the job's summary, or on standard output outside a job.
+fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
+    const maker = checks.maker;
+    const self = try maker.machine(c.a, c.io);
+    const outputs = env.get("GITHUB_OUTPUT");
+    const summary = env.get("GITHUB_STEP_SUMMARY");
+    const label = if (args.label) |runner| try c.a.print(" for {s}", .{runner}) else "";
+    if (args.action != .machine and args.dir.len == 0) return error.MissingMakerDirectory;
+    switch (args.action) {
+        .machine => {
+            const lines = try c.a.print("native={s}\nmachine={s}\n", .{ self.key, self.name });
+            if (outputs) |path| try append(c, path, lines) else try stdout(c, lines);
+        },
+        .take => {
+            const timer: checks.phases.Timer = .begin(c, "maker");
+            const taken = try maker.take(c, env, args.zig_exe orelse "zig", args.dir, args.run, self);
+            const seconds: u64 = @intFromFloat(timer.seconds(c));
+            const line = switch (taken) {
+                .run => try c.a.print("- Zig's Maker{s}: the run's, on {s}\n", .{ label, self.name }),
+                .compiled => try c.a.print("- Zig's Maker{s}: compiled in {d} s, on {s}{s}\n", .{ label, seconds, self.name, if (args.run != null) " (the run's was compiled on another machine, or there was none)" else "" }),
+            };
+            if (summary) |path| try append(c, path, line);
+            try stdout(c, line);
+            if (outputs) |path| try append(c, path, if (taken == .compiled) "compiled=true\n" else "compiled=false\n");
+        },
+        .pack => try maker.pack(c, args.dir, args.out orelse return error.MissingMakerOut, self),
+        .place => {
+            const placed = try maker.place(c, args.dir, args.into orelse return error.MissingMakerInto);
+            try stdout(c, try c.a.print("Zig's Maker: {d} files into {s}\n", .{ placed, args.into.? }));
+        },
+    }
 }
 
 fn append(c: src.Context, path: []const u8, text: []const u8) !void {

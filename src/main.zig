@@ -363,7 +363,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
 /// them (src/compiled.zig's `step_name` and `directory`).
-const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots" };
+const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots", .together = "ci-roots-together" };
 
 /// The package's compiled roots, what glint takes its types from: the build's
 /// `preflight-compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
@@ -381,7 +381,9 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(c.a, c.buildCommand());
     try argv.append(c.a, compiled_roots.step);
-    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{"-Dtarget=x86_64-linux"}));
+    // The API roots share compiles where their files are apart: one analysis of what they
+    // share, where a compile each paid it again (relic's cold lint, 36 API roots).
+    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true" }));
     try argv.appendSlice(c.a, &.{ "--prefix", prefix });
     try checks.command.execute(c.*, compiled_roots.step, argv.items);
     const installed = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.directory });

@@ -20,6 +20,14 @@
 //! alike for each step that builds it (`alike`), compiles once. No root waits on a program the
 //! build makes: an options module naming a path (a test's, of the program it runs) is compiled
 //! with a placeholder for it (`detached`), as no root runs and the path chooses no code.
+//!
+//! Under the lint (`-Dci-roots-together`) the API roots share compiles: each compile analyzes
+//! std, the package's dependencies and its own API again, so a root each (relic's 36, each
+//! program with its own copy of relic) was the most of a cold lint. Modules alike are made one
+//! (`Canon`), and an API root joins a compile whose modules hold none of its modules' files,
+//! as Zig refuses a file two modules of one compile reach (`Group`). A module's files are its
+//! root and what it imports by path, at any depth, read as the build configures and declared
+//! to it (`dependOnFileContents`), so an import added or dropped configures again.
 const std = @import("std");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
@@ -30,13 +38,16 @@ pub const step_name = "preflight-compiled-roots";
 /// Where under the install prefix the roots are, each `<name>.o`.
 pub const directory = "compiled-roots";
 
+/// The option the lint configures the roots with: the API roots share compiles.
+pub const together_option = "ci-roots-together";
+
 /// Declares `preflight-compiled-roots` on `b`: each compiled root of `tests`, of the modules
 /// `package` exports, of `package`'s own artifacts and of the build scripts, installed as
 /// `compiled-roots/<name>.o`. `tool`, preflight's program, lists the declarations each API root
 /// leaves unnamed (`poisoned`).
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool) void {
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, together: bool) void {
     const step = configure.claim(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
-    var roots: Roots = .{ .b = b, .step = step, .tool = tool };
+    var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = together };
     roots.collect(tests);
     for (b.top_level_steps.values()) |top| roots.artifacts(package, &top.step);
     roots.api(package);
@@ -63,6 +74,8 @@ const Roots = struct {
     b: *std.Build,
     step: *std.Build.Step,
     tool: Tool,
+    /// Whether the API roots share compiles (`together_option`).
+    together: bool,
     /// The target of the first root, which the API root is built for: the configured one.
     target: ?std.Build.ResolvedTarget = null,
     count: usize = 0,
@@ -195,28 +208,49 @@ const Roots = struct {
         }
         for (r.test_modules.items) |module| once(r.b, &modules, module);
         for (r.artifact_modules.items) |module| once(r.b, &modules, module);
-        for (modules.items, 0..) |exported, index| {
+        var canon: Canon = .{ .b = r.b };
+        var groups: std.ArrayList(Group) = .empty;
+        for (modules.items) |exported| {
             // Detached first: the listing reads each reached module's root, an options
             // module's among them, and must wait on no program that options module names.
-            const module = r.detached(exported);
-            const listing = r.tool.run(r.b);
-            listing.addArg("poisoned");
-            const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
-            _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
-            // The module's own files, and those of each it imports: a container it re-exports
-            // is reached through it.
+            const detached_module = r.detached(exported);
+            const module = if (r.together) canon.of(detached_module) else detached_module;
             var reached: std.ArrayList(*std.Build.Module) = .empty;
             imports(r.b, &reached, module);
-            for (reached.items) |each| if (each.root_source_file) |file| listing.addFileArg(file);
-            const written = r.b.addWriteFiles().add("compiled-api.zig", api_source);
             // In the module's own mode: std compiles other layouts in Debug than under -Ofast,
-            // and a program may assert them at compile time (aegis's ci/a67_parity.zig). Never
-            // stripped, as a release mode would by default: the DWARF is what glint reads.
-            const api_module = r.b.createModule(.{ .root_source_file = written, .target = target, .optimize = module.optimize orelse .debug, .strip = false });
-            api_module.addImport("reached", module);
-            api_module.addImport("poisoned", r.b.createModule(.{ .root_source_file = listed }));
-            r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, &.{}, null);
+            // and a program may assert them at compile time (aegis's ci/a67_parity.zig).
+            const optimize = module.optimize orelse .debug;
+            const group = for (groups.items) |*known| {
+                if (r.together and known.optimize == optimize and known.admits(&canon, reached.items)) break known;
+            } else fresh: {
+                groups.append(r.b.allocator, .{ .optimize = optimize }) catch @panic("OOM");
+                break :fresh &groups.items[groups.items.len - 1];
+            };
+            group.add(r.b.allocator, &canon, module, reached.items, r.together);
         }
+        for (groups.items, 0..) |group, index| r.apiRoot(target, group, index);
+    }
+
+    /// The API root of `group`'s modules, one compile.
+    fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
+        const b = r.b;
+        const listing = r.tool.run(b);
+        listing.addArg("poisoned");
+        const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
+        _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
+        // Each module's own files, and those of each it imports: a container it re-exports is
+        // reached through it.
+        for (group.reached.items) |each| if (each.root_source_file) |file| listing.addFileArg(file);
+        var source: std.Io.Writer.Allocating = .init(b.allocator);
+        source.writer.writeAll("const roots = [_]type{") catch @panic("OOM");
+        for (0..group.roots.items.len) |at| source.writer.print(" @import(\"reached{d}\"),", .{at}) catch @panic("OOM");
+        source.writer.writeAll(" };\n" ++ api_source) catch @panic("OOM");
+        const written = b.addWriteFiles().add("compiled-api.zig", source.written());
+        // Never stripped, as a release mode would by default: the DWARF is what glint reads.
+        const api_module = b.createModule(.{ .root_source_file = written, .target = target, .optimize = group.optimize, .strip = false });
+        for (group.roots.items, 0..) |module, at| api_module.addImport(b.fmt("reached{d}", .{at}), module);
+        api_module.addImport("poisoned", b.createModule(.{ .root_source_file = listed }));
+        r.root(b.fmt("api{d}", .{index}), b, api_module, &.{}, null);
     }
 
     /// The build scripts as Zig's configurer compiles them, compiled again as one object for the
@@ -303,6 +337,139 @@ const scripts_source =
     \\}
     \\
 ;
+
+/// The API roots one compile holds (`Roots.api`): its modules' files each one module's, as Zig
+/// refuses a file two modules of a compile reach.
+const Group = struct {
+    optimize: std.lang.Optimize,
+    /// The modules whose API the compile names.
+    roots: std.ArrayList(*std.Build.Module) = .empty,
+    /// Every module the roots reach, each once.
+    reached: std.ArrayList(*std.Build.Module) = .empty,
+    /// Each file of a module reached, by that module.
+    owners: std.StringHashMapUnmanaged(*std.Build.Module) = .empty,
+
+    /// Whether a root reaching `reached` joins: no file of its modules another module's here.
+    fn admits(g: *const Group, canon: *Canon, reached: []const *std.Build.Module) bool {
+        for (reached) |module| for (canon.filesOf(module)) |file| {
+            if (g.owners.get(file)) |owner| if (owner != module) return false;
+        };
+        return true;
+    }
+
+    fn add(g: *Group, arena: std.mem.Allocator, canon: *Canon, root_module: *std.Build.Module, reached: []const *std.Build.Module, together: bool) void {
+        g.roots.append(arena, root_module) catch @panic("OOM");
+        for (reached) |module| {
+            if (std.mem.findScalar(*std.Build.Module, g.reached.items, module) != null) continue;
+            g.reached.append(arena, module) catch @panic("OOM");
+            if (together) for (canon.filesOf(module)) |file| g.owners.put(arena, file, module) catch @panic("OOM");
+        }
+    }
+};
+
+/// The modules the API roots reach, made one where alike (`modulesAlike`): each module a copy
+/// of its class's, which imports the copies in turn, so two programs that each make their own
+/// copy of a library compile one library. And each copy's files (`filesOf`).
+const Canon = struct {
+    b: *std.Build,
+    /// One module of each class of alike modules met.
+    classes: std.ArrayList(*std.Build.Module) = .empty,
+    /// Each module met, to its class's copy.
+    copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
+    /// Each copy's files, by path.
+    files: std.AutoHashMapUnmanaged(*std.Build.Module, []const []const u8) = .empty,
+
+    fn of(c: *Canon, module: *std.Build.Module) *std.Build.Module {
+        if (c.copies.get(module)) |copy| return copy;
+        const arena = c.b.allocator;
+        for (c.classes.items) |class| if (modulesAlike(class, module)) {
+            const copy = c.of(class);
+            c.copies.put(arena, module, copy) catch @panic("OOM");
+            return copy;
+        };
+        c.classes.append(arena, module) catch @panic("OOM");
+        const copy = arena.create(std.Build.Module) catch @panic("OOM");
+        copy.init(module.owner, .{ .existing = module });
+        copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+        // Before its imports: a cycle of imports comes back to it.
+        c.copies.put(arena, module, copy) catch @panic("OOM");
+        var table: std.array_hash_map.String(*std.Build.Module) = .empty;
+        for (module.import_table.keys(), module.import_table.values()) |name, imported| table.put(arena, name, c.of(imported)) catch @panic("OOM");
+        copy.import_table = table;
+        return copy;
+    }
+
+    /// `module`'s files: its root and each file imported by path (`@import("x.zig")`, a name
+    /// its imports hold excepted) from one of them, at any depth, whether or not a condition
+    /// leaves the import out, as Zig would count it where the condition holds. Each is declared
+    /// to the build's configuring. A generated root is its one file.
+    fn filesOf(c: *Canon, module: *std.Build.Module) []const []const u8 {
+        if (c.files.get(module)) |known| return known;
+        const arena = c.b.allocator;
+        var found: std.ArrayList([]const u8) = .empty;
+        if (module.root_source_file) |root| {
+            if (c.pathOf(root)) |root_path| {
+                var pending: std.ArrayList([]const u8) = .empty;
+                var seen: std.StringHashMapUnmanaged(void) = .empty;
+                pending.append(arena, root_path) catch @panic("OOM");
+                while (pending.pop()) |path| {
+                    if ((seen.getOrPut(arena, path) catch @panic("OOM")).found_existing) continue;
+                    found.append(arena, path) catch @panic("OOM");
+                    // Declared by the path read: Zig's configure cache opens it as read here,
+                    // where a package's path, resolved by its own root, may name another place.
+                    c.b.dependOnFileContents(c.b.graph.cwdRelativePath(path));
+                    const near = std.Io.Dir.path.dirname(path) orelse ".";
+                    for (pathImports(c.b, path, module)) |imported| pending.append(arena, std.Io.Dir.path.resolveAlloc(arena, &.{ near, imported }) catch @panic("OOM")) catch @panic("OOM");
+                }
+            } else found.append(arena, switch (root) {
+                // A file the make phase writes: no source imports from it by path.
+                .generated => |generated| c.b.fmt("(generated {d} {d} {s})", .{ @backingInt(generated.index), generated.up, generated.sub_path }),
+                .relative => |relative| c.b.fmt("({t} {s})", .{ relative.base, relative.sub_path }),
+                else => unreachable,
+            }) catch @panic("OOM");
+        }
+        c.files.put(arena, module, found.items) catch @panic("OOM");
+        return found.items;
+    }
+
+    /// The file `file` names, its path resolved, which two modules' paths to it share; null for
+    /// one the configuring cannot read (generated, or under a directory known only later).
+    fn pathOf(c: *Canon, file: std.Build.LazyPath) ?[]const u8 {
+        const arena = c.b.allocator;
+        const joined = switch (file) {
+            .src_path => |source| source.owner.root.joinString(arena, source.sub_path) catch @panic("OOM"),
+            .dependency => |dependency| dependency.dependency.builder.root.joinString(arena, dependency.sub_path) catch @panic("OOM"),
+            .cwd_relative => |path| path,
+            .relative => |relative| if (relative.base == .cwd) relative.sub_path else return null,
+            .generated => return null,
+        };
+        return std.Io.Dir.path.resolveAlloc(arena, &.{joined}) catch @panic("OOM");
+    }
+};
+
+/// The files `path` imports by path: each `@import` of a string that ends in `.zig` or `.zon`
+/// and that `module`'s imports hold no module by.
+fn pathImports(b: *std.Build, path: []const u8, module: *const std.Build.Module) []const []const u8 {
+    const arena = b.allocator;
+    const text = std.Io.Dir.cwd().readFileAllocOptions(b.graph.io, path, arena, .limited(64 * 1024 * 1024), .of(u8), 0) catch |err|
+        std.debug.panic("the compiled roots read {s}, a module's file, to know which modules share a compile: {t}", .{ path, err });
+    var found: std.ArrayList([]const u8) = .empty;
+    var tokenizer: std.zig.Tokenizer = .init(text);
+    // The two tokens before this one: `@import` and `(`.
+    var before: [2]std.zig.Token = .{ .{ .tag = .invalid, .loc = .{ .start = 0, .end = 0 } }, .{ .tag = .invalid, .loc = .{ .start = 0, .end = 0 } } };
+    while (true) {
+        const token = tokenizer.next();
+        if (token.tag == .eof) break;
+        const imported = before[0].tag == .builtin and before[1].tag == .l_paren and std.mem.eql(u8, text[before[0].loc.start..before[0].loc.end], "@import");
+        if (token.tag == .string_literal and imported) {
+            const target = std.zig.string_literal.parseAlloc(arena, text[token.loc.start..token.loc.end]) catch @panic("OOM");
+            const by_path = std.mem.endsWith(u8, target, ".zig") or std.mem.endsWith(u8, target, ".zon");
+            if (by_path and module.import_table.get(target) == null) found.append(arena, target) catch @panic("OOM");
+        }
+        before = .{ before[1], token };
+    }
+    return found.items;
+}
 
 /// `module` added to `modules` unless one alike to it is there.
 fn once(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *std.Build.Module) void {
@@ -476,9 +643,10 @@ fn readable(target: std.Target) bool {
     return target.cpu.arch == .x86_64 and target.os.tag == .linux and target.ofmt == .elf;
 }
 
-/// The generated API root: each public declaration of the module imported as `reached` named,
-/// so Zig compiles it, and of each public container reached through them, at any depth; one
-/// `poisoned` lists left unnamed.
+/// The generated API root, after the line declaring `roots`, the modules imported as
+/// `reached0`, `reached1` and on: each public declaration of each named, so Zig compiles it,
+/// and of each public container reached through them, at any depth; one `poisoned` lists left
+/// unnamed.
 const api_source =
     \\const std = @import("std");
     \\const poisoned = @import("poisoned").names;
@@ -507,10 +675,10 @@ const api_source =
     \\
     \\/// `root` and each public container reached through its public declarations, each once; a
     \\/// type function's instance is reached as a type, its members unnamed (`instance`).
-    \\fn closure(comptime root: type) []const type {
+    \\fn closure(comptime from: []const type) []const type {
     \\    comptime {
     \\        @setEvalBranchQuota(100_000_000);
-    \\        var found: []const type = &.{root};
+    \\        var found: []const type = from;
     \\        var next: usize = 0;
     \\        while (next < found.len) : (next += 1) {
     \\            const T = found[next];
@@ -530,7 +698,7 @@ const api_source =
     \\
     \\test {
     \\    @setEvalBranchQuota(100_000_000);
-    \\    inline for (comptime closure(@import("reached"))) |T| {
+    \\    inline for (comptime closure(&roots)) |T| {
     \\        inline for (comptime std.meta.declarations(T)) |name| {
     \\            if (comptime refused(T, name)) continue;
     \\            switch (@typeInfo(@TypeOf(@field(T, name)))) {

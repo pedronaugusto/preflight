@@ -578,13 +578,57 @@ test "the compiled API roots reach a type function's instance as a type: its met
     _ = try compiledRoots(a, tmp.dir);
 }
 
+test "the compiled API roots share a compile where their files are apart: programs that each make their own copy of a module compile it once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const together = [_][]const u8{"-Dci-roots-together=true"};
+    const before = try compiledRootsWith(a, tmp.dir, &together);
+    const apart = try compiledRoots(a, tmp.dir);
+    // Programs that each make their own copy of one library, beside each other, as relic's
+    // helpers and examples each make their own relic: the copies alike are one module, so the
+    // programs join the sample's compile, its files none of theirs.
+    try tmp.dir.createDirPath(io, "src/tools");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/lib.zig", .data = "pub fn twice(n: u32) u32 {\n    return n * 2;\n}\n" });
+    for ([_][]const u8{ "one", "two", "three", "four" }) |name| {
+        // The last two each import one file by path, which one compile cannot hold for both.
+        const shared = if (std.mem.eql(u8, name, "three") or std.mem.eql(u8, name, "four")) "pub const shared = @import(\"shared.zig\");\n" else "";
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("src/tools/{s}.zig", .{name}), .data = try a.print("pub const lib = @import(\"lib\");\n{s}pub fn main() void {{}}\n", .{shared}) });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/tools/shared.zig", .data = "pub fn answer() u32 {\n    return 42;\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    for ([_][]const u8{ "one", "two", "three", "four" }) |tool| {
+        \\        const copy = b.createModule(.{ .root_source_file = b.path("src/lib.zig"), .target = target, .optimize = optimize });
+        \\        step.dependOn(&b.addExecutable(.{ .name = tool, .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/tools/{s}.zig", .{tool})), .target = target, .optimize = optimize, .imports = &.{.{ .name = "lib", .module = copy }} }) }).step);
+        \\    }
+        \\
+    );
+    // The sample's API is two compiles, its module's and its hardened tests': one, two and three
+    // join the first, and four, which reaches the file three reaches, the second. Had it joined
+    // three's, Zig would refuse the compile ("files must belong to only one module").
+    try std.testing.expectEqual(before, try compiledRootsWith(a, tmp.dir, &together));
+    // Without the lint's option, a compile each, as a build that never lints keeps them.
+    try std.testing.expectEqual(apart + 4, try compiledRoots(a, tmp.dir));
+}
+
 /// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
 /// x86_64 Linux as the lint configures it.
 fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {
+    return compiledRootsWith(a, dir, &.{});
+}
+
+/// `compiledRoots` with build options `options` too.
+fn compiledRootsWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []const u8) !usize {
     const io = std.testing.io;
     const prefix = try dir.realPathFileAlloc(io, ".", a);
     const installed = try std.Io.Dir.path.join(a, &.{ prefix, "roots" });
-    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux", "--prefix", installed }), .cwd = .{ .dir = dir } });
+    const argv = try std.mem.concat(a, []const u8, &.{ &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux" }, options, &.{ "--prefix", installed } });
+    const built = try seam.build(a, io, .{ .argv = try fixtureBuild(a, argv), .cwd = .{ .dir = dir } });
     if (built.term != .exited or built.term.exited != 0) std.log.err("the compiled roots did not build; it printed:\n{s}", .{built.stderr});
     try std.testing.expect(built.term == .exited and built.term.exited == 0);
     var roots = try dir.openDir(io, "roots/compiled-roots", .{ .iterate = true });

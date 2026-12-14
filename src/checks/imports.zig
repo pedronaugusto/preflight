@@ -35,16 +35,16 @@ fn sourceImports(a: std.mem.Allocator, s: src.Source) ![]Import {
 /// A test block names the file behind `alias`: it uses the alias itself
 /// (`_ = alias;`), not one of its members, or it references every public
 /// declaration (`refAllDecls(@This())`) and the alias is one.
-fn aliasNamed(s: src.Source, alias: Alias) bool {
+fn aliasNamed(s: src.Source, tests: src.TestSpans, alias: Alias) bool {
     const tags = s.tree.tokens.items(.tag);
-    for (tags, 0..) |tag, i| {
-        if (tag != .identifier or !s.inTest(@intCast(i))) continue;
+    for (tests.spans) |span| for (span.first..span.last + 1) |i| {
+        if (tags[i] != .identifier) continue;
         const name = s.tree.tokenSlice(@intCast(i));
         const member = i + 1 < tags.len and tags[i + 1] == .period;
         if (std.mem.eql(u8, name, alias.name) and !member) return true;
         if (!alias.public or !(std.mem.eql(u8, name, "refAllDecls") or std.mem.eql(u8, name, "refAllDeclsRecursive"))) continue;
         if (i + 2 < tags.len and tags[i + 1] == .l_paren and tags[i + 2] == .builtin and std.mem.eql(u8, s.tree.tokenSlice(@intCast(i + 2)), "@This")) return true;
-    }
+    };
     return false;
 }
 
@@ -84,8 +84,9 @@ pub fn check(c: *src.Context, sources: []const src.Source, code: []const src.Sou
             c.fail("{s}: configured or imported test root is missing", .{path});
             continue;
         };
+        const tests = try s.testSpans(c.a);
         for (try sourceImports(c.a, s)) |item| {
-            const named = if (item.alias) |alias| aliasNamed(s, alias) else item.whole and s.inTest(item.token);
+            const named = if (item.alias) |alias| aliasNamed(s, tests, alias) else item.whole and tests.holds(item.token);
             if (named)
                 try pending.append(c.a, try resolve(c.a, path, item.target));
         }

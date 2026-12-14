@@ -8,11 +8,11 @@
 const std = @import("std");
 
 pub const names = [_][]const u8{
-    "ci-bench-smoke", "ci-sdk",      "ci-lint",     "ci-release",
-    "ci-checks",      "ci-bay",      "ci-bound",    "ci-vm",
-    "ci-parts",       "ci-semantic", "ci-options",  "ci-hardened",
-    "ci-tsan",        "ci-fuzzing",  "ci-coverage", "ci-compile-only",
-    "ci-shard",
+    "ci-bench-smoke", "ci-sdk",            "ci-lint",     "ci-release",
+    "ci-checks",      "ci-bay",            "ci-bound",    "ci-vm",
+    "ci-parts",       "ci-semantic",       "ci-options",  "ci-hardened",
+    "ci-tsan",        "ci-fuzzing",        "ci-coverage", "ci-compile-only",
+    "ci-shard",       "ci-roots-together",
 };
 
 /// Whether `name` is one of preflight's own options.

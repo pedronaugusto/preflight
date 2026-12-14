@@ -227,6 +227,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
         .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
+        .roots_together = b.option(bool, compiled.together_option, "The lint's compiled roots: the API roots share a compile where their modules' files are apart, read as the build configures; the lint's own, not a package's to set") orelse false,
     };
 }
 
@@ -256,6 +257,8 @@ pub const CiOptions = struct {
     compile_only: bool,
     /// A sharded hosted job's shard, `i/n` (`dealt.zig`); null for every other build.
     shard: ?[]const u8,
+    /// Whether the API roots share compiles (`compiled.zig`, the lint's).
+    roots_together: bool,
 };
 
 const Steps = struct {
@@ -275,6 +278,7 @@ const Steps = struct {
     bound: bool,
     parts: bool,
     semantic: bool,
+    roots_together: bool,
     options: bool,
     compile_only: bool,
     /// The runs a sharded hosted job's other shards run (`dealt.zig`), read before any walk of
@@ -295,7 +299,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .options = controls.options, .compile_only = controls.compile_only, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .compile_only = controls.compile_only, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program that runs the checks: the binary the runner holds, or the
@@ -498,7 +502,7 @@ const Steps = struct {
         fixing.setCwd(package.path("."));
         fixing.has_side_effects = true;
         // What glint takes its types from: the tests and the exported API, compiled for it.
-        compiled.add(b, package, config.tests, executable);
+        compiled.add(b, package, config.tests, executable, steps.roots_together);
         configure.claim(b, "fix", "Apply glint's deterministic fixes to the sources, then report what is left").dependOn(&fixing.step);
         // The documented snippets alone: a lint that fails, or refuses its configuration,
         // never hides a broken one, and the hosted plan runs them as a job of their own.

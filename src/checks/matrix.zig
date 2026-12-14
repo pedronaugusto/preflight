@@ -448,10 +448,8 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (try fuzzJob(a, config, tier)) |job| try jobs.append(a, job);
     } else try tierJobs(a, config, tier, &jobs);
     try addSuiteArgs(a, config, tier, jobs.items);
-    if (tier == .release or tier == .nightly) {
-        try releaseLegs(a, &jobs);
-        try compiledApart(a, config, tier, &jobs);
-    }
+    if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs);
+    if (tier != .fuzz) try compiledApart(a, config, tier, &jobs);
     for (jobs.items) |*job| {
         job.cache_key = try key(a, job.*);
         job.compile_key = try compileKey(a, job.*);
@@ -469,15 +467,18 @@ pub const macos_target = "aarch64-macos";
 /// which takes the option as every other).
 const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage" };
 
-/// The release and nightly tiers' suites, each compiled in a job of its own and run in jobs
-/// that compile nothing. A suite's compile is the most it asks of a runner: relic's whole suite
-/// in ReleaseSafe is one LLVM module of about 15 minutes on the hosted Linux runner and 10.3 GB at
-/// its peak, past the 7 GB macOS runner, and each shard of a suite compiled it again (relic's
-/// release run 47720115330 ran out of time compiling on every host). For each suite job (each
+/// A tier's suites, each compiled in a job of its own and run in jobs that compile nothing. A
+/// suite's compile is the most it asks of a runner: relic's whole suite in ReleaseSafe is one
+/// LLVM module of about 15 minutes on the hosted Linux runner and 10.3 GB at its peak, past the
+/// 7 GB macOS runner, and each shard of a suite compiled it again (relic's release run
+/// 47720115330 ran out of time compiling on every host); in the ci tier's Debug each of its
+/// Windows shards compiled relic's seven test programs for 3 to 4.7 minutes against a minute
+/// of tests, and its third ran out (ci 49334049605). For each suite job (each
 /// host, mode and step; each leg of the Linux legs' job), one compile job builds the job's step
 /// with its arguments and `-Dci-compile-only`, running none of it, and hands on Zig's caches
 /// (`compiled`); the job builds the same step with the same arguments, finds every compile
-/// there, and only runs. A compile job has `compile_timeout_minutes`, the package's, measured.
+/// there, and only runs. A compile job has `compile_timeout_minutes`, the package's, measured;
+/// in the ci tier at most the tier's minutes.
 ///
 /// Only a package that sets `compile_timeout_minutes` compiles apart: one whose measured compile
 /// outgrows a test job's minutes or its runner's memory (relic). A compile job holds a runner
@@ -536,7 +537,9 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 .target = job.target,
                 .compiled = try a.print("{s}-{d}", .{ pattern, number }),
             });
-            compile.job_timeout = minutes;
+            // The ci tier holds every job to its minutes, a landing's run, and compiles in Debug,
+            // the quick mode: the measured minutes are a release mode's (relic's ReleaseSafe).
+            compile.job_timeout = if (tier == .ci) @min(minutes, jobMinutes(.ci)) else minutes;
             try compiles.append(a, compile);
         }
     }
@@ -1901,12 +1904,12 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     };
 }
 
-test "a release or nightly suite is compiled once a mode in a job of its own, on its own system or, for a Mac without a framework, on Linux, and its jobs take that compile and run" {
+test "a suite is compiled once a mode in a job of its own, on its own system or, for a Mac without a framework, on Linux, and its jobs take that compile and run, in every tier but fuzz" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2,\"windows\":2},\"compile_timeout_minutes\":19}");
-    for ([_]Tier{ .release, .nightly }) |tier| {
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         const jobs = try plan(a, config, tier);
         var compiles: usize = 0;
         var runs: usize = 0;
@@ -1917,7 +1920,8 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
             try std.testing.expect(compiledStep(job.step));
             try std.testing.expect(std.mem.endsWith(u8, job.args, " " ++ compile_only_flag ++ "=true"));
             try std.testing.expect(std.mem.startsWith(u8, job.name, "compile "));
-            try std.testing.expectEqual(@as(usize, 19), job.job_timeout);
+            // The ci tier's within its minutes, a Debug compile.
+            try std.testing.expectEqual(@as(usize, if (tier == .ci) jobMinutes(.ci) else 19), job.job_timeout);
             // A Mac's on Linux, built for the Mac; every other on its own system.
             if (job.target) |target| {
                 try std.testing.expectEqualStrings(macos_target, target);
@@ -1947,7 +1951,8 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
                 try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dtarget=" ++ macos_target));
             }
         };
-        // Two Windows shards of its one mode, ReleaseSafe, and their one compile, on Windows.
+        // Two Windows shards of its one mode, Debug in the ci tier and ReleaseSafe else, and their
+        // one compile, on Windows.
         try std.testing.expectEqual(@as(usize, 2), windows_runs);
         var windows_compiles: usize = 0;
         for (jobs) |job| if (job.operation == .compile and std.mem.eql(u8, job.os, hosts[2])) {
@@ -1955,10 +1960,12 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
         };
         try std.testing.expectEqual(@as(usize, 1), windows_compiles);
         // The Linux legs' job runs three or four steps, each compiled.
-        const legs = for (jobs) |job| {
-            if (job.then != null) break job;
-        } else return error.TestExpectedLegs;
-        try std.testing.expect(legs.compiled != null);
+        if (tier != .ci) {
+            const legs = for (jobs) |job| {
+                if (job.then != null) break job;
+            } else return error.TestExpectedLegs;
+            try std.testing.expect(legs.compiled != null);
+        }
         // The gate's matrix holds neither; each has its own.
         const parts = try split(a, jobs);
         try std.testing.expectEqual(compiles, parts.compile.len);
@@ -1969,9 +1976,7 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(std.mem.find(u8, try report(a, tier, jobs), try a.print("{d} jobs at once of {d}", .{ heldAtOnce(jobs, null), limits(tier).jobs })) != null);
     }
-    // The ci tier compiles in each job; a Mac whose build links a framework, or whose build was
-    // not read, compiles on the Mac.
-    for (try plan(a, config, .ci)) |job| try std.testing.expect(job.operation != .compile and job.compiled == null);
+    // A Mac whose build links a framework, or whose build was not read, compiles on the Mac.
     for ([_][]const u8{ "{\"sdk_targets\":[\"" ++ macos_target ++ "\"],\"compile_timeout_minutes\":19}", "{\"compile_timeout_minutes\":19}" }) |json| {
         for (try plan(a, try parseJson(a, json), .release)) |job| if (std.mem.eql(u8, job.os, hosts[1])) {
             try std.testing.expect(job.target == null);
@@ -1983,7 +1988,7 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
     }
     // Without the key, no compile apart: every suite compiles in its own jobs, a Mac's on the Mac.
     try std.testing.expectEqual(@as(?usize, null), try compileMinutes(a, try parseJson(a, "{}")));
-    for ([_]Tier{ .release, .nightly }) |tier| {
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         for (try plan(a, try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2}}"), tier)) |job| {
             try std.testing.expect(job.operation != .compile);
             try std.testing.expect(job.compiled == null);
@@ -1992,7 +1997,7 @@ test "a release or nightly suite is compiled once a mode in a job of its own, on
     }
 }
 
-test "relic compiled apart fits its release and nightly runs in their shares of the runners" {
+test "relic compiled apart fits its ci, release and nightly runs in their shares of the runners" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2005,12 +2010,12 @@ test "relic compiled apart fits its release and nightly runs in their shares of 
         \\"suite_args":{"ci":["-Dref-formats=files","-Dsuite=quick"]},
         \\"jobs":[{"name":"Objects past 4 GiB (Linux)","step":"test","args":["-Doptimize=safe","-Dci-lint=false","-Dlarge-objects=true","-Dtest-filter=GiB"],"tiers":["nightly"],"timeout":20}]}
     );
-    for ([_]Tier{ .release, .nightly }) |tier| {
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         const jobs = try plan(a, config, tier);
         var compiles: usize = 0;
         for (jobs) |job| if (job.operation == .compile) {
             compiles += 1;
-            try std.testing.expectEqual(@as(usize, 19), job.job_timeout);
+            try std.testing.expectEqual(@as(usize, if (tier == .ci) jobMinutes(.ci) else 19), job.job_timeout);
             // No compile on a Mac: relic links no framework for it.
             try std.testing.expect(!std.mem.eql(u8, job.os, hosts[1]));
         };

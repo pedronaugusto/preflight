@@ -24,6 +24,14 @@ on:
         description: Static nightly-tier matrix, zig build plan -- --tier nightly
         type: string
         default: '{"include":[]}'
+      ci-compile-matrix:
+        description: The ci tier's compiles apart, each taken by its suite's jobs (ci-compiled-matrix); empty where the suites compile in their own jobs
+        type: string
+        default: ''
+      ci-compiled-matrix:
+        description: The ci tier's suite jobs that take their compiles (ci-compile-matrix) and run
+        type: string
+        default: ''
       release-compile-matrix:
         description: The release tier's compiles apart, each taken by its suite's jobs (release-compiled-matrix); empty where the suites compile in their own jobs
         type: string
@@ -574,7 +582,7 @@ jobs:
   # cannot wait for another of it; their steps are the gate's.
   compile:
     needs: [toolchain, maker, pinned]
-    if: needs.pinned.outputs.docs-only != 'true' && (inputs.tier == 'release' && inputs.release-compile-matrix != '' || inputs.tier == 'nightly' && inputs.nightly-compile-matrix != '')
+    if: needs.pinned.outputs.docs-only != 'true' && (inputs.tier == 'ci' && inputs.ci-compile-matrix != '' || inputs.tier == 'release' && inputs.release-compile-matrix != '' || inputs.tier == 'nightly' && inputs.nightly-compile-matrix != '')
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     permissions:
@@ -582,7 +590,7 @@ jobs:
     timeout-minutes: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compile-matrix || inputs.nightly-compile-matrix) }}
+      matrix: ${{ fromJSON(inputs.tier == 'ci' && inputs.ci-compile-matrix || inputs.tier == 'release' && inputs.release-compile-matrix || inputs.nightly-compile-matrix) }}
     steps: *gate-steps
   compiled:
     needs: [toolchain, maker, pinned, compile]
@@ -594,7 +602,7 @@ jobs:
     timeout-minutes: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.tier == 'release' && inputs.release-compiled-matrix || inputs.nightly-compiled-matrix) }}
+      matrix: ${{ fromJSON(inputs.tier == 'ci' && inputs.ci-compiled-matrix || inputs.tier == 'release' && inputs.release-compiled-matrix || inputs.nightly-compiled-matrix) }}
     steps: *gate-steps
   master:
     # Zig master (the next release in development) never blocks: its result is

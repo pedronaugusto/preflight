@@ -2620,17 +2620,6 @@ test "a compile for another machine records the setup step's program and the tes
     }
 }
 
-/// The first `len` bytes of the file at `path`.
-fn fileHead(a: std.mem.Allocator, path: []const u8, len: usize) ![]const u8 {
-    const io = std.testing.io;
-    const bytes = try a.alloc(u8, len);
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    var reader = file.reader(io, &.{});
-    try reader.interface.readSliceAll(bytes);
-    return bytes;
-}
-
 /// A machine's host side, as `preflight-vm` is: `image <out>` makes its image, `run <image>
 /// <program>...` would boot it and run the program inside; `cpu` says the CPU it is built for.
 const machine_helper =
@@ -2713,9 +2702,9 @@ test "a compile for a machine's target records its run on the runner that boots 
     // The image, made by the compile, in the caches carried.
     try std.testing.expectEqualStrings("image", try seam.file(io, std.Io.Dir.cwd(), recorded[2], a, .record));
     // The tests as built, for riscv64 (ELF e_machine 0xf3), which the machine runs.
-    const tests_head = try fileHead(a, recorded[3], 20);
-    try std.testing.expectEqualSlices(u8, "\x7fELF", tests_head[0..4]);
-    try std.testing.expectEqual(@as(u8, 0xf3), tests_head[18]);
+    const elf = try seam.header(std.elf.Elf64_Ehdr, io, std.Io.Dir.cwd(), recorded[3]) orelse return error.TestExpectedProgram;
+    try std.testing.expectEqualSlices(u8, std.elf.MAGIC, elf.e_ident[0..4]);
+    try std.testing.expectEqual(std.elf.EM.RISCV, elf.e_machine);
 }
 
 test "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" {

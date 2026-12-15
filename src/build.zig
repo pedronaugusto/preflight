@@ -426,7 +426,7 @@ const Steps = struct {
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
         testsOnly(b, steps.tests_only, config, steps.compile_only, &steps.away_runs);
-        for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
+        if (!steps.profile_options.runAgain()) for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
         // when it compiles them, so the tests take no arguments after `--`, and a run of the
         // whole suite in their place is refused by name. Only the build's runs see what follows

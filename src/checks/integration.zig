@@ -2956,6 +2956,129 @@ test "the coverage job reports each line and arm the tests ran as run, and each 
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/testing/hardened.zig") != null);
 }
 
+test "a coverage build run for a step that holds the tests step runs the tests alone: no source check, which the source checks job runs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // bay's shape: the tests step `addCi` is given (its `test-ci`) inside a wider `test`, which
+    // the coverage build is run for (`testsAlone` gives `ci-test` only for the tests step itself).
+    const build_zig = try seam.packageFile(std.testing.io, tmp.dir, "build.zig", a);
+    const nested = try std.mem.replaceOwned(u8, a, build_zig, "const step = b.step(\"test\", \"Run the sample tests\");", "const step = b.step(\"test-inner\", \"Run the sample tests\");\n    b.step(\"test\", \"Run the sample tests and more\").dependOn(step);");
+    try std.testing.expect(!std.mem.eql(u8, build_zig, nested));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = nested });
+    // A source check that fails wherever it runs: a file zig fmt would change.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/unformatted.zig", .data = "pub   const x = 1;\n" });
+    var env = try std.testing.environ.createMap(a);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    // The coverage build compiles its tests from the tree `preflight instrument` writes as it
+    // runs: a source check there refused those roots (GeneratedTestRootUnavailable), and any
+    // other ran a second time in the coverage job.
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-coverage"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "GeneratedTestRootUnavailable") == null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "unformatted.zig") == null);
+    // The package's own build still holds its tests to the source checks.
+    const checked = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(checked));
+    try std.testing.expect(std.mem.find(u8, checked.stderr, "unformatted.zig") != null);
+}
+
+test "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const build_zig = try seam.packageFile(std.testing.io, tmp.dir, "build.zig", a);
+    const anchor = "    step.dependOn(&b.addRunArtifact(tests).step);\n";
+    const written = try std.mem.replaceOwned(u8, a, build_zig, anchor, anchor ++
+        \\    const writes = b.addSystemCommand(&.{ b.graph.zig_exe, "fmt", "--stdin" });
+        \\    writes.setName("write the generated root");
+        \\    writes.setStdIn(.{ .bytes = "test \"generated\" {}\n" });
+        \\    const generated = b.addTest(.{ .name = "generated", .root_module = b.createModule(.{ .root_source_file = writes.captureStdOut(.{}), .target = target, .optimize = optimize }) });
+        \\    step.dependOn(&b.addRunArtifact(generated).step);
+        \\
+    );
+    try std.testing.expect(!std.mem.eql(u8, build_zig, written));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = written });
+    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(!command.succeeded(result));
+    if (std.mem.find(u8, result.stderr, "the test generated's root") == null or std.mem.find(u8, result.stderr, "is written by the step `write the generated root` as the build runs") == null) {
+        std.debug.print("{s}", .{result.stderr});
+        return error.TestExpectedNamedRefusal;
+    }
+    try std.testing.expect(std.mem.find(u8, result.stderr, "GeneratedTestRootUnavailable") == null);
+}
+
+test "a coverage build compiles a branch where Zig evaluates at compile time, a declaration's type, `++`'s operand or `@call`'s modifier, in a function run at compile time and at run time" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // shuttle's shapes (nightly 49518400517): an `if` as a local's type (src/Pool.zig:128) and as
+    // `++`'s operand (src/arch/aarch64.zig:94); reactor's (49536347696): as `@call`'s modifier, a
+    // local used only further along the call (src/runtime/slots.zig:188, 197). A counter there
+    // written as `if (!@inComptime())` was refused, "redundant '@inComptime' in comptime scope",
+    // and with it the local as unused.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\fn width(comptime wide: bool, x: u32) u32 {
+        \\    var v: if (wide) u32 else u8 = @intCast(x);
+        \\    v += 1;
+        \\    const tag = "w" ++ (if (wide) "ide" else "ord");
+        \\    return @as(u32, v) + @as(u32, tag.len) + @import("call.zig").called(wide);
+        \\}
+        \\const at_compile_time = width(true, 1);
+        \\test "widths" {
+        \\    try std.testing.expectEqual(@as(u32, 7), width(true, 1));
+        \\    try std.testing.expectEqual(at_compile_time, width(false, 1));
+        \\}
+        \\
+    });
+    // reactor's, in a file of its own, as Zig names a file's first refusal alone.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/call.zig", .data =
+        \\pub fn called(comptime wide: bool) u32 {
+        \\    const inner = one;
+        \\    return @call(if (wide) .always_inline else .auto, inner, .{});
+        \\}
+        \\fn one() u32 {
+        \\    return 1;
+        \\}
+        \\
+    });
+    var env = try std.testing.environ.createMap(a);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-coverage"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
+    var report: coverage.Report = .{};
+    try coverage.merge(a, &report, summary);
+    if (report.files.get("src/testing/call.zig")) |call| for (call.branches.keys()) |arm| if (arm.line == 3) {
+        std.debug.print("an arm counted in @call's modifier at {d}:{d}\n{s}", .{ arm.line, arm.column, summary });
+        return error.TestUnexpectedArm;
+    };
+    const covered = report.files.get("src/testing/hardened.zig") orelse {
+        std.debug.print("{s}", .{result.stderr});
+        return error.TestExpectedFile;
+    };
+    // The body ran; the arms Zig takes at compile time are no arm of the run's.
+    for ([_]u32{ 3, 4, 5, 6 }) |line| try std.testing.expectEqual(@as(?bool, true), covered.lines.get(line));
+    for (covered.branches.keys()) |arm| if (arm.line == 3 or arm.line == 5) {
+        std.debug.print("an arm counted at {d}:{d}\n{s}", .{ arm.line, arm.column, summary });
+        return error.TestUnexpectedArm;
+    };
+}
+
 test "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

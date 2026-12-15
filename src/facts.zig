@@ -615,7 +615,12 @@ fn generatedName(a: std.mem.Allocator, c: *const C, generated: C.LazyPath.Genera
 
 /// Embedded WriteFile content is already a compiler fact. Dynamic producer
 /// output is not available during configuration and must never be fabricated.
-pub fn generatedSources(a: std.mem.Allocator, snapshot: Snapshot, unowed: []const u8) ![]const src.Source {
+///
+/// A test root a step writes as the build runs (a Run's output: the tree `preflight instrument`
+/// writes in a coverage build) is refused by name, the test and the step: the lint reads the
+/// build as configured, and only a build run again for coverage or a hardened run makes one,
+/// which runs no source check (`hardened.Options.runAgain`).
+pub fn generatedSources(context: *src.Context, a: std.mem.Allocator, snapshot: Snapshot, unowed: []const u8) ![]const src.Source {
     const c = &snapshot.config;
     var out: std.ArrayList(src.Source) = .empty;
     // The compiled roots' generated API root is preflight's, not the package's.
@@ -638,9 +643,26 @@ pub fn generatedSources(a: std.mem.Allocator, snapshot: Snapshot, unowed: []cons
                 found = true;
             }
         }
-        if (!found) return error.GeneratedTestRootUnavailable;
+        if (!found) context.fail("lint: the test {s}'s root, {s}, is written by the step `{s}` as the build runs, so the lint, which reads the build as configured, cannot read it; only a build run again for coverage or a hardened run (-Dci-coverage, -Dci-hardened) makes such a root, and it runs no lint", .{ artifact.root_name.slice(c), path.generated.sub_path.slice(c), writingStep(c, path.generated.index) });
     }
     return out.items;
+}
+
+/// The name of the step that writes the generated file `index`: a Run whose output it is, or
+/// "an unnamed step".
+fn writingStep(c: *const C, index: C.GeneratedFileIndex) []const u8 {
+    for (c.steps) |step| {
+        const run = step.extended.cast(c, C.Step.Run) orelse continue;
+        for ([_]?C.Step.Run.CapturedStream{ run.captured_stdout.value, run.captured_stderr.value }) |captured| {
+            if (captured) |stream| if (stream.generated_file == index) return step.name.slice(c);
+        }
+        for (run.args.slice) |arg_index| {
+            const arg = arg_index.get(c);
+            if (arg.flags.tag != .output_directory and arg.flags.tag != .output_file) continue;
+            if (arg.generated.value == index) return step.name.slice(c);
+        }
+    }
+    return "an unnamed step";
 }
 
 test "build protocol chunked transport cancellation child status and output faults" {

@@ -188,6 +188,9 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
     .{ .part = 1, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
     .{ .part = 2, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" },
+    .{ .part = 1, .name = "a coverage build run for a step that holds the tests step runs the tests alone: no source check, which the source checks job runs" },
+    .{ .part = 2, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" },
+    .{ .part = 1, .name = "a coverage build compiles a branch where Zig evaluates at compile time, a declaration's type, `++`'s operand or `@call`'s modifier, in a function run at compile time and at run time" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

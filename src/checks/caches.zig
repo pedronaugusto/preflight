@@ -27,7 +27,7 @@ pub fn prune(c: src.Context, store: []const u8, roots: []const []const u8) !Prun
     for (roots) |root| try manifests(c, root, &queue);
     while (queue.pop()) |manifest| {
         const text = try seam.packageFile(c.io, cwd, manifest, c.a);
-        for (try gantry.manifests.parse(c.a, manifest, text)) |dependency| {
+        for (try pins(c.a, manifest, text)) |dependency| {
             if (dependency.origin != .remote or dependency.requirement.len == 0) continue;
             if ((try named.getOrPut(c.a, dependency.requirement)).found_existing) continue;
             const own = try std.Io.Dir.path.join(c.a, &.{ store, dependency.requirement, "build.zig.zon" });
@@ -44,6 +44,25 @@ pub fn prune(c: src.Context, store: []const u8, roots: []const []const u8) !Prun
     }
     for (gone.items) |name| try dir.deleteTree(c.io, name);
     return .{ .named = named.count(), .pruned = gone.items.len };
+}
+
+/// What the `build.zig.zon` at `path`, an OS path, pins. gantry names a manifest by its
+/// path in the package, `/`-separated, and tells its kind by the last part: an OS path on
+/// Windows is `\`-separated, so gantry is given the manifest's name (warp ci 49440535104,
+/// Windows: `preflight fetch` refused `...\p\<hash>\build.zig.zon` as UnsupportedManifest).
+fn pins(a: std.mem.Allocator, path: []const u8, text: []const u8) ![]const gantry.Dependency {
+    aegis.assert.invariant(std.mem.endsWith(u8, path, "build.zig.zon"), "the package store is read through Zig's manifests");
+    return gantry.manifests.parse(a, "build.zig.zon", text);
+}
+
+test "a manifest at a Windows path is read for its pins" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = ".{ .name = .a, .version = \"0.0.0\", .dependencies = .{ .c = .{ .url = \"git+https://example.com/c-1#0000\", .hash = \"c-1\" } } }\n";
+    const found = try pins(a, "D:\\a\\_temp/zig-global\\p\\a-1\\build.zig.zon", text);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("c-1", found[0].requirement);
 }
 
 /// Every `build.zig.zon` under `root`, a missing root holding none; Zig's caches, its package

@@ -375,7 +375,7 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, roots, pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
+        const counted = record.add(b, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);
         coverage.add(b, package, config.tests, if (steps.profile_options.coverage) roots else null, executable);
@@ -663,6 +663,14 @@ fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Ste
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
     return false;
+}
+
+/// The steps whose tests run under preflight's runner, with its bound, shards and records: the
+/// tests and the fuzz step (`roots`), and the step the ThreadSanitizer run takes, which may hold
+/// tests of its own: a hosted job refuses a test run without it.
+fn underRunner(b: *std.Build, roots: [2]*std.Build.Step, profile: Hardened) [3]*std.Build.Step {
+    const threads = if (b.top_level_steps.get(profile.tsan_step)) |top| &top.step else roots[0];
+    return .{ roots[0], roots[1], threads };
 }
 
 /// `ci-test` (`step`): what the tests depend on, or, for the planned job that compiles a suite

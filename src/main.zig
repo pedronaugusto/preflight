@@ -46,45 +46,7 @@ pub fn main(init: std.process.Init) !void {
             c.fail("the tests take no arguments after `--` (given: {s}): Zig filters tests as it compiles them; name them with -Dtest-filter=NAME", .{try std.mem.join(a, " ", args.given)});
         },
         .setup => try setup(c, init.environ_map),
-        // The hosted workflow owns the attempt deadlines and retries.
-        .prepare => |args| {
-            // The held git first: a setup step of the package's may run git itself. A hosted
-            // job holds it in a step of its own (`--held-git`), whose deadline is a build's,
-            // and only where it runs tests; on the machine at hand `prepare` does both. The
-            // machine's own git, where it is the release or newer, is the job's, and nothing is
-            // configured, fetched or built for it.
-            const hosted = std.mem.eql(u8, init.environ_map.get("GITHUB_ACTIONS") orelse "", "true");
-            // A hosted job asks first (`--find-git`), and restores, builds and saves the store
-            // only where the step's output says it builds.
-            const config = try c.options("ci/workflow.json");
-            const names_git = src.get(config, "git") != .null_value;
-            var build = false;
-            if (names_git and (args.held_git or args.find_git or !hosted)) {
-                const held = checks.heldgit.parse(config) catch null;
-                const machine = if (held) |h| try checks.heldgit.machineGit(&c, init.environ_map, h.version) else null;
-                if (machine) |git| {
-                    c.report("held-git: the machine's git ({s}, {s}) is git {s} or newer: the job runs it\n", .{ git.path, git.said, held.?.version });
-                    if (init.environ_map.get("GITHUB_ENV")) |env_file| try append(c, env_file, try a.print("PREFLIGHT_GIT={s}\n", .{git.path}));
-                } else if (args.find_git) {
-                    build = true;
-                } else if (if (held) |h| try checks.heldgit.withoutBuild(&c, init.environ_map, h, builtin.target, try checks.heldgit.defaultStore(&c, init.environ_map)) else null) |on| {
-                    // Kept in the store, or Git for Windows' release: no build of the package.
-                    try firstOnPath(&c, init.environ_map, on.bin, on.program);
-                } else try checks.command.execute(c, "ci-held-git", try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
-            }
-            if (args.find_git) {
-                if (init.environ_map.get("GITHUB_OUTPUT")) |outputs| try append(c, outputs, if (build) "build=true\n" else "build=false\n");
-                return;
-            }
-            if (args.held_git) return;
-            if (try setupStep(c, init.environ_map)) |step| {
-                // A suite compiled apart replays the step's runs its compile recorded, with no Zig.
-                if (replaying(init.environ_map)) {
-                    var env = try init.environ_map.clone(a);
-                    _ = try checks.replay.replay(c, &env, try recordedDir(c, init.environ_map, "setup"));
-                } else try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));
-            }
-        },
+        .prepare => |args| try prepareCommand(&c, init.environ_map, args),
         .runners => {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
             try checks.runners.check(&c, init.environ_map);
@@ -140,6 +102,47 @@ pub fn main(init: std.process.Init) !void {
         },
     }
     if (c.errors != 0) return error.CheckFailed;
+}
+
+/// `prepare`: the job's git and the package's setup step. The hosted workflow owns the attempt
+/// deadlines and retries.
+fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "prepare")) !void {
+    // The held git first: a setup step of the package's may run git itself. A hosted
+    // job holds it in a step of its own (`--held-git`), whose deadline is a build's,
+    // and only where it runs tests; on the machine at hand `prepare` does both. The
+    // machine's own git, where it is the release or newer, is the job's, and nothing is
+    // configured, fetched or built for it.
+    const hosted = std.mem.eql(u8, environ.get("GITHUB_ACTIONS") orelse "", "true");
+    // A hosted job asks first (`--find-git`), and restores, builds and saves the store
+    // only where the step's output says it builds.
+    const config = try c.options("ci/workflow.json");
+    const names_git = src.get(config, "git") != .null_value;
+    var build = false;
+    if (names_git and (args.held_git or args.find_git or !hosted)) {
+        const held = checks.heldgit.parse(config) catch null;
+        const machine = if (held) |h| try checks.heldgit.machineGit(c, environ, h.version) else null;
+        if (machine) |git| {
+            c.report("held-git: the machine's git ({s}, {s}) is git {s} or newer: the job runs it\n", .{ git.path, git.said, held.?.version });
+            if (environ.get("GITHUB_ENV")) |env_file| try append(c.*, env_file, try c.a.print("PREFLIGHT_GIT={s}\n", .{git.path}));
+        } else if (args.find_git) {
+            build = true;
+        } else if (if (held) |h| try checks.heldgit.withoutBuild(c, environ, h, builtin.target, try checks.heldgit.defaultStore(c, environ)) else null) |on| {
+            // Kept in the store, or Git for Windows' release: no build of the package.
+            try firstOnPath(c, environ, on.bin, on.program);
+        } else try checks.command.execute(c.*, "ci-held-git", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+    }
+    if (args.find_git) {
+        if (environ.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (build) "build=true\n" else "build=false\n");
+        return;
+    }
+    if (args.held_git) return;
+    if (try setupStep(c.*, environ)) |step| {
+        // A suite compiled apart replays the step's runs its compile recorded, with no Zig.
+        if (replaying(environ)) {
+            var env = try environ.clone(c.a);
+            _ = try checks.replay.replay(c.*, &env, try recordedDir(c.*, environ, "setup"));
+        } else try checks.command.execute(c.*, step, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{step} }));
+    }
 }
 
 /// `coverage`: the coverage job's report of what its tests ran, in the job's summary too.

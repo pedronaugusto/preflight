@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const src = @import("source.zig");
+const input = @import("input.zig");
 const format = @import("../recorded.zig");
 const path = std.Io.Dir.path;
 
@@ -108,7 +109,7 @@ pub fn placed(named: []const u8, start: usize) bool {
 }
 
 fn separator(byte: u8) bool {
-    return byte == '/' or (builtin.os.tag == .windows and byte == '\\');
+    return byte == '/' or (builtin.target.os.tag == .windows and byte == '\\');
 }
 
 /// Whether `text` starts with the path `root` or one under it.
@@ -117,7 +118,7 @@ fn under(root: []const u8, text: []const u8) bool {
     for (root, text[0..root.len]) |left, right| {
         if (separator(left) and separator(right)) continue;
         // Windows' paths are one whatever their case.
-        if (if (builtin.os.tag == .windows) std.ascii.toLower(left) != std.ascii.toLower(right) else left != right) return false;
+        if (if (builtin.target.os.tag == .windows) std.ascii.toLower(left) != std.ascii.toLower(right) else left != right) return false;
     }
     return text.len == root.len or separator(text[root.len]) or !pathByte(text[root.len]);
 }
@@ -140,16 +141,22 @@ fn starts(text: []const u8, i: usize) bool {
 
 /// The path outside every place that `named`, an argument or variable given as text, names
 /// where the compile's machine has it: another machine may not. Null for none.
-pub fn stray(io: std.Io, named: []const u8) ?[]const u8 {
+pub fn stray(io: std.Io, named: []const u8) std.Io.Cancelable!?[]const u8 {
     for (0..named.len) |i| {
         if (!path.isAbsolute(named[i..]) or !starts(named, i)) continue;
         // What follows the path in the text, or, as a path may hold a space, none of it.
         var end = i;
-        while (end < named.len and (pathByte(named[end]) or separator(named[end]) or (builtin.os.tag == .windows and end == i + 1 and named[end] == ':'))) end += 1;
+        while (end < named.len and (pathByte(named[end]) or separator(named[end]) or (builtin.target.os.tag == .windows and end == i + 1 and named[end] == ':'))) end += 1;
         for ([_][]const u8{ named[i..], named[i..end] }) |outside| {
             // The root directory is every machine's.
             if (std.mem.trimEnd(u8, outside, "/\\").len < 2 or std.mem.findScalar(u8, outside, 0) != null) continue;
-            std.Io.Dir.cwd().access(io, outside, .{}) catch continue;
+            std.Io.Dir.cwd().access(io, outside, .{}) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                // There, and kept from this user: the compile's machine has it.
+                error.AccessDenied, error.PermissionDenied => {},
+                // This machine has no such path: text that only looks like one, as a route does.
+                else => continue,
+            };
             return outside;
         }
     }
@@ -170,7 +177,7 @@ pub fn carry(c: src.Context, cache: []const u8, root: []const u8) !void {
     const to = try path.join(c.a, &.{ cache, carried, try carriedName(c.a, root) });
     if (cwd.access(c.io, to, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
     var random: u64 = undefined;
-    c.io.random(@ptrCast(&random));
+    c.io.random(std.mem.asBytes(&random));
     const making = try c.a.print("{s}.{x}", .{ to, random });
     var from = try cwd.openDir(c.io, root, .{ .iterate = true });
     defer from.close(c.io);
@@ -191,8 +198,7 @@ pub fn carry(c: src.Context, cache: []const u8, root: []const u8) !void {
             .file => try from.copyFile(entry.path, into, entry.path, c.io, .{}),
             .sym_link => {
                 var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-                const len = try from.readLink(c.io, entry.path, &buffer);
-                try into.symLink(c.io, buffer[0..len], entry.path, .{});
+                try into.symLink(c.io, try input.link(c.io, from, entry.path, &buffer), entry.path, .{});
             },
             else => {},
         };
@@ -227,8 +233,12 @@ fn installed(c: src.Context, environ: *const std.process.Environ.Map) !?[]const 
     if (path.isAbsolute(given)) return cwd.realPathFileAlloc(c.io, given, c.a) catch null;
     var dirs = std.mem.tokenizeScalar(u8, environ.get("PATH") orelse "", path.delimiter);
     while (dirs.next()) |dir| {
-        const program = try path.join(c.a, &.{ dir, if (builtin.os.tag == .windows) "zig.exe" else "zig" });
-        return cwd.realPathFileAlloc(c.io, program, c.a) catch continue;
+        const program = try path.join(c.a, &.{ dir, if (builtin.target.os.tag == .windows) "zig.exe" else "zig" });
+        return cwd.realPathFileAlloc(c.io, program, c.a) catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => return err,
+            // No Zig in this directory of the path: the next may hold it.
+            else => continue,
+        };
     }
     return null;
 }
@@ -271,9 +281,9 @@ test "a recorded path is written from the place it is in and filled with another
     // Text given as an argument: a path this machine has, in no place, is refused; what only
     // looks like one, a route, is text.
     const here_is = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", a);
-    try std.testing.expectEqualStrings(here_is, stray(std.testing.io, try a.print("--at={s}", .{here_is})).?);
-    try std.testing.expectEqualStrings(here_is, stray(std.testing.io, try a.print("-L{s},end", .{here_is})).?);
-    try std.testing.expectEqual(null, stray(std.testing.io, "/no/such/route"));
-    try std.testing.expectEqual(null, stray(std.testing.io, "/"));
-    try std.testing.expectEqual(null, stray(std.testing.io, named));
+    try std.testing.expectEqualStrings(here_is, (try stray(std.testing.io, try a.print("--at={s}", .{here_is}))).?);
+    try std.testing.expectEqualStrings(here_is, (try stray(std.testing.io, try a.print("-L{s},end", .{here_is}))).?);
+    try std.testing.expectEqual(null, try stray(std.testing.io, "/no/such/route"));
+    try std.testing.expectEqual(null, try stray(std.testing.io, "/"));
+    try std.testing.expectEqual(null, try stray(std.testing.io, named));
 }

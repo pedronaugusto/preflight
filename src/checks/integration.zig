@@ -2014,7 +2014,7 @@ fn warmCarried(a: std.mem.Allocator, carried: std.Io.Dir) ![]const u8 {
 fn recordedArgv(a: std.mem.Allocator, carried: std.Io.Dir, sub_path: []const u8) ![]const []const u8 {
     const io = std.testing.io;
     const Recorded = struct { argv: []const []const u8 };
-    const recorded = try std.json.parseFromSliceLeaky(Recorded, a, try carried.readFileAlloc(io, sub_path, a, .limited(1 << 20)), .{ .ignore_unknown_fields = true });
+    const recorded = try std.json.parseFromSliceLeaky(Recorded, a, try seam.file(io, carried, sub_path, a, .record), .{ .ignore_unknown_fields = true });
     const argv = try a.alloc([]const u8, recorded.argv.len);
     for (argv, recorded.argv) |*arg, named| arg.* = try std.mem.replaceOwned(u8, a, named, "\x00cache\x00", try carried.realPathFileAlloc(io, ".", a));
     return argv;
@@ -2027,8 +2027,13 @@ fn pathWithoutZig(a: std.mem.Allocator, environ: *std.process.Environ.Map) !void
         var kept: std.ArrayList(u8) = .empty;
         var dirs = std.mem.tokenizeScalar(u8, environ.get(name).?, std.Io.Dir.path.delimiter);
         while (dirs.next()) |dir| {
-            const zig = try std.Io.Dir.path.join(a, &.{ dir, if (builtin.os.tag == .windows) "zig.exe" else "zig" });
-            if (std.Io.Dir.cwd().access(io, zig, .{})) |_| continue else |_| {}
+            const zig = try std.Io.Dir.path.join(a, &.{ dir, if (builtin.target.os.tag == .windows) "zig.exe" else "zig" });
+            const holds_zig = if (std.Io.Dir.cwd().access(io, zig, .{})) |_| true else |err| switch (err) {
+                error.Canceled => return err,
+                // A directory of the path need not be there, nor be one this user reads.
+                else => false,
+            };
+            if (holds_zig) continue;
             if (kept.items.len != 0) try kept.append(a, std.Io.Dir.path.delimiter);
             try kept.appendSlice(a, dir);
         }
@@ -2211,7 +2216,7 @@ test "a compile for another machine records the setup step's program and the tes
         \\
     );
     // A machine of another system than this one, and the first bytes its programs start with.
-    const other: struct { target: []const u8, magic: []const u8 } = if (builtin.os.tag == .linux)
+    const other: struct { target: []const u8, magic: []const u8 } = if (builtin.target.os.tag == .linux)
         .{ .target = "x86_64-macos", .magic = "\xcf\xfa\xed\xfe" }
     else
         .{ .target = "x86_64-linux-musl", .magic = "\x7fELF" };
@@ -2240,7 +2245,7 @@ test "a compile for another machine records the setup step's program and the tes
     var listing = runs.iterate();
     while (try listing.next(io)) |entry| {
         const name = try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name });
-        if (std.mem.find(u8, try carried.dir.readFileAlloc(io, name, a, .limited(1 << 20)), "\"zig_test\"") != null) try programs.append(a, (try recordedArgv(a, carried.dir, name))[0]);
+        if (std.mem.find(u8, try seam.file(io, carried.dir, name, a, .record), "\"zig_test\"") != null) try programs.append(a, (try recordedArgv(a, carried.dir, name))[0]);
     }
     try std.testing.expectEqual(3, programs.items.len);
     for (programs.items) |started| {
@@ -2302,7 +2307,7 @@ test "a compile for its runner kind's CPU records the setup step's program built
     const said = try seam.build(a, io, .{ .argv = recorded[0..1] });
     try std.testing.expect(command.succeeded(said));
     // Where this machine's CPU is the baseline (an M1), the old recording passed this too.
-    try std.testing.expectEqualStrings(std.Target.Cpu.baseline(builtin.cpu.arch, builtin.os).model.name, said.stdout);
+    try std.testing.expectEqualStrings(std.Target.Cpu.baseline(builtin.target.cpu.arch, builtin.target.os).model.name, said.stdout);
 }
 
 /// The fixture's tests' run named by a step of its own, `unit`, beside `test`: shakedown's

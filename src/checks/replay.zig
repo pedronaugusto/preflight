@@ -30,8 +30,8 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
     var packages: std.ArrayList([]const u8) = .empty;
     for (given) |token| {
         // The Maker gives a package's root as `<root>/.`.
-        if (valueOf(token, format.Role.package)) |root| places.package = try std.Io.Dir.path.resolve(c.a, &.{root});
-        if (valueOf(token, format.Role.other_package)) |root| try packages.append(c.a, try std.Io.Dir.path.resolve(c.a, &.{root}));
+        if (valueOf(token, format.Role.package)) |root| places.package = try std.Io.Dir.path.resolveAlloc(c.a, &.{root});
+        if (valueOf(token, format.Role.other_package)) |root| try packages.append(c.a, try std.Io.Dir.path.resolveAlloc(c.a, &.{root}));
         if (valueOf(token, format.Role.zig)) |root| places.zig = root;
         if (valueOf(token, format.Role.zig_lib)) |root| places.zig_lib = root;
     }
@@ -92,7 +92,7 @@ const Namer = struct {
 
     fn text(namer: *Namer, given: []const u8) ![]const u8 {
         const named = try namer.places.name(namer.c.a, given, &namer.packages);
-        if (roots.stray(namer.c.io, named)) |outside| namer.refuse(outside);
+        if (try roots.stray(namer.c.io, named)) |outside| namer.refuse(outside);
         return named;
     }
 
@@ -335,7 +335,7 @@ const Session = struct {
             const header = r.takeStruct(Server.Header, .little) catch |err| switch (err) {
                 error.EndOfStream, error.ReadFailed => return if (active) |index| .{ .crashed = index } else if (metadata.* != null and metadata.*.?.next >= metadata.*.?.names.len) .done else .broken,
             };
-            const body = r.readAlloc(c.a, header.bytes_len) catch return if (active) |index| .{ .crashed = index } else .broken;
+            const body = r.readAllocAll(c.a, header.bytes_len) catch return if (active) |index| .{ .crashed = index } else .broken;
             var body_reader: std.Io.Reader = .fixed(body);
             switch (header.tag) {
                 .test_metadata => {

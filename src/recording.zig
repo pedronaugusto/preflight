@@ -154,8 +154,7 @@ const Walk = struct {
         const recorder = walk.tool.run(b);
         recorder.setName(b.fmt("record {s}", .{run.step.name}));
         recorder.has_side_effects = true;
-        var name_buffer: [16]u8 = undefined;
-        recorder.addArgs(&.{ "recorded", "--out", b.pathJoin(&.{ walk.dir, fileName(&name_buffer, order) }) });
+        recorder.addArgs(&.{ "recorded", "--out", b.pathJoin(&.{ walk.dir, fileName(b.allocator, order) catch @panic("OOM") }) });
         var stdin_file: ?std.Build.LazyPath = null;
         switch (run.stdin) {
             .none => {},

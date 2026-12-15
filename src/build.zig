@@ -416,15 +416,7 @@ const Steps = struct {
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         addCommandSteps(b, package, executable, config);
-        // The steps CI runs tests under, whose runs make a file a test root: `ci` holds the
-        // tests, and the fuzzer and the hardened profile run the steps they name.
-        var test_steps: std.ArrayList([]const u8) = .empty;
-        test_steps.append(b.allocator, "ci") catch @panic("OOM");
-        const named: []const []const u8 = if (config.hardened) |given| &.{ fuzzed, fuzz.properties_step, given.fuzz_step orelse fuzzed, given.tsan_step } else &.{ fuzzed, fuzz.properties_step };
-        for (named) |name| if (b.top_level_steps.contains(name)) for (test_steps.items) |kept| {
-            if (std.mem.eql(u8, kept, name)) break;
-        } else test_steps.append(b.allocator, name) catch @panic("OOM");
-        const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, gantry_zig, aegis, ensign, conduit, strand, test_steps.items);
+        const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, gantry_zig, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         const source = lint.checks;
         if (policy == .family) releaseModes(b, config);
         record.counts(b, config.tests, executable, counted);
@@ -457,15 +449,35 @@ const Steps = struct {
         // The fuzz steps' sessions end at their budget's end (`checks/budget.zig`).
         for (configure.claimedSteps(b)) |step| if (std.mem.find(u8, step.name, "fuzz") == null) others.append(b.allocator, step) catch @panic("OOM");
         run_bound.add(b, config.tests, others.items, config.run_bounds, slowdown, executable);
-        // Last of all, the runs as the build will run them: the compile job records each, for
-        // its suite's jobs to replay with no Zig.
-        if (steps.compile_only) if (steps.recorded) |dir| {
-            const replay_roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ replayed, &.{&arguments.step} }) catch @panic("OOM");
-            const machine = recording.add(b, package, steps.tests_only, replay_roots, executable, b.pathJoin(&.{ dir, "tests" }), null);
-            if (steps.recorded_setup) |name| if (b.top_level_steps.get(name)) |setup| {
-                _ = recording.add(b, package, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine);
-            } else steps.tests_only.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
+        // Last of all, the runs as the build will run them.
+        steps.recordRuns(b, package, executable, replayed, &arguments.step);
+    }
+
+    /// The steps CI runs tests under, whose runs make a file a test root: `ci` holds the tests,
+    /// and the fuzzer (`fuzzed`) and the hardened profile run the steps they name.
+    fn testSteps(b: *std.Build, config: Config, fuzzed: []const u8) []const []const u8 {
+        var test_steps: std.ArrayList([]const u8) = .empty;
+        test_steps.append(b.allocator, "ci") catch @panic("OOM");
+        const named: []const []const u8 = if (config.hardened) |given| &.{ fuzzed, fuzz.properties_step, given.fuzz_step orelse fuzzed, given.tsan_step } else &.{ fuzzed, fuzz.properties_step };
+        for (named) |name| if (b.top_level_steps.contains(name)) for (test_steps.items) |kept| {
+            if (std.mem.eql(u8, kept, name)) break;
+        } else test_steps.append(b.allocator, name) catch @panic("OOM");
+        return test_steps.items;
+    }
+
+    /// In a compile job (`-Dci-recorded`), records the runs of `tests` and of `arguments`, and the
+    /// setup step's, for its suite's jobs to replay with no Zig (`recording.zig`).
+    fn recordRuns(steps: Steps, b: *std.Build, package: *std.Build, executable: Tool, tests: []const *std.Build.Step, arguments: *std.Build.Step) void {
+        if (!steps.compile_only) return;
+        const dir = steps.recorded orelse return;
+        const roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ tests, &.{arguments} }) catch @panic("OOM");
+        const machine = recording.add(b, package, steps.tests_only, roots, executable, b.pathJoin(&.{ dir, "tests" }), null);
+        const name = steps.recorded_setup orelse return;
+        const setup = b.top_level_steps.get(name) orelse {
+            steps.tests_only.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
+            return;
         };
+        _ = recording.add(b, package, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine);
     }
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:

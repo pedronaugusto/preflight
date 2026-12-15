@@ -7,8 +7,8 @@ const std = @import("std");
 pub const directory = "preflight-runs";
 
 /// The recorded run's file: `<order>.json`, the order the build starts the runs in.
-pub fn fileName(buffer: []u8, order: usize) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d:0>5}.json", .{order}) catch unreachable;
+pub fn fileName(a: std.mem.Allocator, order: usize) std.mem.Allocator.Error![]const u8 {
+    return a.print("{d:0>5}.json", .{order});
 }
 
 /// What a recorded run holds beside its command line, its directory and its input, written as

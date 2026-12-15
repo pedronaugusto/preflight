@@ -154,6 +154,11 @@ pub fn packageFile(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.A
     return aegis.own.readFile(io, dir, path, gpa, package_file_limit);
 }
 
+/// The target of the link `path` under `dir`, in `buffer`.
+pub fn link(io: std.Io, dir: std.Io.Dir, path: []const u8, buffer: *[std.Io.Dir.max_path_bytes]u8) ![]const u8 {
+    return buffer[0..try dir.readLink(io, path, buffer)];
+}
+
 /// The first `@sizeOf(T)` bytes of the file `path` under `dir`, as the `T` a program on this
 /// machine laid out there (a fuzzer's coverage header); null when the file holds fewer bytes,
 /// as one its writer is still creating does. Only those bytes are read.

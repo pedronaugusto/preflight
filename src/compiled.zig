@@ -423,7 +423,7 @@ const Canon = struct {
                 }
             } else found.append(arena, switch (root) {
                 // A file the make phase writes: no source imports from it by path.
-                .generated => |generated| c.b.fmt("(generated {d} {d} {s})", .{ @backingInt(generated.index), generated.up, generated.sub_path }),
+                .generated => |generated| generatedFile(c.b, generated),
                 .relative => |relative| c.b.fmt("({t} {s})", .{ relative.base, relative.sub_path }),
                 else => unreachable,
             }) catch @panic("OOM");
@@ -446,6 +446,40 @@ const Canon = struct {
         return std.Io.Dir.path.resolveAlloc(arena, &.{joined}) catch @panic("OOM");
     }
 };
+
+/// The file the make phase writes for `generated`, named by what decides its path: Zig's cache
+/// puts a step's output where its inputs hash, so two steps alike write one file, which two
+/// modules of a compile must not both hold (ztreesitter's grammars, written alike for its tests
+/// and its benchmark: "file exists in modules 'grammars' and 'grammars0'"). A file written from
+/// bytes (`WriteFile.add`) is named by every file its step writes, an options module's source by
+/// its options; a file another step makes, whose inputs the configuring cannot read, by its
+/// name alone, so two of one name never share a compile.
+fn generatedFile(b: *std.Build, generated: @FieldType(std.Build.LazyPath, "generated")) []const u8 {
+    const step = b.graph.generated_files.items[@backingInt(generated.index)];
+    const wip = &b.graph.wip_configuration;
+    var hash: std.crypto.hash.Blake3 = .init(.{});
+    if (step.cast(std.Build.Step.WriteFile)) |written| {
+        if (written.copies.items.len == 0 and written.directories.items.len == 0 and written.mode == .whole_cached) {
+            for (written.embeds.items) |embed| {
+                hash.update(wip.stringSlice(embed.sub_path));
+                hash.update(&.{0});
+                hash.update(wip.string_bytes.items[embed.contents.index..][0..embed.contents.len]);
+                hash.update(&.{0});
+            }
+            var digest: [16]u8 = undefined;
+            hash.final(&digest);
+            return b.fmt("(written {x} {d} {s})", .{ &digest, generated.up, generated.sub_path });
+        }
+    } else if (step.cast(std.Build.Step.Options)) |options| {
+        if (options.files.items.len + options.directories.items.len + options.untracked_paths.items.len == 0) {
+            hash.update(options.contents.items);
+            var digest: [16]u8 = undefined;
+            hash.final(&digest);
+            return b.fmt("(options {x} {d} {s})", .{ &digest, generated.up, generated.sub_path });
+        }
+    }
+    return b.fmt("(generated {s})", .{std.Io.Dir.path.basename(generated.sub_path)});
+}
 
 /// The files `path` imports by path: each `@import` of a string that ends in `.zig` or `.zon`
 /// and that `module`'s imports hold no module by.

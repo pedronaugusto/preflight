@@ -6,10 +6,12 @@ const std = @import("std");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
 
-/// The step, `ci-api-docs`. Each exported module is documented as its own root, compiled for
-/// the host where it names no target, with the imports it has: autodoc reads the sources it
-/// reaches and builds no code. A package that exports none has no docs to publish, and the step
-/// says so.
+/// The step, `ci-api-docs`. Each exported module is documented as its own root: the module
+/// itself, with every flag and import it has, or where it names no target a copy of it for the
+/// host. A module made again over its file would drop what the package set on it (conduit's
+/// `link_libc`, which its root refuses to compile without; aegis's `sanitize_thread`), and be a
+/// second module over one file wherever an import reaches the first back ("file exists in
+/// modules"). A package that exports none has no docs to publish, and the step says so.
 pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     const run = tool.run(b);
     // In the package's directory, where the site's parts go.
@@ -21,9 +23,14 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     var documented: usize = 0;
     for (names.items) |name| {
         const module = package.modules.get(name).?;
-        const root = module.root_source_file orelse continue;
-        const docs_root = b.createModule(.{ .root_source_file = root, .target = module.resolved_target orelse b.graph.host, .optimize = .debug });
-        for (module.import_table.keys(), module.import_table.values()) |imported, by| docs_root.addImport(imported, by);
+        if (module.root_source_file == null) continue;
+        const docs_root = if (module.resolved_target != null) module else hosted: {
+            const copy = b.allocator.create(std.Build.Module) catch @panic("OOM");
+            copy.init(module.owner, .{ .existing = module });
+            copy.resolved_target = b.graph.host;
+            copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+            break :hosted copy;
+        };
         const object = b.addObject(.{ .name = objectName(b, name), .root_module = docs_root });
         run.addArg("--module");
         run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });

@@ -645,6 +645,81 @@ test "the compiled API roots share a compile where their files are apart: progra
     try std.testing.expectEqual(apart + 4, try compiledRoots(a, tmp.dir));
 }
 
+test "the compiled roots reach the package's own module as it is: a module an import reaches back, with a flag of its own, is never made again over its file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As aegis's tests run in its own module, with shakedown importing it back and its thread
+    // sanitizer set off: the API docs' compile made the module again over its file, without
+    // the flag, so the roots held two modules of src/root.zig ("file exists in modules
+    // 'reached0' and 'aegis'").
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/back.zig", .data = "pub const sample = @import(\"preflight_sample\");\n" });
+    const source = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub const back = @import(\"back\");\n" }) });
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\    module.sanitize_thread = false;
+        \\    const back = b.createModule(.{ .root_source_file = b.path("src/back.zig"), .target = target, .optimize = optimize });
+        \\    back.addImport("preflight_sample", module);
+        \\    module.addImport("back", back);
+        \\
+    );
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+}
+
+test "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As conduit's module links libc and its root refuses to compile without it: the API docs'
+    // copy of the module dropped `link_libc`, and the root compiled from it failed ("conduit
+    // requires libc on POSIX").
+    const source = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\ncomptime {\n    if (!@import(\"builtin\").link_libc) @compileError(\"the sample needs libc\");\n}\n" }) });
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\    module.link_libc = true;
+        \\
+    );
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+}
+
+test "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Two programs, each with its own module written alike by a step of its own, each module
+    // with an include path, as ztreesitter's grammars link their C: two modules, never alike,
+    // whose one file Zig's cache writes once ("file exists in modules 'grammars' and
+    // 'grammars0'" where the programs' API roots shared a compile).
+    try tmp.dir.createDirPath(io, "src/tools");
+    for ([_][]const u8{ "one", "two" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("src/tools/{s}.zig", .{name}), .data = "pub const grammars = @import(\"grammars\");\npub fn main() void {}\n" });
+    }
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    for ([_][]const u8{ "one", "two" }) |tool| {
+        \\        const grammars = b.createModule(.{ .root_source_file = b.addWriteFiles().add("grammars.zig", "pub const list = [_]u8{};\n"), .target = target, .optimize = optimize });
+        \\        grammars.addIncludePath(b.path("src"));
+        \\        step.dependOn(&b.addExecutable(.{ .name = tool, .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/tools/{s}.zig", .{tool})), .target = target, .optimize = optimize, .imports = &.{.{ .name = "grammars", .module = grammars }} }) }).step);
+        \\    }
+        \\
+    );
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+}
+
 /// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
 /// x86_64 Linux as the lint configures it.
 fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {

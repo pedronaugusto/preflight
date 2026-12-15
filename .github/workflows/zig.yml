@@ -121,6 +121,37 @@ jobs:
           repository: pedronaugusto/preflight
           ref: ${{ inputs.preflight-ref }}
           path: .preflight
+      # Zig, each try bounded: setup-zig takes Zig's community mirrors in a random order and waits on
+      # one that does not answer until its connection times out, seven minutes of almanac's ci
+      # 49588347683. A try that stalls ends, and the next takes the mirrors in another order. An
+      # action's own steps can have no limit, so each job installs Zig itself.
+      # `<runner>-zig-<version>` is built with that Zig, one verified release each
+      # (src/zig_version.zig's `releases`) and no other, which the build refuses any other Zig to make.
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
       - uses: ./.preflight/.github/actions/toolchain
         with:
           preflight-ref: ${{ inputs.preflight-ref }}
@@ -180,7 +211,28 @@ jobs:
     steps:
       # The runner's jobs' Zig, the verified release `<runner>-zig-<version>` names, as the
       # toolchain action builds with: no other, so a name that names none installs nothing.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
         with:
           version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
           use-cache: false
@@ -218,7 +270,28 @@ jobs:
           ref: ${{ inputs.preflight-ref }}
           path: .preflight
       # The Zig that unpacks the checks (`zig run`), which a documentation generator may run too.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
         with:
           version: ${{ inputs.zig }}
           use-cache: false
@@ -274,9 +347,36 @@ jobs:
           repository: pedronaugusto/preflight
           ref: ${{ inputs.preflight-ref }}
           path: .preflight
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ matrix.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ matrix.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          version: ${{ matrix.zig }}
+          use-cache: false
       - uses: ./.preflight/.github/actions/setup
         id: setup
-        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success'
+        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success' && (steps.zig1.outcome == 'success' || steps.zig2.outcome == 'success' || steps.zig3.outcome == 'success')
         timeout-minutes: 30
         continue-on-error: ${{ matrix.advisory == true }}
         with:
@@ -579,9 +679,9 @@ jobs:
     # workflow's run "failure" (ensign's 45437116488, red on this job alone), and a release
     # needs the nightly run's "success". So every step that can fail continues, each step that needs
     # an earlier one runs only where it passed, and the report names each outcome in the
-    # summary and as a warning. All step budgets total 106 minutes, 136 with the held git's
+    # summary and as a warning. All step budgets total 113 minutes, 143 with the held git's
     # build; a stalled step ends before this bound, which would cancel the job.
-    timeout-minutes: ${{ inputs.held-git != '' && 137 || 107 }}
+    timeout-minutes: ${{ inputs.held-git != '' && 144 || 114 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         id: package
@@ -599,33 +699,79 @@ jobs:
           path: .preflight
       # bay is on the path before the setup, whose fetch configures the
       # package's build: `bay dev` for a package bay develops.
-      # The toolchain's bay, unpacked by the hosted jobs' Zig (`zig run`, std alone); the setup
-      # puts Zig master before it on the path, and builds preflight's checks with that Zig.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        id: toolchain
+      # The toolchain's bay, unpacked by the hosted jobs' Zig (`zig run`, std alone); Zig
+      # master is then put before it on the path, and the setup builds preflight's checks with it.
+      - name: Install Zig (attempt 1/3)
+        id: zig1
         if: steps.preflight.outcome == 'success'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
         continue-on-error: true
         with:
           version: ${{ inputs.zig }}
           use-cache: false
       - uses: ./.preflight/.github/actions/prebuilt
         id: bay
-        if: steps.toolchain.outcome == 'success'
+        if: steps.zig1.outcome == 'success' || steps.zig2.outcome == 'success' || steps.zig3.outcome == 'success'
         timeout-minutes: 2
         continue-on-error: true
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+      - name: Install Zig master (attempt 1/3)
+        id: master1
+        if: steps.bay.outcome == 'success'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: master
+          use-cache: false
+      - name: Install Zig master (attempt 2/3)
+        id: master2
+        if: ${{ !cancelled() && steps.master1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: master
+          use-cache: false
+      - name: Install Zig master (attempt 3/3)
+        id: master3
+        if: ${{ !cancelled() && steps.master2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          version: master
+          use-cache: false
       # A build's deadline: with Zig master's products cache cold, the setup compiles
       # preflight's checks with that Zig.
       - uses: ./.preflight/.github/actions/setup
         id: setup
-        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success' && steps.bay.outcome == 'success'
+        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success' && steps.bay.outcome == 'success' && (steps.master1.outcome == 'success' || steps.master2.outcome == 'success' || steps.master3.outcome == 'success')
         timeout-minutes: 30
         continue-on-error: true
         with:
           zig-version: master
-          job-timeout: ${{ inputs.held-git != '' && 137 || 107 }}
+          job-timeout: ${{ inputs.held-git != '' && 144 || 114 }}
           build-args: -Doptimize=debug -Dci-lint=false
           working-directory: ${{ inputs.working-directory }}
           build-key: master-linux-debug
@@ -771,7 +917,28 @@ jobs:
             src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
         with:
           version: ${{ inputs.zig }}
           use-cache: false
@@ -821,7 +988,28 @@ jobs:
             src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
         with:
           version: ${{ inputs.zig }}
           use-cache: false

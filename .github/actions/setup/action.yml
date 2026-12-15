@@ -1,5 +1,5 @@
 name: Zig setup
-description: Install Zig, take the prebuilt checks and restore the package, product, compile and external-tool caches, which the save action keeps after the gate whatever its outcome; fetch with retries
+description: With the job's Zig installed, take the prebuilt checks and restore the package, product, compile and external-tool caches, which the save action keeps after the gate whatever its outcome; fetch with retries
 inputs:
   working-directory:
     description: Package root
@@ -17,7 +17,7 @@ inputs:
     description: What the job's compile is keyed on, the planner's `compile_key` (its arguments less those that change only how its steps run, its targets and directory), so a release run's source checks save the key a ci run's restore; empty for the one job the planner does not plan, the Zig master leg, whose build-key names its one set of arguments
     default: ''
   zig-version:
-    description: The Zig to install, the job's (the package's, or a verified release the job names), or master; cache keys carry it
+    description: The Zig the job installed, the package's, a verified release the job names, or master; cache keys carry it
     required: true
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
@@ -60,11 +60,8 @@ outputs:
 runs:
   using: composite
   steps:
-    # Zig first: the prebuilt checks are unpacked by a `zig run`.
-    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      with:
-        version: ${{ inputs.zig-version }}
-        use-cache: false
+    # The job has installed Zig (zig.yml: an action's step can have no limit of its own), which
+    # unpacks the prebuilt checks (`zig run`).
     - uses: ./.preflight/.github/actions/prebuilt
       if: inputs.toolchain != ''
       with:

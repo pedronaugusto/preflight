@@ -150,7 +150,7 @@ test "the Zig master job never fails: every step that can fail continues, a step
     defer arena.deinit();
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "master");
     try nonBlocking(arena.allocator(), body, "true");
-    try contains(body, "        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success' && steps.bay.outcome == 'success'\n");
+    try contains(body, "        if: steps.package.outcome == 'success' && steps.preflight.outcome == 'success' && steps.bay.outcome == 'success' && (steps.master1.outcome == 'success' || steps.master2.outcome == 'success' || steps.master3.outcome == 'success')\n");
     try contains(body, "        if: steps.setup.outcome == 'success'\n");
     try contains(body, "      - name: Report\n        uses: ./.preflight/.github/actions/advisory-report\n        timeout-minutes: 1\n        if: always()\n");
 }
@@ -232,7 +232,7 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "master");
     // A held git's build (30 minutes) raises the bound by as much, and only for a package
     // that names one.
-    try contains(body, "    timeout-minutes: ${{ inputs.held-git != '' && 137 || 107 }}\n");
+    try contains(body, "    timeout-minutes: ${{ inputs.held-git != '' && 144 || 114 }}\n");
     var total: usize = 0;
     var steps: usize = 0;
     var deadlines: usize = 0;
@@ -250,8 +250,8 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     }
     try std.testing.expectEqual(steps, deadlines);
     // The held git's 30 minutes apart, the steps fit the bound of a package without one.
-    try std.testing.expect(total - 30 < 107);
-    try std.testing.expect(total < 137);
+    try std.testing.expect(total - 30 < 114);
+    try std.testing.expect(total < 144);
     try contains(body, "        if: always()\n");
     try contains(body, "steps.suite.outcome");
     const workflow = try read(arena.allocator(), ".github/workflows/zig.yml");
@@ -354,7 +354,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     const fetch_step = action[fetch..][0 .. std.mem.find(u8, action[fetch + 1 ..], "\n    - ") orelse (action.len - fetch)];
     try contains(fetch_step, "if: inputs.held != ''");
     // It runs on the Zig the runner's name carries, as the release built it, and no other.
-    try contains(action, "        version: ${{ endsWith(inputs.runner, '-zig-0.17.0') && '0.17.0' || endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' }}\n");
+    try contains(built, "          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}\n");
     try contains(fetch_step, "zig run .preflight/src/held_fetch.zig -- \"$RUNNER\" .preflight-bin --record \"$HELD\"");
     var steps = std.mem.splitSequence(u8, action, "\n    - ");
     var built_steps: usize = 0;
@@ -482,7 +482,7 @@ test "one job builds the checks, and the others take them" {
     // and nothing else; the toolchain built for it is built with that Zig, each verified
     // release named.
     try contains(gate, "zig-version: ${{ matrix.zig }}\n");
-    for (@import("../zig_version.zig").releases) |release| try contains(action, try arena.allocator().print("endsWith(inputs.runner, '-zig-{s}') && '{s}'", .{ release, release }));
+    for (@import("../zig_version.zig").releases) |release| try contains(try job(workflow, "toolchain"), try arena.allocator().print("endsWith(matrix.runner, '-zig-{s}') && '{s}'", .{ release, release }));
     try contains(gate, "needs:");
     try std.testing.expect(std.mem.find(u8, gate, "build.zig") == null);
     // Zig master builds its own, by the Zig that the checks read.
@@ -826,11 +826,98 @@ test "every job takes the toolchain as its tar through the prebuilt action, Zig 
         try std.testing.expect((std.mem.find(u8, body, "uses: mlugg/setup-zig@") orelse at) < at);
         try std.testing.expect((std.mem.find(u8, body, "          path: .preflight\n") orelse at) < at);
     }
-    const setup = try read(a, ".github/actions/setup/action.yml");
-    try std.testing.expect((std.mem.find(u8, setup, "uses: mlugg/setup-zig@") orelse return error.MissingZig) < (std.mem.find(u8, setup, "uses: ./.preflight/.github/actions/prebuilt") orelse return error.MissingPrebuilt));
     // The check finds the old way: a download of the toolchain, then a chmod.
     try std.testing.expectEqualStrings("chmod", (try shellTool("      - name: Allow the checks to run\n        run: chmod +x .preflight-bin/linux/*\n")).?);
     try std.testing.expectEqualStrings("unzip", (try shellTool("        if [ -n \"$id\" ] && gh api x > t.zip && unzip -q -o t.zip -d .preflight-bin; then\n")).?);
+}
+
+/// Each Zig `text`, a workflow or an action, installs: three tries, each with a limit of its own,
+/// the second and third only after the one before failed, the first two continuing. A step that
+/// installs Zig any other way is refused; the count is the installs'.
+fn zigInstalls(a: std.mem.Allocator, text: []const u8) !usize {
+    var installs: usize = 0;
+    var tried: usize = 0;
+    var ident: []const u8 = "";
+    var version: []const u8 = "";
+    var steps = std.mem.splitSequence(u8, text, " - ");
+    _ = steps.next();
+    while (steps.next()) |step| {
+        if (std.mem.find(u8, step, "mlugg/setup-zig@") == null) {
+            if (tried != 0) return error.MissingTry;
+            continue;
+        }
+        const id = try valueOf(step, "\n        id: ");
+        const limit = std.fmt.parseInt(usize, try valueOf(step, "\n        timeout-minutes: "), 10) catch return error.UnboundedInstall;
+        const continued = std.mem.find(u8, step, "\n        continue-on-error: true\n") != null;
+        tried += 1;
+        if (tried == 1) {
+            if (!std.mem.endsWith(u8, id, "1")) return error.MissingTry;
+            ident = id[0 .. id.len - 1];
+            version = try valueOf(step, "\n          version: ");
+        }
+        if (!std.mem.eql(u8, id, try a.print("{s}{d}", .{ ident, tried }))) return error.MissingTry;
+        if (!std.mem.eql(u8, version, try valueOf(step, "\n          version: "))) return error.AnotherZig;
+        if (tried > 1 and !std.mem.eql(u8, try valueOf(step, "\n        if: "), try a.print("${{{{ !cancelled() && steps.{s}{d}.outcome == 'failure' }}}}", .{ ident, tried - 1 }))) return error.UnguardedTry;
+        // Normal installs end within 40 s on every runner, a cold one included.
+        if (limit != @as(usize, if (tried < 3) 1 else 2)) return error.UnboundedInstall;
+        if (tried < 3 and !continued) return error.UnguardedTry;
+        if (tried == 3) {
+            tried = 0;
+            installs += 1;
+        }
+    }
+    return if (tried == 0) installs else error.MissingTry;
+}
+
+/// What follows `key` on its line of `step`.
+fn valueOf(step: []const u8, key: []const u8) ![]const u8 {
+    const at = (std.mem.find(u8, step, key) orelse return error.UnboundedInstall) + key.len;
+    return step[at .. std.mem.findScalarPos(u8, step, at, '\n') orelse step.len];
+}
+
+test "every job installs Zig in three bounded tries before an action of preflight's that runs it, and no action installs it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    // toolchain, maker, pinned, gate, pages and runners install one each; master the hosted
+    // jobs' Zig and Zig master. The compile and compiled jobs take the gate's steps.
+    try std.testing.expectEqual(8, try zigInstalls(a, workflow));
+    for ([_][]const u8{ "toolchain", "maker", "pinned", "gate", "master", "pages", "runners" }) |name| {
+        const body = try job(workflow, name);
+        try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, name, "master")) 2 else 1), try zigInstalls(a, body));
+        const installed = std.mem.findLast(u8, body, "        id: zig3\n") orelse return error.MissingZig;
+        for ([_][]const u8{ "toolchain", "setup", "prebuilt", "maker" }) |action| {
+            if (std.mem.find(u8, body, try a.print("uses: ./.preflight/.github/actions/{s}\n", .{action}))) |at| try std.testing.expect(installed < at);
+        }
+    }
+    const master = try job(workflow, "master");
+    try std.testing.expect((std.mem.find(u8, master, "        id: master3\n") orelse return error.MissingZig) < (std.mem.find(u8, master, "        id: setup\n") orelse return error.MissingSetup));
+    // An action's step can have no limit, so none installs Zig.
+    var dir = try std.Io.Dir.cwd().openDir(std.testing.io, ".github/actions", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var entries = dir.iterate();
+    var actions_read: usize = 0;
+    while (try entries.next(std.testing.io)) |entry| {
+        const text = try read(a, try std.Io.Dir.path.join(a, &.{ ".github/actions", entry.name, "action.yml" }));
+        try std.testing.expect(std.mem.find(u8, text, "mlugg/setup-zig@") == null);
+        actions_read += 1;
+    }
+    try std.testing.expect(actions_read >= 5);
+    // The check refuses each way an install loses its bound.
+    const one = "    steps:\n      - uses: mlugg/setup-zig@x\n        with:\n          version: 1\n";
+    try std.testing.expectError(error.UnboundedInstall, zigInstalls(a, one));
+    const replaced = struct {
+        fn replaced(gpa: std.mem.Allocator, text: []const u8, from: []const u8, to: []const u8) ![]const u8 {
+            const at = std.mem.find(u8, text, from) orelse return error.MissingText;
+            return std.mem.concat(gpa, u8, &.{ text[0..at], to, text[at + from.len ..] });
+        }
+    }.replaced;
+    const body = try job(workflow, "pinned");
+    try std.testing.expectError(error.UnboundedInstall, zigInstalls(a, try replaced(a, body, "        timeout-minutes: 1\n", "")));
+    try std.testing.expectError(error.UnguardedTry, zigInstalls(a, try replaced(a, body, "        continue-on-error: true\n", "")));
+    try std.testing.expectError(error.UnguardedTry, zigInstalls(a, try replaced(a, body, "steps.zig1.outcome == 'failure'", "steps.zig1.outcome == 'success'")));
+    try std.testing.expectError(error.MissingTry, zigInstalls(a, try replaced(a, body, "        id: zig2\n", "        id: zig3\n")));
 }
 
 test "a ci run dispatched on main runs the whole gate: only a branch other than main filters its paths against main" {
@@ -843,7 +930,7 @@ test "a ci run dispatched on main runs the whole gate: only a branch other than 
     try contains(zig[filter..end], "        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && " ++ off_main ++ "\n");
     // The Zig the filter's documentation check runs: the job's, which unpacked its checks first.
     const pinned = try job(zig, "pinned");
-    const zig_at = std.mem.find(u8, pinned, "      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1\n        with:\n") orelse return error.MissingZig;
+    const zig_at = std.mem.find(u8, pinned, "        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1\n") orelse return error.MissingZig;
     try std.testing.expect(zig_at < (std.mem.find(u8, pinned, "      - name: Filter paths and check documentation when it is the only change\n") orelse return error.MissingFilter));
     // A filter that did not run says nothing of documentation: the gate runs.
     try contains(zig, "    if: needs.pinned.outputs.docs-only != 'true' && ");

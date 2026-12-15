@@ -21,14 +21,9 @@ outputs:
 runs:
   using: composite
   steps:
-    # Every step below runs Zig: `<runner>-zig-<version>` is built with that Zig, one verified
-    # release each (src/zig_version.zig's `releases`) and no other, which the build refuses any
-    # other Zig to make; and the programs that fetch and pack the toolchain are `zig run`, std
-    # alone.
-    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      with:
-        version: ${{ endsWith(inputs.runner, '-zig-0.17.0') && '0.17.0' || endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' }}
-        use-cache: false
+    # Every step below runs the job's Zig, the one the runner's name carries, which the job has
+    # installed (zig.yml: an action's step can have no limit of its own): the programs that fetch
+    # and pack the toolchain are `zig run`, std alone.
     # A package pinned to a release by its tag runs the toolchain that release carries, the one
     # its release tier ran: `zig fetch`ed, refused where its package hash is not the one the
     # caller records (naming the asset, the release and both hashes), and nothing built. The

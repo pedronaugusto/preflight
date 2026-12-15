@@ -22,6 +22,15 @@ pub const Options = struct {
     fuzzing: bool = false,
     /// `-Dci-coverage`: this build is the coverage job's, which `ci-coverage` asks for by name.
     coverage: bool = false,
+
+    /// Whether this build is one run again for a hardened, ThreadSanitizer, fuzzing or coverage
+    /// run of the tests (`again`): it runs the tests alone, whatever step it is asked for. The
+    /// source checks are the source checks job's: a step that holds the package's tests step
+    /// (bay's `test`, holding its `test-ci`) ran them again in each, and a coverage build's,
+    /// whose test roots are the tree `preflight instrument` writes as it runs, refused them.
+    pub fn runAgain(options: Options) bool {
+        return options.active or options.tsan or options.fuzzing or options.coverage;
+    }
 };
 
 pub fn declare(b: *std.Build) Options {

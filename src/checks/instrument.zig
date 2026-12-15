@@ -12,10 +12,15 @@
 //!   sets its counter first: `{ hit; arm; }` where the arm is a statement or never returns,
 //!   `label: { hit; break :label arm; }` where its value is used.
 //! A counter is a byte the code sets to 1 (`@atomicStore`, as two threads may set it at once),
-//! behind `if (!@inComptime())`: an evaluation at compile time sets none. Code no run reaches
-//! holds none: a `comptime` block, `@TypeOf`'s operand, a naked function's body, the body of a
-//! function that returns a `type` or a comptime number, and a test's body, which is the code
-//! under test's caller (as Go leaves out `_test.go` files).
+//! by a call of the counters module's `hit`, which sets none in an evaluation at compile time. A
+//! call stands in any scope: an `if (!@inComptime())` in the code itself is refused where Zig
+//! evaluates at compile time by syntax, a declaration's type, `++`'s operand or `@call`'s modifier
+//! (shuttle's nightly 49518400517, reactor's 49536347696: "redundant '@inComptime' in comptime
+//! scope"). Code no run reaches holds none: a `comptime` block, `@TypeOf`'s operand, a
+//! declaration's type, `++`'s operands, `@call`'s modifier, a naked
+//! function's body, the body of a function that returns a `type` or a comptime
+//! number, and a test's body, which is the code under test's caller (as Go leaves out
+//! `_test.go` files).
 //!
 //! The map (`writeMap`) says, per file, each line's counters (a token's counter is the innermost
 //! whose code holds it, and a line ran where any of its counters ran, as gcov counts lines) and
@@ -81,7 +86,7 @@ const Walk = struct {
     }
 
     fn hit(w: *Walk, counter: usize) ![]const u8 {
-        return w.a.print("if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{w.first + counter});
+        return w.a.print("@import(\"" ++ module ++ "\").hit({d}); ", .{w.first + counter});
     }
 
     fn newCounter(w: *Walk) !usize {
@@ -181,9 +186,23 @@ const Walk = struct {
                     try w.regions.append(w.a, .{ .start = w.start(body), .end = w.end(body), .kind = .excluded });
                 },
                 .@"comptime" => try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .excluded }),
+                // What Zig evaluates at compile time by syntax: `++`'s operands.
+                .array_cat => try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .excluded }),
+                // A declaration's type.
+                .simple_var_decl, .local_var_decl, .aligned_var_decl, .global_var_decl => if (tree.fullVarDecl(n).?.ast.type_node.unwrap()) |type_node| { // safe: a node of a declaration's tag is a full declaration
+                    try w.regions.append(w.a, .{ .start = w.start(type_node), .end = w.end(type_node), .kind = .excluded });
+                },
                 .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
-                    if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(n)), "@TypeOf"))
+                    const name = tree.tokenSlice(tree.nodeMainToken(n));
+                    if (std.mem.eql(u8, name, "@TypeOf"))
                         try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .excluded });
+                    // `@call`'s modifier, which Zig evaluates at compile time (reactor's
+                    // src/runtime/slots.zig:197).
+                    if (std.mem.eql(u8, name, "@call")) {
+                        var buffer: [2]Ast.Node.Index = undefined;
+                        if (tree.builtinCallParams(&buffer, n)) |params| if (params.len != 0)
+                            try w.regions.append(w.a, .{ .start = w.start(params[0]), .end = w.end(params[0]), .kind = .excluded });
+                    }
                 },
                 .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing, .tagged_union, .tagged_union_trailing, .tagged_union_two, .tagged_union_two_trailing, .tagged_union_enum_tag, .tagged_union_enum_tag_trailing => try w.regions.append(w.a, .{ .start = w.start(n), .end = w.end(n), .kind = .container }),
                 else => {},
@@ -419,6 +438,13 @@ pub fn countersModule(a: std.mem.Allocator, id: []const u8, total: u32) ![]const
         \\pub const map = @embedFile("{s}");
         \\pub var counts: [{d}]u8 = @splat(0);
         \\
+        \\/// Sets counter `n` where the code runs; an evaluation at compile time sets none. The
+        \\/// instrumented code calls it, in any scope: `@inComptime` is asked here, in a body.
+        \\pub inline fn hit(comptime n: usize) void {{
+        \\    if (@inComptime()) return;
+        \\    @atomicStore(u8, &counts[n], 1, .monotonic);
+        \\}}
+        \\
     , .{ id, map_name, total });
 }
 
@@ -633,5 +659,5 @@ test "a statement's arm takes its `;` into the block it is wrapped in, an arm's 
 }
 
 fn hitForTests(comptime counter: u32) []const u8 {
-    return std.fmt.comptimePrint("if (!@inComptime()) @atomicStore(u8, &@import(\"" ++ module ++ "\").counts[{d}], 1, .monotonic); ", .{counter});
+    return std.fmt.comptimePrint("@import(\"" ++ module ++ "\").hit({d}); ", .{counter});
 }

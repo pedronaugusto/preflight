@@ -309,7 +309,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const steps = try testSteps(c, config, args.test_step);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
     var root_values: std.ArrayList(src.Value) = .empty;
-    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(a, snapshot, compiled_roots.step) });
+    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(c, a, snapshot, compiled_roots.step) });
     // A test root may be in what ships or in what the repository keeps beside it (its
     // checks under ci/, its benchmarks), which is linted and never shipped.
     const code = try src.collectCode(c.*, config);

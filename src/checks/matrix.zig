@@ -2914,7 +2914,7 @@ test "every job builds with the package's own Zig, as bay builds it on the machi
         const jobs = try plan(a, config, tier);
         for (jobs) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
         const listed = try include(a, jobs);
-        for (toolchain_names) |runner| try std.testing.expectEqual(null, std.mem.find(u8, listed, try a.print("\"toolchain\":\"{s}\"", .{runner.name})));
+        for (toolchain_names) |runner| try std.testing.expectEqual(null, std.mem.find(u8, listed, try a.print("\"toolchain\":\"{t}\"", .{runner.name})));
         for (try toolchainRunnerNames(a, jobs, "0.17.1", .taken)) |name| try std.testing.expect(std.mem.endsWith(u8, name, "-zig-0.17.1"));
     }
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, config, .ci), "0.17.1"), "\"linux-zig-0.17.1\"") != null);

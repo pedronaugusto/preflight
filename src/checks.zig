@@ -99,6 +99,7 @@ test {
     _ = @import("checks/gate_test.zig");
     _ = @import("checks/bound_test.zig");
     _ = @import("checks/heldtoolchain_test.zig");
+    _ = @import("checks/carry_test.zig");
     _ = @import("held/toolchain.zig");
     _ = @import("whole.zig");
     _ = @import("checks/fetch_test.zig");

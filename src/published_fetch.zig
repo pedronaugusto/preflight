@@ -1,0 +1,128 @@
+//! `<name> <into> [--api BASE]`: the toolchain job takes the toolchain preflight's own run
+//! built for the pinned commit and runner, kept ninety days as the artifact `name`. It asks
+//! GitHub's API for the newest unexpired artifact of that name (GH_TOKEN), downloads its zip,
+//! and unpacks the toolchain's tar it holds (`carry.zig`) into `into`, each program
+//! executable. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
+//! else `found=false`: none published, or none readable, which the job then builds. Std
+//! alone: run with `zig run` before any of preflight's programs exists.
+const std = @import("std");
+const carry = @import("carry.zig");
+
+const usage = "published-fetch: usage: <name> <into> [--api BASE]";
+const repository = "pedronaugusto/preflight";
+/// The archive the toolchain's artifact holds.
+pub const archive = "toolchain.tar";
+
+pub fn main(init: std.process.Init) !void {
+    const a = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(a);
+    if (args.len != 3 and !(args.len == 5 and std.mem.eql(u8, args[3], "--api"))) fail("{s}\n", .{usage});
+    const name = args[1];
+    const into = args[2];
+    const api = if (args.len == 5) args[4] else "https://api.github.com";
+    const output = init.environ_map.get("GITHUB_OUTPUT") orelse fail("published-fetch: the step has no GITHUB_OUTPUT\n", .{});
+    const token = init.environ_map.get("GH_TOKEN") orelse fail("published-fetch: GH_TOKEN names no token\n", .{});
+    const found = take(io, a, api, token, name, into) catch |err| blk: {
+        std.debug.print("published-fetch: {s} could not be taken ({t}); building it\n", .{ name, err });
+        break :blk false;
+    };
+    if (!found) std.Io.Dir.cwd().deleteTree(io, into) catch |err| fail("published-fetch: {s} could not be cleared: {t}\n", .{ into, err });
+    try append(io, output, if (found) "found=true\n" else "found=false\n");
+}
+
+const Listing = struct { artifacts: []const struct { id: u64, expired: bool } };
+
+/// Whether the newest unexpired artifact `name` was taken into `into`.
+fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, into: []const u8) !bool {
+    var client: std.http.Client = .{ .allocator = a, .io = io };
+    defer client.deinit();
+    const authorization = try a.print("Bearer {s}", .{token});
+    const listing_url = try a.print("{s}/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ api, repository, name });
+    const body = try get(&client, a, listing_url, authorization);
+    const listing = try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true });
+    const id = for (listing.artifacts) |artifact| {
+        if (!artifact.expired) break artifact.id;
+    } else {
+        std.debug.print("published-fetch: no published {s}; building it\n", .{name});
+        return false;
+    };
+    const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api, repository, id }), authorization);
+    const cwd = std.Io.Dir.cwd();
+    const held = try std.Io.Dir.path.join(a, &.{ into, ".published" });
+    try cwd.createDirPath(io, held);
+    var dir = try cwd.openDir(io, held, .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = "artifact.zip", .data = zip });
+    const file = try dir.openFile(io, "artifact.zip", .{});
+    defer file.close(io);
+    var buffer: [64 * 1024]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    try std.zip.extract(dir, &reader, .{});
+    try carry.unpack(io, cwd, try std.Io.Dir.path.join(a, &.{ held, archive }), into);
+    try cwd.deleteTree(io, held);
+    std.debug.print("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
+    return true;
+}
+
+/// The body of a GET of `url`, the token sent to GitHub's API alone. An artifact's zip is a
+/// redirect to its storage, another host, followed here with no token: std's own redirect
+/// keeps `headers.authorization` on every host, and Zig 0.17.0 writes no `privileged_headers`
+/// at all (`Request.sendHead`).
+fn get(client: *std.http.Client, a: std.mem.Allocator, url: []const u8, authorization: []const u8) ![]const u8 {
+    return switch (try send(client, a, try std.Uri.parse(url), authorization)) {
+        .body => |body| body,
+        .moved => |storage| switch (try send(client, a, storage, null)) {
+            .body => |body| body,
+            .moved => error.RedirectedTwice,
+        },
+    };
+}
+
+/// What one GET answered: its body, or where it moved.
+const Reply = union(enum) { body: []const u8, moved: std.Uri };
+
+fn send(client: *std.http.Client, a: std.mem.Allocator, uri: std.Uri, authorization: ?[]const u8) !Reply {
+    var request = try client.request(.GET, uri, .{
+        .redirect_behavior = .unhandled,
+        .headers = .{ .authorization = if (authorization) |value| .{ .override = value } else .omit },
+        .extra_headers = &.{.{ .name = "accept", .value = "application/vnd.github+json" }},
+    });
+    defer request.deinit();
+    try request.sendBodiless();
+    var response = try request.receiveHead(&.{});
+    switch (response.head.status) {
+        .ok => {},
+        .found, .moved_permanently, .see_other, .temporary_redirect, .permanent_redirect => {
+            // The location resolved against this request's, in room of its own that outlives
+            // the response.
+            const location = response.head.location orelse return error.RedirectWithoutLocation;
+            var room = try a.alloc(u8, location.len + 8 * 1024);
+            @memcpy(room[0..location.len], location);
+            return .{ .moved = try uri.resolveInPlace(location.len, &room) };
+        },
+        else => return error.UnexpectedStatus,
+    }
+    var transfer: [64]u8 = undefined;
+    var body: std.Io.Writer.Allocating = .init(a);
+    _ = response.reader(&transfer).streamRemaining(&body.writer) catch |err| switch (err) {
+        error.ReadFailed => return response.bodyErr().?,
+        else => |e| return e,
+    };
+    return .{ .body = body.written() };
+}
+
+fn append(io: std.Io, path: []const u8, text: []const u8) !void {
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .read = true });
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.writer(io, &buffer);
+    writer.pos = (try file.stat(io)).size;
+    try writer.interface.writeAll(text);
+    try writer.interface.flush();
+}
+
+fn fail(comptime format: []const u8, args: anytype) noreturn {
+    std.debug.print(format, args);
+    std.process.exit(1);
+}

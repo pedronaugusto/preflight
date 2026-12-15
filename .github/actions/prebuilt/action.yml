@@ -1,8 +1,8 @@
 name: preflight's prebuilt checks
-description: Put the checks and bay the toolchain job built for this runner on the path
+description: Put the checks and bay the toolchain job built for this runner on the path, each program executable; Zig on the path and preflight checked out at .preflight first, as `zig run` unpacks them
 inputs:
   toolchain:
-    description: The artifact holding the checks built for this runner
+    description: The artifact holding the toolchain's tar, the checks built for this runner among it
     required: true
 runs:
   using: composite
@@ -10,12 +10,10 @@ runs:
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ${{ inputs.toolchain }}
-        path: .preflight-bin
+        path: ${{ runner.temp }}/toolchain-carried
+    # An artifact's own archive keeps no file's mode: the toolchain travels as a tar, unpacked
+    # with each program executable, and this runner's programs put on the path
+    # (src/carry.zig), with no shell's chmod.
     - name: Put the prebuilt checks and bay on the path
       shell: bash
-      run: |
-        case "$RUNNER_OS" in Linux) dir=linux ;; macOS) dir=macos ;; Windows) dir=windows ;; esac
-        # The ARM runners of Linux and Windows have checks of their own; the macOS runner is one.
-        if [ "$RUNNER_ARCH" = ARM64 ] && [ "$RUNNER_OS" != macOS ]; then dir=$dir-arm; fi
-        chmod +x .preflight-bin/$dir/* 2> /dev/null || true
-        echo "$GITHUB_WORKSPACE/.preflight-bin/$dir" >> "$GITHUB_PATH"
+      run: zig run .preflight/src/carry.zig -- unpack "$RUNNER_TEMP/toolchain-carried/toolchain.tar" .preflight-bin --path

@@ -60,14 +60,15 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: ./.preflight/.github/actions/prebuilt
-      if: inputs.toolchain != ''
-      with:
-        toolchain: ${{ inputs.toolchain }}
+    # Zig first: the prebuilt checks are unpacked by a `zig run`.
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
       with:
         version: ${{ inputs.zig-version }}
         use-cache: false
+    - uses: ./.preflight/.github/actions/prebuilt
+      if: inputs.toolchain != ''
+      with:
+        toolchain: ${{ inputs.toolchain }}
     # bay builds a package with the Zig its manifest names, which it downloads, unless ZIG
     # names one: a hosted job has just installed that Zig, so bay takes it.
     - name: Give bay the Zig just installed

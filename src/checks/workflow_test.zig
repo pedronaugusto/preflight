@@ -100,7 +100,7 @@ test "a run stops before it builds when the package pins another preflight than 
     // waits for it.
     const body = try job(workflow, "pinned");
     try contains(body, "needs: toolchain");
-    const linux = std.mem.find(u8, body, "name: toolchain-${{ inputs.preflight-ref }}-linux") orelse return error.TestExpectedToolchain;
+    const linux = std.mem.find(u8, body, "toolchain: toolchain-${{ inputs.preflight-ref }}-linux") orelse return error.TestExpectedToolchain;
     const check = std.mem.find(u8, body, "preflight pin --ref ${{ inputs.preflight-ref }}\n") orelse return error.TestExpectedPinCheck;
     try std.testing.expect(linux < check);
     try contains(try job(workflow, "gate"), "needs: [toolchain, maker, pinned]");
@@ -112,7 +112,7 @@ test "the Zig master leg has bay on the path before its setup fetches through it
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "master");
     // The setup's fetch configures the package's build, `bay dev` for a
     // package bay develops; without bay it fails to start (`FileNotFound`).
-    const bay = std.mem.find(u8, body, "- name: Take bay from the toolchain") orelse return error.TestExpectedBay;
+    const bay = std.mem.find(u8, body, "- uses: ./.preflight/.github/actions/prebuilt\n        id: bay\n") orelse return error.TestExpectedBay;
     const setup = std.mem.find(u8, body, "- uses: ./.preflight/.github/actions/setup") orelse return error.TestExpectedSetup;
     try std.testing.expect(bay < setup);
 }
@@ -308,7 +308,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     const fetch_step = action[fetch..][0 .. std.mem.find(u8, action[fetch + 1 ..], "\n    - ") orelse (action.len - fetch)];
     try contains(fetch_step, "if: inputs.held != ''");
     // It runs on the hosted jobs' Zig, as the release built it.
-    try contains(action, try a.print("      if: inputs.held != ''\n      with:\n        version: {s}\n", .{matrix.hosted_zig}));
+    try contains(action, try a.print("        version: ${{{{ endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' || '{s}' }}}}\n", .{matrix.hosted_zig}));
     try contains(fetch_step, "zig run .preflight/src/held_fetch.zig -- \"$RUNNER\" \".preflight-bin/$RUNNER\" --record \"$HELD\"");
     var steps = std.mem.splitSequence(u8, action, "\n    - ");
     var built_steps: usize = 0;
@@ -323,7 +323,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     // `release-toolchain-<runner>.tar.gz`, which bay release attaches as that file.
     const own = "github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')";
     try contains(built, try a.print("if: {s}\n", .{own}));
-    try contains(built, "tar -czf \"$RUNNER_TEMP/toolchain-$RUNNER.tar.gz\" -C \".preflight-bin/$RUNNER\" .");
+    try contains(built, "zig run .preflight/src/carry.zig -- pack \".preflight-bin/$RUNNER\" \"$RUNNER_TEMP/toolchain-$RUNNER.tar.gz\"");
     try contains(built, "name: release-toolchain-${{ matrix.runner }}.tar.gz");
 }
 
@@ -441,7 +441,11 @@ test "one job builds the checks, and the others take them" {
     try std.testing.expect(std.mem.find(u8, gate, "build.zig") == null);
     // Zig master builds its own, by the Zig that the checks read.
     try contains(try job(workflow, "master"), "--build-file .preflight/build.zig");
-    try std.testing.expect(std.mem.find(u8, try job(workflow, "master"), "toolchain: ") == null);
+    // It takes the toolchain's bay alone: its setup is handed no prebuilt checks.
+    const master = try job(workflow, "master");
+    const master_setup = std.mem.find(u8, master, "      - uses: ./.preflight/.github/actions/setup\n") orelse return error.MissingSetup;
+    const master_setup_end = std.mem.findPos(u8, master, master_setup + 1, "      - ") orelse master.len;
+    try std.testing.expect(std.mem.find(u8, master[master_setup..master_setup_end], "toolchain: ") == null);
 }
 
 test "toolchain fuzz artifacts follow the configured shared local cache" {
@@ -682,7 +686,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     const toolchain = "toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}";
     try contains(maker, "    needs: toolchain\n");
     try contains(maker, "      - uses: ./.preflight/.github/actions/prebuilt\n        with:\n          toolchain: " ++ toolchain ++ "\n");
-    try contains(maker, "      - uses: ./.preflight/.github/actions/maker\n        with:\n          zig-version: ${{ steps.zig.outputs.version }}\n          toolchain: " ++ toolchain ++ "\n          publish: zig-maker-${{ matrix.runner }}\n");
+    try contains(maker, "      - uses: ./.preflight/.github/actions/maker\n        with:\n          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' || '0.17.0' }}\n          toolchain: " ++ toolchain ++ "\n          publish: zig-maker-${{ matrix.runner }}\n");
     try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        artifact: ${{ inputs.maker }}\n        toolchain: ${{ inputs.toolchain }}\n");
     try contains(action, "          preflight maker machine\n");
     try contains(action, "      run: preflight maker take --dir \"$RUNNER_TEMP/zig-maker\" --run \"$RUNNER_TEMP/zig-maker-run\" --label \"$LABEL\"\n");
@@ -734,16 +738,15 @@ test "the compile cache is keyed on the planner's compile key, which every gate 
     try contains(try job(zig, "master"), "          build-key: master-linux-debug\n");
 }
 
-test "the setup, the save and the Maker's action hand every decision to preflight: no shell text tool, hash or archiver in them" {
+test "the shared workflow and its actions hand every decision to preflight or a `zig run` program: no shell text tool, hash, archiver or chmod in them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const zig = try read(a, ".github/workflows/zig.yml");
     const pack = std.mem.find(u8, zig, "      - name: Pack what the compile made\n") orelse return error.MissingPack;
     const pack_end = std.mem.findPos(u8, zig, pack + 1, "      - ") orelse zig.len;
-    for ([_][]const u8{ ".github/actions/setup/action.yml", ".github/actions/save/action.yml", ".github/actions/maker/action.yml", ".github/workflows/zig.yml" }) |path| {
-        var text = try read(a, path);
-        if (std.mem.endsWith(u8, path, "zig.yml")) text = text[pack..pack_end];
+    for ([_][]const u8{ ".github/actions/setup/action.yml", ".github/actions/save/action.yml", ".github/actions/maker/action.yml", ".github/actions/toolchain/action.yml", ".github/actions/prebuilt/action.yml", ".github/workflows/zig.yml" }) |path| {
+        const text = try read(a, path);
         if (try shellTool(text)) |found| {
             std.debug.print("{s} runs `{s}`: preflight answers it\n", .{ path, found });
             return error.ShellInAction;
@@ -755,6 +758,35 @@ test "the setup, the save and the Maker's action hand every decision to prefligh
     try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$CACHE_ROOT\"\n");
 }
 
+test "every job takes the toolchain as its tar through the prebuilt action, Zig and preflight's program there before it, and runs the checks from the path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zig = try read(a, ".github/workflows/zig.yml");
+    const prebuilt = try read(a, ".github/actions/prebuilt/action.yml");
+    try contains(prebuilt, "      run: zig run .preflight/src/carry.zig -- unpack \"$RUNNER_TEMP/toolchain-carried/toolchain.tar\" .preflight-bin --path\n");
+    try contains(try read(a, ".github/actions/toolchain/action.yml"), "      run: zig run .preflight/src/carry.zig -- pack .preflight-bin \"$RUNNER_TEMP/toolchain-carried/toolchain.tar\"\n");
+    try contains(try job(zig, "toolchain"), "          path: ${{ runner.temp }}/toolchain-carried/toolchain.tar\n");
+    // No job downloads the toolchain but through the action, nor names a program by its place.
+    try std.testing.expect(std.mem.find(u8, zig, "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n        with:\n          name: toolchain-") == null);
+    try std.testing.expect(std.mem.find(u8, zig, ".preflight-bin/linux/") == null);
+    // Each job that takes it has Zig, and preflight's program, before it.
+    for ([_][]const u8{ "maker", "pinned", "master", "pages", "runners" }) |name| {
+        const body = try job(zig, name);
+        const at = std.mem.find(u8, body, "      - uses: ./.preflight/.github/actions/prebuilt\n") orelse {
+            std.debug.print("{s} takes no toolchain through the prebuilt action\n", .{name});
+            return error.MissingPrebuilt;
+        };
+        try std.testing.expect((std.mem.find(u8, body, "uses: mlugg/setup-zig@") orelse at) < at);
+        try std.testing.expect((std.mem.find(u8, body, "          path: .preflight\n") orelse at) < at);
+    }
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    try std.testing.expect((std.mem.find(u8, setup, "uses: mlugg/setup-zig@") orelse return error.MissingZig) < (std.mem.find(u8, setup, "uses: ./.preflight/.github/actions/prebuilt") orelse return error.MissingPrebuilt));
+    // The check finds the old way: a download of the toolchain, then a chmod.
+    try std.testing.expectEqualStrings("chmod", (try shellTool("      - name: Allow the checks to run\n        run: chmod +x .preflight-bin/linux/*\n")).?);
+    try std.testing.expectEqualStrings("unzip", (try shellTool("        if [ -n \"$id\" ] && gh api x > t.zip && unzip -q -o t.zip -d .preflight-bin; then\n")).?);
+}
+
 test "a ci run dispatched on main runs the whole gate: only a branch other than main filters its paths against main" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -763,8 +795,10 @@ test "a ci run dispatched on main runs the whole gate: only a branch other than 
     const filter = std.mem.find(u8, zig, "      - name: Filter paths and check documentation when it is the only change\n") orelse return error.MissingFilter;
     const end = std.mem.findPos(u8, zig, filter + 1, "      - ") orelse zig.len;
     try contains(zig[filter..end], "        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && " ++ off_main ++ "\n");
-    // The Zig the filter's documentation check runs, set up for the filter alone.
-    try contains(zig, "      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1\n        if: github.event_name == 'workflow_dispatch' && inputs.tier == 'ci' && " ++ off_main ++ "\n");
+    // The Zig the filter's documentation check runs: the job's, which unpacked its checks first.
+    const pinned = try job(zig, "pinned");
+    const zig_at = std.mem.find(u8, pinned, "      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1\n        with:\n") orelse return error.MissingZig;
+    try std.testing.expect(zig_at < (std.mem.find(u8, pinned, "      - name: Filter paths and check documentation when it is the only change\n") orelse return error.MissingFilter));
     // A filter that did not run says nothing of documentation: the gate runs.
     try contains(zig, "    if: needs.pinned.outputs.docs-only != 'true' && ");
 }

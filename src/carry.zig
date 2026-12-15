@@ -1,0 +1,123 @@
+//! `pack <dir> <out>` and `unpack <tar> <into> [--path]`: preflight's programs carried
+//! between a hosted run's jobs. An artifact's own archive keeps no file's mode, so a program
+//! it held could not be run until a shell's chmod; the toolchain travels instead as one tar
+//! that keeps each file's mode and time, and `--path` puts this runner's programs
+//! (`<into>/<runner>`) on the job's path (GITHUB_PATH). `pack` writes a gzip when `out` ends in
+//! `.gz`: the toolchain a release carries, which `zig fetch` takes by its package hash.
+//! Std alone: run with `zig run` before any of preflight's programs can be, and before
+//! any of its dependencies is fetched.
+const std = @import("std");
+const builtin = @import("builtin");
+
+const usage = "carry: usage: pack <dir> <out> | unpack <tar> <into> [--path]";
+
+pub fn main(init: std.process.Init) !void {
+    const a = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(a);
+    if (args.len < 4) fail("{s}\n", .{usage});
+    const cwd = std.Io.Dir.cwd();
+    if (std.mem.eql(u8, args[1], "pack") and args.len == 4) {
+        const count = pack(io, a, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be packed into {s}: {t}\n", .{ args[2], args[3], err });
+        try say(io, "carry: {s}: {d} files of {s}\n", .{ args[3], count, args[2] });
+    } else if (std.mem.eql(u8, args[1], "unpack") and (args.len == 4 or (args.len == 5 and std.mem.eql(u8, args[4], "--path")))) {
+        unpack(io, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be unpacked into {s}: {t}\n", .{ args[2], args[3], err });
+        if (args.len == 5) {
+            const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], runner }), a);
+            const path = init.environ_map.get("GITHUB_PATH") orelse fail("carry: --path writes GITHUB_PATH, and the job has none\n", .{});
+            try append(io, path, try a.print("{s}\n", .{programs}));
+            try say(io, "carry: {s} on the path\n", .{programs});
+        }
+    } else fail("{s}\n", .{usage});
+}
+
+/// The toolchain's directory for the runner this runs on, as `zig build toolchain` names it:
+/// the ARM runners of Linux and Windows have programs of their own; the macOS runner is one.
+pub const runner = switch (builtin.target.os.tag) {
+    .linux => if (builtin.target.cpu.arch == .aarch64) "linux-arm" else "linux",
+    .windows => if (builtin.target.cpu.arch == .aarch64) "windows-arm" else "windows",
+    .macos => "macos",
+    else => @compileError("no hosted runner runs " ++ @tagName(builtin.target.os.tag)),
+};
+
+/// `from`'s files as the tar `out` (a gzip when it ends in `.gz`), each with its mode and time,
+/// in the order of their names; how many it holds.
+pub fn pack(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, from: []const u8, out: []const u8) !usize {
+    var source = try dir.openDir(io, from, .{ .iterate = true });
+    defer source.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var walker = try source.walk(a);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        // A tar names its members with `/`, whatever the system.
+        if (entry.kind == .file) try names.append(a, try std.mem.replaceOwned(u8, a, entry.path, std.Io.Dir.path.sep_str, "/"));
+    }
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    if (std.Io.Dir.path.dirname(out)) |parent| try dir.createDirPath(io, parent);
+    const file = try dir.createFile(io, out, .{});
+    defer file.close(io);
+    var buffer: [64 * 1024]u8 = undefined;
+    var writer = file.writerStreaming(io, &buffer);
+    const gzip = std.mem.endsWith(u8, out, ".gz");
+    const window = try a.alloc(u8, std.compress.flate.max_window_len);
+    var compress: std.compress.flate.Compress = if (gzip) try .init(&writer.interface, window, .gzip, .default) else undefined;
+    var tar: std.tar.Writer = .{ .underlying_writer = if (gzip) &compress.writer else &writer.interface };
+    var contents: [64 * 1024]u8 = undefined;
+    for (names.items) |name| {
+        const path = try std.mem.replaceOwned(u8, a, name, "/", std.Io.Dir.path.sep_str);
+        const member = try source.openFile(io, path, .{});
+        defer member.close(io);
+        const stat = try member.stat(io);
+        var reader = member.reader(io, &contents);
+        try tar.writeFileStream(name, stat.size, &reader.interface, .{ .mode = mode(stat.permissions), .mtime = @intCast(@max(0, stat.mtime.toSeconds())) });
+    }
+    try tar.finishPedantically();
+    if (gzip) try compress.finish();
+    try writer.interface.flush();
+    return names.items.len;
+}
+
+/// A file's mode as a tar keeps it: its own where the system has one, else a plain file's.
+fn mode(permissions: std.Io.File.Permissions) u32 {
+    if (comptime std.Io.File.Permissions.has_executable_bit) return @intCast(permissions.toMode() & 0o777);
+    return 0o644;
+}
+
+fn lessThan(_: void, l: []const u8, r: []const u8) bool {
+    return std.mem.lessThan(u8, l, r);
+}
+
+/// The tar `archive` unpacked into `into`, each program executable as it was packed.
+pub fn unpack(io: std.Io, dir: std.Io.Dir, archive: []const u8, into: []const u8) !void {
+    const file = try dir.openFile(io, archive, .{});
+    defer file.close(io);
+    var buffer: [64 * 1024]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    try dir.createDirPath(io, into);
+    var target = try dir.openDir(io, into, .{});
+    defer target.close(io);
+    try std.tar.extract(io, target, &reader.interface, .{ .mode_mode = .executable_bit_only });
+}
+
+fn append(io: std.Io, path: []const u8, text: []const u8) !void {
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .read = true });
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.writer(io, &buffer);
+    writer.pos = (try file.stat(io)).size;
+    try writer.interface.writeAll(text);
+    try writer.interface.flush();
+}
+
+fn say(io: std.Io, comptime format: []const u8, args: anytype) !void {
+    var buffer: [1024]u8 = undefined;
+    // Streaming: a pipe takes no positional write (Windows' Git Bash refused one).
+    var writer = std.Io.File.stdout().writerStreaming(io, &buffer);
+    try writer.interface.print(format, args);
+    try writer.interface.flush();
+}
+
+fn fail(comptime format: []const u8, args: anytype) noreturn {
+    std.debug.print(format, args);
+    std.process.exit(1);
+}

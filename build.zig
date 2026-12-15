@@ -273,6 +273,12 @@ pub fn dev(b: *std.Build, _: type) void {
     // The held toolchain's tests run the program the toolchain job runs (`zig run`): Debug, as there.
     const held_fetch = b.addExecutable(.{ .name = "preflight-held-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/held_fetch.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("held_fetch", held_fetch.getEmittedBin());
+    // The programs every hosted job carries its toolchain with (`zig run`), and the one the
+    // toolchain job takes preflight's published toolchain with: Debug, as there.
+    const carry = b.addExecutable(.{ .name = "preflight-carry", .root_module = b.createModule(.{ .root_source_file = package.path("src/carry.zig"), .target = target, .optimize = .debug }) });
+    options.addOptionPath("carry", carry.getEmittedBin());
+    const published_fetch = b.addExecutable(.{ .name = "preflight-published-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/published_fetch.zig"), .target = target, .optimize = .debug }) });
+    options.addOptionPath("published_fetch", published_fetch.getEmittedBin());
     // The fetch tests run the Zig the build runs, as the consumer check does.
     options.addOption([]const u8, "zig", b.graph.zig_exe);
     // The sample as every fixture takes it (src/testing/fixture_shape.zig), written before the
@@ -525,10 +531,10 @@ const runners = [_]struct { name: []const u8, query: std.Target.Query }{
 };
 
 /// Adds `toolchain`, which builds the checks for every hosted runner under
-/// `<prefix>/toolchain/<runner>/`, so that one job compiles them and the
-/// others take the result. False while a lazy dependency is still to be fetched.
+/// `<prefix>/<runner>/` (a hosted job builds them into `.preflight-bin`), with no Windows debug
+/// database beside a program, so that one job compiles them and the others take the result. False while a lazy dependency is still to be fetched.
 fn addToolchain(b: *std.Build, wanted: []const u8) bool {
-    const step = b.step("toolchain", "Build the checks and bay for the Linux, macOS and Windows runners, ARM ones included, under <prefix>/toolchain");
+    const step = b.step("toolchain", "Build the checks and bay for the Linux, macOS and Windows runners, ARM ones included, each under <prefix>/<runner>");
     // A run builds the runners its jobs run on (`wanted`, every one when empty): the ci tier has
     // no ARM job, and two ARM builds kept its toolchain past ten minutes.
     var chosen: std.ArrayList(@TypeOf(runners[0])) = .empty;
@@ -554,13 +560,13 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
             pending(b);
             return false;
         } });
-        step.dependOn(&b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("toolchain/{s}", .{runner.name}) } } }).step);
+        step.dependOn(&b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = runner.name } }, .pdb_dir = .disabled }).step);
         // bay sits beside the checks: the runner runs a package developed with it through it.
         const bay = b.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch {
             pending(b);
             return false;
         };
-        step.dependOn(&b.addInstallArtifact(bay.artifact("bay"), .{ .dest_dir = .{ .override = .{ .custom = b.fmt("toolchain/{s}", .{runner.name}) } } }).step);
+        step.dependOn(&b.addInstallArtifact(bay.artifact("bay"), .{ .dest_dir = .{ .override = .{ .custom = runner.name } }, .pdb_dir = .disabled }).step);
     }
     return true;
 }

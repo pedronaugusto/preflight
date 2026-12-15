@@ -3518,16 +3518,18 @@ test "the plan links the macOS targets on a Mac when one of their builds links a
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     const matrix = try src.parseValue(a, result.stdout);
-    // The macOS links are one job, on a Mac since one of them links a framework.
+    // Each macOS link is a job of its own, each on a Mac since one of them links a framework.
+    const targets = [_][]const u8{ "x86_64-macos", "aarch64-macos" };
     var seen: usize = 0;
     for (try src.items(src.get(matrix, "include"))) |job| {
         if (!std.mem.eql(u8, try src.string(src.get(job, "step"), ""), "preflight-link")) continue;
-        try std.testing.expectEqualStrings("SDK link (macOS)", try src.string(src.get(job, "name"), ""));
+        try std.testing.expect(seen < targets.len);
+        try std.testing.expectEqualStrings(try a.print("SDK link (macOS) {s}", .{targets[seen]}), try src.string(src.get(job, "name"), ""));
         try std.testing.expectEqualStrings("macos-latest", try src.string(src.get(job, "os"), ""));
-        try std.testing.expectEqualStrings("x86_64-macos aarch64-macos", try src.string(src.get(job, "targets"), ""));
+        try std.testing.expectEqualStrings(targets[seen], try src.string(src.get(job, "targets"), ""));
         seen += 1;
     }
-    try std.testing.expectEqual(@as(usize, 1), seen);
+    try std.testing.expectEqual(targets.len, seen);
 }
 
 test "toolchain measuring builds without executing and injects shakedown for a consumer" {

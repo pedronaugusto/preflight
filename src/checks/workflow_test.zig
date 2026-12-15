@@ -304,14 +304,8 @@ test "no workflow or action installs a Zig it names itself: every Zig is the job
     try std.testing.expect(read_files > 0);
 }
 
-test "generated caller uses the shared gate and exactly the planned matrices" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const caller = try read(a, ".github/workflows/ci.yml");
-    try contains(caller, "uses: ./.github/workflows/zig.yml");
-    try contains(caller, "preflight-ref: ${{ github.sha }}");
-    try contains(caller, "working-directory: \"sample\"");
+/// preflight's own configuration as `plan` reads it, and the Zig its sample builds with.
+fn ownConfig(a: std.mem.Allocator) !struct { src.Value, []const u8 } {
     var config = try src.parseValue(a, try read(a, "sample/ci/workflow.json"));
     // `plan` reads the macOS targets that link a framework from the sample's build (none
     // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
@@ -323,6 +317,18 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
     const at = (std.mem.find(u8, manifest, field) orelse return error.TestExpectedZig) + field.len;
     const zig = manifest[at..][0..std.mem.findScalar(u8, manifest[at..], '"').?];
     config = try src.with(a, config, matrix.zig_key, .{ .string = zig });
+    return .{ config, zig };
+}
+
+test "generated caller uses the shared gate and exactly the planned matrices" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const caller = try read(a, ".github/workflows/ci.yml");
+    try contains(caller, "uses: ./.github/workflows/zig.yml");
+    try contains(caller, "preflight-ref: ${{ github.sha }}");
+    try contains(caller, "working-directory: \"sample\"");
+    const config, const zig = try ownConfig(a);
     try contains(caller, try a.print("      zig: {s}\n", .{zig}));
     try std.testing.expectEqual(@as(usize, 1), (try matrix.plan(a, config, .fuzz)).len);
     for (std.enums.values(matrix.Tier)) |tier| {
@@ -337,6 +343,26 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
         try std.testing.expect(std.mem.find(u8, caller, try a.print("{t}-compile-matrix", .{tier})) == null);
     }
     try contains(caller, "      held-toolchain: ''\n");
+}
+
+test "a landing lints preflight's own sources in a job of their own, and the job that runs its tests compiles no lint root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config, _ = try ownConfig(a);
+    var lints: usize = 0;
+    var suites: usize = 0;
+    // The sample's own jobs run in `sample`; preflight's own build is the repository's root.
+    for (try matrix.plan(a, config, .ci)) |planned| {
+        if (!std.mem.eql(u8, planned.directory, ".")) continue;
+        if (std.mem.eql(u8, planned.step, "lint-types")) lints += 1;
+        if (!std.mem.eql(u8, planned.step, "verify")) continue;
+        suites += 1;
+        // `verify` holds the whole lint, whose compiled roots no test filter makes smaller.
+        try contains(planned.args, "-Dci-lint=false");
+    }
+    try std.testing.expectEqual(@as(usize, 1), lints);
+    try std.testing.expectEqual(@as(usize, 1), suites);
 }
 
 test "under a tag pin the toolchain job fetches the release's toolchain and refuses another, building nothing; preflight's release and nightly runs offer theirs to the release" {

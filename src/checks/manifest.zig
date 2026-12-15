@@ -29,6 +29,38 @@ pub fn version(c: *src.Context) ![]const u8 {
     return try c.a.dupe(u8, value.string_literal);
 }
 
+/// The Zig the package builds with, by bay's rule (bay's `toolchain.forPackage`): its
+/// `.zig_version`, bay's field, else its `.minimum_zig_version`, exactly; null where it names
+/// neither. The hosted jobs build with it too, so a gate on the machine and the run on GitHub
+/// build with one Zig.
+pub fn buildZig(c: *src.Context, path: []const u8) !?[]const u8 {
+    const manifest = try parsedAt(c, path);
+    for ([_][]const u8{ "zig_version", "minimum_zig_version" }) |wanted| {
+        const value = field(manifest, wanted) orelse continue;
+        if (value != .string_literal) {
+            c.fail("{s}: .{s} is a Zig version, as \"0.17.1\"", .{ path, wanted });
+            return error.InvalidManifest;
+        }
+        return try c.a.dupe(u8, value.string_literal);
+    }
+    return null;
+}
+
+test "the package's Zig is bay's: .zig_version, else .minimum_zig_version, exactly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir) };
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .app, .minimum_zig_version = \"0.17.1\" }" });
+    try std.testing.expectEqualStrings("0.17.1", (try buildZig(&c, "build.zig.zon")).?);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .app, .minimum_zig_version = \"0.17.0\", .zig_version = \"0.17.1\" }" });
+    try std.testing.expectEqualStrings("0.17.1", (try buildZig(&c, "build.zig.zon")).?);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .app }" });
+    try std.testing.expectEqual(null, try buildZig(&c, "build.zig.zon"));
+}
+
 /// The packages the manifest's `.coexist` names, bay's field (which Zig
 /// ignores): packages of which an artifact may link two revisions.
 pub fn coexist(c: *src.Context) ![]const []const u8 {
@@ -88,13 +120,17 @@ test "a manifest declares a package among its dependencies or its development on
 const Parsed = struct { zoir: *const std.zig.Zoir, root: std.zig.Zoir.Node };
 
 fn parsed(c: *src.Context) !Parsed {
-    const text = try c.read("build.zig.zon");
+    return parsedAt(c, "build.zig.zon");
+}
+
+fn parsedAt(c: *src.Context, path: []const u8) !Parsed {
+    const text = try c.read(path);
     if (try zon.source(c.a, text) == null) {
-        c.fail("build.zig.zon: not UTF-8", .{});
+        c.fail("{s}: not UTF-8", .{path});
         return error.InvalidManifest;
     }
     return (try parse(c.a, text)) orelse {
-        c.fail("build.zig.zon: not valid ZON", .{});
+        c.fail("{s}: not valid ZON", .{path});
         return error.InvalidManifest;
     };
 }

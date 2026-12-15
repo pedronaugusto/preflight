@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
     const config = try checks.source.parseValue(a,
-        \\{"shards":{"windows":2},"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"]}
+        \\{"zig":"0.17.1","shards":{"windows":2},"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"]}
     );
     var context: Context = .{ .scratch = .init(init.gpa), .config = config };
     defer context.scratch.deinit();

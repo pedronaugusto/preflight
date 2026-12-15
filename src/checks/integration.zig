@@ -3020,7 +3020,7 @@ test "a test that breaks only under a configuration's option fails the package's
     defer tmp.cleanup();
     const workflow = "{\"configurations\": [{\"name\": \"default\", \"options\": {\"feature\": true}}, {\"name\": \"no-feature\", \"options\": {\"feature\": false}}]}";
     try featureFixture(a, tmp.dir, workflow);
-    const config = try src.parseValue(a, workflow);
+    const config = try src.with(a, try src.parseValue(a, workflow), @import("matrix.zig").zig_key, .{ .string = "0.17.0" });
     const planner = @import("matrix.zig");
     for ([_][]const u8{ "default", "no-feature" }) |name| {
         const job = for (try planner.plan(a, config, .ci)) |each| {

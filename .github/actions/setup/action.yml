@@ -17,8 +17,8 @@ inputs:
     description: What the job's compile is keyed on, the planner's `compile_key` (its arguments less those that change only how its steps run, its targets and directory), so a release run's source checks save the key a ci run's restore; empty for the one job the planner does not plan, the Zig master leg, whose build-key names its one set of arguments
     default: ''
   zig-version:
-    description: The Zig to install, 0.17.0, a verified release a job names (0.17.1), or master; cache keys carry it
-    default: 0.17.0
+    description: The Zig to install, the job's (the package's, or a verified release the job names), or master; cache keys carry it
+    required: true
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''

@@ -7,6 +7,7 @@ const matrix = @import("matrix.zig");
 const heldgit = @import("heldgit.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const family = @import("../family.zig");
+const package_manifest = @import("manifest.zig");
 
 const template = @embedFile("caller.yml");
 /// The line every generated caller starts with, up to how it was generated: the
@@ -191,6 +192,15 @@ pub fn configuration(c: src.Context, path: []const u8) !src.Value {
             return error.InvalidWorkflowConfig;
         };
         if (policy != .null_value) config = try src.with(c.a, config, family.key, policy);
+        // The Zig the package builds with, by bay's rule: every hosted job builds with it.
+        if (src.get(config, matrix.zig_key) != .null_value) {
+            c.report("{s}: `{s}` is the package's own, build.zig.zon's .minimum_zig_version, not set here\n", .{ path, matrix.zig_key });
+            return error.InvalidWorkflowConfig;
+        }
+        // The package's manifest, beside the directory the configuration is in (`ci/`).
+        const package = std.Io.Dir.path.dirname(directory) orelse ".";
+        var reading = c;
+        if (try package_manifest.buildZig(&reading, try std.Io.Dir.path.join(c.a, &.{ package, "build.zig.zon" }))) |zig| config = try src.with(c.a, config, matrix.zig_key, .{ .string = zig });
     }
     return config;
 }
@@ -298,15 +308,16 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
     for (std.enums.values(matrix.Tier)) |tier| {
         const jobs = try matrix.plan(a, config, tier);
         // preflight's own release run builds every runner's toolchain, which its release carries.
-        const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs) else try matrix.toolchainRunners(a, jobs);
+        const package_zig = try matrix.packageZig(a, config);
+        const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs, package_zig) else try matrix.toolchainRunners(a, jobs, package_zig);
         const parts = try matrix.split(a, jobs);
         try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners });
         // A suite compiled apart: its compiles and its jobs, which zig.yml runs after them.
         if (parts.compile.len != 0) try matrices.writer.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@" };
-    const values = [_][]const u8{ workflow, gate, if (own) "${{ github.sha }}" else pin.commit, try src.writeJson(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config), try heldToolchain(a, config, if (own) null else pin.tag) };
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@" };
+    const values = [_][]const u8{ workflow, gate, try matrix.packageZig(a, config), if (own) "${{ github.sha }}" else pin.commit, try src.writeJson(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config), try heldToolchain(a, config, if (own) null else pin.tag) };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -355,7 +366,7 @@ fn heldToolchain(a: std.mem.Allocator, config: src.Value, tag: ?[]const u8) ![]c
 pub fn toolchainRunners(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
     var jobs: std.ArrayList(matrix.Job) = .empty;
     for (std.enums.values(matrix.Tier)) |tier| try jobs.appendSlice(a, try matrix.plan(a, config, tier));
-    return matrix.toolchainRunnerNames(a, jobs.items, .taken);
+    return matrix.toolchainRunnerNames(a, jobs.items, try matrix.packageZig(a, config), .taken);
 }
 
 fn relative(path: []const u8, directory: bool) !void {
@@ -409,7 +420,7 @@ test "caller generation validates pins and output paths before replacing files" 
     try tmp.dir.writeFile(c.io, .{ .sub_path = "kept.yml", .data = "kept\n" });
     for ([_][]const u8{ "../kept.yml", "/kept.yml", ".git/kept.yml", "kept.txt", "sub//kept.yml" }) |path| try std.testing.expectError(error.InvalidWorkflowPath, write(c, path, "changed"));
     try std.testing.expectEqualStrings("kept\n", try c.read("kept.yml"));
-    const config = try src.parseValue(a, "{}");
+    const config = try src.parseValue(a, "{\"zig\":\"0.17.0\"}");
     try std.testing.expectError(error.InvalidPreflightPin, render(a, config, .{ .commit = "main" }, ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null_value, .{ .commit = "" }, ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, "../escape", false, "ci.yml", 0));
@@ -419,7 +430,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try src.parseValue(a, "{\"targets\":[\"x86_64-macos\",\"aarch64-macos\"],\"shards\":{\"windows\":2}}");
+    const config = try src.parseValue(a, "{\"zig\":\"0.17.0\",\"targets\":[\"x86_64-macos\",\"aarch64-macos\"],\"shards\":{\"windows\":2}}");
     const first_pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     const next_pin = "76b1366323da4700bc0dcd3e24f2d7c4ee0e0ce9";
     const first = try render(a, config, .{ .commit = first_pin }, ".", false, "ci.yml", 0);
@@ -461,7 +472,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dependencies = .{ .preflight = .{ .path = \"..\" } } }" });
     try checkPin(&checked, "build.zig.zon", "ci/workflow.json", next_pin);
     // A key the file does not hold is refused by name, never read as nothing.
-    const unknown = try src.parseValue(a, "{\"test_job_timeout\":30}");
+    const unknown = try src.parseValue(a, "{\"zig\":\"0.17.0\",\"test_job_timeout\":30}");
     try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, .{ .commit = first_pin }, ".", false, "ci.yml", 0));
     try std.testing.expect(std.mem.find(u8, matrix.problem, "test_job_timeout") != null);
 }
@@ -492,7 +503,7 @@ test "caller output refuses symlink files and directories and propagates write f
 }
 
 fn allocationRender(a: std.mem.Allocator) !void {
-    var parsed = try src.parsedValue(a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}");
+    var parsed = try src.parsedValue(a, "{\"zig\":\"0.17.0\",\"targets\":[\"x86_64-macos\"],\"shards\":{\"windows\":2}}");
     defer parsed.deinit();
     // Rendering uses an arena by contract. Exercise each allocation in the
     // arena's growth, and verify its error cleanup against the leak checker.
@@ -513,7 +524,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const base = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
+    const base = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
     try keepsEveryJob("", base, &.{});
     try keepsEveryJob(base, base, &.{});
     // What an earlier generator wrote goes with it.
@@ -521,7 +532,7 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     const own = try std.mem.concat(a, u8, &.{ base, "  sizes:  # kept\n    needs: gate\n    runs-on: ubuntu-latest\n" });
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, base, &.{}));
     // Declared, the job is a gate job: in the matrices, with no job of its own to keep.
-    const declared = try render(a, try src.parseValue(a, "{\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
+    const declared = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, declared, "\"step\":\"check-sizes\"") != null);
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, declared, &.{}));
     // Named to go, it goes.
@@ -534,7 +545,7 @@ test "every caller runs the ci tier on each push to a land/ branch and pull requ
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const plain = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
+    const plain = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
     try std.testing.expect(std.mem.find(u8, plain, "    branches: ['land/**']\n") != null);
     // main takes only fast-forwards of green land/ heads: a push there would run their commits again.
     try std.testing.expect(std.mem.find(u8, plain, "branches: [main") == null);
@@ -559,7 +570,7 @@ test "every caller runs the ci tier on main weekly, Monday at 03 UTC at its nigh
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
     for ([_]u64{ 0x1234, 42, 7 }) |seed| {
-        const text = try render(a, try src.parseValue(a, "{}"), .{ .commit = pin }, ".", false, "ci.yml", seed);
+        const text = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, ".", false, "ci.yml", seed);
         const week = try weekly(a, seed);
         const night = try nightly(a, seed);
         // The two schedules, the nightly's daily and the ci tier's on Mondays, are distinct crons

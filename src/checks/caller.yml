@@ -50,6 +50,8 @@ jobs:
     with:
       tier: ${{ github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}
       working-directory: @DIRECTORY@
+      # The Zig the package builds with, build.zig.zon's, which bay builds with on the machine.
+      zig: @ZIG@
       preflight-ref: @PIN@
 @MATRICES@      fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}
       held-git: @HELD_GIT@

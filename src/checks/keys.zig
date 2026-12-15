@@ -27,7 +27,7 @@ const written = [_][]const u8{
 };
 
 /// Added as the planner reads the file, never written in it.
-const planned = [_][]const u8{ "sdk_targets", "policy", "fuzzed" };
+const planned = [_][]const u8{ "sdk_targets", "policy", "fuzzed", "zig" };
 
 pub const File = enum { preflight, workflow };
 

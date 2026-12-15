@@ -55,10 +55,35 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
     }
 }
 
-/// The Zig version the machines' own Zig builds are pinned at (`zig_riscv64_linux`,
-/// `zig_x86_64_freebsd` in preflight's manifest): ziglang.org's release builds for each
-/// machine's target.
-pub const guest_zig_version = "0.17.0";
+/// The dependency of preflight's manifest that pins `kind`'s machine's own Zig at `version`,
+/// ziglang.org's release build for the machine's target: one for each Zig release preflight
+/// verifies (`zig_version.releases`), so a run of either Zig is given its own on the machine.
+pub fn guestZigName(a: std.mem.Allocator, kind: Kind, version: []const u8) ![]const u8 {
+    const name = try a.print("zig_{s}_{s}", .{ switch (kind) {
+        .riscv64_linux => "riscv64_linux",
+        .x86_64_freebsd => "x86_64_freebsd",
+    }, version });
+    std.mem.replaceScalar(u8, name, '.', '_');
+    return name;
+}
+
+test "each machine's own Zig is pinned for every Zig release preflight verifies, and for no other" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "build.zig.zon", a, .limited(1 << 20));
+    for (std.enums.values(Kind)) |kind| for (@import("zig_version.zig").releases) |release| {
+        const name = try guestZigName(a, kind, release);
+        if (std.mem.find(u8, manifest, try a.print(".{s} = .{{", .{name})) == null) {
+            std.debug.print("build.zig.zon pins no .{s}\n", .{name});
+            return error.TestUnexpectedResult;
+        }
+        // Its archive is that release's, for the machine's target.
+        const at = std.mem.find(u8, manifest, try a.print(".{s} = .{{", .{name})).?;
+        try std.testing.expect(std.mem.find(u8, manifest[at..][0..256], try a.print("/download/{s}/zig-", .{release})) != null);
+    };
+    try std.testing.expectEqualStrings("zig_x86_64_freebsd_0_17_1", try guestZigName(a, .x86_64_freebsd, "0.17.1"));
+}
 
 /// The machine's own Zig, a directory holding `zig` and `lib`, where one of `runs` names the
 /// build's Zig: an argument that is the build's Zig is the machine's Zig, for the machine's
@@ -86,19 +111,25 @@ const GuestZig = union(enum) {
 fn guestZig(b: *std.Build, tests: *std.Build.Step, pkg: *std.Build, kind: Kind, runs: []const *std.Build.Step.Run) GuestZig {
     for (runs) |run| {
         if (!namesZig(b, run)) continue;
-        if (!std.mem.eql(u8, builtin.zig_version_string, guest_zig_version)) {
-            tests.dependOn(&b.addFail(b.fmt("ci-vm: a run names the build's Zig, {s}, and the machine's own Zig is pinned at {s}: build with Zig {s}, or pin the machines' Zig at this version", .{ builtin.zig_version_string, guest_zig_version, guest_zig_version })).step);
+        // The machine's Zig is the build's own release: a build of another (Zig master) has
+        // none pinned, and is refused by name.
+        const name = guestZigName(b.allocator, kind, builtin.zig_version_string) catch @panic("OOM");
+        if (!pinned(pkg, name)) {
+            tests.dependOn(&b.addFail(b.fmt("ci-vm: a run names the build's Zig, {s}, and preflight pins the machine's own Zig only for the releases it verifies ({s}): build with one of them", .{ builtin.zig_version_string, @import("zig_version.zig").supported })).step);
             return .unavailable;
         }
         // Fetched on first use: a build that asks for it configures again once it lands. Zig
         // roots the package at the release archive's one top directory.
-        const release = pkg.dependencyLazy(switch (kind) {
-            .riscv64_linux => "zig_riscv64_linux",
-            .x86_64_freebsd => "zig_x86_64_freebsd",
-        }, .{}) catch return .unavailable;
+        const release = pkg.dependencyLazy(name, .{}) catch return .unavailable;
         return .{ .machine = release.path(".") };
     }
     return .unnamed;
+}
+
+/// Whether preflight's manifest declares the dependency `name`.
+fn pinned(pkg: *std.Build, name: []const u8) bool {
+    for (pkg.available_deps) |dep| if (std.mem.eql(u8, dep[0], name)) return true;
+    return false;
 }
 
 /// Whether one of `run`'s arguments is the build's Zig.

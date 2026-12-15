@@ -619,8 +619,9 @@ path in its library (`.zig_lib`) is the machine's own Zig: ziglang.org's build o
 version for the machine's target, pinned by hash in preflight's manifest and fetched only
 by a run that names it. A program that
 compiles with the Zig it is handed (glint's soundness suite) runs it there; the host's
-would not start. A build whose Zig is another version than the machines' (0.17.0) is
-refused by name.
+would not start. preflight pins each machine's Zig for every release it verifies (0.17.0
+and 0.17.1), and the machine takes the build's own: a build of another Zig is refused by
+name.
 
 The machine is Alpine's minimal system. Tests that need more of it, such as `git` or
 `openssl`, name Alpine's packages in `vm_packages`; Alpine's own `apk` installs them
@@ -782,8 +783,14 @@ job of the package's own to another tier.
 
 The nightly tier's Zig master job, the next release in development, never blocks: the run's
 summary reports its result, and a break is a note for the next port's rewrite table.
-The setup action takes `zig-version` (0.17.0, or master), and its cache keys
-carry it, and its output `tools-hit` says whether the external tools came from
+Every hosted job builds with the package's own Zig, the one bay builds it with on the
+machine: build.zig.zon's `.zig_version`, else its `.minimum_zig_version`, exactly, which
+`generate` writes into the caller (`zig:`), or a verified release a job of the package's own
+names (`zig` in ci/workflow.json). Each job takes its runner's toolchain built with that Zig,
+`<runner>-zig-<version>`, and no workflow names a Zig of its own, so the hosted jobs and a
+local gate never build with different ones. A package whose manifest names no Zig, or one
+preflight does not verify, is refused at `generate`. The setup action takes `zig-version`
+(the job's Zig, or master), and its cache keys carry it, and its output `tools-hit` says whether the external tools came from
 their cache. The shared workflow runs external-tool setup separately, with up to
 three attempts of five minutes each; on a tools-cache miss the first attempt has
 thirty, since the setup step then builds the tools cold. A hung `apt-get update`

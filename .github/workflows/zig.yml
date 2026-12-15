@@ -9,6 +9,10 @@ on:
       working-directory:
         type: string
         default: .
+      zig:
+        description: The Zig the package builds with, build.zig.zon's (bay's rule), which every job installs unless its matrix entry names another verified release; the caller's generate writes it
+        type: string
+        required: true
       preflight-ref:
         type: string
         required: true
@@ -171,11 +175,11 @@ jobs:
       matrix:
         runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.tier == 'fuzz' && inputs.fuzz-runners || inputs.ci-runners) }}
     steps:
-      # The runner's jobs' Zig: the hosted jobs' own, or the verified release
-      # `<runner>-zig-<version>` names, as the toolchain action builds with.
+      # The runner's jobs' Zig, the verified release `<runner>-zig-<version>` names, as the
+      # toolchain action builds with: no other, so a name that names none installs nothing.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: ${{ endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' || '0.17.0' }}
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
           use-cache: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -187,7 +191,7 @@ jobs:
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
       - uses: ./.preflight/.github/actions/maker
         with:
-          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' || '0.17.0' }}
+          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
           publish: zig-maker-${{ matrix.runner }}
           label: ${{ matrix.runner }}
@@ -213,11 +217,11 @@ jobs:
       # The Zig that unpacks the checks (`zig run`), which a documentation generator may run too.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: ${{ inputs.zig }}
           use-cache: false
       - uses: ./.preflight/.github/actions/prebuilt
         with:
-          toolchain: toolchain-${{ inputs.preflight-ref }}-linux
+          toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
       # The run checks the package with the preflight its manifest pins: a caller not made
       # again at a re-pin would run an older preflight than the build calls.
       - name: Check the package pins the preflight this caller runs
@@ -281,7 +285,7 @@ jobs:
           compile-key: ${{ matrix.compile_key }}
           # The job's Zig: the hosted jobs' own, or the verified release a job of the package's
           # own names (`zig`), whose toolchain the planner names in its matrix entry.
-          zig-version: ${{ matrix.zig || '0.17.0' }}
+          zig-version: ${{ matrix.zig }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
           # And the Maker its kind of runner compiled (the maker job).
@@ -600,7 +604,7 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          version: 0.17.0
+          version: ${{ inputs.zig }}
           use-cache: false
       - uses: ./.preflight/.github/actions/prebuilt
         id: bay
@@ -608,7 +612,7 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         with:
-          toolchain: toolchain-${{ inputs.preflight-ref }}-linux
+          toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
       # A build's deadline: with Zig master's products cache cold, the setup compiles
       # preflight's checks with that Zig.
       - uses: ./.preflight/.github/actions/setup
@@ -765,11 +769,11 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: ${{ inputs.zig }}
           use-cache: false
       - uses: ./.preflight/.github/actions/prebuilt
         with:
-          toolchain: toolchain-${{ inputs.preflight-ref }}-linux
+          toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: ${{ inputs.tier == 'nightly' }}
         with:
@@ -814,11 +818,11 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: ${{ inputs.zig }}
           use-cache: false
       - uses: ./.preflight/.github/actions/prebuilt
         with:
-          toolchain: toolchain-${{ inputs.preflight-ref }}-linux
+          toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
       - name: Every job had a runner
         env:
           GITHUB_TOKEN: ${{ github.token }}

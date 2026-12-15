@@ -87,7 +87,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
 
 /// A package at `dir` pinned to preflight by `url`'s ref, its configuration `config`.
 fn package(dir: std.Io.Dir, a: std.mem.Allocator, ref: []const u8, config: []const u8) !src.Context {
-    try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dev_dependencies = .{{ .preflight = .{{ .url = \"git+https://github.com/pedronaugusto/preflight{s}\" }} }} }}", .{ref}) });
+    try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .minimum_zig_version = \"0.17.0\", .dev_dependencies = .{{ .preflight = .{{ .url = \"git+https://github.com/pedronaugusto/preflight{s}\" }} }} }}", .{ref}) });
     try dir.createDirPath(std.testing.io, "ci");
     try dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = config });
     return .{ .a = a, .io = std.testing.io, .dir = .of(dir), .zig = try zig(a) };
@@ -103,7 +103,7 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
-    const config = try c.options("ci/workflow.json");
+    const config = try workflow.configuration(c, "ci/workflow.json");
     const runners = try workflow.toolchainRunners(a, config);
     // A package with no jobs of its own takes the hosted runners' toolchains of the ci tier and the nightly.
     for (runners) |runner| try release(tmp.dir, a, "v9.9.9", runner, &.{.{ "preflight", runner }});

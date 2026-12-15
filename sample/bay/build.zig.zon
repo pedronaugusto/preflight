@@ -1,7 +1,7 @@
 .{
     .name = .bay_sample,
     .version = "0.0.0",
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = 0x5bcbed59286b741b,
     .paths = .{ "build.zig", "build.zig.zon", "src" },
     .dependencies = .{

@@ -7,6 +7,7 @@
 const std = @import("std");
 const seam = @import("input.zig");
 const src = @import("source.zig");
+const matrix = @import("matrix.zig");
 const test_options = @import("test_options");
 const workflow = @import("workflow.zig");
 const attributes = @import("attributes.zig");
@@ -43,13 +44,14 @@ const Package = struct {
         try p.git(&.{ "init", "-q", "-b", "main" });
         for ([_][2][]const u8{ .{ "user.name", "Preflight" }, .{ "user.email", "preflight@example.invalid" }, .{ "commit.gpgsign", "false" }, .{ "tag.gpgsign", "false" } }) |setting|
             try p.git(&.{ "config", setting[0], setting[1] });
-        try p.write("build.zig.zon", if (developed == .bay) ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .paths = .{\"\"},\n    .dev_dependencies = .{\n        .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ pin ++ "\", .hash = \"preflight-0.1.0-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\" },\n    },\n}\n" else ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .paths = .{\"\"},\n    .dependencies = .{\n        .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ pin ++ "\", .hash = \"preflight-0.1.0-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\", .lazy = true },\n    },\n}\n");
+        try p.write("build.zig.zon", if (developed == .bay) ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{\"\"},\n    .dev_dependencies = .{\n        .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ pin ++ "\", .hash = \"preflight-0.1.0-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\" },\n    },\n}\n" else ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{\"\"},\n    .dependencies = .{\n        .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ pin ++ "\", .hash = \"preflight-0.1.0-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\", .lazy = true },\n    },\n}\n");
         try p.write("build.zig", "pub fn build(b: *@import(\"std\").Build) void {\n    _ = b.addModule(\"pkg\", .{ .root_source_file = b.path(\"src/a.zig\") });\n}\n");
         try p.write("src/a.zig", "pub fn run(size: usize) void {\n    _ = size;\n}\n");
         try p.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n");
         const config = "{}\n";
         try p.write("ci/workflow.json", config);
-        const parsed = try src.parseValue(a, config);
+        // The plan carries the manifest's Zig, as `workflow.configuration` reads it.
+        const parsed = try src.with(a, try src.parseValue(a, config), matrix.zig_key, .{ .string = "0.17.0" });
         try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, ".", &problem));

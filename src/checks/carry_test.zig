@@ -78,11 +78,12 @@ test "the toolchain travels as one tar: each program executable where a job unpa
 }
 
 /// The fake Actions API, test code: one connection per answer, in order; each request's line
-/// and whether it carried the token kept for the test to read.
-const Fake = struct {
-    const Answer = struct { status: []const u8, body: []const u8, location: []const u8 = "" };
+/// and whether it carried the token kept for the test to read. It answers JSON in gzip where the
+/// request takes it, as GitHub's does.
+pub const Fake = struct {
+    pub const Answer = struct { status: []const u8, body: []const u8, location: []const u8 = "", content_type: []const u8 = "" };
 
-    fn serve(server: *std.Io.net.Server, answers: []const Answer, seen: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {
+    pub fn serve(server: *std.Io.net.Server, answers: []const Answer, seen: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {
         const io = std.testing.io;
         for (answers) |answer| {
             const stream = try server.accept(io);
@@ -91,20 +92,34 @@ const Fake = struct {
             var reader = stream.reader(io, &in);
             var line: ?[]const u8 = null;
             var bearer = false;
+            var gzip = false;
             while (true) {
                 const header = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
                 if (header.len == 0) break;
+                if (std.ascii.startsWithIgnoreCase(header, "accept-encoding:") and std.mem.find(u8, header, "gzip") != null) gzip = true;
                 if (line == null) line = try gpa.dupe(u8, header) else if (std.ascii.eqlIgnoreCase(header, "authorization: Bearer t")) bearer = true;
             }
             try seen.append(gpa, try gpa.print("{s}{s}", .{ line.?, if (bearer) " (token)" else "" }));
             var out: [256]u8 = undefined;
             var writer = stream.writer(io, &out);
-            try writer.interface.print("HTTP/1.1 {s}\r\ncontent-length: {d}\r\nconnection: close\r\n", .{ answer.status, answer.body.len });
+            gzip = gzip and std.mem.startsWith(u8, answer.body, "{");
+            const body = if (gzip) try gzipped(gpa, answer.body) else answer.body;
+            try writer.interface.print("HTTP/1.1 {s}\r\ncontent-length: {d}\r\nconnection: close\r\n", .{ answer.status, body.len });
+            if (gzip) try writer.interface.writeAll("content-encoding: gzip\r\n");
+            if (answer.content_type.len > 0) try writer.interface.print("content-type: {s}\r\n", .{answer.content_type});
             if (answer.location.len > 0) try writer.interface.print("location: {s}\r\n", .{answer.location});
-            try writer.interface.print("\r\n{s}", .{answer.body});
+            try writer.interface.print("\r\n{s}", .{body});
             try writer.interface.flush();
             try stream.shutdown(io, .send);
         }
+    }
+
+    fn gzipped(gpa: std.mem.Allocator, body: []const u8) ![]const u8 {
+        var out: std.Io.Writer.Allocating = try .initCapacity(gpa, 4096);
+        var compress: std.compress.flate.Compress = try .init(&out.writer, try gpa.alloc(u8, std.compress.flate.max_window_len), .gzip, .default);
+        try compress.writer.writeAll(body);
+        try compress.finish();
+        return out.written();
     }
 
     /// `answers` served to the toolchain job's program asking for `name`: its outcome, its
@@ -169,6 +184,8 @@ test "the toolchain job takes preflight's newest unexpired toolchain of the comm
         const ran, const output, _ = try Fake.take(a, root, &.{.{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":5,\"expired\":true}]}" }});
         try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
         try std.testing.expectEqualStrings("found=false\n", output);
+        // Said as what it is, and not as a failure to take one.
+        try std.testing.expectEqualStrings("published-fetch: no published toolchain-abc-linux; building it\n", ran.stderr);
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin", .{}));
     }
 }

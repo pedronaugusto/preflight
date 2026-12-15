@@ -264,6 +264,8 @@ pub fn dev(b: *std.Build, _: type) void {
     // The held toolchain's tests run the program the toolchain job runs (`zig run`): Debug, as there.
     const held_fetch = b.addExecutable(.{ .name = "preflight-held-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/held_fetch.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("held_fetch", held_fetch.getEmittedBin());
+    const packages_fetch = b.addExecutable(.{ .name = "preflight-packages-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/packages_fetch.zig"), .target = target, .optimize = .debug }) });
+    options.addOptionPath("packages_fetch", packages_fetch.getEmittedBin());
     // The programs every hosted job carries its toolchain with (`zig run`), and the one the
     // toolchain job takes preflight's published toolchain with: Debug, as there.
     const carry = b.addExecutable(.{ .name = "preflight-carry", .root_module = b.createModule(.{ .root_source_file = package.path("src/carry.zig"), .target = target, .optimize = .debug }) });

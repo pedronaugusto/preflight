@@ -33,9 +33,10 @@ pub fn location(a: std.mem.Allocator, base: []const u8, tag: []const u8, runner:
 /// or what Zig said where it failed otherwise.
 pub const Fetched = union(enum) { hash: []const u8, missing, failed: []const u8 };
 
-/// How many times a fetch is tried, the network failing it, and the wait before each retry.
+/// How many times a fetch is tried, the network failing it.
 pub const attempts = 3;
-const backoff = [_]Io.Duration{ .fromSeconds(5), .fromSeconds(15) };
+/// The wait before each retry.
+pub const backoff = [_]Io.Duration{ .fromSeconds(5), .fromSeconds(15) };
 
 comptime {
     std.debug.assert(backoff.len == attempts - 1);
@@ -49,7 +50,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, envi
     var said: []const u8 = "";
     for (0..attempts) |attempt| {
         if (attempt != 0) try Io.sleep(io, backoff[attempt - 1], .awake);
-        const ran = try input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch);
+        const ran = try input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch, .none);
         const hash = std.mem.trim(u8, ran.stdout, " \t\r\n");
         if (ran.term == .exited and ran.term.exited == 0 and isHash(hash)) return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");

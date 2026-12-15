@@ -1,0 +1,114 @@
+//! What a hosted job with none of preflight's programs yet fetches before it builds preflight
+//! (`packages_fetch.zig`): the real Zig, a package whose lazy dependency a server here holds,
+//! and the build after it with no server to ask.
+const std = @import("std");
+const test_options = @import("test_options");
+const seam = @import("input.zig");
+const Fake = @import("carry_test.zig").Fake;
+
+fn program(a: std.mem.Allocator, built: []const u8) ![]const u8 {
+    return std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, built, a);
+}
+
+/// A package's manifest, the fingerprint Zig asks of its name in it.
+fn manifest(a: std.mem.Allocator, name: []const u8, dependencies: []const u8) ![]const u8 {
+    const fingerprint = (@as(u64, std.hash.Crc32.hash(name)) << 32) | 7;
+    return a.print(".{{ .name = .{s}, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .dependencies = .{{{s}}}, .paths = .{{\"\"}} }}\n", .{ name, fingerprint, dependencies });
+}
+
+/// This process's environment with no proxy, and the run's own cache of Zig's, so the Zig a test
+/// runs compiles no build runner of its own.
+fn environment(a: std.mem.Allocator) !std.process.Environ.Map {
+    var env = try std.testing.environ.createMap(a);
+    for (proxies) |name| _ = env.swapRemove(name);
+    try env.put("ZIG_GLOBAL_CACHE_DIR", try program(a, test_options.zig_global_cache));
+    return env;
+}
+const proxies = [_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" };
+
+test "the packages a build asks for are fetched before it, a failed try made again, and the build then runs with the network refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env = try environment(a);
+    // The dependency, its bytes this run's own: no store holds it yet.
+    try tmp.dir.createDirPath(io, "lib");
+    try tmp.dir.createDirPath(io, "app");
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/build.zig.zon", .data = try manifest(a, "lib", "") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/word.txt", .data = root });
+    const zig = test_options.zig;
+    // Hashed in a store of its own, which the build never reads.
+    var apart = try env.clone(a);
+    try apart.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ root, "apart" }));
+    const hashed = try seam.build(a, io, .{ .argv = &.{ zig, "fetch", "../lib" }, .cwd = .{ .path = try std.Io.Dir.path.join(a, &.{ root, "app" }) }, .environ_map = &apart });
+    const hash = std.mem.trim(u8, hashed.stdout, " \r\n");
+    try std.testing.expect(std.mem.startsWith(u8, hash, "lib-0.1.0-"));
+    const archived = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.carry), "pack", "lib", "lib.tar.gz" }, .cwd = .{ .path = root } });
+    try std.testing.expect(archived.term == .exited and archived.term.exited == 0);
+
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    const url = try a.print("http://127.0.0.1:{d}/lib.tar.gz", .{server.socket.address.getPort()});
+    try tmp.dir.writeFile(io, .{ .sub_path = "app/build.zig.zon", .data = try manifest(a, "app", try a.print(" .lib = .{{ .url = \"{s}\", .hash = \"{s}\", .lazy = true }} ", .{ url, hash })) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app/build.zig", .data =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const asked = b.option(bool, "word", "Install the dependency's word") orelse false;
+        \\    if (!asked) return;
+        \\    const lib = b.dependencyLazy("lib", .{}) catch return;
+        \\    b.getInstallStep().dependOn(&b.addInstallFile(lib.path("word.txt"), "word.txt").step);
+        \\}
+        \\
+    });
+    const build = [_][]const u8{ "--build-file", "app/build.zig", "-Dword=true" };
+    const fetcher = try program(a, test_options.packages_fetch);
+    var seen: std.ArrayList([]const u8) = .empty;
+    const fetched = fetched: {
+        defer server.deinit(io);
+        const answers = [_]Fake.Answer{ .{ .status = "503 Service Unavailable", .body = "" }, .{ .status = "200 OK", .content_type = "application/gzip", .body = try seam.file(io, tmp.dir, "lib.tar.gz", a, .program) } };
+        const serving = try std.Thread.spawn(.{}, Fake.serve, .{ &server, &answers, &seen, a });
+        defer serving.join();
+        break :fetched try seam.build(a, io, .{ .argv = &([_][]const u8{ fetcher, "--zig", zig, "--wait", "0", "--" } ++ build), .cwd = .{ .path = root }, .environ_map = &env });
+    };
+    defer dropped(a, env.get("ZIG_GLOBAL_CACHE_DIR").?, hash);
+    if (fetched.term != .exited or fetched.term.exited != 0) std.debug.print("{s}\n", .{fetched.stderr});
+    try std.testing.expect(fetched.term == .exited and fetched.term.exited == 0);
+    try std.testing.expect(std.mem.find(u8, fetched.stderr, "packages-fetch: try 2/3") != null);
+    try std.testing.expectEqual(@as(usize, 2), seen.items.len);
+    // It built nothing.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "app/zig-out", .{}));
+
+    // The server is gone, and whatever else is asked for is refused.
+    for (proxies) |name| try env.put(name, "http://127.0.0.1:9");
+    const ran = try seam.build(a, io, .{ .argv = &([_][]const u8{ zig, "build" } ++ build), .cwd = .{ .path = root }, .environ_map = &env });
+    if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+    try std.testing.expectEqualStrings(root, try seam.file(io, tmp.dir, "app/zig-out/word.txt", a, .record));
+}
+
+/// Takes the test's package out of the run's store, where no other build asks for it.
+fn dropped(a: std.mem.Allocator, global: []const u8, hash: []const u8) void {
+    const path = std.Io.Dir.path.join(a, &.{ global, "p", a.print("{s}.tar.gz", .{hash}) catch return }) catch return;
+    std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch return;
+}
+
+test "a fetch that fails every try says so, with Zig's own words" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env = try environment(a);
+    const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", test_options.zig, "--wait", "0", "--", "--build-file", "absent/build.zig" }, .cwd = .{ .path = root }, .environ_map = &env });
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: try 3/3\n") != null);
+    const last = std.mem.find(u8, ran.stderr, "packages-fetch: the packages preflight's build asks for could not be fetched, 3 tries: ") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, ran.stderr[last..], "absent") != null);
+}

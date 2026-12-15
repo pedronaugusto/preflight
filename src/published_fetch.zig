@@ -103,10 +103,13 @@ fn send(client: *std.http.Client, a: std.mem.Allocator, uri: std.Uri, authorizat
         },
         else => return error.UnexpectedStatus,
     }
+    // GitHub's API answers in gzip, which std's client asks for.
     var transfer: [64]u8 = undefined;
+    var decompress: std.http.Decompress = undefined;
+    const window = try a.alloc(u8, std.compress.flate.max_window_len);
     var body: std.Io.Writer.Allocating = .init(a);
-    _ = response.reader(&transfer).streamRemaining(&body.writer) catch |err| switch (err) {
-        error.ReadFailed => return response.bodyErr().?,
+    _ = response.readerDecompressing(&transfer, &decompress, window).streamRemaining(&body.writer) catch |err| switch (err) {
+        error.ReadFailed => return response.bodyErr() orelse error.UnreadableBody,
         else => |e| return e,
     };
     return .{ .body = body.written() };

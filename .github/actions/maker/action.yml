@@ -24,7 +24,9 @@ runs:
   using: composite
   steps:
     # Zig compiles its Maker for the machine it runs on, and its cache digest takes that machine
-    # as Zig finds it, by the detection preflight names it with (`checks/maker.zig`).
+    # as Zig finds it, by the detection preflight names it with (`checks/maker.zig`). A job with
+    # none of preflight's programs builds preflight here first, so the packages its builds ask
+    # for are fetched here, each try bounded and a failed one made again (`packages_fetch.zig`).
     - name: Find the machine Zig builds for
       id: native
       shell: bash
@@ -34,6 +36,7 @@ runs:
         if [ -n "$PREBUILT" ]; then
           preflight maker machine
         else
+          zig run "$GITHUB_WORKSPACE/.preflight/src/packages_fetch.zig" -- -- --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE"
           zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE" maker -- machine
         fi
     - name: Restore Zig's Maker for this machine

@@ -57,6 +57,15 @@ runs:
         GH_TOKEN: ${{ github.token }}
         NAME: toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}
       run: zig run .preflight/src/published_fetch.zig -- "$NAME" .preflight-bin
+    # The packages that build asks for, fetched first with each try bounded and a failed one made
+    # again, so the build never goes to the network: one DNS miss in Zig's own fetch ended
+    # shuttle's nightly 49518400517, its four other toolchains cancelled with it.
+    - name: Fetch what the toolchain's build asks for
+      if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
+      shell: bash
+      env:
+        RUNNER: ${{ inputs.runner }}
+      run: zig run .preflight/src/packages_fetch.zig -- -- --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
     # Built where the jobs take it, .preflight-bin/<runner>, each program with no Windows
     # debug database beside it.
     - name: Build the toolchain for the runner

@@ -282,18 +282,29 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const config_text: ?[]const u8 = if (try c.exists(args.config)) try c.read(args.config) else null;
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
     if (args.zig_exe) |zig| c.zig = zig;
-    // A caller other than generate makes would have the hosted runs check other jobs than
-    // ci/workflow.json declares: refused here, before a push, not first at a release's gate.
-    try checks.caller.lintCaller(c, sdkTargets);
     // Each stage that runs a build is a phase, as the source checks are (`lint`).
     const log = checks.phases.Log.init(init.environ_map);
+    // A caller other than generate makes would have the hosted runs check other jobs than
+    // ci/workflow.json declares: refused here, before a push, not first at a release's gate.
+    if (args.half != .types) {
+        const timer = checks.phases.Timer.begin(c.*, "the hosted caller");
+        try checks.caller.lintCaller(c, sdkTargets);
+        timer.end(c.*, log);
+    }
     // `fix`: a form this Zig took out of the language does not parse, so neither the configured
     // build nor the compiled roots would read its file; glint's rewrite of it goes first.
     if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, config), try checks.glint.policy.vendoredCopies(c.a, config_text));
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);
-    try hostedRefusals(c, snapshot, args.build_option);
+    if (args.half != .types) {
+        // A configure for each set of options the hosted jobs pass: relic's cold source checks
+        // spent 81 s here unnamed (run 49436967923).
+        timer = .begin(c.*, "the hosted jobs' configured builds");
+        try hostedRefusals(c, snapshot, args.build_option);
+        timer.end(c.*, log);
+    }
+    timer = .begin(c.*, "the sources");
     const steps = try testSteps(c, config, args.test_step);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
     var root_values: std.ArrayList(src.Value) = .empty;
@@ -327,6 +338,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         }) });
     }
     config = try src.with(a, config, "unrun_test_roots", .{ .array = unrun_values.items });
+    timer.end(c.*, log);
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
     // The modules of the build for each target the CI runs, beside this machine's: a module only
     // one target's build adds is linted on every run, and an import of it names a module.
@@ -353,12 +365,13 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const exported = try modules(a, args.module);
     const exported_roots = try a.alloc([]const u8, exported.len);
     for (exported_roots, exported) |*root, module| root.* = module.root;
-    const compiled = if (args.skip_glint) args.compiled else built: {
+    const compiled = if (args.half == .source) args.compiled else built: {
         timer = .begin(c.*, "compiled roots");
         defer timer.end(c.*, log);
         break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
     };
-    try lint(c, init.gpa, config, config_text, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .skip_glint = args.skip_glint, .compiled = compiled }, log);
+    try lint(c, init.gpa, config, config_text, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
+    if (args.half == .types) return;
     try facts.revisions.check(c, &snapshot.config, snapshot.package, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
@@ -602,18 +615,19 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text: ?[]const u8, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, skip_glint: bool = false, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text: ?[]const u8, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
     if (c.errors != 0) return;
-    try checks.fuzz.summary(c, sources, tests, config, c.summary_path);
-    // Without glint (`-Dci-lint=false`) the rest of the source checks still run.
-    if (!mode.skip_glint) {
+    if (mode.half != .types) try checks.fuzz.summary(c, sources, tests, config, c.summary_path);
+    // Without glint (`-Dci-lint=false`, the source half) the rest of the source checks still
+    // run; the types half is glint's alone.
+    if (mode.half != .source) {
         const timer = stage(c, "glint");
         try checks.glint.check(c, .{ .gpa = gpa, .config = config_text, .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
         timer.end(c.*, log);
-        if (c.errors != 0) return;
+        if (c.errors != 0 or mode.half == .types) return;
     }
     var timer = stage(c, "namespace layout");
     try checks.policy.layout(c, sources, config, build.modules);

@@ -147,7 +147,11 @@ with no name. A crash's report reaches the build whole either way.
 ruling still runs the other source checks beside its tests (formatting, the declared
 structure, test imports, namespace layout, package paths, and the documented snippets). The
 hosted test jobs run `ci-test`, the tests alone, on each system; the source checks, which
-read the same files on every system, run once, in the source checks job.
+read the same files on every system, run once. The lint has two halves: `lint -Dci-lint=false`
+runs every source check but glint's, the configures of the hosted jobs' builds among them, and
+`lint-types` compiles the roots glint takes its types from and runs glint's lint over them.
+`lint` runs both; the hosted plan runs each in a job of its own, as a cold compile of the roots
+and the configures together outran one job (relic's source checks, run 49436967923).
 Compiled caches never skip test execution: each gate runs the test binaries even
 when their build products are already available.
 

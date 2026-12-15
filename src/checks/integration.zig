@@ -488,6 +488,35 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
+test "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
+    // A site only the types half decides: a pointer conversion a compiled root holds (P007).
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    const types = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint-types"}), .cwd = .{ .dir = tmp.dir } });
+    const decided = std.mem.find(u8, types.stderr, "P007: src/sample.zig:") != null;
+    // None of the source half: neither its checks nor the hosted jobs' configures.
+    const sourced = std.mem.find(u8, types.stderr, "preflight: namespace layout") != null or std.mem.find(u8, types.stderr, "the hosted jobs' configured builds") != null;
+    if (!decided or sourced) std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(decided and !sourced);
+    try std.testing.expect(types.term != .exited or types.term.exited != 0);
+    const rest = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    // Every other check ran, timed, and no root was compiled for glint, which never ran.
+    const ran = std.mem.find(u8, rest.stderr, "preflight: namespace layout") != null and std.mem.find(u8, rest.stderr, "preflight: phase the hosted jobs' configured builds") != null;
+    const typed = std.mem.find(u8, rest.stderr, "phase compiled roots") != null or std.mem.find(u8, rest.stderr, "P007: src/sample.zig:") != null;
+    if (!ran or typed or rest.term != .exited or rest.term.exited != 0) std.debug.print("{s}", .{rest.stderr});
+    try std.testing.expect(ran and !typed);
+    try std.testing.expect(rest.term == .exited and rest.term.exited == 0);
+}
+
 test "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

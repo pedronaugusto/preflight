@@ -146,7 +146,7 @@ test "lint refuses a stale caller before a push, not first at a release's gate, 
     // strand's case: ci/workflow.json changed, the caller never generated again.
     try p.write("ci/workflow.json", "{\"targets\":[\"x86_64-linux-gnu\"]}\n");
     try p.git(&.{ "commit", "-q", "-am", "A target, the caller left as it was" });
-    const stale = try p.preflight(&.{ "lint", "--skip-glint" });
+    const stale = try p.preflight(&.{ "lint", "--half", "source" });
     if (stale.term != .exited or stale.term.exited == 0 or std.mem.find(u8, stale.stderr, said) == null) {
         std.debug.print("expected lint to refuse, saying:\n{s}\nstderr:\n{s}\n", .{ said, stale.stderr });
         return error.TestUnexpectedResult;
@@ -154,7 +154,7 @@ test "lint refuses a stale caller before a push, not first at a release's gate, 
     const generated = try p.preflight(&.{"generate"});
     try std.testing.expect(generated.term == .exited and generated.term.exited == 0);
     try p.git(&.{ "commit", "-q", "-am", "Generated" });
-    const current = try p.preflight(&.{ "lint", "--skip-glint" });
+    const current = try p.preflight(&.{ "lint", "--half", "source" });
     if (std.mem.find(u8, current.stderr, "is not what generate makes") != null) {
         std.debug.print("lint refused a current caller:\n{s}\n", .{current.stderr});
         return error.TestUnexpectedResult;

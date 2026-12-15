@@ -129,6 +129,10 @@ pub const Facts = struct {
     };
 };
 
+/// The lint's halves: the compiled roots and glint's lint over them, bound by compiling (`types`),
+/// and every other source check, bound by configuring the build (`source`).
+pub const Half = enum { both, source, types };
+
 pub const Lint = struct {
     config: []const u8 = "ci/preflight.json",
     zig_exe: ?[]const u8 = null,
@@ -137,7 +141,7 @@ pub const Lint = struct {
     test_step: []const []const u8 = &.{},
     fix: bool = false,
     release: bool = false,
-    skip_glint: bool = false,
+    half: Half = .both,
     module: []const []const u8 = &.{},
     build_scripts: ?[]const u8 = null,
     compiled: []const []const u8 = &.{},
@@ -153,7 +157,7 @@ pub const Lint = struct {
             .test_step = .{ .value_name = "STEP", .help = "A top-level step CI runs tests under, repeated: a test root is a root file a run under one of them runs; ci by default" },
             .fix = .{ .negatable = false, .help = "Apply glint's deterministic fixes to the sources first (zig build fix): the report is the run before them" },
             .release = .{ .negatable = false, .help = "The full tier's bar: every shipped ban's finding fails (P007, P008, P009 and the rules the packages declare), those the default policy reports included" },
-            .skip_glint = .{ .negatable = false, .help = "Every source check but glint's lint: what a build with -Dci-lint=false runs beside its tests" },
+            .half = .{ .value_name = "HALF", .help = "both; source, every check but the compiled roots and glint's lint (what a build with -Dci-lint=false runs); or types, the compiled roots and glint's lint alone (the lint-types step): the hosted plan runs the two halves in two jobs" },
             .compiled = .{ .value_name = "BINARY", .hint = .file, .help = "A compiled root the build made with Zig's self-hosted x86_64 backend (a test root, or the root of the exported modules' public declarations), repeated: glint decides a site by a type where one holds its function" },
         },
     };
@@ -483,6 +487,9 @@ test "facts and lint take the build's configuration, the options keeping their d
     try std.testing.expectEqualStrings("/z/lib/std", lint.zig_std.?);
     try std.testing.expectEqualStrings("profile-tests", lint.test_step[1]);
     try std.testing.expectEqualStrings("-Doptimize=Debug", lint.build_option[0]);
+    try std.testing.expectEqual(Half.both, lint.half);
+    try std.testing.expectEqual(Half.types, (try parsed(arena.allocator(), &.{ "lint", "--half", "types" })).command.lint.half);
+    try std.testing.expectEqual(Half.source, (try parsed(arena.allocator(), &.{ "lint", "--half", "source" })).command.lint.half);
 }
 
 test "gate, lint and surface take the build's modules before what the user passes" {

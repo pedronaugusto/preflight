@@ -101,6 +101,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
     .{ .part = 1, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 2, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
+    .{ .part = 1, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" },
     .{ .part = 1, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
     .{ .part = 2, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" },
     .{ .part = 1, .name = "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" },

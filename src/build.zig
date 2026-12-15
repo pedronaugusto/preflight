@@ -479,11 +479,10 @@ const Steps = struct {
         checks.setCwd(package.path("."));
         checks.step.dependOn(&lint_structure.step);
         const lint_extras = extraChecks(b, package, config, executable, &checks.step);
-        steps.lint.dependOn(&lint_extras.step);
         // The same checks less glint's lint, for a build with `-Dci-lint=false`: formatting,
         // the declared structure, test imports, namespace layout and package paths still run.
         const source = executable.run(b);
-        source.addArgs(&.{ "lint", "--skip-glint", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
+        source.addArgs(&.{ "lint", "--half", "source", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
         source.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
         for (test_steps) |name| source.addArgs(&.{ "--test-step", name });
         exported(b, package, source);
@@ -492,6 +491,21 @@ const Steps = struct {
         source.setCwd(package.path("."));
         source.step.dependOn(&lint_structure.step);
         const source_extras = extraChecks(b, package, config, executable, &source.step);
+        // `lint` is the whole lint, or with `-Dci-lint=false` its source half: the hosted plan's
+        // source checks job runs that, and the other half, `lint-types`, in a job of its own.
+        steps.lint.dependOn(if (steps.lint_enabled) &lint_extras.step else &source_extras.step);
+        // The types half: the compiled roots and glint's lint over them, what compiling binds
+        // (relic's cold compiled roots took 146 s of a hosted job's lint).
+        const types = linter.run(b);
+        types.addArgs(&.{ "lint", "--half", "types", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
+        types.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
+        if (steps.release) types.addArg("--release");
+        for (test_steps) |name| types.addArgs(&.{ "--test-step", name });
+        exported(b, package, types);
+        buildScripts(b, package, types);
+        lintOptions(b, types);
+        types.setCwd(package.path("."));
+        configure.claim(b, "lint-types", "The lint's types half alone: the compiled roots and glint's lint over them (lint -Dci-lint=false runs the rest)").dependOn(&types.step);
         // `fix`: glint's deterministic fixes written into the sources, then the lint's report.
         const fixing = linter.run(b);
         fixing.addArgs(&.{ "lint", "--fix", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
@@ -511,7 +525,7 @@ const Steps = struct {
         snippets.setCwd(package.path("."));
         const snippets_step = configure.claim(b, "snippets", "Check the documented snippets, each region as zig build docs renders it");
         snippets_step.dependOn(&snippets.step);
-        return .{ .checks = .{ if (steps.lint_enabled) steps.lint else &source_extras.step, snippets_step }, .runs = .{ &lint_extras.step, &source_extras.step } };
+        return .{ .checks = .{ steps.lint, snippets_step }, .runs = .{ &lint_extras.step, &source_extras.step } };
     }
 
     /// The configuration's `extra_checks`, run after `lint`, the lint's run, as a step of their

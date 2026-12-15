@@ -16,8 +16,10 @@ const usage = "packages-fetch: usage: [--zig ZIG] [--limit SECONDS] [--within SE
 
 const Given = struct {
     zig: []const u8 = "zig",
-    /// How long one try may take. A cold one compiles Zig's Maker first: 65 s on a hosted Linux runner.
-    limit: std.Io.Duration = .fromSeconds(180),
+    /// How long one try may take, in place of two thirds of what they may take together: room
+    /// for a cold one, which compiles Zig's Maker first (65 s on a hosted Linux runner), and for
+    /// another after one that stalls, which finds the Maker made.
+    limit: ?std.Io.Duration = null,
     /// How long they may take together, in place of `held.fetchWithin`.
     within: ?std.Io.Duration = null,
     /// The wait before each retry, in place of `held.backoff`.
@@ -30,6 +32,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const given = parse(a, try init.minimal.args.toSlice(a)) catch |err| fail("{s} ({t})\n", .{ usage, err });
     const within = given.within orelse (held.fetchWithin(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("packages-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{}));
+    const one: std.Io.Duration = given.limit orelse .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
     const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
     var said: []const u8 = "";
@@ -44,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
         }
         tries += 1;
         const left = std.Io.Timestamp.now(io, .awake).durationTo(end);
-        const limit: std.Io.Duration = if (left.nanoseconds < given.limit.nanoseconds) left else given.limit;
+        const limit: std.Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
         const ran = input.run(a, io, argv, init.environ_map, .configure, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
             error.Timeout => {
                 said = try a.print("no answer in {d} s", .{limit.toSeconds()});

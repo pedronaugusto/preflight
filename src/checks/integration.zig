@@ -5633,11 +5633,11 @@ test "a job that builds the held git says why before it starts, and times the bu
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
     const ran = try seam.build(a, io, .{ .argv = &.{ program, "prepare", "--held-git" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     const why = try a.print("build git 2.56.1, as the machine's is older ({s}/bin/git, git version 2.54.0)", .{base});
-    const said = std.mem.find(u8, ran.stderr, try a.print("held-git: {s}\n", .{why}));
-    const built = std.mem.find(u8, ran.stderr, "built: build ci-held-git");
-    if (!command.succeeded(ran) or said == null or built == null) std.debug.print("{s}\n", .{ran.stderr});
+    errdefer std.debug.print("{s}\n", .{ran.stderr});
     try std.testing.expect(command.succeeded(ran));
-    try std.testing.expect(said.? < built.?);
+    const said = std.mem.find(u8, ran.stderr, try a.print("held-git: {s}\n", .{why})) orelse return error.TestExpectedReason;
+    const built = std.mem.find(u8, ran.stderr, "built: build ci-held-git") orelse return error.TestExpectedBuild;
+    try std.testing.expect(said < built);
     const summary = try seam.packageFile(io, tmp.dir, "summary", a);
     try std.testing.expect(std.mem.startsWith(u8, summary, try a.print("- phase `{s}`: ", .{why})));
 }

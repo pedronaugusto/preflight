@@ -13,6 +13,7 @@ const plain = @import("plain.zig");
 const nested = @import("nested.zig");
 const zon_text = @import("zon.zig");
 const OwnedDir = @import("owned.zig").OwnedDir;
+const Tool = @import("tool.zig").Tool;
 
 pub const Options = struct {
     /// The dependency name a consumer gives the package, as in its build.zig.zon.
@@ -113,11 +114,15 @@ const Shape = struct {
     options: []const Option = &.{},
 };
 
-/// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them). The project
-/// is generated under the cache, so the package keeps no consumer files of its own.
-pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
-    if (b.pkg_hash.len != 0) return;
-    const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
+/// The step that fetches what the check reads, which it waits on.
+const fetch_step = "fetch-consumer";
+
+/// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them), with `pkg`'s sources,
+/// preflight's. The project is generated under the cache, so the package keeps no consumer files
+/// of its own. The check reads Zig's package store and fetches nothing: `fetch-consumer`, a run
+/// of `tool`, preflight's program, fetches what the store lacks first, as a hosted job's
+/// `preflight fetch` has, so with the store whole neither reaches the network.
+pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, options: Options) void {
     // Its command line is ensign's, fetched with the checks' own.
     const ensign_module = (configure.lazy(pkg, "ensign", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("ensign");
     const conduit_module = (configure.lazy(pkg, "conduit", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("conduit");
@@ -158,6 +163,15 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
             return;
         },
     };
+    const fetch = tool.run(b);
+    fetch.setName(fetch_step);
+    fetch.addArgs(&.{ "fetch", "--graph", "--zig-exe", b.graph.zig_exe });
+    fetch.addDirectoryArg2(b.graph.path(.global_cache, "."), .{ .prefix = "--global-cache=" });
+    fetch.setCwd(package.path("."));
+    fetch.has_side_effects = true;
+    // Each fetch has a bound of its own in the program; this is the job's deadline.
+    run_bound.job(b, fetch);
+    configure.claim(b, fetch_step, b.fmt("Fetch what plain zig build fetches for a project that depends on {s}, which check-consumer reads", .{options.package})).dependOn(&fetch.step);
     const single = configurations.len == 1 and configurations[0].options.len == 0;
     for (configurations) |configuration| {
         const merged = combined(b.allocator, options.options, configuration.options);
@@ -180,8 +194,7 @@ pub fn add(b: *std.Build, package: *std.Build, options: Options) void {
         build.addArgs(packages.items);
         build.addArgs(configuration.modules orelse names);
         build.has_side_effects = true;
-        // Each `zig fetch` of the plain graph is ended once it stalls (`plain.fetch_stall`), named.
-        run_bound.give(build);
+        build.step.dependOn(&fetch.step);
         // A consumer build that hangs is ended at the job's deadline, named.
         run_bound.job(b, build);
         step.dependOn(&build.step);
@@ -270,9 +283,6 @@ const Arguments = struct {
     /// A package the consumer's build takes, `<hash>=<path>`.
     package_place: []const []const u8 = &.{},
     modules: []const []const u8 = &.{},
-    /// preflight's bound program, which ends each `zig fetch` of the plain graph once it stalls;
-    /// none where the build bounds no run.
-    bound: ?[]const u8 = null,
 
     pub const spec: ensign.Spec(@This()) = .{
         .name = "preflight-consumer",
@@ -289,7 +299,6 @@ const Arguments = struct {
             .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
             .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
             .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
-            .bound = .{ .value_name = "PATH", .hint = .file, .help = "preflight's bound program, which ends a stalled zig fetch" },
         },
     };
 };
@@ -334,22 +343,18 @@ pub fn main(init: std.process.Init) !void {
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
     const package_manifest = try input.file(io, cwd, try std.Io.Dir.path.join(a, &.{ root, "build.zig.zon" }), a, .manifest);
-    switch (try plain.conflicts(a, io, package_manifest, shape.package, .{ .global = .of(global.borrow().*), .zig = args.zig, .bound = args.bound })) {
-        .conflicts => |found| if (found.len != 0) {
-            var buffer: [1024]u8 = undefined;
-            var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-            try plain.describe(&stderr.interface, found);
-            try stderr.interface.flush();
-            std.process.exit(1);
-        },
-        .fetch_failed => |failure| {
-            var buffer: [1024]u8 = undefined;
-            var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-            try stderr.interface.print("check-consumer: {s}'s graph as plain zig builds it could not be read: ", .{shape.package});
-            try plain.describeFetch(&stderr.interface, failure);
-            try stderr.interface.flush();
-            std.process.exit(1);
-        },
+    const graph = try plain.read(a, io, package_manifest, shape.package, global.borrow().*);
+    if (graph.missing.len != 0 or graph.conflicts.len != 0) {
+        var buffer: [1024]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+        // Conflicts among the packages read are no less conflicts with some unread.
+        try plain.describe(&stderr.interface, graph.conflicts);
+        if (graph.missing.len != 0) {
+            try stderr.interface.print("check-consumer: {s}'s graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's {s} step)\n", .{ shape.package, fetch_step });
+            try plain.describeMissing(&stderr.interface, graph.missing);
+        }
+        try stderr.interface.flush();
+        std.process.exit(1);
     }
     try dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = text });
     const relative = if (try fetched(a, io, root, dir, directory, package_manifest)) fetched_name else in_place;

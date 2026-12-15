@@ -225,7 +225,8 @@ runs:
     # those the dependency tree names (`preflight fetch`, given the key it was restored under):
     # each `.hash` of the package's manifests and preflight's, and of each named package's own
     # manifest the store holds, transitively. The fetch reports its seconds and what Zig's own
-    # cache held before and after it, on the machine Zig builds for.
+    # cache held before and after it, on the machine Zig builds for. For a package whose extra
+    # checks run check-consumer it also fetches what that check reads and does not fetch.
     - name: Fetch what the job's build asks for, with retries
       env:
         BUILD_ARGS: ${{ inputs.build-args }}

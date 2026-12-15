@@ -90,9 +90,10 @@ project, and preflight's own gate runs it on every host.
 `addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
 `ci-link`, `plan`, `facts`, `cache`, `docs`, `fix`,
 `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`,
-`hardened`, `hardened-fuzz`, `hardened-tsan`, `check-consumer`). A package that already has a
-step by one of those names keeps it, and its tests fail with a message naming the step to
-rename, since the gate would otherwise run the package's step in place of its own.
+`hardened`, `hardened-fuzz`, `hardened-tsan`, and `addConsumerCheck`'s `check-consumer` and
+`fetch-consumer`). A package that already has a step by one of those names keeps it, and its
+tests fail with a message naming the step to rename, since the gate would otherwise run the
+package's step in place of its own.
 
 `addCi` also makes `check` compile, without linking or running anything, all `ci-check` does
 on the machine at hand: the tests, the programs they run (an example among them), the
@@ -178,7 +179,11 @@ fetch of the package brings, read from the package's manifest. `.modules` names 
 program imports. `.options` gives the package
 the options a consumer would (`.{ .name = "http", .value = .{ .flag = false } }` builds it
 without its optional HTTP), so that a feature a package makes optional is built both ways.
-The consumer builds for the host in Debug.
+The consumer builds for the host in Debug. The check also reads the graph plain `zig build`
+fetches for a consumer, every package at the revision each manifest pins, and fails where it
+holds one at two revisions, which bay's selection of one hides. It reads that graph from Zig's
+package store and fetches nothing: `fetch-consumer`, which it waits on, fetches what the store
+lacks, as `preflight fetch` has in a hosted job, so after it the check needs no network.
 
 A package with optional features lists the configurations it promises once, as
 `configurations` in `ci/workflow.json`, and both checks read it: the consumer check builds a
@@ -1182,7 +1187,7 @@ but a one-element array literal is named, line by line, for a person.
 |---|---|
 | `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
 | `Config`, `TestTimeout`, `Bench`, `Hardened` | The gate's paths, unsharded binaries, watchdog, test log level and benchmarks |
-| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer` |
+| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
 

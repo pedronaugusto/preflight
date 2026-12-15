@@ -180,6 +180,23 @@ pub fn addCi(b: *std.Build, package: *std.Build, config: Config) void {
     steps.install(b, package, tools.builder, config);
 }
 
+/// The program that runs the checks: `held`, the binary the runner holds, or the checks
+/// compiled here (`programModule`). Null while a lazy dependency is still to be fetched.
+fn checksTool(held_program: ?[]const u8, b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?Tool {
+    if (held_program) |path| return .{ .prebuilt = path };
+    return .{ .compiled = b.addExecutable(.{ .name = "preflight-checks", .root_module = programModule(b, pkg, host, null) orelse return null }) };
+}
+
+/// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them): a project that depends
+/// on the package, built with nothing fetched; and `fetch-consumer`, which fetches what the
+/// check reads and which it waits on (`consumer.zig`).
+pub fn addConsumerCheck(b: *std.Build, package: *std.Build, options: consumer.Options) void {
+    if (b.pkg_hash.len != 0) return;
+    const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
+    const tool = checksTool(prebuilt(b, prebuilt_checks), b, pkg, ciTarget(b)) orelse return;
+    consumer.add(b, package, pkg, tool, options);
+}
+
 /// Builds and runs a repository check program of `package` and its tests as one
 /// step of `b`. The program runs from the repository root.
 pub fn addCheck(b: *std.Build, package: *std.Build, name: []const u8, source: []const u8) *std.Build.Step.Compile {
@@ -302,14 +319,6 @@ const Steps = struct {
         return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .compile_only = controls.compile_only, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
-    /// The program that runs the checks: the binary the runner holds, or the
-    /// checks compiled here (`programModule`). Null while a lazy dependency is
-    /// still to be fetched.
-    fn checksTool(steps: Steps, b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?Tool {
-        if (steps.checks) |path| return .{ .prebuilt = path };
-        return .{ .compiled = b.addExecutable(.{ .name = "preflight-checks", .root_module = programModule(b, pkg, host, null) orelse return null }) };
-    }
-
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
     /// (`Config.lint_rules`), preflight's program compiled with them, prebuilt checks or not.
     fn lintTool(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget, checks: Tool, project_rules: ?*std.Build.Module) ?Tool {
@@ -330,7 +339,7 @@ const Steps = struct {
         // Its configuration's checks run their children with conduit and read JSON with strand.
         const conduit = (configure.lazy(pkg, "conduit", .{ .target = host, .optimize = .debug }) orelse return).module("conduit");
         const strand = (configure.lazy(pkg, "strand", .{ .target = host, .optimize = .debug }) orelse return).module("strand");
-        const executable = steps.checksTool(b, pkg, host) orelse return;
+        const executable = checksTool(steps.checks, b, pkg, host) orelse return;
         const linter = lintTool(b, pkg, host, executable, config.lint_rules) orelse return;
         // What the project holds itself to, from its configuration: a policy misspelt is refused,
         // and held to the family's meanwhile, so nothing it would have caught passes.

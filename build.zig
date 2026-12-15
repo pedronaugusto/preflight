@@ -14,8 +14,9 @@ pub const Hardened = ci.Hardened;
 pub const TestTimeout = ci.TestTimeout;
 /// Builds, tests and runs a repository check program as one step.
 pub const addCheck = ci.addCheck;
-/// Adds `check-consumer`: a project that depends on the package with nothing fetched.
-pub const addConsumerCheck = ci.consumer.add;
+/// Adds `check-consumer`: a project that depends on the package with nothing fetched; and
+/// `fetch-consumer`, which fetches the packages it reads.
+pub const addConsumerCheck = ci.addConsumerCheck;
 /// What `addConsumerCheck` builds.
 pub const ConsumerOptions = ci.consumer.Options;
 /// Assembles a build nested in the package under the cache, its manifest written from the
@@ -266,7 +267,10 @@ pub fn dev(b: *std.Build, _: type) void {
     options.addOptionPath("carry", carry.getEmittedBin());
     const published_fetch = b.addExecutable(.{ .name = "preflight-published-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/published_fetch.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("published_fetch", published_fetch.getEmittedBin());
-    // The fetch tests run the Zig the build runs, as the consumer check does.
+    // The consumer check's program, which a test runs as its build does: Debug, as there.
+    const consumer = b.addExecutable(.{ .name = "preflight-consumer", .root_module = b.createModule(.{ .root_source_file = package.path("src/consumer.zig"), .target = target, .optimize = .debug, .imports = &.{ .{ .name = "aegis", .module = aegis }, .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit } } }) });
+    options.addOptionPath("consumer", consumer.getEmittedBin());
+    // The fetch tests run the Zig the build runs, as `preflight fetch` does.
     options.addOption([]const u8, "zig", b.graph.zig_exe);
     // The sample as every fixture takes it (src/testing/fixture_shape.zig), written before the
     // suite at one place, which each fixture copies and the ThreadSanitizer warm run builds.

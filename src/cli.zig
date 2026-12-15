@@ -18,7 +18,7 @@ pub const Cli = struct {
         options: Options,
         setup,
         prepare: Prepare,
-        fetch,
+        fetch: Fetch,
         run,
         skip: Skip,
         attest,
@@ -52,7 +52,6 @@ pub const Cli = struct {
         .description = "A package runs these through its build (bay generate, bay gate, ...), which passes the Zig and the modules it exports; the hosted workflows call the rest.",
         .commands = .{
             .setup = .{ .help = "A hosted job's setup: the macOS SDK and Zig's global cache, written to the job's environment" },
-            .fetch = .{ .help = "Fetch the package's dependencies, retried, for the build arguments in BUILD_ARGS" },
             .run = .{ .help = "Run a hosted job: STEP with BUILD_ARGS, its setup first, timed" },
             .attest = .{ .help = "Whether the commit has green full and nightly runs, by their proof artifacts: bay release asks it before it tags" },
             .runners = .{ .help = "The run's jobs GitHub never gave a runner, each named with its minutes queued, read from the Actions API with GITHUB_TOKEN: the run's last job fails on any" },
@@ -76,6 +75,20 @@ pub const Prepare = struct {
         .options = .{
             .held_git = .{ .negatable = false, .help = "The held git alone, which a hosted job holds in a step of its own; a hosted job's setup step leaves it to that step" },
             .find_git = .{ .negatable = false, .help = "Whether the job's git must be built, and nothing built: the runner's own, where it is the held release or newer, named in PREFLIGHT_GIT and `build=false` written to the step's outputs, else `build=true`" },
+        },
+    };
+};
+
+pub const Fetch = struct {
+    graph: bool = false,
+    zig_exe: ?[]const u8 = null,
+    global_cache: ?[]const u8 = null,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Fetch the package's dependencies, retried: what the build asks for with the arguments in BUILD_ARGS, and for a package whose extra checks run check-consumer the graph that check reads",
+        .options = .{
+            .graph = .{ .negatable = false, .help = "The graph check-consumer reads alone: every package plain zig build fetches for a consumer, at the revision each manifest pins" },
+            .zig_exe = zig_exe,
+            .global_cache = .{ .value_name = "DIR", .hint = .directory, .help = "Zig's global cache, where the packages are kept; ZIG_GLOBAL_CACHE_DIR, else the one zig env names, by default" },
         },
     };
 };
@@ -467,6 +480,16 @@ test "plan and generate as the build's steps call them" {
     try std.testing.expectEqual(.nightly, plan.tier);
     // The caller is generate's alone.
     try std.testing.expectError(error.UnknownOption, parsed(arena.allocator(), &.{ "plan", "--workflow", ".github/workflows/ci.yml" }));
+}
+
+test "fetch as a hosted job and the consumer check's step call it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect(!(try parsed(arena.allocator(), &.{"fetch"})).command.fetch.graph);
+    const fetch = (try parsed(arena.allocator(), &.{ "fetch", "--graph", "--zig-exe", "/z/zig", "--global-cache=/z/cache" })).command.fetch;
+    try std.testing.expect(fetch.graph);
+    try std.testing.expectEqualStrings("/z/zig", fetch.zig_exe.?);
+    try std.testing.expectEqualStrings("/z/cache", fetch.global_cache.?);
 }
 
 test "extra-checks as the lint's step calls it" {

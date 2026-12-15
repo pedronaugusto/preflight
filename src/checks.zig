@@ -34,6 +34,7 @@ pub const progress = @import("checks/progress.zig");
 pub const coverage = @import("checks/coverage.zig");
 pub const instrument = @import("checks/instrument.zig");
 pub const pages = @import("checks/pages.zig");
+pub const graph = @import("checks/graph.zig");
 
 test {
     _ = @import("cli.zig");
@@ -89,6 +90,7 @@ test {
     _ = coverage;
     _ = instrument;
     _ = pages;
+    _ = graph;
     // The fixture packages' tests, the nightly tier's heavy leg; a run without them leaves
     // them out (`-Dfixtures=false`).
     if (@import("suite_options").fixture_tests) _ = integration;

@@ -81,7 +81,7 @@ pub fn main(init: std.process.Init) !void {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
             try checks.runners.check(&c, init.environ_map);
         },
-        .fetch => try fetchCommand(c, init.environ_map),
+        .fetch => |args| try fetchCommand(c, init.environ_map, args),
         .fuzz_campaign => |args| {
             c.environ_map = init.environ_map;
             try checks.campaign.run(&c, args.cache, args.cwd, args.build);
@@ -725,24 +725,48 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
 /// A hosted job's fetch: the package store kept to the dependency tree when the setup restored
 /// it from an earlier key (PREFLIGHT_PACKAGES_RESTORED names it), the fetch retried, and its
 /// seconds and what Zig's own cache held before and after it in the job's summary, with the
-/// machine Zig builds for.
-fn fetchCommand(c: src.Context, env: *std.process.Environ.Map) !void {
+/// machine Zig builds for. Then, for a package whose extra checks run the consumer check, the
+/// graph plain `zig build` fetches for it, which the check reads and does not fetch; `--graph`,
+/// the build's own step, fetches that alone. Every job of such a package fetches it: the jobs of
+/// a system share one entry of the package store, saved by whichever ends first.
+fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "fetch")) !void {
+    var c = given;
+    if (args.zig_exe) |zig| c.zig = zig;
+    if (args.global_cache) |cache| {
+        try env.put("ZIG_GLOBAL_CACHE_DIR", cache);
+        c.environ_map = env;
+    }
+    if (args.graph) {
+        _ = try fetchGraph(c, env);
+        return;
+    }
     const global = environment(env, "ZIG_GLOBAL_CACHE_DIR");
     const summary = environment(env, "GITHUB_STEP_SUMMARY");
     if (environment(env, "PREFLIGHT_PACKAGES_RESTORED")) |restored| if (global) |cache| {
         var roots: std.ArrayList([]const u8) = .empty;
         try roots.append(c.a, ".");
         if (environment(env, "GITHUB_WORKSPACE")) |workspace| try roots.append(c.a, try std.Io.Dir.path.join(c.a, &.{ workspace, ".preflight" }));
-        const pruned = try checks.caches.prune(c, try std.Io.Dir.path.join(c.a, &.{ cache, "p" }), roots.items);
+        const pruned = try checks.caches.prune(c, cache, roots.items);
         try summarize(c, summary, try c.a.print("- packages: {d} named by the dependency tree; {d} others pruned from the store restored under {s}\n", .{ pruned.named, pruned.pruned, restored }));
     };
     const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
     const timer: checks.phases.Timer = .begin(c, "fetch");
     for (try checks.command.fetches(c.a, c.buildCommand(), env.get("BUILD_ARGS") orelse "")) |argv| try checks.command.retry(c, "fetch", argv);
+    const graph = if (try checks.graph.read(c.a, try c.options("ci/preflight.json"))) try fetchGraph(c, env) else 0;
+    if (graph != 0) try summarize(c, summary, try c.a.print("- packages: {d} fetched that plain zig builds and bay selects another revision of, for {s}\n", .{ graph, checks.graph.step }));
     const cache = global orelse return;
     const seconds: u64 = @intFromFloat(timer.seconds(c));
     const self = try checks.maker.machine(c.a, c.io);
     try summarize(c, summary, try c.a.print("- phase `fetch`: {d} s; Zig's own cache held {d} entries before it and {d} after, on {s}\n", .{ seconds, before, try checks.caches.entries(c, cache), self.name }));
+}
+
+/// Fetches the graph the consumer check reads (`checks.graph`) into the environment's global
+/// cache, else the one `zig env` names; how many packages it fetched.
+fn fetchGraph(c: src.Context, env: *std.process.Environ.Map) !usize {
+    const path = environment(env, "ZIG_GLOBAL_CACHE_DIR") orelse try globalCache(c);
+    var global: src.OwnedDir = .init(try std.Io.Dir.cwd().createDirPathOpen(c.io, path, .{}));
+    defer global.deinit(c.io);
+    return checks.graph.fetch(c, global.borrow().*);
 }
 
 /// What a compile apart made, packed for its suite's jobs or unpacked where they build.
@@ -825,7 +849,16 @@ fn setup(c: src.Context, env: *std.process.Environ.Map) !void {
         if (!std.Io.Dir.path.isAbsolute(path) or std.mem.findScalar(u8, path, '\n') != null) return error.InvalidSdkPath;
         if (env.get("GITHUB_ENV")) |output| try append(c, output, try c.a.print("SDKROOT={s}\n", .{path}));
     }
-    const result = try checks.input.runReport(c.a, c.io, .{ .argv = &.{ "zig", "env" } }, .text);
+    const global = try globalCache(c);
+    if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, try c.a.print("global={s}\n", .{global}));
+    if (env.get("GITHUB_STEP_SUMMARY")) |path| {
+        if (env.get("PREFLIGHT_PACKAGE_HIT")) |hit| try append(c, path, try c.a.print("Zig package cache hit: {s}; compiled build cache hit: {s}\n", .{ hit, env.get("PREFLIGHT_BUILD_HIT") orelse "false" }));
+    }
+}
+
+/// The global cache the context's Zig uses, as its `zig env` names it.
+fn globalCache(c: src.Context) ![]const u8 {
+    const result = try checks.input.runReport(c.a, c.io, .{ .argv = &.{ c.zig, "env" } }, .text);
     if (result.term != .exited or result.term.exited != 0) return error.ZigEnvironmentFailed;
     const Env = struct { global_cache_dir: []const u8 };
     var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
@@ -836,10 +869,7 @@ fn setup(c: src.Context, env: *std.process.Environ.Map) !void {
         .diagnostics = &diagnostics,
         .ignore_unknown_fields = true,
     });
-    if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, try c.a.print("global={s}\n", .{zig_env.global_cache_dir}));
-    if (env.get("GITHUB_STEP_SUMMARY")) |path| {
-        if (env.get("PREFLIGHT_PACKAGE_HIT")) |hit| try append(c, path, try c.a.print("Zig package cache hit: {s}; compiled build cache hit: {s}\n", .{ hit, env.get("PREFLIGHT_BUILD_HIT") orelse "false" }));
-    }
+    return zig_env.global_cache_dir;
 }
 
 /// The step that installs a job's external tools: the job's own (`setup` of a declared job,
@@ -929,6 +959,7 @@ fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else try c.a.print("{s} in {s}", .{ each.step, each.directory }));
     defer timer.end(c, log);
     for (try checks.command.fetches(c.a, at.buildCommand(), each.args)) |argv| try checks.command.retry(at, "fetch", argv);
+    if (try checks.graph.read(c.a, try at.options("ci/preflight.json"))) _ = try fetchGraph(at, env);
     // Its own setup step, its directory's (`setup_step`), not the job's.
     const own = if (each.setup) src.get(try at.options("ci/workflow.json"), "setup_step") else .null_value;
     if (own == .string) try checks.command.retry(at, own.string, try std.mem.concat(c.a, []const u8, &.{ at.buildCommand(), &.{own.string} }));

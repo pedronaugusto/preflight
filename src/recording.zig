@@ -1,0 +1,303 @@
+//! A suite compiled apart records its runs, so that the suite's jobs run them with no Zig. The
+//! planned compile job (`-Dci-compile-only`) builds every compile the tests reach and runs none;
+//! each of its suite's jobs then configured the same build, fetched its packages and compiled
+//! Zig's Maker for its machine, all to find each compile in the caches it was handed and run.
+//! On Windows the Maker alone missed on each CPU kind the runners span (znver3/4/5,
+//! emeraldrapids), 90 to 110 s of every shard, and relic's Windows Debug shard 3/3 met its
+//! watchdog for it.
+//!
+//! A run's command line, its directory and its environment are known only as Zig's Maker runs
+//! it (Zig 0.17 runs a build's steps in the Maker, from the configuration the build script
+//! wrote, so no step of the script's runs code then): an artifact's path is in the cache, and a
+//! file a run reads may be one another step generates. So each run of the tests is recorded by
+//! a run of preflight's own program that takes the run's arguments as its own, each copied with
+//! its kind (`copy`): the Maker resolves them for it as it would for the run, generating what
+//! they name, and the program writes the run, resolved, into the compile's caches
+//! (`-Dci-recorded`, under the root they are carried at), one file a run, in the order the
+//! build would start them. A suite's job unpacks the caches at the same path and replays the
+//! runs (`checks/replay.zig`).
+//!
+//! The runs replay on the machine the tests are built for, which is not always the one that
+//! compiles them: a Mac's suite compiles on Linux (`-Dtarget=aarch64-macos`), and a runner of a
+//! kind has another CPU than the compile's (`-Dcpu`, the plan's). A program a run names that its
+//! build makes for the build's own machine (`b.graph.host`, relic's `ci-setup`) is made again
+//! for the tests' target (`Walk.forMachine`), from the same modules, so every run a job replays
+//! names a program every runner of its kind runs. Zig 0.17 has no option that moves the build's
+//! host, and the configuring machine's is the only one its script sees.
+//!
+//! A run that names an output, captures one or reads a snapshot makes what another step takes:
+//! no job but one running the whole graph can run it, so the compile refuses it by name, as it
+//! does a run that waits on a step that writes outside the caches (an install).
+const std = @import("std");
+const Run = std.Build.Step.Run;
+const Compile = std.Build.Step.Compile;
+const Module = std.Build.Module;
+const Tool = @import("tool.zig").Tool;
+const dealt = @import("dealt.zig");
+
+const format = @import("recorded.zig");
+const Spec = format.Spec;
+const Role = format.Role;
+const fileName = format.fileName;
+
+/// The option of the planned compile job naming where its runs are recorded: `preflight run`'s,
+/// from the caches' root (`PREFLIGHT_CACHE_ROOT`).
+pub const option = "ci-recorded";
+
+/// The option naming the package's setup step, whose runs the compile job records beside the
+/// tests' (a suite's job sets up its tools by replaying them).
+pub const setup_option = "ci-recorded-setup";
+
+/// Records the runs of `roots` (what a suite's job's `ci-test` runs), under `dir`, by a run of
+/// `tool` each that `step` (the compile job's `ci-test`) depends on: those reached through the
+/// steps that group others and through runs. A run a compile waits for (a generator) runs in the
+/// compile job, as the compile does. `machine` is where the runs replay: null takes the target
+/// of the test binaries they run, which is returned, for the setup step's runs.
+pub fn add(b: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget) ?std.Build.ResolvedTarget {
+    var walk: Walk = .{ .b = b, .step = step, .tool = tool, .dir = dir, .machine = machine };
+    for (roots) |root| switch (root.tag) {
+        .top_level, .run => walk.visit(root),
+        else => if (!made(root.tag)) walk.refuse(root.name, "is a step of the tests that writes outside the caches it is carried in"),
+    };
+    if (walk.machine == null) for (walk.runs.items) |run| {
+        if (run.stdio != .zig_test) continue;
+        const tests = run.producer orelse continue;
+        walk.machine = tests.root_module.resolved_target.?;
+        break;
+    };
+    for (walk.runs.items, 0..) |run, order| walk.record(run, order);
+    return walk.machine;
+}
+
+/// Whether a step of `tag` makes what it makes in the caches, or only checks: the compile job's
+/// to run, its products carried with the caches.
+fn made(tag: std.Build.Step.Tag) bool {
+    return switch (tag) {
+        .compile, .write_file, .options, .translate_c, .config_header, .obj_copy, .fmt, .fail, .check_file, .find_program => true,
+        .run, .top_level, .install_artifact, .install_dir, .install_file, .update_source_files => false,
+    };
+}
+
+const Walk = struct {
+    b: *std.Build,
+    step: *std.Build.Step,
+    tool: Tool,
+    dir: []const u8,
+    seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
+    /// The runs, dependencies first: the order the build may start them in.
+    runs: std.ArrayList(*Run) = .empty,
+    /// The runs another run waits for, which every shard runs (`dealt.zig` deals none).
+    needed: std.AutoHashMapUnmanaged(*Run, void) = .empty,
+    /// The machine the runs replay on: the tests' target.
+    machine: ?std.Build.ResolvedTarget,
+    /// Each program made again for `machine` (`forMachine`), by the one the build made.
+    remade: std.AutoHashMapUnmanaged(*Compile, *Compile) = .empty,
+    /// Each module made again for `machine`, by the one the build made.
+    modules: std.AutoHashMapUnmanaged(*Module, *Module) = .empty,
+
+    fn visit(walk: *Walk, step: *std.Build.Step) void {
+        const entry = walk.seen.getOrPut(walk.b.allocator, step) catch @panic("OOM");
+        if (entry.found_existing) return;
+        const run = step.cast(Run);
+        for (step.dependencies.items) |child| {
+            if (run != null) if (child.cast(Run)) |waited| walk.needed.put(walk.b.allocator, waited, {}) catch @panic("OOM");
+            switch (child.tag) {
+                .top_level, .run => walk.visit(child),
+                // What a group asks for besides its runs is built in the compile job; a step
+                // that writes outside the caches (an install) never reaches the suite's jobs.
+                else => if (run == null and !made(child.tag)) walk.refuse(child.name, "is a step of the tests that writes outside the caches it is carried in"),
+            }
+        }
+        if (run) |found| walk.runs.append(walk.b.allocator, found) catch @panic("OOM");
+    }
+
+    fn refuse(walk: *Walk, name: []const u8, why: []const u8) void {
+        const b = walk.b;
+        walk.step.dependOn(&b.addFail(b.fmt("{s}: a suite compiled apart replays its runs with no Zig, and this one {s}: run it in a step of its own, outside the tests", .{ name, why })).step);
+    }
+
+    fn record(walk: *Walk, run: *Run, order: usize) void {
+        const b = walk.b;
+        if (run.captured_stdout != null or run.captured_stderr != null) return walk.refuse(run.step.name, "captures its output for another step");
+        var spec: Spec = .{ .name = run.step.name, .stdio = undefined, .once = dealt.runsOnce(run) and !walk.needed.contains(run) };
+        var exact_out: std.ArrayList([]const u8) = .empty;
+        var match_out: std.ArrayList([]const u8) = .empty;
+        var exact_err: std.ArrayList([]const u8) = .empty;
+        var match_err: std.ArrayList([]const u8) = .empty;
+        spec.stdio = switch (run.stdio) {
+            .infer_from_args, .inherit => .inherit,
+            .zig_test => .zig_test,
+            .protocol => return walk.refuse(run.step.name, "speaks Zig's build protocol, which only a build serves"),
+            .check => |checks| stdio: {
+                for (checks.items) |check| switch (check) {
+                    .expect_stdout_exact => |text| exact_out.append(b.allocator, text) catch @panic("OOM"),
+                    .expect_stdout_match => |text| match_out.append(b.allocator, text) catch @panic("OOM"),
+                    .expect_stderr_exact => |text| exact_err.append(b.allocator, text) catch @panic("OOM"),
+                    .expect_stderr_match => |text| match_err.append(b.allocator, text) catch @panic("OOM"),
+                    .expect_term => |term| switch (term) {
+                        .exited => |code| spec.exit = code,
+                        else => return walk.refuse(run.step.name, "expects a signal, which no replay checks"),
+                    },
+                    .expect_stdout_snapshot, .expect_stderr_snapshot => return walk.refuse(run.step.name, "checks its output against a snapshot another step may update"),
+                };
+                break :stdio .check;
+            },
+        };
+        spec.stdout_exact = exact_out.items;
+        spec.stdout_match = match_out.items;
+        spec.stderr_exact = exact_err.items;
+        spec.stderr_match = match_err.items;
+        if (run.environ_map) |map| walk.environment(&spec, map);
+
+        const recorder = walk.tool.run(b);
+        recorder.setName(b.fmt("record {s}", .{run.step.name}));
+        recorder.has_side_effects = true;
+        var name_buffer: [16]u8 = undefined;
+        recorder.addArgs(&.{ "recorded", "--out", b.pathJoin(&.{ walk.dir, fileName(&name_buffer, order) }) });
+        var stdin_file: ?std.Build.LazyPath = null;
+        switch (run.stdin) {
+            .none => {},
+            .bytes => |bytes| spec.stdin = bytes,
+            .lazy_path => |path| stdin_file = path,
+        }
+        var json: std.Io.Writer.Allocating = .init(b.allocator);
+        std.json.Stringify.value(spec, .{}, &json.writer) catch @panic("OOM");
+        recorder.addArgs(&.{ "--spec-json", json.written(), "--" });
+        // Each argument after `--`, its role ahead of it.
+        if (stdin_file) |path| recorder.addFileArg2(path, .{ .prefix = Role.stdin, .make_absolute = true });
+        if (run.cwd) |cwd| recorder.addDirectoryArg2(cwd, .{ .prefix = Role.cwd, .make_absolute = true });
+        // A test binary is given Zig's cache directory as its build gives it (`--cache-dir`).
+        if (spec.stdio == .zig_test) recorder.addDirectoryArg2(std.Build.LazyPath.cache_root, .{ .prefix = Role.cache, .make_absolute = true });
+        for (run.argv.items) |arg| if (!walk.copy(recorder, run, arg)) return;
+        walk.inputs(recorder, &run.step);
+        walk.step.dependOn(&recorder.step);
+    }
+
+    /// `recorder` waits for what `step` waits for but runs (each recorded, replayed before it) and
+    /// the steps that group others (what they group): the compiles and generated files the
+    /// run takes, which the compile job makes. A step that writes outside the caches is refused.
+    fn inputs(walk: *Walk, recorder: *Run, step: *std.Build.Step) void {
+        for (step.dependencies.items) |child| switch (child.tag) {
+            .run => {},
+            .top_level => walk.inputs(recorder, child),
+            // A program made again for the machine is waited for in its place (`copy`).
+            .compile => if (!walk.remade.contains(child.cast(Compile).?)) recorder.step.dependOn(child),
+            else => if (made(child.tag)) recorder.step.dependOn(child) else walk.refuse(step.name, "waits on a step that writes outside the caches it is carried in"),
+        };
+    }
+
+    /// The variables `map`, the run's whole environment, sets or takes out against the
+    /// environment the build was configured in: a job starts it in its own.
+    fn environment(walk: *Walk, spec: *Spec, map: *const std.process.Environ.Map) void {
+        const a = walk.b.allocator;
+        const graph = &walk.b.graph.environ_map;
+        var set: std.ArrayList([2][]const u8) = .empty;
+        var unset: std.ArrayList([]const u8) = .empty;
+        for (map.keys(), map.values()) |key, value| {
+            const was = graph.get(key);
+            if (was == null or !std.mem.eql(u8, was.?, value)) set.append(a, .{ key, value }) catch @panic("OOM");
+        }
+        for (graph.keys()) |key| if (map.get(key) == null) unset.append(a, key) catch @panic("OOM");
+        spec.env = set.items;
+        spec.unset = unset.items;
+    }
+
+    /// `arg` of `run` as an argument of `recorder`, resolved by the Maker as it is for the run;
+    /// false where it cannot be replayed, refused.
+    fn copy(walk: *Walk, recorder: *Run, run: *Run, arg: Run.Arg) bool {
+        const b = walk.b;
+        switch (arg) {
+            .bytes => |text| recorder.addArg(b.fmt("{s}{s}", .{ Role.arg, text })),
+            .artifact => |given| recorder.addArtifactArg2(walk.forMachine(given.artifact) orelse return false, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .lazy_path => |given| recorder.addFileArg2(walk.pathForMachine(run, given.lazy_path) orelse return false, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .decorated_directory => |given| recorder.addDirectoryArg2(given.lazy_path, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .file_content => |given| recorder.addFileContentArg2(given.lazy_path, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix }),
+            // What follows `--` on the build's command line: a job's build gives none.
+            .passthru => {},
+            .output_file, .output_file_dep, .output_directory => {
+                walk.refuse(run.step.name, "names an output another step reads");
+                return false;
+            },
+            else => {
+                walk.refuse(run.step.name, "takes an emulator's toggle, which the build decides as it runs");
+                return false;
+            },
+        }
+        return true;
+    }
+
+    /// Whether a program built for `target` runs on every machine the runs replay on: the
+    /// tests' system and CPU architecture, and no CPU feature the tests' target lacks. The
+    /// compile job's own CPU is one of a runner kind's several (znver3, 4 and 5 among hosted
+    /// x86_64 runners), so a program built for it (`b.graph.host`) may hold instructions
+    /// another runner of the kind lacks; the tests are built for the kind's (`-Dcpu`, the plan's).
+    fn onMachine(walk: *const Walk, target: std.Target) bool {
+        const machine = walk.machine orelse return true;
+        return machine.result.cpu.arch == target.cpu.arch and machine.result.os.tag == target.os.tag and machine.result.cpu.features.isSuperSetOf(target.cpu.features);
+    }
+
+    /// Whether `left` and `right` are one target: system, architecture, CPU and its features.
+    fn sameTarget(left: std.Target, right: std.Target) bool {
+        return left.cpu.arch == right.cpu.arch and left.os.tag == right.os.tag and left.cpu.model == right.cpu.model and left.cpu.features.eql(right.cpu.features);
+    }
+
+    /// `compile`, or where it is built for another machine (the build's own, `b.graph.host`, in a
+    /// compile for another), the same program made again for the runs' machine: its modules
+    /// copied, each that names a target naming the machine's. Null where it cannot be, refused.
+    fn forMachine(walk: *Walk, compile: *Compile) ?*Compile {
+        if (walk.onMachine(compile.rootModuleTarget())) return compile;
+        if (walk.remade.get(compile)) |known| return known;
+        const b = walk.b;
+        if (compile.kind != .exe) {
+            walk.refuse(compile.step.name, "is built for the compiling machine, not the one its run replays on, and only a program is made again for it");
+            return null;
+        }
+        const module = walk.moduleForMachine(compile.step.name, compile.rootModuleTarget(), compile.root_module) orelse return null;
+        const again = b.addExecutable(.{ .name = compile.name, .root_module = module, .use_llvm = compile.use_llvm, .use_lld = compile.use_lld });
+        walk.remade.put(b.allocator, compile, again) catch @panic("OOM");
+        return again;
+    }
+
+    /// `module` and what it imports, each that names the program's target (`from`) copied with
+    /// the machine's (`forMachine`); a module built for a CPU of its own (a kernel's features)
+    /// keeps it. A module that links what another step makes, built for one machine, is refused.
+    fn moduleForMachine(walk: *Walk, name: []const u8, from: std.Target, module: *Module) ?*Module {
+        if (walk.modules.get(module)) |known| return known;
+        const b = walk.b;
+        if (module.link_objects.items.len != 0) {
+            walk.refuse(name, "links objects built for the compiling machine into a program its run replays on another");
+            return null;
+        }
+        const moved = b.allocator.create(Module) catch @panic("OOM");
+        moved.* = module.*;
+        moved.cached_graph = .{ .modules = &.{}, .names = &.{} };
+        if (module.resolved_target) |target| if (sameTarget(target.result, from)) {
+            moved.resolved_target = walk.machine;
+        };
+        moved.import_table = .empty;
+        walk.modules.put(b.allocator, module, moved) catch @panic("OOM");
+        for (module.import_table.keys(), module.import_table.values()) |imported_name, imported| {
+            moved.addImport(imported_name, walk.moduleForMachine(name, from, imported) orelse return null);
+        }
+        return moved;
+    }
+
+    /// `path`, an argument of `run`, or where a program built for another machine makes it,
+    /// that program's made again for the machine (`forMachine`). Null where it cannot be, refused.
+    fn pathForMachine(walk: *Walk, run: *Run, path: std.Build.LazyPath) ?std.Build.LazyPath {
+        const generated = switch (path) {
+            .generated => |file| file,
+            else => return path,
+        };
+        const maker = walk.b.graph.generated_files.items[@backingInt(generated.index)];
+        const compile = maker.cast(Compile) orelse return path;
+        if (walk.onMachine(compile.rootModuleTarget())) return path;
+        const bin = compile.getEmittedBin().generated.index;
+        if (generated.index == bin and generated.up == 0 and generated.sub_path.len == 0) {
+            const again = walk.forMachine(compile) orelse return null;
+            return again.getEmittedBin();
+        }
+        walk.refuse(run.step.name, "names a file other than a program that a compile for the compiling machine makes");
+        return null;
+    }
+};

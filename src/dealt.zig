@@ -63,7 +63,7 @@ fn visit(b: *std.Build, step: *std.Build.Step, job: Shard, found: *std.AutoHashM
 }
 
 /// Whether `run` holds nothing a job's shards divide, and makes nothing another step reads.
-fn runsOnce(run: *const Run) bool {
+pub fn runsOnce(run: *const Run) bool {
     if (run.argv.items.len != 0 and run.argv.items[0] == .artifact and run.argv.items[0].artifact.artifact.kind == .@"test") return false;
     if (run.captured_stdout != null or run.captured_stderr != null) return false;
     for (run.argv.items) |arg| switch (arg) {

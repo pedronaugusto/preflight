@@ -400,6 +400,8 @@ jobs:
           cache-root: ${{ matrix.compiled && (runner.os == 'Windows' && format('{0}\preflight-zig', runner.temp) || '/tmp/preflight-zig') || '' }}
           # The suite's jobs take what its compiles made.
           compiled: ${{ matrix.operation != 'compile' && matrix.compiled || '' }}
+          # And replay the runs they recorded (`replay`), with no Maker, configure or build.
+          replay: ${{ matrix.replay == true }}
       # riscv64 Linux runs on its own kernel under QEMU's system emulation, x86_64 FreeBSD on its
       # own under KVM (`-Dci-vm`): preflight installs the one package that holds the machine's
       # emulator, named in the job's summary, and opens the runner's /dev/kvm to the job for
@@ -496,6 +498,8 @@ jobs:
           PREFLIGHT_BUILT: ${{ matrix.built }}
           PREFLIGHT_JOB: ${{ matrix.cache_key }}
           PREFLIGHT_SETUP_STEP: ${{ matrix.prepare }}
+          # A compile apart records its runs for its suite's jobs (`records`).
+          PREFLIGHT_RECORD: ${{ matrix.records == true }}
           PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}
           # The jobs of the package's own run inside this one (`within`), after its step.
           PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}

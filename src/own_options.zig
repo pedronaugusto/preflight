@@ -12,7 +12,7 @@ pub const names = [_][]const u8{
     "ci-checks",      "ci-bay",            "ci-bound",    "ci-vm",
     "ci-parts",       "ci-semantic",       "ci-options",  "ci-hardened",
     "ci-tsan",        "ci-fuzzing",        "ci-coverage", "ci-compile-only",
-    "ci-shard",       "ci-roots-together",
+    "ci-shard",       "ci-roots-together", "ci-recorded", "ci-recorded-setup",
 };
 
 /// Whether `name` is one of preflight's own options.

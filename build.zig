@@ -194,6 +194,9 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
     .{ .part = 1, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },
     .{ .part = 1, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too" },
+    .{ .part = 1, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
+    .{ .part = 2, .name = "a compile for another machine records the setup step's program built for the machine its tests run on, not the compiling one" },
+    .{ .part = 1, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

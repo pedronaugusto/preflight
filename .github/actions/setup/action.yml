@@ -31,6 +31,9 @@ inputs:
   compiled:
     description: The pattern of the artifacts a suite compiled apart takes (compiled-<runner>-<key>-*), each compile's archive unpacked into cache-root in place of the caches restored here
     default: ''
+  replay:
+    description: "'true' for a suite job compiled apart that replays its compile's runs, its setup step's and its tests' (the planner's `replay`), with no Zig Maker, fetch, configure or build"
+    default: ''
 outputs:
   tools-hit:
     description: "'true' when the external tools came from the cache; on a miss the setup step builds them, which a tools attempt's limit must leave room for"
@@ -61,7 +64,8 @@ runs:
   using: composite
   steps:
     # The job has installed Zig (zig.yml: an action's step can have no limit of its own), which
-    # unpacks the prebuilt checks (`zig run`).
+    # unpacks the prebuilt checks (`zig run`). A job that replays its compile's runs (`replay`)
+    # runs Zig for that alone: no Maker, fetch, configure or build (the steps below that it skips).
     - uses: ./.preflight/.github/actions/prebuilt
       if: inputs.toolchain != ''
       with:
@@ -87,6 +91,9 @@ runs:
           ZIG_LOCAL_CACHE_DIR="$CACHE_ROOT/local"
           echo "ZIG_LOCAL_CACHE_DIR=$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
         fi
+        # A suite job that replays its compile's runs, for every later step: `preflight prepare`
+        # replays the setup step's, `preflight run` the tests'.
+        if [ "$REPLAY" = true ]; then echo "PREFLIGHT_REPLAY=true" >> "$GITHUB_ENV"; fi
         echo "ZIG_GLOBAL_CACHE_DIR=$global" >> "$GITHUB_ENV"
         # The store of the package's held git (`preflight held-git`), which the job caches.
         echo "PREFLIGHT_GIT_STORE=${RUNNER_TEMP}/preflight-git" >> "$GITHUB_ENV"
@@ -104,6 +111,7 @@ runs:
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
+        REPLAY: ${{ inputs.replay }}
       id: global
     # Zig's Maker for this machine, beside the global cache, and Zig's own account of the machine,
     # which keys every cache of what Zig builds: keyed on the CPU's name alone, the jobs on a
@@ -111,6 +119,7 @@ runs:
     # them cold (warp's macOS 26.7.2 cache on 26.7.3, 49318216413).
     - uses: ./.preflight/.github/actions/maker
       id: maker
+      if: inputs.replay != 'true'
       with:
         zig-version: ${{ inputs.zig-version }}
         artifact: ${{ inputs.maker }}
@@ -203,7 +212,7 @@ runs:
     # Zig's Maker joins Zig's global cache before the first `zig build`, which then compiles none.
     # Its entries are addressed by content: one already restored is the same file.
     - name: Put Zig's Maker in its global cache
-      if: inputs.zig-version != 'master'
+      if: inputs.zig-version != 'master' && inputs.replay != 'true'
       shell: bash
       run: preflight maker place --dir "$RUNNER_TEMP/zig-maker" --into "$ZIG_GLOBAL_CACHE_DIR"
     - name: Restore external tools
@@ -225,6 +234,7 @@ runs:
     # cache held before and after it, on the machine Zig builds for. For a package whose extra
     # checks run check-consumer it also fetches what that check reads and does not fetch.
     - name: Fetch what the job's build asks for, with retries
+      if: inputs.replay != 'true'
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
         PREBUILT: ${{ inputs.toolchain }}
@@ -238,6 +248,7 @@ runs:
         fi
       shell: bash
     - name: Record cache hits
+      if: inputs.replay != 'true'
       env:
         PREFLIGHT_PACKAGE_HIT: ${{ steps.packages.outputs.cache-hit }}
         PREFLIGHT_BUILD_HIT: ${{ steps.products.outputs.cache-hit }}

@@ -156,6 +156,13 @@ pub const Job = struct {
     /// its compiles by, "compiled-<runner>-<key>-*", and only runs. Null, and absent from the matrix, for
     /// the rest.
     compiled: ?[]const u8 = null,
+    /// A suite job compiled apart that replays its compile's recorded runs, its setup step's and
+    /// its tests', with no Zig build, Maker, fetch or configure (`compiledApart`,
+    /// `checks/replay.zig`). Null, and absent from the matrix, for a job that builds its step.
+    replay: ?bool = null,
+    /// A compile job that records its runs for its suite's jobs to replay (`replay`). Null, and
+    /// absent from the matrix, for the rest.
+    records: ?bool = null,
     /// The cross targets a compile job covers, by name, space-separated.
     targets: []const u8 = "",
     /// The cross job's targets it compiles to objects, one per CPU no suite builds, by name,
@@ -566,15 +573,35 @@ const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "c
 /// proof); only where its build links no framework (`sdk_targets`), as only a Mac has Apple's
 /// SDK, else on the Mac.
 ///
+/// What a compile builds for is a CPU every runner of the job's kind has (`kindCpu`, `-Dcpu`),
+/// not the compile's own: the hosted x86_64 runners are znver3, 4 and 5, graniterapids and
+/// emeraldrapids, and a build for the compile's CPU (Zig's native) holds what another lacks, so
+/// each of the suite's jobs found nothing compiled for its own and compiled again (relic's
+/// Windows shard 2/3 ran past its job, ci 49490306037), and a replay would run what its CPU
+/// cannot. A Mac's compile on Linux names its target, whose CPU is the Mac's baseline.
+///
 /// A job takes its compiles by a pattern: the runner they ran on and its compile key
 /// (`compiled`, "compiled-<runner>-<key>-*");
 /// each compile's artifact is that and its number, so the Linux legs' job takes each leg's.
+///
+/// A suite job that runs `ci-test` alone replays its compile's runs (`replay`): the compile
+/// records each run of the tests as the Maker resolved it, every program and file it names
+/// among the caches it carries (`recording.zig`), and the job runs them with no Zig
+/// (`checks/replay.zig`). Building the step again cost each job a Zig, its Maker, a fetch and a
+/// configure: relic's Windows shard 2/3 compiled Zig's Maker for 107 s on a CPU the run's Maker
+/// was not built for and met its watchdog (ci 49490306037), and its macOS shard 2/2 compiled
+/// the programs its tests' run names (`--preflight-env`) for 3.5 minutes. The setup step's runs
+/// are replayed too, a Mac's among them: its compile on Linux makes each program its runs name
+/// for the Mac (`recording.zig`). A job of several steps (the Linux legs'), a step other than
+/// `ci-test` and a package that builds a step before its tests (`before_tests_step`) build as
+/// before.
 fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
     const minutes = try compileMinutes(a, config) orelse return;
     const read = src.get(config, "sdk_targets");
     const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
         if (std.mem.eql(u8, target, macos_target)) break false;
     } else true;
+    const builds_first = src.get(config, "before_tests_step") == .string;
     var compiles: std.ArrayList(Job) = .empty;
     for (jobs.items) |*job| {
         if (job.declared or job.machine != .none or job.operation != .execute or job.target != null) continue;
@@ -583,22 +610,36 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         if (on_mac and mac_on_linux) {
             job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
             job.target = macos_target;
+        } else {
+            job.args = try a.print("{s} -Dcpu={s}", .{ job.args, kindCpu(job.os) });
+            // Each step folded into the job builds for it too, as its compile does.
+            if (job.then) |legs| {
+                const built = try a.dupe(Job.Folded, legs);
+                for (built) |*leg| if (compiledStep(leg.step)) {
+                    leg.args = try a.print("{s} -Dcpu={s}", .{ leg.args, kindCpu(job.os) });
+                };
+                job.then = built;
+            }
         }
         // Where its compiles run, by runner: a key alone is the same on every system for one
         // step and arguments, and a job takes only what its own system's compile made.
         const compiled_on = if (on_mac and mac_on_linux) hosts[0] else job.os;
         const pattern = try a.print("compiled-{s}-{s}", .{ compiled_on, try compileKey(a, job.*) });
         job.compiled = try a.print("{s}-*", .{pattern});
+        if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
         try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
         for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try parts.append(a, leg);
         var number: usize = 0;
         for (parts.items) |part| {
             const args = try a.print("{s} {s}=true", .{ part.args, compile_only_flag });
-            const known = for (compiles.items) |known| {
-                if (std.mem.startsWith(u8, known.compiled.?, pattern) and std.mem.eql(u8, known.os, compiled_on) and std.mem.eql(u8, known.step, part.step) and std.mem.eql(u8, known.args, args) and std.mem.eql(u8, known.directory, part.directory)) break true;
-            } else false;
-            if (known) continue;
+            const known = for (compiles.items) |*known| {
+                if (std.mem.startsWith(u8, known.compiled.?, pattern) and std.mem.eql(u8, known.os, compiled_on) and std.mem.eql(u8, known.step, part.step) and std.mem.eql(u8, known.args, args) and std.mem.eql(u8, known.directory, part.directory)) break known;
+            } else null;
+            if (known) |compile| {
+                if (job.replay != null) compile.records = true;
+                continue;
+            }
             number += 1;
             var compile = single(tier, .{
                 .os = compiled_on,
@@ -609,6 +650,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 .operation = .compile,
                 .target = job.target,
                 .compiled = try a.print("{s}-{d}", .{ pattern, number }),
+                .records = job.replay,
             });
             // The ci tier holds every job to its minutes, a landing's run, and compiles in Debug,
             // the quick mode: the measured minutes are a release mode's (relic's ReleaseSafe).
@@ -617,6 +659,12 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         }
     }
     try jobs.appendSlice(a, compiles.items);
+}
+
+/// The CPU every hosted runner of `os`'s kind has: AVX2's x86_64_v3 on the x86_64 runners (the
+/// oldest, znver3, has no AVX-512), and the architecture's baseline on the ARM runners and the Mac.
+fn kindCpu(os: []const u8) []const u8 {
+    return if (std.mem.eql(u8, os, hosts[0]) or std.mem.eql(u8, os, hosts[2])) "x86_64_v3" else "baseline";
 }
 
 fn compiledStep(step: []const u8) bool {
@@ -2246,6 +2294,36 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         }
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
+        // Each suite job that runs `ci-test` alone replays its compile's runs, the Mac's too,
+        // with no build (ci 49490306037: Windows shard 2/3 compiled Zig's Maker for 107 s and met
+        // its watchdog), and each compile serving one records them; the Linux legs' job builds.
+        var replays: usize = 0;
+        for (jobs) |job| if (job.compiled != null and job.operation != .compile) {
+            const alone = std.mem.eql(u8, job.step, "ci-test") and job.then == null;
+            try std.testing.expectEqual(@as(?bool, if (alone) true else null), job.replay);
+            if (alone) replays += 1;
+            const compile = for (jobs) |other| {
+                if (other.operation == .compile and std.mem.startsWith(u8, other.compiled.?, job.compiled.?[0 .. job.compiled.?.len - 1])) break other;
+            } else return error.TestExpectedCompile;
+            if (alone) try std.testing.expectEqual(@as(?bool, true), compile.records);
+        };
+        // Every compile on its own system builds for its runner kind's CPU, the Mac's on Linux
+        // for the Mac's target.
+        for (jobs) |job| if (job.operation == .compile) {
+            const cpu = if (job.target != null) "" else try a.print(" -Dcpu={s}", .{kindCpu(job.os)});
+            if (cpu.len != 0) try std.testing.expect(std.mem.find(u8, job.args, cpu) != null);
+            if (job.target != null) try std.testing.expect(std.mem.find(u8, job.args, " -Dcpu=") == null);
+        };
+        // The ci tier: Windows' three Debug shards, the Mac's two and Linux's one, every one
+        // replaying, within the tier's eight jobs.
+        if (tier == .ci) try std.testing.expectEqual(@as(usize, 6), replays);
+        try std.testing.expect(std.mem.find(u8, try include(a, jobs), "\"replay\":true") != null);
+    }
+    // A package that builds a step before its tests replays none.
+    const first = try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"before_tests_step\":\"generate\",\"shards\":{\"windows\":3}}");
+    for (try plan(a, first, .ci)) |job| {
+        try std.testing.expectEqual(@as(?bool, null), job.replay);
+        try std.testing.expectEqual(@as(?bool, null), job.records);
     }
 }
 

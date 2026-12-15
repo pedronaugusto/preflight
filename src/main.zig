@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
 const strand = @import("strand");
+const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
 const facts = @import("facts.zig");
@@ -35,6 +36,7 @@ pub fn main(init: std.process.Init) !void {
         .maker => |args| try makerCommand(c, init.environ_map, args),
         .machine => |args| try summarize(c, init.environ_map.get("GITHUB_STEP_SUMMARY"), try checks.machine.prepare(c, init.environ_map, args.kind)),
         .compiled => |args| try compiledCommand(c, args),
+        .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
         .save => |args| try saveCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
@@ -75,7 +77,13 @@ pub fn main(init: std.process.Init) !void {
                 return;
             }
             if (args.held_git) return;
-            if (try setupStep(c, init.environ_map)) |step| try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));
+            if (try setupStep(c, init.environ_map)) |step| {
+                // A suite compiled apart replays the step's runs its compile recorded, with no Zig.
+                if (replaying(init.environ_map)) {
+                    var env = try init.environ_map.clone(a);
+                    _ = try checks.replay.replay(c, &env, try recordedDir(c, init.environ_map, "setup"));
+                } else try checks.command.execute(c, step, try std.mem.concat(a, []const u8, &.{ c.buildCommand(), &.{step} }));
+            }
         },
         .runners => {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
@@ -906,6 +914,15 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     const config = try c.options("ci/workflow.json");
     const log = checks.phases.Log.init(env);
     if (std.mem.eql(u8, step, "preflight-cross-release")) return crossCompile(c, env, config);
+    // A suite compiled apart: the tests' runs its compile recorded, replayed with no Zig. Its
+    // tools were set up before, the setup step's runs replayed (`prepare`).
+    if (replaying(env)) {
+        if (src.get(config, "before_tests_step") == .string) {
+            c.report("preflight: before_tests_step runs a build, which a replaying job has no Zig for; the plan replays no suite that names one\n", .{});
+            return error.BuildInReplay;
+        }
+        return replayTests(c, env, log);
+    }
     if (std.mem.eql(u8, env.get("PREFLIGHT_SETUP") orelse "false", "true")) {
         if (try setupStep(c, env)) |setup_step| if (!std.mem.eql(u8, env.get("PREFLIGHT_PREPARED") orelse "false", "true")) {
             const timer = checks.phases.Timer.begin(c, "install the external tools");
@@ -925,6 +942,52 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     const folded = foldedSteps(c, env, log);
     try own;
     try folded;
+}
+
+/// Whether this job replays the runs its suite's compile recorded, the setup step's and the
+/// tests' (`PREFLIGHT_REPLAY`, the plan's `replay`), with no Zig build.
+fn replaying(env: *const std.process.Environ.Map) bool {
+    return std.mem.eql(u8, env.get("PREFLIGHT_REPLAY") orelse "", "true");
+}
+
+/// Where the compile recorded the runs of `kind` (`tests`, or the setup step's), under the
+/// caches' root it carried them at.
+fn recordedDir(c: src.Context, env: *const std.process.Environ.Map, kind: []const u8) ![]const u8 {
+    const root = env.get("PREFLIGHT_CACHE_ROOT") orelse {
+        c.report("preflight: a replaying job holds its compile's caches at PREFLIGHT_CACHE_ROOT, which is unset\n", .{});
+        return error.MissingCacheRoot;
+    };
+    return std.Io.Dir.path.join(c.a, &.{ root, recorded_runs.directory, kind });
+}
+
+/// The job's tests, replayed from what its compile recorded (`checks/replay.zig`), timed as
+/// the build's step is, and counted per root as it is.
+fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
+    if (env.get("PREFLIGHT_THEN")) |then| if (then.len != 0 and !std.mem.eql(u8, then, "null")) {
+        c.report("preflight: a replaying job runs no step after its own; the plan folds none into it\n", .{});
+        return error.FoldedStepInReplay;
+    };
+    const counted = counts_summary;
+    c.directory().deleteFile(c.io, counted) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    };
+    try c.directory().createDirPath(c.io, ".zig-cache/preflight-counts");
+    const package = try c.directory().realPathFileAlloc(c.io, ".", c.a);
+    try env.put(checks.counts.summary_variable, try std.Io.Dir.path.join(c.a, &.{ package, counted }));
+    var at = c;
+    at.environ_map = env;
+    {
+        const timer = checks.phases.Timer.begin(c, "replay the tests");
+        defer timer.end(c, log);
+        _ = try checks.replay.replay(at, env, try recordedDir(c, env, "tests"));
+    }
+    const counts = c.read(counted) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    c.report("{s}", .{counts});
+    if (env.get("GITHUB_STEP_SUMMARY")) |summary| try append(c, summary, try c.a.print("```\n{s}```\n", .{counts}));
 }
 
 /// The steps folded into this job (`PREFLIGHT_THEN`, the matrix's `then`), each after the job's
@@ -1053,6 +1116,15 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
             // divide, one shard each (`dealt.zig`), and Zig's configuration cache keeps what a
             // build reads of the environment.
             if (std.mem.eql(u8, name, "ci-shard")) if (env.get("PREFLIGHT_SHARD")) |shard| if (shard.len != 0) try argv.append(c.a, try c.a.print("-Dci-shard={s}", .{shard}));
+            // A compile apart records the runs of the tests, and of the setup step, for its
+            // suite's jobs to replay with no Zig (`recording.zig`), under the caches' root
+            // they are carried at; a run before this one's is gone first.
+            if (std.mem.eql(u8, name, "ci-recorded")) if (try recording(c, env, build_args)) {
+                const runs = try std.Io.Dir.path.join(c.a, &.{ env.get("PREFLIGHT_CACHE_ROOT").?, recorded_runs.directory });
+                try std.Io.Dir.cwd().deleteTree(c.io, runs);
+                try argv.append(c.a, try c.a.print("-Dci-recorded={s}", .{runs}));
+                if (try setupStep(c, env)) |setup_step| try argv.append(c.a, try c.a.print("-Dci-recorded-setup={s}", .{setup_step}));
+            };
             // This program is the checks the build would compile, built from the same commit.
             if (std.mem.eql(u8, name, "ci-checks")) try argv.append(c.a, try c.a.print("-Dci-checks={s}", .{try std.process.executablePathAlloc(c.io, c.a)}));
             // And the bay the toolchain built beside it, for a build that would compile one.
@@ -1098,6 +1170,26 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
     };
     c.report("{s}", .{counts});
     if (env.get("GITHUB_STEP_SUMMARY")) |summary| try append(c, summary, try c.a.print("```\n{s}```\n", .{counts}));
+}
+
+/// Whether this compile records its runs for its suite's jobs (`PREFLIGHT_RECORD`, the plan's
+/// `records`). Only a compile apart (`-Dci-compile-only=true`) records, under the caches' root
+/// it carries (`PREFLIGHT_CACHE_ROOT`).
+fn recording(c: src.Context, env: *const std.process.Environ.Map, build_args: []const u8) !bool {
+    if (!std.mem.eql(u8, env.get("PREFLIGHT_RECORD") orelse "", "true")) return false;
+    var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
+    const apart = while (tokens.next()) |token| {
+        if (std.mem.eql(u8, token, checks.matrix.compile_only_flag ++ "=true")) break true;
+    } else false;
+    if (!apart) {
+        c.report("preflight: PREFLIGHT_RECORD is a compile apart's, and BUILD_ARGS have no {s}=true\n", .{checks.matrix.compile_only_flag});
+        return error.RecordWithoutCompile;
+    }
+    if (env.get("PREFLIGHT_CACHE_ROOT") == null) {
+        c.report("preflight: a compile apart records its runs under PREFLIGHT_CACHE_ROOT, which is unset\n", .{});
+        return error.MissingCacheRoot;
+    }
+    return true;
 }
 
 /// The bay the toolchain put beside this program, where it is there: the hosted runner's.

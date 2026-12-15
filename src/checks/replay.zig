@@ -1,0 +1,328 @@
+//! A suite compiled apart, run with no Zig: its compile job recorded each run of the tests
+//! (`recording.zig`, through `preflight recorded`), and each of its jobs replays them here, in
+//! the order the build would start them, from the caches unpacked where the compile left them.
+//! A test binary is driven as Zig's build drives it, over its test protocol (`--listen=-`):
+//! asked for its tests, then for each in turn, its answer counted, so preflight's runner
+//! dispatches each binary's tests to the runner's cores (`--preflight-workers`, which the
+//! recorded command line holds), divides them between the job's shards (`PREFLIGHT_SHARD`) and
+//! ends a test at the job's deadline (`PREFLIGHT_DEADLINE`), all from the environment the job
+//! starts it in. A run that holds nothing to divide runs on the one shard its name is dealt to
+//! (`dealt.zig`); every other runs on each.
+const std = @import("std");
+const conduit = @import("conduit");
+const strand = @import("strand");
+const src = @import("source.zig");
+const input = @import("input.zig");
+const format = @import("../recorded.zig");
+const dealt = @import("../dealt.zig");
+const Server = std.zig.Server.Message;
+const Client = std.zig.Client.Message;
+
+/// Writes the run `given` resolves (`preflight recorded`): each argument as the Maker gave it,
+/// its role ahead of it (`recorded.Role`), with the run's spec, to `out`.
+pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
+    var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
+    var argv: std.ArrayList([]const u8) = .empty;
+    for (given) |token| {
+        if (std.mem.startsWith(u8, token, format.Role.arg)) {
+            try argv.append(c.a, token[format.Role.arg.len..]);
+        } else if (std.mem.startsWith(u8, token, format.Role.cwd)) {
+            recorded.cwd = token[format.Role.cwd.len..];
+        } else if (std.mem.startsWith(u8, token, format.Role.stdin)) {
+            recorded.stdin_file = token[format.Role.stdin.len..];
+        } else if (std.mem.startsWith(u8, token, format.Role.cache)) {
+            recorded.cache_dir = token[format.Role.cache.len..];
+        } else {
+            c.report("preflight recorded: {s}: an argument with no role; the build helper writes each with one\n", .{token});
+            return error.UnknownRecordedArgument;
+        }
+    }
+    recorded.argv = argv.items;
+    var text: std.Io.Writer.Allocating = .init(c.a);
+    try strand.json.write(&text.writer, recorded, .{});
+    const cwd = std.Io.Dir.cwd();
+    if (std.Io.Dir.path.dirname(out)) |parent| try cwd.createDirPath(c.io, parent);
+    try cwd.writeFile(c.io, .{ .sub_path = out, .data = text.written() });
+}
+
+/// What a job's replay ran.
+pub const Tally = struct {
+    runs: usize = 0,
+    /// The runs dealt to another shard.
+    away: usize = 0,
+    tests: usize = 0,
+    skipped: usize = 0,
+    /// The runs that failed, each named as it ended.
+    failed: usize = 0,
+};
+
+/// Replays every run recorded under `dir`, in order, in `environ` (the job's), each failure
+/// named as it ends; fails once all have run if any failed.
+pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []const u8) !Tally {
+    const cwd = std.Io.Dir.cwd();
+    var opened = cwd.openDir(c.io, dir, .{ .iterate = true }) catch |err| {
+        c.report("preflight: {s}: no runs recorded there ({t}); the compile job records them (-Dci-recorded)\n", .{ dir, err });
+        return error.NoRecordedRuns;
+    };
+    defer opened.close(c.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var listing = opened.iterate();
+    while (try listing.next(c.io)) |entry| if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".json")) try names.append(c.a, try c.a.dupe(u8, entry.name));
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    if (names.items.len == 0) {
+        c.report("preflight: {s}: no runs recorded there; the compile job records them (-Dci-recorded)\n", .{dir});
+        return error.NoRecordedRuns;
+    }
+    const shard: ?dealt.Shard = if (environ.get("PREFLIGHT_SHARD")) |text| if (text.len == 0) null else dealt.Shard.parse(text) orelse {
+        c.report("preflight: PREFLIGHT_SHARD={s}: a shard is i/n, from 1/n to n/n\n", .{text});
+        return error.InvalidShard;
+    } else null;
+    var tally: Tally = .{};
+    for (names.items) |name| {
+        const text = try input.file(c.io, opened, name, c.a, .record);
+        const recorded = try strand.json.parseLeaky(format.Recorded, c.a, text, .{});
+        if (shard) |job| if (recorded.spec.once and job.count > 1 and dealt.shardOf(recorded.spec.name, job.count) != job.index) {
+            tally.away += 1;
+            continue;
+        };
+        tally.runs += 1;
+        try ensureCwd(c, recorded);
+        const env = try environment(c.a, environ, recorded.spec);
+        const passed = switch (recorded.spec.stdio) {
+            .zig_test => try tests(c, &env, recorded, &tally),
+            .check => try checked(c, &env, recorded),
+            .inherit => try plain(c, &env, recorded),
+        };
+        if (!passed) {
+            tally.failed += 1;
+            c.report("preflight: {s} failed\n", .{recorded.spec.name});
+        }
+    }
+    c.report("preflight: {d} runs replayed ({d} dealt to other shards), {d} tests, {d} skipped, {d} runs failed\n", .{ tally.runs, tally.away, tally.tests, tally.skipped, tally.failed });
+    if (tally.failed != 0) return error.ReplayFailed;
+    return tally;
+}
+
+fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.order(u8, left, right) == .lt;
+}
+
+/// The job's environment with what the run sets and takes out.
+fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map, spec: format.Spec) !std.process.Environ.Map {
+    var env = try environ.clone(a);
+    for (spec.unset) |key| _ = env.swapRemove(key);
+    for (spec.env) |pair| try env.put(pair[0], pair[1]);
+    return env;
+}
+
+/// A run that must exit 0, its output the job's.
+fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded) !bool {
+    if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
+    return c.runChild(.{ .name = recorded.spec.name, .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env });
+}
+
+/// A run held to its checks: its exit, and its output exactly or holding each piece.
+fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded) !bool {
+    if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
+    const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env }, .checked);
+    const spec = recorded.spec;
+    var passed = true;
+    if (spec.exit) |code| if (ran.term != .exited or ran.term.exited != code) {
+        c.report("preflight: {s}: expected exit {d}, got {any}\n", .{ spec.name, code, ran.term });
+        passed = false;
+    };
+    for (spec.stdout_exact) |text| if (!std.mem.eql(u8, ran.stdout, text)) {
+        c.report("preflight: {s}: its output is not the one expected:\n{s}\n", .{ spec.name, ran.stdout });
+        passed = false;
+    };
+    for (spec.stderr_exact) |text| if (!std.mem.eql(u8, ran.stderr, text)) {
+        c.report("preflight: {s}: its error output is not the one expected:\n{s}\n", .{ spec.name, ran.stderr });
+        passed = false;
+    };
+    for (spec.stdout_match) |text| if (std.mem.find(u8, ran.stdout, text) == null) {
+        c.report("preflight: {s}: its output lacks {s}\n", .{ spec.name, text });
+        passed = false;
+    };
+    for (spec.stderr_match) |text| if (std.mem.find(u8, ran.stderr, text) == null) {
+        c.report("preflight: {s}: its error output lacks {s}\n", .{ spec.name, text });
+        passed = false;
+    };
+    return passed;
+}
+
+fn refuseInput(c: src.Context, recorded: format.Recorded) bool {
+    c.report("preflight: {s}: a replayed run is given no input; run it with none, or in a step of its own outside the tests\n", .{recorded.spec.name});
+    return false;
+}
+
+/// Makes the run's directory where it is gone: one in Zig's scratch directories (`tmp`), which
+/// each job makes and no compile carries.
+fn ensureCwd(c: src.Context, recorded: format.Recorded) !void {
+    if (recorded.cwd) |path| try std.Io.Dir.cwd().createDirPath(c.io, path);
+}
+
+fn cwdOf(recorded: format.Recorded) std.process.Child.Cwd {
+    return if (recorded.cwd) |path| .{ .path = path } else .inherit;
+}
+
+/// A test binary driven over Zig's test protocol, as the build drives it: its tests asked for,
+/// then each in turn; a process that ends in a test fails that test, and one is started again
+/// for the tests after it. Whether every test passed, leaked nothing and logged no error, and
+/// the binary exited 0.
+fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally) !bool {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(c.a, recorded.argv);
+    if (recorded.cache_dir) |dir| try argv.append(c.a, try c.a.print("--cache-dir={s}", .{dir}));
+    var seed_bytes: [4]u8 = undefined;
+    c.io.random(&seed_bytes);
+    try argv.append(c.a, try c.a.print("--seed=0x{x}", .{std.mem.readInt(u32, &seed_bytes, .little)}));
+    try argv.append(c.a, "--listen=-");
+    var metadata: ?Metadata = null;
+    var passed = true;
+    while (true) {
+        var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv.items, .cwd = try c.cwdPath(cwdOf(recorded)), .environ = env, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .pipe, .stderr = .inherit } } });
+        defer child.deinit(c.io);
+        var session: Session = .{ .c = c, .child = &child, .spec = recorded.spec, .tally = tally };
+        const ended = try session.serve(&metadata);
+        if (!session.passed) passed = false;
+        child.closeStdin(c.io);
+        const term = try child.wait(c.io);
+        switch (ended) {
+            .done => {
+                if (!conduit.succeeded(term)) {
+                    c.report("preflight: {s}: the test process exited {any} after its tests\n", .{ recorded.spec.name, term });
+                    return false;
+                }
+                return passed;
+            },
+            .crashed => |index| {
+                c.report("preflight: {s}: '{s}' ended the test process ({any})\n", .{ recorded.spec.name, metadata.?.name(index), term });
+                passed = false;
+            },
+            .broken => {
+                c.report("preflight: {s}: the test process ended ({any}) before it answered\n", .{ recorded.spec.name, term });
+                return false;
+            },
+        }
+    }
+}
+
+/// A binary's tests as it answered for them: each one's name, and whether it expects a panic
+/// (the build runs none of those: their process would end).
+const Metadata = struct {
+    names: []const u32,
+    expected_panic_msgs: []const u32,
+    string_bytes: []const u8,
+    /// The next test to ask for.
+    next: u32 = 0,
+
+    fn name(metadata: Metadata, index: u32) []const u8 {
+        return std.mem.sliceTo(metadata.string_bytes[metadata.names[index]..], 0);
+    }
+};
+
+const Session = struct {
+    c: src.Context,
+    child: *conduit.Child,
+    spec: format.Spec,
+    tally: *Tally,
+    passed: bool = true,
+    input_buffer: [64]u8 = undefined,
+    output_buffer: [4096]u8 = undefined,
+
+    const Ended = union(enum) {
+        /// Every test was asked for and answered, and the process told to exit.
+        done,
+        /// The process ended in the test at this index.
+        crashed: u32,
+        /// The process ended before it said what its tests are.
+        broken,
+    };
+
+    /// Asks the process for its tests, or where an earlier one ended in a test, for the next,
+    /// then each in turn, until all are answered or the process ends.
+    fn serve(session: *Session, metadata: *?Metadata) !Ended {
+        const c = session.c;
+        var writer = session.child.stdinWriter(c.io, &session.input_buffer) orelse return error.TestInput;
+        const w = &writer.interface;
+        const out = session.child.stdoutFile() orelse return error.TestOutput;
+        var reader = input.testProtocol(c.io, out, &session.output_buffer);
+        const r = &reader.interface;
+        var active: ?u32 = null;
+        if (metadata.*) |*known| {
+            active = session.next(w, known) catch return .broken;
+        } else {
+            send(w, .query_test_metadata, &.{}) catch return .broken;
+        }
+        while (true) {
+            const header = r.takeStruct(Server.Header, .little) catch |err| switch (err) {
+                error.EndOfStream, error.ReadFailed => return if (active) |index| .{ .crashed = index } else if (metadata.* != null and metadata.*.?.next >= metadata.*.?.names.len) .done else .broken,
+            };
+            const body = r.readAlloc(c.a, header.bytes_len) catch return if (active) |index| .{ .crashed = index } else .broken;
+            var body_reader: std.Io.Reader = .fixed(body);
+            switch (header.tag) {
+                .test_metadata => {
+                    const head = try body_reader.takeStruct(Server.TestMetadata, .little);
+                    const names = try c.a.alloc(u32, head.tests_len);
+                    for (names) |*each| each.* = try body_reader.takeInt(u32, .little);
+                    const panics = try c.a.alloc(u32, head.tests_len);
+                    for (panics) |*each| each.* = try body_reader.takeInt(u32, .little);
+                    metadata.* = .{ .names = names, .expected_panic_msgs = panics, .string_bytes = try body_reader.take(head.string_bytes_len) };
+                    active = session.next(w, &metadata.*.?) catch return .broken;
+                },
+                .test_results => {
+                    const results = try body_reader.takeStruct(Server.TestResults, .little);
+                    session.count(metadata.*.?, results);
+                    active = session.next(w, &metadata.*.?) catch return .done;
+                },
+                // A test's start, a fuzzer's report, the Zig version: nothing a replay keeps.
+                else => {},
+            }
+        }
+    }
+
+    /// Asks for the next test that expects no panic, or tells the process to exit once none is
+    /// left: the test asked for, or null.
+    fn next(session: *Session, w: *std.Io.Writer, metadata: *Metadata) !?u32 {
+        _ = session;
+        while (metadata.next < metadata.names.len) {
+            const index = metadata.next;
+            metadata.next += 1;
+            if (metadata.expected_panic_msgs[index] != 0) continue;
+            var body: [4]u8 = undefined;
+            std.mem.writeInt(u32, &body, index, .little);
+            try send(w, .run_test, &body);
+            return index;
+        }
+        try send(w, .exit, &.{});
+        return null;
+    }
+
+    fn count(session: *Session, metadata: Metadata, results: Server.TestResults) void {
+        const c = session.c;
+        const name = metadata.name(results.index);
+        session.tally.tests += 1;
+        switch (results.flags.status) {
+            .pass => {},
+            .skip => session.tally.skipped += 1,
+            .fail => {
+                session.passed = false;
+                c.report("preflight: {s}: '{s}' failed\n", .{ session.spec.name, name });
+            },
+        }
+        if (results.flags.leak_count != 0) {
+            session.passed = false;
+            c.report("preflight: {s}: '{s}' leaked {d} allocations\n", .{ session.spec.name, name, results.flags.leak_count });
+        }
+        if (results.flags.log_err_count != 0) {
+            session.passed = false;
+            c.report("preflight: {s}: '{s}' logged {d} errors\n", .{ session.spec.name, name, results.flags.log_err_count });
+        }
+    }
+};
+
+fn send(w: *std.Io.Writer, tag: Client.Tag, body: []const u8) !void {
+    try w.writeStruct(Client.Header{ .tag = tag, .bytes_len = @intCast(body.len) }, .little);
+    try w.writeAll(body);
+    try w.flush();
+}

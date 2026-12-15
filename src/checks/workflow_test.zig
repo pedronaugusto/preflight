@@ -759,7 +759,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try contains(maker, "    needs: toolchain\n");
     try contains(maker, "      - uses: ./.preflight/.github/actions/prebuilt\n        with:\n          toolchain: " ++ toolchain ++ "\n");
     try contains(maker, "      - uses: ./.preflight/.github/actions/maker\n        with:\n          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}\n          toolchain: " ++ toolchain ++ "\n          publish: zig-maker-${{ matrix.runner }}\n");
-    try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        artifact: ${{ inputs.maker }}\n        toolchain: ${{ inputs.toolchain }}\n");
+    try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      if: inputs.replay != 'true'\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        artifact: ${{ inputs.maker }}\n        toolchain: ${{ inputs.toolchain }}\n");
     try contains(action, "          preflight maker machine\n");
     try contains(action, "      run: preflight maker take --dir \"$RUNNER_TEMP/zig-maker\" --run \"$RUNNER_TEMP/zig-maker-run\" --label \"$LABEL\"\n");
     try contains(action, "      run: preflight maker pack --dir \"$RUNNER_TEMP/zig-maker\" --out \"$RUNNER_TEMP/zig-maker-out\"\n");
@@ -794,6 +794,31 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // Zig's caches are keyed on the same account of the machine, not on the CPU's name.
     try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, setup, "${{ steps.maker.outputs.native }}"));
     try std.testing.expect(std.mem.find(u8, setup, "outputs.cpu }}") == null);
+}
+
+test "a suite job that replays its compile's runs starts no Zig build: no Maker, fetch, configure or cache report, its replay in every later step's environment, and the compile records for it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const setup = try read(a, ".github/actions/setup/action.yml");
+    const zig = try read(a, ".github/workflows/zig.yml");
+    // relic's Windows shard 2/3 (ci 49490306037): `preflight maker take` compiled Zig's Maker
+    // for 107 s on a CPU the run's Maker was not built for, and the build met its watchdog.
+    for ([_][]const u8{
+        "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n",
+        "    - name: Put Zig's Maker in its global cache\n",
+        "    - name: Fetch what the job's build asks for, with retries\n",
+        "    - name: Record cache hits\n",
+    }) |step| {
+        const at = std.mem.find(u8, setup, step) orelse return error.MissingStep;
+        const end = std.mem.findPos(u8, setup, at + step.len, "\n    - ") orelse setup.len;
+        if (std.mem.find(u8, setup[at..end], "inputs.replay != 'true'") == null) std.debug.print("a replaying job runs {s}", .{step});
+        try std.testing.expect(std.mem.find(u8, setup[at..end], "inputs.replay != 'true'") != null);
+    }
+    try contains(setup, "        if [ \"$REPLAY\" = true ]; then echo \"PREFLIGHT_REPLAY=true\" >> \"$GITHUB_ENV\"; fi\n");
+    try contains(setup, "        REPLAY: ${{ inputs.replay }}\n");
+    try contains(zig, "          replay: ${{ matrix.replay == true }}\n");
+    try contains(zig, "          PREFLIGHT_RECORD: ${{ matrix.records == true }}\n");
 }
 
 test "the compile cache is keyed on the planner's compile key, which every gate job passes; the master leg's build key names its one set of arguments" {

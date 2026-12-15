@@ -74,6 +74,13 @@ pub fn streamed(io: std.Io, opened: std.Io.File, buffer: []u8) std.Io.File.Reade
     return opened.reader(io, buffer);
 }
 
+/// What a test binary answers over Zig's test protocol on its output (`replay.zig`), read as it
+/// streams: each message's body is held only as long as it is read, and a test's own output
+/// goes to its error output, never here.
+pub fn testProtocol(io: std.Io, opened: std.Io.File, buffer: []u8) std.Io.File.Reader {
+    return opened.reader(io, buffer);
+}
+
 /// The file at `path` under `dir`, at most `limit`'s bytes, owned by the caller.
 pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocator, limit: Limit) aegis.own.ReadFileError![]u8 {
     return aegis.own.readFile(io, dir, path, gpa, limit.bytes());
@@ -87,12 +94,15 @@ pub const Output = enum {
     listing,
     /// An archive a program writes to its output (`gh api` of an artifact's zip).
     archive,
+    /// A replayed run of the tests that checks its output (`replay.zig`): an example's.
+    checked,
 
     fn limit(output: Output) usize {
         return switch (output) {
             .line => 64 * 1024,
             .listing => 4 * 1024 * 1024,
             .archive => 256 * 1024 * 1024,
+            .checked => 64 * 1024 * 1024,
         };
     }
 };

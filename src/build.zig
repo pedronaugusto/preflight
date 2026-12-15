@@ -16,6 +16,7 @@ const held = @import("held.zig");
 const vm = @import("vm.zig");
 const parts = @import("parts.zig");
 const dealt = @import("dealt.zig");
+const recording = @import("recording.zig");
 const own_options = @import("own_options.zig");
 const family = @import("family.zig");
 const Tool = @import("tool.zig").Tool;
@@ -244,6 +245,8 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
         .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
+        .recorded_setup = b.option([]const u8, recording.setup_option, "The planned compile job's: the package's setup step, whose runs it records beside the tests' (-Dci-recorded); not a package's to set"),
+        .recorded = b.option([]const u8, recording.option, "The planned compile job's: where under the caches' root it records the runs of the tests, which its suite's jobs replay with no Zig; not a package's to set"),
         .roots_together = b.option(bool, compiled.together_option, "The lint's compiled roots: the API roots share a compile where their modules' files are apart, read as the build configures; the lint's own, not a package's to set") orelse false,
     };
 }
@@ -276,6 +279,10 @@ pub const CiOptions = struct {
     shard: ?[]const u8,
     /// Whether the API roots share compiles (`compiled.zig`, the lint's).
     roots_together: bool,
+    /// Where the compile job records the tests' runs (`recording.zig`); null for every other build.
+    recorded: ?[]const u8,
+    /// The setup step whose runs it records too.
+    recorded_setup: ?[]const u8,
 };
 
 const Steps = struct {
@@ -298,6 +305,8 @@ const Steps = struct {
     roots_together: bool,
     options: bool,
     compile_only: bool,
+    recorded: ?[]const u8,
+    recorded_setup: ?[]const u8,
     /// The runs a sharded hosted job's other shards run (`dealt.zig`), read before any walk of
     /// the tests changes their runs; none for every other build.
     away_runs: std.AutoHashMapUnmanaged(*std.Build.Step, void),
@@ -316,7 +325,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .compile_only = controls.compile_only, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .compile_only = controls.compile_only, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
@@ -425,6 +434,8 @@ const Steps = struct {
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
+        // What a suite's job's `ci-test` runs, which a compile apart records for it.
+        const replayed = b.allocator.dupe(*std.Build.Step, config.tests.dependencies.items) catch @panic("OOM");
         testsOnly(b, steps.tests_only, config, steps.compile_only, &steps.away_runs);
         if (!steps.profile_options.runAgain()) for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
@@ -446,6 +457,15 @@ const Steps = struct {
         // The fuzz steps' sessions end at their budget's end (`checks/budget.zig`).
         for (configure.claimedSteps(b)) |step| if (std.mem.find(u8, step.name, "fuzz") == null) others.append(b.allocator, step) catch @panic("OOM");
         run_bound.add(b, config.tests, others.items, config.run_bounds, slowdown, executable);
+        // Last of all, the runs as the build will run them: the compile job records each, for
+        // its suite's jobs to replay with no Zig.
+        if (steps.compile_only) if (steps.recorded) |dir| {
+            const replay_roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ replayed, &.{&arguments.step} }) catch @panic("OOM");
+            const machine = recording.add(b, steps.tests_only, replay_roots, executable, b.pathJoin(&.{ dir, "tests" }), null);
+            if (steps.recorded_setup) |name| if (b.top_level_steps.get(name)) |setup| {
+                _ = recording.add(b, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine);
+            } else steps.tests_only.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
+        };
     }
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
@@ -738,7 +758,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, dealt.option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, dealt.option, recording.option, recording.setup_option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

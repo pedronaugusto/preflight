@@ -6,7 +6,8 @@
 //! target itself (warp's AVX2 kernels are a module its build adds for x86_64 only), the same on
 //! every host. Each test the gate runs that the configuring built for x86_64 Linux is compiled
 //! again as an object by Zig's self-hosted backend (`-fno-llvm -fno-lld`, the DWARF glint reads),
-//! never linked and never run, so a system library or SDK a test links is no part of it. A root
+//! never linked and never run, so what a test links is no part of it: a root takes no library
+//! or object its modules link, and waits for none to be built (`detached`). A root
 //! of its own for each module the package exports, each test's root module and the root module
 //! of each executable, library or object of the package's own built for x86_64 Linux (its
 //! programs, examples and benchmarks; a host tool where the host is x86_64 Linux, as a hosted
@@ -144,20 +145,21 @@ const Roots = struct {
         r.step.dependOn(&installed.step);
     }
 
-    /// `module`, or where it reaches an options module that names a path (`pathOptions`), a
-    /// copy of it, and of each module it imports at any depth that reaches one, in which that
-    /// options module names a placeholder instead. A path option makes the build of what it
-    /// names (preflight's test options name the programs the tests run) a dependency of every
-    /// compile importing it; a root is compiled for its types and never run, and a path is text
-    /// that chooses no code, so the roots wait on no artifact. Copies are kept, so a module two
-    /// roots reach is copied once.
+    /// `module`, or where it reaches an options module that names a path (`pathOptions`) or a
+    /// module that links built code (`linksBuilt`), a copy of it, and of each module it imports
+    /// at any depth that reaches one, in which that options module names a placeholder instead
+    /// and that module links none (`unlink`). A path option makes the build of what it names
+    /// (preflight's test options name the programs the tests run) a dependency of every compile
+    /// importing it, as a linked library is of every compile its module is in; a root is
+    /// compiled for its types, never linked and never run, so neither chooses its code and the
+    /// roots wait on no artifact. Copies are kept, so a module two roots reach is copied once.
     fn detached(r: *Roots, module: *std.Build.Module) *std.Build.Module {
         const arena = r.b.allocator;
         var reached: std.ArrayList(*std.Build.Module) = .empty;
         imports(r.b, &reached, module);
-        // The modules that reach a path option, to a fixed point: imports may form a cycle.
+        // The modules that reach one to change, to a fixed point: imports may form a cycle.
         var reaching: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        for (reached.items) |each| if (r.copies.contains(each) or pathOptions(each) != null) reaching.put(arena, each, {}) catch @panic("OOM");
+        for (reached.items) |each| if (r.copies.contains(each) or pathOptions(each) != null or linksBuilt(each)) reaching.put(arena, each, {}) catch @panic("OOM");
         var grew = true;
         while (grew) {
             grew = false;
@@ -178,6 +180,7 @@ const Roots = struct {
             copy.init(each.owner, .{ .existing = each });
             copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
             if (pathOptions(each)) |options| copy.root_source_file = placeheld(options).getOutput();
+            if (linksBuilt(each)) unlink(arena, copy);
             r.copies.put(arena, each, copy) catch @panic("OOM");
             fresh.append(arena, copy) catch @panic("OOM");
         }
@@ -616,6 +619,38 @@ fn pathOptions(module: *std.Build.Module) ?*std.Build.Step.Options {
     const options = module.owner.graph.generated_files.items[@backingInt(file.generated.index)].cast(std.Build.Step.Options) orelse return null;
     if (options.files.items.len + options.directories.items.len + options.untracked_paths.items.len == 0) return null;
     return options;
+}
+
+/// Whether `module` links code built apart from it (`builtApart`).
+fn linksBuilt(module: *const std.Build.Module) bool {
+    for (module.link_objects.items) |object| if (builtApart(object)) return true;
+    return false;
+}
+
+/// Whether `object` is code built apart that only a linker reads: a static library or an
+/// object, the build's or a file. A shared library, the build's or the system's, stays, as Zig
+/// checks an `extern` that names one against it; so do a module's own C and assembly.
+fn builtApart(object: std.Build.Module.LinkObject) bool {
+    return switch (object) {
+        .static_path => true,
+        .other_step => |compile| !compile.isDynamicLibrary(),
+        .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => false,
+    };
+}
+
+/// Takes what is built apart out of `module`, a root's copy. The headers a library installs
+/// stay, for the module's own C, as the directory they are gathered in: named by the library,
+/// as linking it names them, they make the compile wait for the library's.
+fn unlink(arena: std.mem.Allocator, module: *std.Build.Module) void {
+    var objects: @FieldType(std.Build.Module, "link_objects") = .empty;
+    for (module.link_objects.items) |object| if (!builtApart(object)) objects.append(arena, object) catch @panic("OOM");
+    module.link_objects = objects;
+    var includes: @FieldType(std.Build.Module, "include_dirs") = .empty;
+    for (module.include_dirs.items) |include| includes.append(arena, switch (include) {
+        .other_step => |compile| if (compile.isDynamicLibrary()) include else .{ .path = compile.getEmittedIncludeTree() },
+        else => include,
+    }) catch @panic("OOM");
+    module.include_dirs = includes;
 }
 
 /// What a compiled root's options name in place of a path: no file, as no root runs.

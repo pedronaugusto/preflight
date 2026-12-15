@@ -561,6 +561,45 @@ test "the compiled roots wait on no program a test's options name: each path opt
     _ = try compiledRoots(a, tmp.dir);
 }
 
+test "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As hull's tests link eight C libraries, one of which (harfbuzz's) Zig's own ELF linker
+    // never finished reading, so its lint never ended. The sample's libraries cannot be built
+    // and its archive is none: a root that waits for one, or is given one, fails.
+    try tmp.dir.createDirPath(io, "src/native/include");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/native/broken.c", .data = "#error a compiled root waited for a library it never links\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/native/include/native.h", .data = "int native_answer(void);\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/native/own.c", .data = "#include <native.h>\nint own_answer(void) { return native_answer(); }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/native/prebuilt.a", .data = "no archive\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/binding.zig", .data = "extern fn native_answer() c_int;\nextern fn own_answer() c_int;\npub fn answer() c_int {\n    return native_answer() + own_answer();\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/bound.zig", .data = "const binding = @import(\"binding\");\ntest \"the library answers\" {\n    _ = binding.answer();\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const native = b.addLibrary(.{ .name = "native", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+        \\    native.root_module.addCSourceFile(.{ .file = b.path("src/native/broken.c") });
+        \\    native.installHeadersDirectory(b.path("src/native/include"), "", .{});
+        \\    const part = b.addObject(.{ .name = "part", .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+        \\    part.root_module.addCSourceFile(.{ .file = b.path("src/native/broken.c") });
+        \\    const binding = b.createModule(.{ .root_source_file = b.path("src/binding.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        \\    binding.addCSourceFile(.{ .file = b.path("src/native/own.c") });
+        \\    binding.linkLibrary(native);
+        \\    binding.addObject(part);
+        \\    binding.addObjectFile(b.path("src/native/prebuilt.a"));
+        \\    // The test's module links nothing itself: the one it imports does.
+        \\    const bound = b.createModule(.{ .root_source_file = b.path("src/bound.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "binding", .module = binding }} });
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bound })).step);
+        \\
+    );
+    _ = try compiledRoots(a, tmp.dir);
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+}
+
 test "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

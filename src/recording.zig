@@ -25,15 +25,23 @@
 //! names a program every runner of its kind runs. Zig 0.17 has no option that moves the build's
 //! host, and the configuring machine's is the only one its script sees.
 //!
-//! A run that names an output, captures one or reads a snapshot makes what another step takes:
-//! no job but one running the whole graph can run it, so the compile refuses it by name, as it
-//! does a run that waits on a step that writes outside the caches (an install).
+//! Tests for a target no runner is (`-Dci-vm`) run inside a machine the runner boots: their run
+//! is the machine's host side (`preflight-vm`), its kernel and image, then the tests' own command
+//! line (`vm.zig`'s `Machine.wrap`). They replay on the runner, its system at its baseline CPU;
+//! the tests' programs pass as they are, for the machine. The kernel and image are made by runs
+//! the tests' run reads, which the compile job runs, as a generator a compile waits for, so a
+//! shard boots what the compile made and makes nothing.
+//!
+//! Any other run that names an output, captures one or reads a snapshot makes what another step
+//! takes: no job but one running the whole graph can run it, so the compile refuses it by name,
+//! as it does a run that waits on a step that writes outside the caches (an install).
 const std = @import("std");
 const Run = std.Build.Step.Run;
 const Compile = std.Build.Step.Compile;
 const Module = std.Build.Module;
 const Tool = @import("tool.zig").Tool;
 const dealt = @import("dealt.zig");
+const vm = @import("vm.zig");
 
 const format = @import("recorded.zig");
 const Spec = format.Spec;
@@ -62,7 +70,16 @@ pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []c
     if (walk.machine == null) for (walk.runs.items) |run| {
         if (run.stdio != .zig_test) continue;
         const tests = run.producer orelse continue;
-        walk.machine = tests.root_module.resolved_target.?;
+        const target = tests.root_module.resolved_target.?;
+        // Tests for a target only a machine runs (`-Dci-vm`) replay on the runner that boots it,
+        // the compile's own system and architecture, at its baseline CPU: what the runner runs is
+        // the machine's host side, and every runner of the kind has that CPU.
+        walk.machine = if (vm.machineFor(target.result, b.graph.host.result) != null) b.resolveTargetQuery(.{
+            .cpu_arch = b.graph.host.result.cpu.arch,
+            .os_tag = b.graph.host.result.os.tag,
+            .abi = b.graph.host.result.abi,
+            .cpu_model = .baseline,
+        }) else target;
         break;
     };
     for (walk.runs.items, 0..) |run, order| walk.record(run, order);
@@ -102,6 +119,9 @@ const Walk = struct {
         if (entry.found_existing) return;
         const run = step.cast(Run);
         for (step.dependencies.items) |child| {
+            // A run that makes a file a run of the tests reads (a machine's kernel and image) is
+            // made in the compile job, as a generator a compile waits for is, and carried.
+            if (run != null) if (child.cast(Run)) |waited| if (makes(waited)) continue;
             if (run != null) if (child.cast(Run)) |waited| walk.needed.put(walk.b.allocator, waited, {}) catch @panic("OOM");
             switch (child.tag) {
                 .top_level, .run => walk.visit(child),
@@ -111,6 +131,15 @@ const Walk = struct {
             }
         }
         if (run) |found| walk.runs.append(walk.b.allocator, found) catch @panic("OOM");
+    }
+
+    /// Whether `run` makes a file another step reads: it names an output.
+    fn makes(run: *const Run) bool {
+        for (run.argv.items) |arg| switch (arg) {
+            .output_file, .output_file_dep, .output_directory => return true,
+            else => {},
+        };
+        return false;
     }
 
     fn refuse(walk: *Walk, name: []const u8, why: []const u8) void {
@@ -259,6 +288,13 @@ const Walk = struct {
         return machine.result.cpu.arch == target.cpu.arch and machine.result.os.tag == target.os.tag and machine.result.cpu.features.isSuperSetOf(target.cpu.features);
     }
 
+    /// Whether a program built for `target` runs inside a machine the runs' runner boots
+    /// (`-Dci-vm`: riscv64 Linux under QEMU, x86_64 FreeBSD under KVM), which takes it as it is.
+    fn inGuest(walk: *const Walk, target: std.Target) bool {
+        const machine = walk.machine orelse return false;
+        return vm.machineFor(target, machine.result) != null;
+    }
+
     /// Whether `left` and `right` are one target: system, architecture, CPU and its features.
     fn sameTarget(left: std.Target, right: std.Target) bool {
         return left.cpu.arch == right.cpu.arch and left.os.tag == right.os.tag and left.cpu.model == right.cpu.model and left.cpu.features.eql(right.cpu.features);
@@ -268,7 +304,7 @@ const Walk = struct {
     /// compile for another), the same program made again for the runs' machine: its modules
     /// copied, each that names a target naming the machine's. Null where it cannot be, refused.
     fn forMachine(walk: *Walk, compile: *Compile) ?*Compile {
-        if (walk.onMachine(compile.rootModuleTarget())) return compile;
+        if (walk.onMachine(compile.rootModuleTarget()) or walk.inGuest(compile.rootModuleTarget())) return compile;
         if (walk.remade.get(compile)) |known| return known;
         const b = walk.b;
         if (compile.kind != .exe and compile.kind != .@"test") {
@@ -319,7 +355,7 @@ const Walk = struct {
         };
         const maker = walk.b.graph.generated_files.items[@backingInt(generated.index)];
         const compile = maker.cast(Compile) orelse return path;
-        if (walk.onMachine(compile.rootModuleTarget())) return path;
+        if (walk.onMachine(compile.rootModuleTarget()) or walk.inGuest(compile.rootModuleTarget())) return path;
         const bin = compile.getEmittedBin().generated.index;
         if (generated.index == bin and generated.up == 0 and generated.sub_path.len == 0) {
             const again = walk.forMachine(compile) orelse return null;

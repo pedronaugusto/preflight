@@ -803,6 +803,11 @@ that makes or captures what another step reads, that checks a snapshot or that e
 A path compiled into a test binary (`addOptionPath`) is the compile job's, which no replay can
 change: hand it to the run instead, as `--preflight-env=NAME=` does.
 
+A test machine's suite (`shards.riscv64`, `shards.freebsd`) compiles apart once it is sharded,
+whether or not the package sets `compile_timeout_minutes`: its compile makes the machine's kernel
+and image, the package's held git in it, and each shard boots them and replays its tests. In one
+job it compiles where it runs.
+
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.
 

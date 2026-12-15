@@ -595,8 +595,17 @@ const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "c
 /// for the Mac (`recording.zig`). A job of several steps (the Linux legs'), a step other than
 /// `ci-test` and a package that builds a step before its tests (`before_tests_step`) build as
 /// before.
+///
+/// A machine's suite (`-Dci-vm`: riscv64 Linux under QEMU, x86_64 FreeBSD under KVM) compiles
+/// apart whenever it is sharded, minutes or not: each shard compiled the whole suite for the
+/// machine again before its first boot (uplink's riscv64 nightly, 418 s of 595 before it, in
+/// each of its 4 shards, job 152499485395). Its compile, on the Linux runner its shards run
+/// on, makes the machine's kernel and image too, set up as they are (`machine`), and each shard
+/// boots them and replays its runs (`recording.zig`). It takes no runner kind's CPU: it builds
+/// for the machine's target. Its compile wave runs before its shards' as every compile's does,
+/// so it holds no more runners at once than the shards did, one job more in all.
 fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
-    const minutes = try compileMinutes(a, config) orelse return;
+    const minutes = try compileMinutes(a, config);
     const read = src.get(config, "sdk_targets");
     const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
         if (std.mem.eql(u8, target, macos_target)) break false;
@@ -604,13 +613,19 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
     const builds_first = src.get(config, "before_tests_step") == .string;
     var compiles: std.ArrayList(Job) = .empty;
     for (jobs.items) |*job| {
-        if (job.declared or job.machine != .none or job.operation != .execute or job.target != null) continue;
+        if (job.declared or job.operation != .execute or job.target != null) continue;
         if (!compiledStep(job.step)) continue;
+        // A machine's suite (`-Dci-vm`) compiles apart once it is sharded, whatever the
+        // package's compile minutes; a runner's own, only where the package sets them.
+        const on_machine = job.machine != .none;
+        if (if (on_machine) job.shard.len == 0 else minutes == null) continue;
         const on_mac = std.mem.eql(u8, job.os, hosts[1]);
+        // A machine's suite is built for the machine's target, which its job names: a runner
+        // kind's CPU is none of the machine's.
         if (on_mac and mac_on_linux) {
             job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
             job.target = macos_target;
-        } else {
+        } else if (!on_machine) {
             job.args = try a.print("{s} -Dcpu={s}", .{ job.args, kindCpu(job.os) });
             // Each step folded into the job builds for it too, as its compile does.
             if (job.then) |legs| {
@@ -651,10 +666,14 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 .target = job.target,
                 .compiled = try a.print("{s}-{d}", .{ pattern, number }),
                 .records = job.replay,
+                // A machine's compile runs what makes its kernel and image (`recording.zig`),
+                // which may boot it (its packages installed), so it is set up as its shards are.
+                .machine = job.machine,
             });
             // The ci tier holds every job to its minutes, a landing's run, and compiles in Debug,
-            // the quick mode: the measured minutes are a release mode's (relic's ReleaseSafe).
-            compile.job_timeout = if (tier == .ci) @min(minutes, jobMinutes(.ci)) else minutes;
+            // the quick mode: the measured minutes are a release mode's (relic's ReleaseSafe). A
+            // machine's compile, which no minutes size, takes its tier's.
+            compile.job_timeout = if (minutes) |given| (if (tier == .ci) @min(given, jobMinutes(.ci)) else given) else jobMinutes(tier);
             try compiles.append(a, compile);
         }
     }
@@ -2337,6 +2356,53 @@ test "warp's release runs each Linux leg and each Windows link a job and folds i
     for ([_]Tier{ .ci, .release, .nightly }) |tier| try std.testing.expect(fits(tier, try plan(a, config, tier)));
 }
 
+test "a machine's sharded suite compiles once, for the machine, and its shards boot and replay it, holding no more runners at once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // uplink's riscv64 nightly: 4 shards, each of which compiled the whole suite for 418 s
+    // before its first boot (job 152499485395); FreeBSD in one job, which compiles as before.
+    for ([_]usize{ 1, 4 }) |riscv64| {
+        const config = try parseJson(a, try a.print(
+            \\{{"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{{"riscv64":{d}}}}}
+        , .{riscv64}));
+        const jobs = try plan(a, config, .nightly);
+        var compiles: usize = 0;
+        var shards: usize = 0;
+        for (jobs) |job| {
+            // No job but a machine's is compiled apart: the package sets no compile minutes.
+            if (job.machine == .none) {
+                try std.testing.expectEqual(@as(?[]const u8, null), job.compiled);
+                continue;
+            }
+            // Never a runner kind's CPU on the machine's target.
+            try std.testing.expect(std.mem.find(u8, job.args, "-Dcpu=") == null);
+            if (job.machine == .freebsd or riscv64 == 1) {
+                try std.testing.expectEqual(@as(?[]const u8, null), job.compiled);
+                try std.testing.expect(job.operation == .execute);
+                continue;
+            }
+            try std.testing.expect(std.mem.find(u8, job.args, "-Dtarget=riscv64-linux-musl -Dci-vm") != null);
+            try std.testing.expectEqualStrings(hosts[0], job.os);
+            if (job.operation == .compile) {
+                compiles += 1;
+                // Set up as its shards are: it runs what makes the machine's image.
+                try std.testing.expect(job.machine == .riscv64);
+                try std.testing.expectEqual(@as(?bool, true), job.records);
+                try std.testing.expectEqual(jobMinutes(.nightly), job.job_timeout);
+            } else {
+                shards += 1;
+                try std.testing.expectEqual(@as(?bool, true), job.replay);
+                try std.testing.expect(job.compiled != null);
+            }
+        }
+        try std.testing.expectEqual(@as(usize, if (riscv64 == 4) 1 else 0), compiles);
+        try std.testing.expectEqual(@as(usize, if (riscv64 == 4) 4 else 0), shards);
+        // The compile's wave runs before its shards': as many runners at once as before.
+        try std.testing.expectEqual(jobs.len - compiles, heldAtOnce(jobs, null));
+    }
+}
+
 test "the runner kind's CPU is only a suite's compiled apart: what a package releases, its cross objects, links and own steps, keeps the CPU it names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2574,9 +2640,11 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs at once, more than the 3 a nightly run may of the account's 5") != null);
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .nightly);
-    // A compile apart holds a runner of the tier's share as every job: a plan that fits without
-    // it may not with it, refused by name, the compiles among the jobs counted.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"shards\":{\"riscv64\":12}}"), .nightly));
+    // A compile apart holds a runner of the tier's share as every job, its wave counted before
+    // its shards': the riscv64 machine's 12 shards fit with their compile as they did alone, and
+    // 13 are refused by name.
+    _ = try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"shards\":{\"riscv64\":12}}"), .nightly);
+    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"shards\":{\"riscv64\":13}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for ") != null);
     for ((try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19}"), .nightly))) |job| {
         if (job.operation == .compile) break;

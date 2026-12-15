@@ -202,6 +202,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },
     .{ .part = 3, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too" },
     .{ .part = 3, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
+    .{ .part = 2, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
     .{ .part = 2, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 1, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },

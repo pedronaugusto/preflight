@@ -2620,6 +2620,104 @@ test "a compile for another machine records the setup step's program and the tes
     }
 }
 
+/// The first `len` bytes of the file at `path`.
+fn fileHead(a: std.mem.Allocator, path: []const u8, len: usize) ![]const u8 {
+    const io = std.testing.io;
+    const bytes = try a.alloc(u8, len);
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var reader = file.reader(io, &.{});
+    try reader.interface.readSliceAll(bytes);
+    return bytes;
+}
+
+/// A machine's host side, as `preflight-vm` is: `image <out>` makes its image, `run <image>
+/// <program>...` would boot it and run the program inside; `cpu` says the CPU it is built for.
+const machine_helper =
+    \\const std = @import("std");
+    \\pub fn main(init: std.process.Init) !void {
+    \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    \\    if (std.mem.eql(u8, args[1], "image")) try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = "image" });
+    \\    if (std.mem.eql(u8, args[1], "cpu")) try std.Io.File.stdout().writeStreamingAll(init.io, @import("builtin").cpu.model.name);
+    \\}
+    \\
+;
+
+test "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/machine.zig", .data = machine_helper });
+    // A run as `vm.zig`'s Machine.wrap makes one: the host side, built for the build's own
+    // machine, its command and the image a run of it makes, then the tests built for the
+    // machine. (Machine.wrap puts it in front of preflight's own run of the tests, inside addCi.)
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    const machine_tool = b.addExecutable(.{ .name = "sample-vm", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/machine.zig"), .target = b.graph.host, .optimize = .debug }) });
+        \\    const make_image = b.addRunArtifact(machine_tool);
+        \\    make_image.addArg("image");
+        \\    const image = make_image.addOutputFileArg("image");
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const booted = b.addRunArtifact(machine_tool);
+        \\    booted.addArg("run");
+        \\    booted.addFileArg(image);
+        \\    booted.addArtifactArg(tests);
+        \\    step.dependOn(&booted.step);
+        \\
+    );
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "ci-test");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+    try env.put("PREFLIGHT_RECORD", "true");
+    // riscv64 Linux, which only a machine runs here (`vm.machineFor`).
+    try env.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true -Dtarget=riscv64-linux-musl");
+    // Nothing is carried: the fixtures' cache, warm.
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    try std.testing.expect(command.succeeded(compiled));
+    // The booted run among the recorded ones, and no run of the image's own: the compile made it.
+    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    defer runs.close(io);
+    var it = runs.iterate();
+    // A run but the tests' own is started under preflight's bound (`preflight-bound <ns> <name>
+    // -- <argv>`).
+    var booted: ?[]const []const u8 = null;
+    while (try it.next(io)) |entry| {
+        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }));
+        const start = for (argv, 0..) |arg, index| {
+            if (std.mem.eql(u8, arg, "--")) break index + 1;
+        } else continue;
+        // The image's own run is none of them: only the booted run starts the host side.
+        if (std.mem.find(u8, argv[start], "sample-vm") != null) {
+            try std.testing.expectEqualStrings("run", argv[start + 1]);
+            booted = argv[start..];
+        }
+    }
+    const recorded = booted orelse return error.TestExpectedBootedRun;
+    // The host side for the runner, built again for its baseline CPU, which every runner of the
+    // kind has: not riscv64's, and not this machine's own CPU.
+    const said = try seam.build(a, io, .{ .argv = &.{ recorded[0], "cpu" } });
+    try std.testing.expect(command.succeeded(said));
+    try std.testing.expectEqualStrings(std.Target.Cpu.baseline(builtin.target.cpu.arch, builtin.target.os).model.name, said.stdout);
+    // The image, made by the compile, in the caches carried.
+    try std.testing.expectEqualStrings("image", try seam.file(io, std.Io.Dir.cwd(), recorded[2], a, .record));
+    // The tests as built, for riscv64 (ELF e_machine 0xf3), which the machine runs.
+    const tests_head = try fileHead(a, recorded[3], 20);
+    try std.testing.expectEqualSlices(u8, "\x7fELF", tests_head[0..4]);
+    try std.testing.expectEqual(@as(u8, 0xf3), tests_head[18]);
+}
+
 test "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

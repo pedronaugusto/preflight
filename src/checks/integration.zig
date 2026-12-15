@@ -3017,18 +3017,18 @@ test "a test whose root a step writes as the build runs is refused by the lint b
     try std.testing.expect(std.mem.find(u8, result.stderr, "GeneratedTestRootUnavailable") == null);
 }
 
-test "a coverage build compiles a branch where Zig evaluates at compile time, a declaration's type, `++`'s operand or `@call`'s modifier, in a function run at compile time and at run time" {
+test "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // shuttle's shapes (nightly 49518400517): an `if` as a local's type (src/Pool.zig:128) and as
-    // `++`'s operand (src/arch/aarch64.zig:94); reactor's (49536347696): as `@call`'s modifier, a
-    // local used only further along the call (src/runtime/slots.zig:188, 197). A counter there
-    // written as `if (!@inComptime())` was refused, "redundant '@inComptime' in comptime scope",
-    // and with it the local as unused.
+    // shuttle's shapes (nightly 49518400517): an `if` as a local's type (src/Pool.zig:128) and in
+    // an assembly template (src/arch/aarch64.zig:94); reactor's (49536347696): as `@call`'s
+    // modifier, a local used only further along the call (src/runtime/slots.zig:188, 197). A
+    // counter there was refused, "redundant '@inComptime' in comptime scope", and with it the
+    // local as unused.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
         \\const std = @import("std");
         \\fn width(comptime wide: bool, x: u32) u32 {
@@ -3039,8 +3039,15 @@ test "a coverage build compiles a branch where Zig evaluates at compile time, a 
         \\}
         \\const at_compile_time = width(true, 1);
         \\test "widths" {
+        \\    @import("barrier.zig").barrier(true);
         \\    try std.testing.expectEqual(@as(u32, 7), width(true, 1));
         \\    try std.testing.expectEqual(at_compile_time, width(false, 1));
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/barrier.zig", .data =
+        \\pub fn barrier(comptime wide: bool) void {
+        \\    asm volatile ("" ++ (if (wide) "" else ""));
         \\}
         \\
     });
@@ -3063,20 +3070,76 @@ test "a coverage build compiles a branch where Zig evaluates at compile time, a 
     const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
     var report: coverage.Report = .{};
     try coverage.merge(a, &report, summary);
-    if (report.files.get("src/testing/call.zig")) |call| for (call.branches.keys()) |arm| if (arm.line == 3) {
-        std.debug.print("an arm counted in @call's modifier at {d}:{d}\n{s}", .{ arm.line, arm.column, summary });
-        return error.TestUnexpectedArm;
-    };
+    for ([_][]const u8{ "src/testing/call.zig", "src/testing/barrier.zig" }) |path| {
+        const file = report.files.get(path) orelse return error.TestExpectedFile;
+        try std.testing.expectEqual(0, file.branches.count());
+    }
     const covered = report.files.get("src/testing/hardened.zig") orelse {
         std.debug.print("{s}", .{result.stderr});
         return error.TestExpectedFile;
     };
-    // The body ran; the arms Zig takes at compile time are no arm of the run's.
+    // The body ran; the arms of the local's type are no arm of the run's, and those beside `++`,
+    // which Zig evaluates where the function runs, are, each having run.
     for ([_]u32{ 3, 4, 5, 6 }) |line| try std.testing.expectEqual(@as(?bool, true), covered.lines.get(line));
-    for (covered.branches.keys()) |arm| if (arm.line == 3 or arm.line == 5) {
-        std.debug.print("an arm counted at {d}:{d}\n{s}", .{ arm.line, arm.column, summary });
-        return error.TestUnexpectedArm;
+    try std.testing.expectEqual(2, covered.branches.count());
+    for (covered.branches.keys(), covered.branches.values()) |arm, ran| {
+        try std.testing.expectEqual(5, arm.line);
+        try std.testing.expect(ran);
+    }
+}
+
+test "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // aegis's shapes (nightly 49637906720): a function a test calls at compile time
+    // (src/parts.zig:220) and an inline one that unrolls a loop (src/state/machine.zig:29). 999
+    // times round is the most the default 1000 branches take in either, called by a function that
+    // does no more, so one more anywhere in a loop is refused: "evaluation exceeded 1000 backwards branches".
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\fn evens(limit: u32) u32 {
+        \\    var found: u32 = 0;
+        \\    var i: u32 = 0;
+        \\    while (i < limit) : (i += 1) {
+        \\        if (i % 2 == 0) found += 1;
+        \\    }
+        \\    return found;
+        \\}
+        \\inline fn folded(x: u32) u32 {
+        \\    var sum = x;
+        \\    inline for (0..999) |i| {
+        \\        if (i % 2 == 0) sum +%= 1 else sum -%= 1;
+        \\    }
+        \\    return sum;
+        \\}
+        \\fn unrolled(x: u32) u32 {
+        \\    return folded(x);
+        \\}
+        \\const at_compile_time = evens(999);
+        \\test "loops" {
+        \\    try std.testing.expectEqual(at_compile_time, evens(999));
+        \\    try std.testing.expectEqual(@as(u32, 2), unrolled(1));
+        \\}
+        \\
+    });
+    var env = try std.testing.environ.createMap(a);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"ci-coverage"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
+    var report: coverage.Report = .{};
+    try coverage.merge(a, &report, summary);
+    const covered = report.files.get("src/testing/hardened.zig") orelse {
+        std.debug.print("{s}", .{result.stderr});
+        return error.TestExpectedFile;
     };
+    // Both loops' bodies are counted where they ran.
+    for ([_]u32{ 6, 13 }) |line| try std.testing.expectEqual(@as(?bool, true), covered.lines.get(line));
 }
 
 test "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" {

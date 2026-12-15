@@ -10,6 +10,8 @@ const src = @import("source.zig");
 const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const held = @import("../held/toolchain.zig");
+const toolchain_name = @import("../toolchain_name.zig");
+const matrix = @import("matrix.zig");
 
 /// A `.tar.gz` of `files` (name, bytes), as the release tier packs a runner's toolchain.
 fn tarball(a: std.mem.Allocator, files: []const [2][]const u8) ![]const u8 {
@@ -39,9 +41,9 @@ fn zig(a: std.mem.Allocator) ![]const u8 {
 fn fetchJob(a: std.mem.Allocator, root: []const u8, runner: []const u8, record: []const u8) !seam.Ran {
     const program = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.held_fetch, a);
     const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
-    const into = try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin", runner });
+    const bin = try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin" });
     const cache = try std.Io.Dir.path.join(a, &.{ root, "cache" });
-    return seam.build(a, std.testing.io, .{ .argv = &.{ program, runner, into, "--record", record, "--zig", try zig(a), "--cache", cache, "--from", releases } });
+    return seam.build(a, std.testing.io, .{ .argv = &.{ program, runner, bin, "--record", record, "--zig", try zig(a), "--cache", cache, "--from", releases } });
 }
 
 test "the toolchain job takes the asset whose hash is recorded, and refuses a tampered one naming the asset, the release and both hashes" {
@@ -98,6 +100,154 @@ fn package(dir: std.Io.Dir, a: std.mem.Allocator, ref: []const u8, config: []con
 }
 
 const commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
+
+/// `.github/<path>` of this checkout.
+fn hosted(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.Io.Dir.path.join(a, &.{ test_options.root, ".github", path }), a, .limited(1024 * 1024));
+}
+
+/// The step of a workflow or action `text` that holds `needle`, its lines up to the next step.
+fn stepWith(text: []const u8, needle: []const u8) ![]const u8 {
+    const at = std.mem.find(u8, text, needle) orelse {
+        std.debug.print("no step holds: {s}\n", .{needle});
+        return error.TestExpectedStep;
+    };
+    var start = at;
+    while (start > 0) : (start -= 1) if (std.mem.startsWith(u8, text[start..], "    - ") or std.mem.startsWith(u8, text[start..], "      - ")) break;
+    const end = std.mem.findPos(u8, text, at, "\n      - ") orelse std.mem.findPos(u8, text, at, "\n    - ") orelse text.len;
+    return text[start..end];
+}
+
+/// What `key: ` gives in a step, the runner's label in place of `${{ matrix.runner }}` and
+/// `temp` of `${{ runner.temp }}`.
+fn given(a: std.mem.Allocator, step: []const u8, key: []const u8, label: []const u8, temp: []const u8) ![]const u8 {
+    const at = std.mem.find(u8, step, key) orelse return error.TestExpectedKey;
+    const line = step[at + key.len .. std.mem.findScalarPos(u8, step, at, '\n') orelse step.len];
+    return std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, line, "${{ matrix.runner }}", label), "${{ runner.temp }}", temp);
+}
+
+/// The step that runs preflight's `program` with `words`, run as the job runs it: the built
+/// program for `zig run`, in `cwd`, each of its words with the step's environment read into it.
+fn runStep(a: std.mem.Allocator, text: []const u8, words: []const u8, program: []const u8, more: []const []const u8, cwd: []const u8, env: *std.process.Environ.Map) !seam.Ran {
+    const step = try stepWith(text, words);
+    const at = std.mem.find(u8, step, words).?;
+    const line = step[at + (std.mem.find(u8, words, " -- ") orelse return error.TestExpectedProgram) + 4 .. std.mem.findScalarPos(u8, step, at, '\n') orelse step.len];
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(a, try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, program, a));
+    var each = std.mem.tokenizeScalar(u8, line, ' ');
+    while (each.next()) |word| {
+        var value: []const u8 = try std.mem.replaceOwned(u8, a, word, "\"", "");
+        // The longer name first: `$RUNNER` begins `$RUNNER_TEMP`.
+        for ([_][]const u8{ "RUNNER_TEMP", "RUNNER", "HELD" }) |name| if (env.get(name)) |set| {
+            value = try std.mem.replaceOwned(u8, a, value, try a.print("${s}", .{name}), set);
+        };
+        try argv.append(a, value);
+    }
+    try argv.appendSlice(a, more);
+    const ran = try seam.build(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = env });
+    if (ran.term != .exited or ran.term.exited != 0) {
+        std.debug.print("{s}\n{s}", .{ line, ran.stderr });
+        return error.TestUnexpectedResult;
+    }
+    return ran;
+}
+
+// The nightly tier's toolchain jobs on 6035884 built `.preflight-bin/windows` and packed
+// `.preflight-bin/windows-zig-0.17.1` (49583188639): the label had gained its Zig, and a shell
+// made a path of it. Each step here is the workflow's own line, run.
+test "a planned nightly's toolchains agree from step to step: each is packed for the release from where it is built, as the asset its upload names, and fetched back to where its jobs take it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const run = try hosted(a, "workflows/zig.yml");
+    const action = try hosted(a, "actions/toolchain/action.yml");
+    const prebuilt = try hosted(a, "actions/prebuilt/action.yml");
+    var config = try src.parseValue(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ test_options.root, "sample/ci/workflow.json" }), a, .limited(1024 * 1024)));
+    // What `generate` reads beside it: the sample's manifest and build.
+    config = try src.with(a, config, matrix.zig_key, .{ .string = "0.17.1" });
+    config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
+    config = try src.with(a, config, "fuzzed", .{ .boolean = true });
+    var on_path = false;
+    for ([_]matrix.Tier{ .nightly, .release }) |tier| {
+        const labels = try matrix.toolchainRunnerNames(a, try matrix.plan(a, config, tier), "0.17.1", if (tier == .release) .every else .taken);
+        try std.testing.expect(labels.len > 1);
+        for (labels) |label| {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+            const temp = try std.Io.Dir.path.join(a, &.{ root, "temp" });
+            for ([_][]const u8{ "temp", "built", "fetched", "job" }) |dir| try tmp.dir.createDirPath(io, dir);
+            // As `zig build toolchain` installs it under `-p .preflight-bin`.
+            const directory = (try toolchain_name.parse(label)).runner.directory();
+            const installed = try std.Io.Dir.path.join(a, &.{ "built", ".preflight-bin", directory });
+            try tmp.dir.createDirPath(io, installed);
+            for ([_][]const u8{ "preflight", "bay" }) |program| try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ installed, program }), .data = label });
+            var env: std.process.Environ.Map = .init(a);
+            try env.put("RUNNER", label);
+            try env.put("RUNNER_TEMP", temp);
+            const built = try std.Io.Dir.path.join(a, &.{ root, "built" });
+            // Packed for the release where the upload after it takes it, as the asset the release
+            // is asked for.
+            _ = try runStep(a, run, "zig run .preflight/src/carry.zig -- release ", test_options.carry, &.{}, built, &env);
+            const upload = try stepWith(run, "          name: release-toolchain-");
+            const packed_at = try given(a, upload, "          path: ", label, temp);
+            const asset = try held.assetName(a, label);
+            try std.testing.expectEqualStrings(try a.print("release-{s}", .{asset}), try given(a, upload, "          name: ", label, temp));
+            try std.testing.expectEqualStrings(asset, std.Io.Dir.path.basename(packed_at));
+            const release_dir = try std.Io.Dir.path.join(a, &.{ root, "releases", "v9.9.9" });
+            try std.Io.Dir.cwd().createDirPath(io, release_dir);
+            const attached = try std.Io.Dir.path.join(a, &.{ release_dir, asset });
+            try std.Io.Dir.cwd().copyFile(packed_at, std.Io.Dir.cwd(), attached, io, .{});
+            // Fetched by a package pinned to that release, into the directory a build fills.
+            const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
+            const hash = switch (try held.fetch(io, a, try zig(a), try held.location(a, releases, "v9.9.9", label), null)) {
+                .hash => |hash| hash,
+                .missing, .failed => return error.TestUnexpectedResult,
+            };
+            try env.put("HELD", try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"}}}}", .{ label, hash }));
+            const fetched = try std.Io.Dir.path.join(a, &.{ root, "fetched" });
+            _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, &.{ "--zig", try zig(a), "--from", releases }, fetched, &env);
+            for ([_][]const u8{ "preflight", "bay" }) |program| try std.testing.expectEqualStrings(label, try tmp.dir.readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, program }), a, .limited(64)));
+            // This machine's: carried to a job, whose path holds its programs, built or fetched.
+            if (!std.mem.eql(u8, directory, toolchain_name.Runner.host.directory())) continue;
+            on_path = true;
+            for ([_][]const u8{ built, fetched }) |from| {
+                _ = try runStep(a, action, "zig run .preflight/src/carry.zig -- pack ", test_options.carry, &.{}, from, &env);
+                const github_path = try std.Io.Dir.path.join(a, &.{ from, "github_path" });
+                try env.put("GITHUB_PATH", github_path);
+                const into = try std.Io.Dir.path.join(a, &.{ from, "job" });
+                try std.Io.Dir.cwd().createDirPath(io, into);
+                _ = try runStep(a, prebuilt, "zig run .preflight/src/carry.zig -- unpack ", test_options.carry, &.{}, into, &env);
+                const programs = std.mem.trim(u8, try std.Io.Dir.cwd().readFileAlloc(io, github_path, a, .limited(4096)), "\r\n");
+                try std.testing.expectEqualStrings(label, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ programs, "preflight" }), a, .limited(64)));
+            }
+        }
+    }
+    try std.testing.expect(on_path);
+}
+
+test "no hosted step makes a path of a runner's label: the programs read its directory from the label" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = [_][]const u8{ "workflows/zig.yml", "actions/toolchain/action.yml", "actions/prebuilt/action.yml", "actions/setup/action.yml", "actions/maker/action.yml", "actions/save/action.yml" };
+    for (files) |path| {
+        const text = try hosted(a, path);
+        for ([_][]const u8{ ".preflight-bin/$", ".preflight-bin\"/$" }) |made| if (std.mem.find(u8, text, made) != null) {
+            std.debug.print("{s} makes a toolchain's directory itself: {s}\n", .{ path, made });
+            return error.TestExpectedLabel;
+        };
+        // A job that checks out only the program that unpacks checks out what it imports.
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.eql(u8, std.mem.trim(u8, line, " "), "src/carry.zig")) continue;
+            try std.testing.expectEqualStrings("src/toolchain_name.zig", std.mem.trim(u8, lines.next() orelse "", " "));
+        }
+    }
+    const carry = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.Io.Dir.path.join(a, &.{ test_options.root, "src/carry.zig" }), a, .limited(1024 * 1024));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, carry, ".zig\")"));
+}
 
 test "generate records the toolchain of the release a tag pins, reads it again offline, and lets it go under a commit pin, whose caller builds" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

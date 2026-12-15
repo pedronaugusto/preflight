@@ -105,6 +105,7 @@ test {
     _ = @import("checks/bound_test.zig");
     _ = @import("checks/heldtoolchain_test.zig");
     _ = @import("checks/carry_test.zig");
+    _ = @import("toolchain_name.zig");
     _ = @import("held/toolchain.zig");
     _ = @import("whole.zig");
     _ = @import("checks/fetch_test.zig");

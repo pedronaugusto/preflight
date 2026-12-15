@@ -6,6 +6,7 @@ const heldgit = @import("heldgit.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const family = @import("../family.zig");
 const zig_version = @import("../zig_version.zig");
+const toolchain_name = @import("../toolchain_name.zig");
 
 /// The configuration's key for the Zig the package builds with (`manifest.buildZig`, bay's
 /// rule), which the planner adds as it reads the file (`workflow.configuration`): every job
@@ -323,19 +324,19 @@ pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
 }
 
 /// The toolchain's names for the hosted runners (`zig build toolchain`'s), in its order.
-pub const toolchain_names = [_]struct { host: []const u8, name: []const u8 }{
-    .{ .host = hosts[0], .name = "linux" },
-    .{ .host = arm_hosts[0], .name = "linux-arm" },
-    .{ .host = hosts[1], .name = "macos" },
-    .{ .host = hosts[2], .name = "windows" },
-    .{ .host = arm_hosts[1], .name = "windows-arm" },
+pub const toolchain_names = [_]struct { host: []const u8, name: toolchain_name.Runner }{
+    .{ .host = hosts[0], .name = .linux },
+    .{ .host = arm_hosts[0], .name = .@"linux-arm" },
+    .{ .host = hosts[1], .name = .macos },
+    .{ .host = hosts[2], .name = .windows },
+    .{ .host = arm_hosts[1], .name = .@"windows-arm" },
 };
 
 /// The toolchain's name for `job`'s runner, which every job's is (`every_host`):
 /// `<runner>-zig-<version>`, the runner's toolchain built with the job's Zig (`Job.zig`),
 /// which only that Zig builds (`zig build toolchain`).
 fn toolchainName(a: std.mem.Allocator, job: Job) error{ UnknownHost, OutOfMemory }![]const u8 {
-    for (toolchain_names) |runner| if (std.mem.eql(u8, runner.host, job.os)) return a.print("{s}-zig-{s}", .{ runner.name, job.zig.? });
+    for (toolchain_names) |runner| if (std.mem.eql(u8, runner.host, job.os)) return runner.name.label(a, job.zig.?);
     return error.UnknownHost;
 }
 
@@ -366,7 +367,7 @@ pub fn toolchainRunnerNames(a: std.mem.Allocator, jobs: []const Job, package: []
         // Each Zig a job on the runner builds with, once: its own toolchain job.
         for (jobs) |job| if (std.mem.eql(u8, job.os, runner.host)) try zigs.append(a, job.zig orelse package);
         for (zigs.items) |zig| {
-            const name = try a.print("{s}-zig-{s}", .{ runner.name, zig });
+            const name = try runner.name.label(a, zig);
             for (names.items) |known| {
                 if (std.mem.eql(u8, known, name)) break;
             } else try names.append(a, name);

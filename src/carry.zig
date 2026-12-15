@@ -1,15 +1,17 @@
-//! `pack <dir> <out>` and `unpack <tar> <into> [--path]`: preflight's programs carried
-//! between a hosted run's jobs. An artifact's own archive keeps no file's mode, so a program
+//! `pack <dir> <out>`, `release <bin> <runner> <into>` and `unpack <tar> <into> [--path]`:
+//! preflight's programs carried between a hosted run's jobs. An artifact's own archive keeps no file's mode, so a program
 //! it held could not be run until a shell's chmod; the toolchain travels instead as one tar
 //! that keeps each file's mode and time, and `--path` puts this runner's programs
 //! (`<into>/<runner>`) on the job's path (GITHUB_PATH). `pack` writes a gzip when `out` ends in
-//! `.gz`: the toolchain a release carries, which `zig fetch` takes by its package hash.
+//! `.gz`, and `release` packs the toolchain `runner` (`<runner>-zig-<version>`) names, its
+//! directory under `bin`, as the asset a release carries it in, which `zig fetch` takes by its
+//! package hash (`toolchain_name.zig` names both).
 //! Std alone: run with `zig run` before any of preflight's programs can be, and before
 //! any of its dependencies is fetched.
 const std = @import("std");
-const builtin = @import("builtin");
+const toolchain_name = @import("toolchain_name.zig");
 
-const usage = "carry: usage: pack <dir> <out> | unpack <tar> <into> [--path]";
+const usage = "carry: usage: pack <dir> <out> | release <bin> <runner> <into> | unpack <tar> <into> [--path]";
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
@@ -20,25 +22,22 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "pack") and args.len == 4) {
         const count = pack(io, a, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be packed into {s}: {t}\n", .{ args[2], args[3], err });
         try say(io, "carry: {s}: {d} files of {s}\n", .{ args[3], count, args[2] });
+    } else if (std.mem.eql(u8, args[1], "release") and args.len == 5) {
+        const label = toolchain_name.parse(args[3]) catch |err| fail("carry: `{s}` names no runner's toolchain ({t})\n", .{ args[3], err });
+        const from = try std.Io.Dir.path.join(a, &.{ args[2], label.runner.directory() });
+        const out = try std.Io.Dir.path.join(a, &.{ args[4], try toolchain_name.asset(a, args[3]) });
+        const count = pack(io, a, cwd, from, out) catch |err| fail("carry: {s} could not be packed into {s}: {t}\n", .{ from, out, err });
+        try say(io, "carry: {s}: {d} files of {s}\n", .{ out, count, from });
     } else if (std.mem.eql(u8, args[1], "unpack") and (args.len == 4 or (args.len == 5 and std.mem.eql(u8, args[4], "--path")))) {
         unpack(io, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be unpacked into {s}: {t}\n", .{ args[2], args[3], err });
         if (args.len == 5) {
-            const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], runner }), a);
+            const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], toolchain_name.Runner.host.directory() }), a);
             const path = init.environ_map.get("GITHUB_PATH") orelse fail("carry: --path writes GITHUB_PATH, and the job has none\n", .{});
             try append(io, path, try a.print("{s}\n", .{programs}));
             try say(io, "carry: {s} on the path\n", .{programs});
         }
     } else fail("{s}\n", .{usage});
 }
-
-/// The toolchain's directory for the runner this runs on, as `zig build toolchain` names it:
-/// the ARM runners of Linux and Windows have programs of their own; the macOS runner is one.
-pub const runner = switch (builtin.target.os.tag) {
-    .linux => if (builtin.target.cpu.arch == .aarch64) "linux-arm" else "linux",
-    .windows => if (builtin.target.cpu.arch == .aarch64) "windows-arm" else "windows",
-    .macos => "macos",
-    else => @compileError("no hosted runner runs " ++ @tagName(builtin.target.os.tag)),
-};
 
 /// `from`'s files as the tar `out` (a gzip when it ends in `.gz`), each with its mode and time,
 /// in the order of their names; how many it holds.

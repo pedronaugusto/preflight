@@ -39,7 +39,7 @@ runs:
       env:
         RUNNER: ${{ inputs.runner }}
         HELD: ${{ inputs.held }}
-      run: zig run .preflight/src/held_fetch.zig -- "$RUNNER" ".preflight-bin/$RUNNER" --record "$HELD" --cache "$RUNNER_TEMP/held-fetch"
+      run: zig run .preflight/src/held_fetch.zig -- "$RUNNER" .preflight-bin --record "$HELD" --cache "$RUNNER_TEMP/held-fetch"
     # One runner's build per key: a release or nightly run of a commit takes the runners its
     # ci run built, and builds only the ones that run had no job on.
     - name: Restore the toolchain of this commit and runner

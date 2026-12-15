@@ -355,7 +355,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     try contains(fetch_step, "if: inputs.held != ''");
     // It runs on the Zig the runner's name carries, as the release built it, and no other.
     try contains(action, "        version: ${{ endsWith(inputs.runner, '-zig-0.17.0') && '0.17.0' || endsWith(inputs.runner, '-zig-0.17.1') && '0.17.1' }}\n");
-    try contains(fetch_step, "zig run .preflight/src/held_fetch.zig -- \"$RUNNER\" \".preflight-bin/$RUNNER\" --record \"$HELD\"");
+    try contains(fetch_step, "zig run .preflight/src/held_fetch.zig -- \"$RUNNER\" .preflight-bin --record \"$HELD\"");
     var steps = std.mem.splitSequence(u8, action, "\n    - ");
     var built_steps: usize = 0;
     while (steps.next()) |step| {
@@ -369,7 +369,7 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
     // `release-toolchain-<runner>.tar.gz`, which bay release attaches as that file.
     const own = "github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')";
     try contains(built, try a.print("if: {s}\n", .{own}));
-    try contains(built, "zig run .preflight/src/carry.zig -- pack \".preflight-bin/$RUNNER\" \"$RUNNER_TEMP/toolchain-$RUNNER.tar.gz\"");
+    try contains(built, "zig run .preflight/src/carry.zig -- release .preflight-bin \"$RUNNER\" \"$RUNNER_TEMP\"\n");
     try contains(built, "name: release-toolchain-${{ matrix.runner }}.tar.gz");
 }
 
@@ -719,10 +719,10 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     const hosts = maker[at..std.mem.findScalarPos(u8, maker, at, '\n').?];
     for (matrix.toolchain_names, 0..) |runner, index| {
         // Linux is every other name's host; each other is matched before a name it begins.
-        const matched = if (index == 0) try a.print("|| '{s}' }}}}", .{runner.host}) else try a.print("startsWith(matrix.runner, '{s}') && '{s}'", .{ runner.name, runner.host });
+        const matched = if (index == 0) try a.print("|| '{s}' }}}}", .{runner.host}) else try a.print("startsWith(matrix.runner, '{t}') && '{s}'", .{ runner.name, runner.host });
         const place = std.mem.find(u8, hosts, matched) orelse return error.UnmatchedRunner;
-        for (matrix.toolchain_names[1..]) |other| if (!std.mem.eql(u8, other.name, runner.name) and std.mem.startsWith(u8, runner.name, other.name)) {
-            try std.testing.expect(place < std.mem.find(u8, hosts, try a.print("startsWith(matrix.runner, '{s}')", .{other.name})).?);
+        for (matrix.toolchain_names[1..]) |other| if (other.name != runner.name and std.mem.startsWith(u8, @tagName(runner.name), @tagName(other.name))) {
+            try std.testing.expect(place < std.mem.find(u8, hosts, try a.print("startsWith(matrix.runner, '{t}')", .{other.name})).?);
         };
     }
     // The maker job and every job's setup take the Maker one way, the maker action, whose every

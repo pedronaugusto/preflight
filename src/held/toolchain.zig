@@ -1,6 +1,6 @@
 //! The held toolchain: a preflight release carries, for each hosted runner, the toolchain its
 //! release tier ran (preflight's checks and bay, as `zig build toolchain` installs them under
-//! `toolchain/<runner>`), packed as `toolchain-<runner>.tar.gz` and attached at the tag from
+//! the runner's directory), packed as `toolchain-<runner>-zig-<version>.tar.gz` and attached at the tag from
 //! that run, never built again. A package pinned to a release by its tag records each asset's
 //! Zig package hash in `ci/workflow.json` (`toolchain`, which `generate` writes when the pin
 //! moves), and its runs' toolchain job fetches the asset with `zig fetch` and refuses one
@@ -10,22 +10,20 @@
 const std = @import("std");
 const Io = std.Io;
 const input = @import("toolchain/input.zig");
+const toolchain_name = @import("../toolchain_name.zig");
 
 /// Where a release's assets are downloaded from: `<releases>/<tag>/<asset>`.
 pub const releases = "https://github.com/pedronaugusto/preflight/releases/download";
 
-/// The asset that holds a runner's toolchain, the runner's name in place of `{s}`.
-const asset = "toolchain-{s}.tar.gz";
-
 /// The asset that holds `runner`'s toolchain, as the release tier names it.
-pub fn assetName(a: std.mem.Allocator, runner: []const u8) ![]const u8 {
-    return a.print(asset, .{runner});
-}
+pub const assetName = toolchain_name.asset;
 
 /// Where `runner`'s toolchain of release `tag` is: under `base`, the releases' URL, or a
 /// directory that holds the same tree (a test's).
 pub fn location(a: std.mem.Allocator, base: []const u8, tag: []const u8, runner: []const u8) ![]const u8 {
-    return a.print("{s}/{s}/" ++ asset, .{ base, tag, runner });
+    const name = try assetName(a, runner);
+    defer a.free(name);
+    return a.print("{s}/{s}/{s}", .{ base, tag, name });
 }
 
 /// What `zig fetch` made of an asset: its package hash; `missing`, the release holding no such
@@ -102,7 +100,9 @@ pub fn isHash(text: []const u8) bool {
 /// What a fetched asset whose hash is not the recorded one is refused with: the asset, the
 /// release, where it came from, and both hashes.
 pub fn refusal(a: std.mem.Allocator, runner: []const u8, tag: []const u8, at: []const u8, got: []const u8, recorded: []const u8) ![]const u8 {
-    return a.print(asset ++ " of preflight {s} ({s}) has the package hash {s}, and ci/workflow.json records {s}: refused, it is not the toolchain the package recorded when it pinned {s}", .{ runner, tag, at, got, recorded, tag });
+    const name = try assetName(a, runner);
+    defer a.free(name);
+    return a.print("{s} of preflight {s} ({s}) has the package hash {s}, and ci/workflow.json records {s}: refused, it is not the toolchain the package recorded when it pinned {s}", .{ name, tag, at, got, recorded, tag });
 }
 
 /// Zig 0.17 keeps a fetched package as `p/<hash>.tar.gz` in its global cache, one directory

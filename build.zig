@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ci = @import("src/build.zig");
 const vm = @import("src/vm.zig");
+const toolchain_name = @import("src/toolchain_name.zig");
 /// Adds preflight's gate to a build, over a package: from `dev` with bay, or from `build`.
 pub const addCi = ci.addCi;
 /// What `addCi` checks and how its tests run.
@@ -521,12 +522,12 @@ fn pendingNull(b: *std.Build) ?*std.Build.Step.Compile {
 /// The hosted runners the toolchain builds for. Linux's are musl, linked statically: conduit
 /// links libc, and a static build runs on every runner model, where a glibc one needs the
 /// runner's own.
-const runners = [_]struct { name: []const u8, query: std.Target.Query }{
-    .{ .name = "linux", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
-    .{ .name = "linux-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
-    .{ .name = "macos", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .cpu_model = .baseline } },
-    .{ .name = "windows", .query = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
-    .{ .name = "windows-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
+const runners = [_]struct { name: toolchain_name.Runner, query: std.Target.Query }{
+    .{ .name = .linux, .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
+    .{ .name = .@"linux-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline } },
+    .{ .name = .macos, .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .cpu_model = .baseline } },
+    .{ .name = .windows, .query = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
+    .{ .name = .@"windows-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
 };
 
 /// Adds `toolchain`, which builds the checks for every hosted runner under
@@ -541,17 +542,16 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
     var names = std.mem.tokenizeScalar(u8, wanted, ' ');
     while (names.next()) |name| {
         // `<runner>-zig-<version>`: the runner's toolchain built with that Zig, for the jobs that
-        // name it (`zig` in ci/workflow.json), which only that Zig builds; its checks go where
-        // the runner's do, and its artifact carries the whole name.
-        const marker = "-zig-";
-        const base = if (std.mem.find(u8, name, marker)) |at| name[0..at] else name;
-        if (std.mem.find(u8, name, marker)) |at| {
-            const version = name[at + marker.len ..];
+        // name it (`zig` in ci/workflow.json), which only that Zig builds; its checks go in the
+        // runner's directory, and its artifact carries the whole name.
+        const label = toolchain_name.parse(name) catch {
+            step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows or windows-arm, each alone or as `<runner>-zig-<version>`", .{name})).step);
+            continue;
+        };
+        if (label.zig) |version| {
             if (!std.mem.eql(u8, version, builtin.zig_version_string)) step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is built with Zig {s}, and this is Zig {s}", .{ name, version, builtin.zig_version_string })).step);
         }
-        for (runners) |runner| {
-            if (std.mem.eql(u8, runner.name, base)) break chosen.append(b.allocator, runner) catch @panic("OOM");
-        } else step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows or windows-arm, each alone or as `<runner>-zig-<version>`", .{name})).step);
+        for (runners) |runner| if (runner.name == label.runner) chosen.append(b.allocator, runner) catch @panic("OOM");
     }
     for (chosen.items) |runner| {
         const target = b.resolveTargetQuery(runner.query);
@@ -559,13 +559,13 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
             pending(b);
             return false;
         } });
-        step.dependOn(&b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = runner.name } }, .pdb_dir = .disabled }).step);
+        step.dependOn(&b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } }, .pdb_dir = .disabled }).step);
         // bay sits beside the checks: the runner runs a package developed with it through it.
         const bay = b.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch {
             pending(b);
             return false;
         };
-        step.dependOn(&b.addInstallArtifact(bay.artifact("bay"), .{ .dest_dir = .{ .override = .{ .custom = runner.name } }, .pdb_dir = .disabled }).step);
+        step.dependOn(&b.addInstallArtifact(bay.artifact("bay"), .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } }, .pdb_dir = .disabled }).step);
     }
     return true;
 }

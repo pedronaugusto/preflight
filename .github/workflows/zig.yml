@@ -146,7 +146,7 @@ jobs:
         if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
         env:
           RUNNER: ${{ matrix.runner }}
-        run: zig run .preflight/src/carry.zig -- pack ".preflight-bin/$RUNNER" "$RUNNER_TEMP/toolchain-$RUNNER.tar.gz"
+        run: zig run .preflight/src/carry.zig -- release .preflight-bin "$RUNNER" "$RUNNER_TEMP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
         with:
@@ -768,6 +768,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             src/carry.zig
+            src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -817,6 +818,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             src/carry.zig
+            src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1

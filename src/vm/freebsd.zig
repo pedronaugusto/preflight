@@ -113,6 +113,8 @@ fn addTree(io: Io, gpa: std.mem.Allocator, root: *iso9660.Writer, tree: Io.Dir, 
 }
 
 test "a tree goes under the root image's /usr/local: its directories, programs, files and links" {
+    // Windows keeps no executable bit, and the machines boot on Linux.
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();

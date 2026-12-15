@@ -416,7 +416,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
     // linted, on every host. So are the test machines' programs, which no package's check builds.
-    check.dependOn(&ci.structureChecker(b, package, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand).step);
+    check.dependOn(&ci.structureChecker(b, package, target, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand).step);
     vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.

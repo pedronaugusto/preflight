@@ -452,7 +452,7 @@ const Steps = struct {
     /// the lint (glint's and the rest), or the rest alone with `-Dci-lint=false`, and the snippets.
     fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8) Lint {
         // A package that declares no structure is held to none.
-        const checker = structureChecker(b, pkg, if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand);
+        const checker = structureChecker(b, pkg, ciTarget(b), if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand);
         var format_paths: std.ArrayList([]const u8) = .empty;
         var format_excluded: std.ArrayList(std.Build.LazyPath) = .empty;
         for ([_][]const u8{ "build.zig", "build.zig.zon" }) |path| {
@@ -838,20 +838,20 @@ fn releaseModes(b: *std.Build, config: Config) void {
 pub const default_layers = "src/layers_default.zig";
 
 /// The structure check, for the layers declared at `layers` (a package's own, or
-/// `default_layers`). preflight's own `check` compiles it over the default, which its own
-/// gate never takes, so the structure every consumer without layers gets is built and linted.
-pub fn structureChecker(b: *std.Build, pkg: *std.Build, layers: std.Build.LazyPath, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module) *std.Build.Step.Compile {
-    const host = ciTarget(b);
+/// `default_layers`), compiled for `target`, which the modules it is given are built for.
+/// preflight's own `check` compiles it over the default, which its own gate never takes, so the
+/// structure every consumer without layers gets is built and linted.
+pub fn structureChecker(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget, layers: std.Build.LazyPath, gantry: *std.Build.Module, gantry_zig: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module) *std.Build.Step.Compile {
     const declared = b.createModule(.{
         .root_source_file = layers,
-        .target = host,
+        .target = target,
         .imports = &.{.{ .name = "gantry", .module = gantry }},
     });
     return b.addExecutable(.{
         .name = "preflight-structure",
         .root_module = b.createModule(.{
             .root_source_file = pkg.path("src/structure.zig"),
-            .target = host,
+            .target = target,
             .optimize = .debug,
             .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "layers", .module = declared }, .{ .name = "aegis", .module = aegis }, .{ .name = "ensign", .module = ensign }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand } },
         }),

@@ -504,13 +504,13 @@ test "the lint's halves divide it: lint-types compiles the roots and decides gli
     const types = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"lint-types"}), .cwd = .{ .dir = tmp.dir } });
     const decided = std.mem.find(u8, types.stderr, "P007: src/sample.zig:") != null;
     // None of the source half: neither its checks nor the hosted jobs' configures.
-    const sourced = std.mem.find(u8, types.stderr, "preflight: namespace layout") != null or std.mem.find(u8, types.stderr, "the hosted jobs' configured builds") != null;
+    const sourced = std.mem.find(u8, types.stderr, "phase namespace layout") != null or std.mem.find(u8, types.stderr, "the hosted jobs' configured builds") != null;
     if (!decided or sourced) std.debug.print("{s}", .{types.stderr});
     try std.testing.expect(decided and !sourced);
     try std.testing.expect(types.term != .exited or types.term.exited != 0);
     const rest = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
     // Every other check ran, timed, and no root was compiled for glint, which never ran.
-    const ran = std.mem.find(u8, rest.stderr, "preflight: namespace layout") != null and std.mem.find(u8, rest.stderr, "preflight: phase the hosted jobs' configured builds") != null;
+    const ran = std.mem.find(u8, rest.stderr, "phase namespace layout") != null and std.mem.find(u8, rest.stderr, "preflight: phase the hosted jobs' configured builds") != null;
     const typed = std.mem.find(u8, rest.stderr, "phase compiled roots") != null or std.mem.find(u8, rest.stderr, "P007: src/sample.zig:") != null;
     if (!ran or typed or rest.term != .exited or rest.term.exited != 0) std.debug.print("{s}", .{rest.stderr});
     try std.testing.expect(ran and !typed);

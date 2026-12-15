@@ -983,7 +983,10 @@ test "a job with none of preflight's programs fetches what its first build of pr
     const workflow = try read(a, ".github/workflows/zig.yml");
     const building = try job(workflow, "toolchain");
     try contains(toolchain, "        PREFLIGHT_JOB_TIMEOUT: ${{ inputs.job-timeout }}\n      run: zig run .preflight/src/packages_fetch.zig");
-    try std.testing.expectEqualStrings(try following(building, "    timeout-minutes: "), try following(building, "          job-timeout: "));
+    // The tier's cap, as the planner gives every other job.
+    for ([_]matrix.Tier{ .release, .nightly, .fuzz }) |tier| try std.testing.expectEqual(matrix.jobMinutes(.release), matrix.jobMinutes(tier));
+    const cap = try a.print("${{{{ inputs.tier == 'ci' && {d} || {d} }}}}", .{ matrix.jobMinutes(.ci), matrix.jobMinutes(.release) });
+    for ([_][]const u8{ "    timeout-minutes: ", "          job-timeout: " }) |key| try std.testing.expectEqualStrings(cap, try following(building, key));
     // The Zig master job: the maker action, the setup's first step that builds preflight.
     const maker = try read(a, ".github/actions/maker/action.yml");
     const first = std.mem.find(u8, maker, "          zig build --build-file") orelse return error.TestExpectedFind;

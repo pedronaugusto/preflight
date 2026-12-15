@@ -78,18 +78,18 @@ test "hosted tool setup retries failures and step timeouts at most three times" 
     }
 }
 
-test "a guest leg's QEMU install ends a stalled download by apt's deadlines, with room for a slow mirror" {
+test "a guest leg's machine is made ready by preflight, one step with room for a slow mirror, and the probe has no workflow of its own" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "gate");
-    for ([_][]const u8{ "riscv64 system emulation", "x86_64 system emulation and open KVM" }) |name| {
-        const start = std.mem.find(u8, body, try arena.allocator().print("      - name: Install QEMU's {s}\n", .{name})) orelse return error.MissingInstall;
-        const step = body[start .. std.mem.findPos(u8, body, start + 1, "      - ") orelse body.len];
-        try contains(step, "        timeout-minutes: 15\n");
-        try contains(step, "-o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60");
-        try contains(step, "sudo apt-get $apt update\n");
-        try contains(step, "sudo apt-get $apt install -y --no-install-recommends ");
-    }
+    const start = std.mem.find(u8, body, "      - name: Make the test machine ready\n") orelse return error.MissingMachine;
+    const step = body[start .. std.mem.findPos(u8, body, start + 1, "      - ") orelse body.len];
+    try contains(step, "        timeout-minutes: 15\n");
+    try contains(step, "        if: matrix.machine != 'none' && ");
+    try contains(step, "        run: preflight machine ${{ matrix.machine }}\n");
+    try contains(body, "steps.machine.outcome != 'failure'");
+    // The machine's own tests are in the suite the nightly FreeBSD job runs: nothing else boots it.
+    try std.testing.expectError(error.FileNotFound, read(arena.allocator(), ".github/workflows/freebsd-boot.yml"));
 }
 
 test "a run stops before it builds when the package pins another preflight than its caller runs" {
@@ -177,7 +177,7 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
         const after = for (left_out.items) |id| {
             if (std.mem.find(u8, step, try a.print("steps.{s}.", .{id})) != null) break true;
         } else false;
-        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
+        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.machine !=") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
             if (std.mem.find(u8, step, "\n        id: ")) |at| try left_out.append(a, step[at + 13 .. std.mem.findScalarPos(u8, step, at + 13, '\n') orelse step.len]);
             continue;
         }
@@ -818,7 +818,7 @@ test "each job of the gate names its token's permissions, and none writes" {
 /// The first shell text tool, hash, archiver or machine probe a line of `text` runs, its
 /// comments and descriptions aside: a word of a command, not of prose.
 fn shellTool(text: []const u8) !?[]const u8 {
-    const tools = [_][]const u8{ "tar", "cksum", "awk", "grep", "sed", "cut", "wc", "du", "find", "tr", "ls", "cp", "rm", "chmod", "lscpu", "sysctl", "unzip", "jq" };
+    const tools = [_][]const u8{ "tar", "cksum", "awk", "grep", "sed", "cut", "wc", "du", "find", "tr", "ls", "cp", "rm", "chmod", "lscpu", "sysctl", "unzip", "jq", "apt-get", "apt-cache", "udevadm", "tee" };
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " ");

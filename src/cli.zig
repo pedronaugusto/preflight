@@ -37,6 +37,7 @@ pub const Cli = struct {
         counts: Counts,
         cache: Cache,
         maker: Maker,
+        machine: Machine,
         compiled: Compiled,
         save: Save,
         docs: Docs,
@@ -551,6 +552,16 @@ test "the build's helper commands" {
     try std.testing.expectEqual(2, poisoned.roots.len);
     try std.testing.expectEqualStrings("/d/lib.zig", poisoned.roots[1]);
 }
+
+pub const Machine = struct {
+    kind: @import("checks/machine.zig").Kind,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "A hosted job's test machine made ready on its x86_64 Linux runner: QEMU's system emulation for it, the one package installed and named in the job's summary, and for freebsd /dev/kvm opened to the job by a udev rule",
+        .options = .{
+            .kind = .{ .positional = true, .value_name = "MACHINE", .help = "riscv64 or freebsd, as the job's matrix names it" },
+        },
+    };
+};
 
 pub const Maker = struct {
     action: @import("checks/maker.zig").Action,

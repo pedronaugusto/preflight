@@ -49,21 +49,6 @@ pub fn build(b: *std.Build) void {
     // The hosted runner's preflight of this commit (`-Dci-checks`), which the runner's commands
     // run in place of the program compiled here; unset, as at hand, the build compiles it.
     const controls = ci.declareCiOptions(b);
-    // Fetched only by a build that asks for the machine.
-    if (b.option(bool, "vm-freebsd-probe", "Add vm-freebsd-probe: run the FreeBSD test machine's own tests on it (qemu-system-x86_64 and KVM on a Linux host)") orelse false) {
-        const probe = b.step("vm-freebsd-probe", "Run the FreeBSD test machine's own tests on it, through -Dci-vm's path");
-        const freebsd = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .freebsd });
-        const conduit_dep = b.dependencyLazy("conduit", .{ .target = freebsd, .optimize = .debug }) catch return pending(b);
-        const tests = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = b.path("src/vm/freebsd/probe_test.zig"),
-            .target = freebsd,
-            .link_libc = true,
-            .imports = &.{.{ .name = "conduit", .module = conduit_dep.module("conduit") }},
-        }) });
-        probe.dependOn(&b.addRunArtifact(tests).step);
-        const machine_tool = program(b, b, ci.ciTarget(b)) orelse return;
-        vm.add(b, probe, b, b, .{ .compiled = machine_tool }, b.graph.host, &.{}, &.{});
-    }
     if (controls.checks) |path| {
         if (!addToolchain(b, toolchain_runners)) return;
         return addCommands(b, .{ .prebuilt = path }, repo_root orelse ".");
@@ -578,7 +563,7 @@ const Program = union(enum) { compiled: *std.Build.Step.Compile, prebuilt: []con
 
 /// The steps that run one of the program's subcommands in `root`.
 fn addCommands(b: *std.Build, executable: Program, root: []const u8) void {
-    for ([_][]const u8{ "plan", "setup", "prepare", "fetch", "run", "cache", "docs", "attest", "skip", "maker", "save" }) |name| {
+    for ([_][]const u8{ "plan", "setup", "prepare", "fetch", "run", "cache", "docs", "attest", "skip", "maker", "save", "machine" }) |name| {
         if (b.top_level_steps.contains(name)) continue;
         const command = switch (executable) {
             .compiled => |compiled| b.addRunArtifact(compiled),

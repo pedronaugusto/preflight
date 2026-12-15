@@ -22,6 +22,7 @@ const conduit = @import("conduit");
 const strand = @import("strand");
 const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
+const cpu = @import("cpu.zig");
 const Ending = @import("ending.zig").Ending;
 
 /// The machine's QEMU, found on PATH.
@@ -210,8 +211,9 @@ fn addLayer(gpa: std.mem.Allocator, root: *iso9660.Writer, layer: []const u8) !v
 /// x86_64 Linux host gives.
 pub fn hostRefusal(io: Io) ?[]const u8 {
     if (builtin.target.os.tag != .linux or builtin.target.cpu.arch != .x86_64) return "the FreeBSD machine is x86_64 under KVM, which only an x86_64 Linux host runs; ci-vm=freebsd runs on the nightly tier's x86_64 Linux runner";
-    const kvm = Io.Dir.cwd().openFile(io, "/dev/kvm", .{ .mode = .read_write }) catch return "/dev/kvm cannot be opened read-write: KVM is missing or not open to this user (the runner's job sets its udev rule)";
+    const kvm = Io.Dir.cwd().openFile(io, "/dev/kvm", .{ .mode = .read_write }) catch return "/dev/kvm cannot be opened read-write: KVM is missing or not open to this user (`preflight machine freebsd` opens it on a hosted runner)";
     kvm.close(io);
+    if (!cpu.invariantTsc()) return "the host's CPU shows no invariant TSC, which the machine's boot needs (`kvm_cpu`): FreeBSD's early DELAY would take Xen's and fault";
     return null;
 }
 

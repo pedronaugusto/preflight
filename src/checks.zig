@@ -8,6 +8,7 @@ pub const matrix = @import("checks/matrix.zig");
 pub const cache = @import("checks/cache.zig");
 pub const maker = @import("checks/maker.zig");
 pub const archive = @import("checks/archive.zig");
+pub const machine = @import("checks/machine.zig");
 pub const caches = @import("checks/caches.zig");
 pub const glint = @import("checks/glint.zig");
 pub const fuzz = @import("checks/fuzz.zig");
@@ -52,6 +53,8 @@ test {
     _ = @import("vm/cpio.zig");
     _ = @import("vm/host.zig");
     _ = @import("vm/freebsd.zig");
+    _ = @import("vm/cpu.zig");
+    _ = @import("checks/machine.zig");
     _ = @import("vm/ending.zig");
     _ = @import("vm/freebsd/probe_test.zig");
     _ = @import("vm/freebsd/tree.zig");

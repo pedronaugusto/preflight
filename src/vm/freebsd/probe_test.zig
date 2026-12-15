@@ -1,4 +1,4 @@
-//! The FreeBSD machine's own proof (`zig build -Dvm-freebsd-probe vm-freebsd-probe`
+//! The FreeBSD machine's own proof, in preflight's suite (the nightly tier's FreeBSD job,
 //! on a Linux host with KVM): tests built for x86_64 FreeBSD and run on it through
 //! `-Dci-vm`'s path, as a package's are, so that what they check is the machine's:
 //! FreeBSD's kernel with kernel TLS, the build's user and directory, scratch files

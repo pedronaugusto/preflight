@@ -33,6 +33,7 @@ pub fn main(init: std.process.Init) !void {
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
         .maker => |args| try makerCommand(c, init.environ_map, args),
+        .machine => |args| try summarize(c, init.environ_map.get("GITHUB_STEP_SUMMARY"), try checks.machine.prepare(c, init.environ_map, args.kind)),
         .compiled => |args| try compiledCommand(c, args),
         .save => |args| try saveCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),

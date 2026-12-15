@@ -272,9 +272,11 @@ on the console, the deadline, or QEMU ending without any of them; for all but th
 first, the run's directory is kept, its console among it, and the console's last lines
 are written to the build's output. A FreeBSD run on a host other than x86_64 Linux is refused
 when the build is configured, naming `ci-vm=freebsd`, and one on a Linux host without
-KVM open to its user when it runs. vm/freebsd/probe_test.zig is the machine's own
-proof: tests built for FreeBSD and run on it through this path (`zig build
--Dvm-freebsd-probe vm-freebsd-probe`), skipped on every other system.
+KVM open to its user, or whose CPU shows no invariant TSC (the CPU's own CPUID), when it
+runs. vm/freebsd/probe_test.zig is the machine's own proof: tests in preflight's suite, run
+on FreeBSD through this path by the nightly tier's FreeBSD job, skipped on every other
+system. That job's runner is made ready by `preflight machine freebsd`: QEMU's x86_64
+system emulation, the one package installed, and /dev/kvm opened by a udev rule.
 
 Rock Ridge readers disagree on a symbolic link whose SL entries split between two
 components (libarchive starts each entry without a `/`; FreeBSD follows the last

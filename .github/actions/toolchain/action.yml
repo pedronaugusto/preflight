@@ -11,6 +11,9 @@ inputs:
     description: The caller's held-toolchain, the release's tag and each runner's asset's package hash as ci/workflow.json records them, under a pin by tag; empty under a pin by commit
     required: false
     default: ''
+  job-timeout:
+    description: The job's timeout-minutes, which bounds the fetch before a build from source
+    required: true
 outputs:
   source:
     description: Where the toolchain came from, release, cache, published or built
@@ -65,6 +68,9 @@ runs:
       shell: bash
       env:
         RUNNER: ${{ inputs.runner }}
+        # Its tries together end inside a quarter of the job's limit: a network that is down
+        # fails here by name, and not at the job's limit.
+        PREFLIGHT_JOB_TIMEOUT: ${{ inputs.job-timeout }}
       run: zig run .preflight/src/packages_fetch.zig -- -- --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
     # Built where the jobs take it, .preflight-bin/<runner>, each program with no Windows
     # debug database beside it.

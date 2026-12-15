@@ -105,6 +105,8 @@ jobs:
     if: contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
     name: toolchain (${{ matrix.runner }})
     runs-on: ubuntu-latest
+    # The slowest of the family's runs built one from source in 483 s (warp's 49443685722).
+    timeout-minutes: 20
     permissions:
       contents: read
     # One job per runner the tier's jobs run on, and Linux, where the run's own jobs run: the
@@ -124,6 +126,7 @@ jobs:
           preflight-ref: ${{ inputs.preflight-ref }}
           runner: ${{ matrix.runner }}
           held: ${{ inputs.held-toolchain }}
+          job-timeout: 20
       # preflight keeps its own run's toolchain ninety days, one artifact per runner, for the
       # callers pinned to its commit; a caller's run keeps it for the run. It is the toolchain's
       # tar (the toolchain action packs it), which keeps each program's mode.

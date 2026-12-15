@@ -42,6 +42,28 @@ comptime {
     std.debug.assert(backoff.len == attempts - 1);
 }
 
+/// The longest every try of a job's fetch before its first build takes together, in seconds.
+const fetch_within_s = 300;
+
+/// How long the tries of a job's fetch before its first build may take together, its waits
+/// among them: `fetch_within_s`, or a quarter of the job's limit where that is less, so a
+/// network that is down fails by name with the job's time left. `job_timeout` is the limit in
+/// minutes, `PREFLIGHT_JOB_TIMEOUT`, null outside a job.
+pub fn fetchWithin(job_timeout: ?[]const u8) error{InvalidJobTimeout}!Io.Duration {
+    const text = job_timeout orelse return .fromSeconds(fetch_within_s);
+    const minutes = std.fmt.parseInt(u16, text, 10) catch return error.InvalidJobTimeout;
+    if (minutes == 0) return error.InvalidJobTimeout;
+    return .fromSeconds(@min(fetch_within_s, @as(u32, minutes) * 60 / 4));
+}
+
+test "a job's fetch takes a quarter of the job's limit at the most, and never more than its own" {
+    try std.testing.expectEqual(Io.Duration.fromSeconds(300), try fetchWithin(null));
+    try std.testing.expectEqual(Io.Duration.fromSeconds(300), try fetchWithin("20"));
+    try std.testing.expectEqual(Io.Duration.fromSeconds(300), try fetchWithin("107"));
+    try std.testing.expectEqual(Io.Duration.fromSeconds(150), try fetchWithin("10"));
+    for ([_][]const u8{ "", "0", "-5", "soon", "70000" }) |text| try std.testing.expectError(error.InvalidJobTimeout, fetchWithin(text));
+}
+
 /// `at` fetched by `zig` (`zig fetch`, which hashes what it fetched as a package) with
 /// `environ` (this process's where null; its `ZIG_GLOBAL_CACHE_DIR` names the cache Zig keeps
 /// it in): its package hash, or what Zig said on the last of `attempts` tries. A hash is Zig's

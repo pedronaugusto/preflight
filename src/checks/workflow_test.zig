@@ -979,17 +979,22 @@ test "a job with none of preflight's programs fetches what its first build of pr
     try std.testing.expect(std.mem.find(u8, toolchain, "packages_fetch.zig --").? < std.mem.find(u8, toolchain, "run: zig build ").?);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, toolchain, "run: zig build "));
     try std.testing.expectEqualStrings(try stepCondition(toolchain, "run: zig build "), try stepCondition(toolchain, "run: zig run .preflight/src/packages_fetch.zig"));
+    // Bounded by the job's limit, which the workflow states once to GitHub and once to it.
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    const building = try job(workflow, "toolchain");
+    try contains(toolchain, "        PREFLIGHT_JOB_TIMEOUT: ${{ inputs.job-timeout }}\n      run: zig run .preflight/src/packages_fetch.zig");
+    try std.testing.expectEqualStrings(try following(building, "    timeout-minutes: "), try following(building, "          job-timeout: "));
     // The Zig master job: the maker action, the setup's first step that builds preflight.
     const maker = try read(a, ".github/actions/maker/action.yml");
     const first = std.mem.find(u8, maker, "          zig build --build-file") orelse return error.TestExpectedFind;
     const fetched = std.mem.find(u8, maker, "          zig run \"$GITHUB_WORKSPACE/.preflight/src/packages_fetch.zig\" -- -- --build-file \"$GITHUB_WORKSPACE/.preflight/build.zig\" -Drepo-root=\"$GITHUB_WORKSPACE\"\n") orelse return error.TestExpectedFind;
     try std.testing.expect(fetched < first);
     const setup = try read(a, ".github/actions/setup/action.yml");
+    try std.testing.expect((std.mem.find(u8, setup, "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT") orelse return error.TestExpectedFind) < (std.mem.find(u8, setup, "uses: ./.preflight/.github/actions/maker") orelse return error.TestExpectedFind));
     try std.testing.expect((std.mem.find(u8, setup, "uses: ./.preflight/.github/actions/maker") orelse return error.TestExpectedFind) < (std.mem.find(u8, setup, "          zig build --build-file") orelse return error.TestExpectedFind));
     // The prebuilt action, the one the other jobs take, builds nothing.
     try std.testing.expect(std.mem.find(u8, try read(a, ".github/actions/prebuilt/action.yml"), "zig build") == null);
     // In the workflow only the master job builds preflight, and after its setup.
-    const workflow = try read(a, ".github/workflows/zig.yml");
     const master = try job(workflow, "master");
     try std.testing.expectEqual(std.mem.count(u8, workflow, "run: zig build --build-file"), std.mem.count(u8, master, "run: zig build --build-file"));
     try std.testing.expect((std.mem.find(u8, master, "uses: ./.preflight/.github/actions/setup") orelse return error.TestExpectedFind) < (std.mem.find(u8, master, "run: zig build --build-file") orelse return error.TestExpectedFind));

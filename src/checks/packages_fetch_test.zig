@@ -20,7 +20,7 @@ fn manifest(a: std.mem.Allocator, name: []const u8, dependencies: []const u8) ![
 /// runs compiles no build runner of its own.
 fn environment(a: std.mem.Allocator) !std.process.Environ.Map {
     var env = try std.testing.environ.createMap(a);
-    for (proxies) |name| _ = env.swapRemove(name);
+    for (proxies ++ .{"PREFLIGHT_JOB_TIMEOUT"}) |name| _ = env.swapRemove(name);
     try env.put("ZIG_GLOBAL_CACHE_DIR", try program(a, test_options.zig_global_cache));
     return env;
 }
@@ -109,6 +109,25 @@ test "a fetch that fails every try says so, with Zig's own words" {
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", test_options.zig, "--wait", "0", "--", "--build-file", "absent/build.zig" }, .cwd = .{ .path = root }, .environ_map = &env });
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
     try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: try 3/3\n") != null);
-    const last = std.mem.find(u8, ran.stderr, "packages-fetch: the packages preflight's build asks for could not be fetched, 3 tries: ") orelse return error.TestUnexpectedResult;
+    const last = std.mem.find(u8, ran.stderr, "packages-fetch: the packages preflight's build asks for could not be fetched, 3 of 3 tries within 300 s: ") orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.find(u8, ran.stderr[last..], "absent") != null);
+}
+
+test "a network that answers nothing ends the fetch at its bound, named, whatever its tries have left" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for a stalled zig is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "stalled", .data = "#!/bin/sh\nexec sleep 60\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const began = std.Io.Timestamp.now(io, .awake);
+    const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "stalled" }), "--within", "2", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
+    const took = began.durationTo(.now(io, .awake));
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, 1 of 3 tries within 2 s: no answer in ") != null);
+    // One stalled zig alone would have run for 60 s.
+    try std.testing.expect(took.toSeconds() < 30);
 }

@@ -142,6 +142,13 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
         c.report("generate: {s}\n", .{at});
         const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.environ_map)) {
             .hash => |hash| hash,
+            // The release holds none by this name: a release before toolchains were named by
+            // their Zig (`<runner>-zig-<version>`), pinned while a newer
+            // preflight generates (a workspace's), or one whose toolchains are still to publish.
+            .missing => {
+                c.fail("generate: preflight {s}'s release holds no {s} ({s}): re-pin preflight to a release that carries it, or, where {s} is this preflight's own release, publish its toolchains with `bay release` at {s} in preflight", .{ pinned, try held.assetName(c.a, runner), at, pinned, pinned });
+                return error.CheckFailed;
+            },
             .failed => |said| {
                 c.fail("generate: {s} could not be fetched, {d} tries: {s}. A package pinned to preflight {s} runs the toolchain that release carries, so its GitHub Release must hold {s}: publish it with `bay release` at {s} in preflight, which attaches each runner's toolchain its proving runs offer, then generate again", .{ at, held.attempts, said, pinned, try held.assetName(c.a, runner), pinned });
                 return error.CheckFailed;

@@ -28,8 +28,10 @@ pub fn location(a: std.mem.Allocator, base: []const u8, tag: []const u8, runner:
     return a.print("{s}/{s}/" ++ asset, .{ base, tag, runner });
 }
 
-/// What `zig fetch` made of an asset: its package hash, or what Zig said where it failed.
-pub const Fetched = union(enum) { hash: []const u8, failed: []const u8 };
+/// What `zig fetch` made of an asset: its package hash; `missing`, the release holding no such
+/// asset (Zig's 404, or no such file in a release tree in a directory), which no retry changes;
+/// or what Zig said where it failed otherwise.
+pub const Fetched = union(enum) { hash: []const u8, missing, failed: []const u8 };
 
 /// How many times a fetch is tried, the network failing it, and the wait before each retry.
 pub const attempts = 3;
@@ -51,9 +53,17 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, envi
         const hash = std.mem.trim(u8, ran.stdout, " \t\r\n");
         if (ran.term == .exited and ran.term.exited == 0 and isHash(hash)) return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
+        if (absent(said)) return .missing;
         if (said.len == 0) said = try a.print("zig fetch ended {any} and printed no package hash", .{ran.term});
     }
     return .{ .failed = said };
+}
+
+/// Whether Zig's `said` is that the asset is not there: the release's server answering 404, or
+/// a release tree's directory holding no such file (Zig 0.17's `zig fetch` words, std's
+/// `Fetch.zig`).
+fn absent(said: []const u8) bool {
+    return std.mem.find(u8, said, "bad HTTP response code: '404") != null or std.mem.find(u8, said, "could not be recognized as a file path (FileNotFound)") != null;
 }
 
 /// Whether `text` reads as a Zig package hash: printable, with no space or quote, as the

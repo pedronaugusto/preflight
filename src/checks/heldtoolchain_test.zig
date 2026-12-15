@@ -55,6 +55,10 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     const at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.9", "linux");
     const recorded = switch (try held.fetch(std.testing.io, a, try zig(a), at, null)) {
         .hash => |hash| hash,
+        .missing => {
+            std.debug.print("zig fetch {s}: no such asset\n", .{at});
+            return error.TestUnexpectedResult;
+        },
         .failed => |said| {
             std.debug.print("zig fetch {s}: {s}\n", .{ at, said });
             return error.TestUnexpectedResult;
@@ -69,7 +73,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "not bay" } });
     const tampered = switch (try held.fetch(std.testing.io, a, try zig(a), at, null)) {
         .hash => |hash| hash,
-        .failed => return error.TestUnexpectedResult,
+        .missing, .failed => return error.TestUnexpectedResult,
     };
     try std.testing.expect(!std.mem.eql(u8, tampered, recorded));
     const refused = try fetchJob(a, root, "linux", record);
@@ -135,22 +139,59 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, ".", false, "ci.yml", 0));
 }
 
-test "a release generate cannot fetch stops it, naming the asset, what Zig said and how to publish the release" {
+test "a release that holds no asset by the toolchain's name stops generate in one line: re-pin preflight to a release that carries it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    // v0.20.0's release carries its toolchains by runner alone (`toolchain-linux.tar.gz`); a
+    // newer preflight generating for a package still pinned to it (a workspace's) asks for the
+    // name its Zig is in.
+    try release(tmp.dir, a, "v0.20.0", "linux", &.{.{ "preflight", "linux" }});
+    var c = try package(tmp.dir, a, "?ref=v0.20.0#" ++ commit, "{}\n");
+    var said: std.Io.Writer.Allocating = .init(a);
+    c.held = &said;
+    try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v0.20.0", &.{"linux-zig-0.17.0"}, try std.Io.Dir.path.join(a, &.{ root, "releases" })));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    // The refusal is one line, saying both what is wrong and what to do, and none of Zig's own
+    // words: the lines before it are generate's, naming the asset it asked for.
+    var refusals: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, said.written(), '\n');
+    while (lines.next()) |line| {
+        if (std.mem.find(u8, line, "holds no") == null) continue;
+        refusals += 1;
+        for ([_][]const u8{ "preflight v0.20.0's release holds no toolchain-linux-zig-0.17.0.tar.gz", "re-pin preflight to a release that carries it" }) |part| {
+            if (std.mem.find(u8, line, part) == null) std.debug.print("expected {s} in:\n{s}\n", .{ part, line });
+            try std.testing.expect(std.mem.find(u8, line, part) != null);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), refusals);
+    for ([_][]const u8{ "FileNotFound", "could not be fetched", "tries" }) |zig_said| try std.testing.expect(std.mem.find(u8, said.written(), zig_said) == null);
+    // Nothing recorded from a fetch that failed.
+    try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
+}
+
+test "a release asset generate cannot fetch stops it, naming the asset, what Zig said and how to publish the release" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    // The asset is there, and is no archive Zig can unpack.
+    try tmp.dir.createDirPath(std.testing.io, "releases/v9.9.9");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "releases/v9.9.9/toolchain-linux-zig-0.17.0.tar.gz", .data = "not an archive" });
     var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
     var said: std.Io.Writer.Allocating = .init(a);
     c.held = &said;
-    try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v9.9.9", &.{"linux"}, "/nonexistent/preflight-releases"));
+    try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v9.9.9", &.{"linux-zig-0.17.0"}, try std.Io.Dir.path.join(a, &.{ root, "releases" })));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
-    for ([_][]const u8{ "/nonexistent/preflight-releases/v9.9.9/toolchain-linux.tar.gz could not be fetched", "its GitHub Release must hold toolchain-linux.tar.gz", "publish it with `bay release` at v9.9.9 in preflight" }) |part| {
+    for ([_][]const u8{ "/releases/v9.9.9/toolchain-linux-zig-0.17.0.tar.gz could not be fetched", "its GitHub Release must hold toolchain-linux-zig-0.17.0.tar.gz", "publish it with `bay release` at v9.9.9 in preflight" }) |part| {
         if (std.mem.find(u8, said.written(), part) == null) std.debug.print("expected {s} in:\n{s}\n", .{ part, said.written() });
         try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }
-    // Nothing recorded from a fetch that failed.
     try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
 }
 

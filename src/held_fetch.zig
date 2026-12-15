@@ -37,6 +37,7 @@ pub fn main(init: std.process.Init) !void {
     const fetched = try held.fetch(io, a, given.zig, at, init.environ_map);
     const hash = switch (fetched) {
         .hash => |hash| hash,
+        .missing => fail("held-fetch: {s}: the release holds no such asset\n", .{at}),
         .failed => |said| fail("held-fetch: {s} could not be fetched, {d} tries: {s}\n", .{ at, held.attempts, said }),
     };
     if (!std.mem.eql(u8, hash, recorded)) fail("held-fetch: {s}\n", .{try held.refusal(a, given.runner, record.tag, at, hash, recorded)});

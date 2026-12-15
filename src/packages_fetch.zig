@@ -6,7 +6,7 @@
 //! fetch` does: Zig fetches what that configuration asks for, and what it compiles to configure
 //! the build then finds made. A try that fails or outlasts its limit is made again, and the
 //! last one's words are the failure's. The tries together have a bound that fits the job's
-//! limit (`held.fetchWithin`, PREFLIGHT_JOB_TIMEOUT), so a network that is down ends the job by
+//! limit (`held.fetchSeconds`, PREFLIGHT_JOB_TIMEOUT), so a network that is down ends the job by
 //! name, early. Std alone: run with `zig run`.
 const std = @import("std");
 const held = @import("held/toolchain.zig");
@@ -20,8 +20,8 @@ const Given = struct {
     /// for a cold one, which compiles Zig's Maker first (65 s on a hosted Linux runner), and for
     /// another after one that stalls, which finds the Maker made.
     limit: ?std.Io.Duration = null,
-    /// How long they may take together, in place of `held.fetchWithin`.
-    within: ?std.Io.Duration = null,
+    /// How many seconds they may take together, in place of `held.fetchSeconds`.
+    within: ?u31 = null,
     /// The wait before each retry, in place of `held.backoff`.
     wait: ?std.Io.Duration = null,
     build: []const []const u8,
@@ -31,7 +31,8 @@ pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
     const given = parse(a, try init.minimal.args.toSlice(a)) catch |err| fail("{s} ({t})\n", .{ usage, err });
-    const within = given.within orelse (held.fetchWithin(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("packages-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{}));
+    const within_seconds = given.within orelse (held.fetchSeconds(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("packages-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{}));
+    const within: std.Io.Duration = .fromSeconds(within_seconds);
     const one: std.Io.Duration = given.limit orelse .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
     const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
@@ -59,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
         if (said.len == 0) said = try a.print("zig build ended {any} and said nothing", .{ran.term});
     }
-    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} of {d} tries within {d} s: {s}\n", .{ tries, held.attempts, within.toSeconds(), said });
+    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} of {d} tries within {d} s: {s}\n", .{ tries, held.attempts, within_seconds, said });
 }
 
 fn parse(a: std.mem.Allocator, args: []const [:0]const u8) !Given {
@@ -79,7 +80,7 @@ fn parse(a: std.mem.Allocator, args: []const [:0]const u8) !Given {
         } else if (std.mem.eql(u8, args[index], "--limit")) {
             given.limit = .fromSeconds(try std.fmt.parseInt(u31, args[index + 1], 10));
         } else if (std.mem.eql(u8, args[index], "--within")) {
-            given.within = .fromSeconds(try std.fmt.parseInt(u31, args[index + 1], 10));
+            given.within = try std.fmt.parseInt(u31, args[index + 1], 10);
         } else if (std.mem.eql(u8, args[index], "--wait")) {
             given.wait = .fromSeconds(try std.fmt.parseInt(u31, args[index + 1], 10));
         } else return error.UnknownOption;

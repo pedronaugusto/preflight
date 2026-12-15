@@ -2702,9 +2702,9 @@ test "a compile for a machine's target records its run on the runner that boots 
     // The image, made by the compile, in the caches carried.
     try std.testing.expectEqualStrings("image", try seam.file(io, std.Io.Dir.cwd(), recorded[2], a, .record));
     // The tests as built, for riscv64 (ELF e_machine 0xf3), which the machine runs.
-    const elf = try seam.header(std.elf.Elf64_Ehdr, io, std.Io.Dir.cwd(), recorded[3]) orelse return error.TestExpectedProgram;
-    try std.testing.expectEqualSlices(u8, std.elf.MAGIC, elf.e_ident[0..4]);
-    try std.testing.expectEqual(std.elf.EM.RISCV, elf.e_machine);
+    const elf = try seam.header(std.elf.Elf64.Ehdr, io, std.Io.Dir.cwd(), recorded[3]) orelse return error.TestExpectedProgram;
+    try std.testing.expectEqualSlices(u8, std.elf.MAGIC, &elf.ident.magic);
+    try std.testing.expectEqual(std.elf.EM.RISCV, elf.machine);
 }
 
 test "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" {

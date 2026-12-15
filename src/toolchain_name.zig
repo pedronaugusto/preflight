@@ -45,7 +45,7 @@ const marker = "-zig-";
 
 pub fn parse(label: []const u8) error{UnknownRunner}!Label {
     const at = std.mem.find(u8, label, marker);
-    const runner = std.enums.fromName(Runner, label[0 .. at orelse label.len]) orelse return error.UnknownRunner;
+    const runner = std.meta.stringToEnum(Runner, label[0 .. at orelse label.len]) orelse return error.UnknownRunner;
     return .{ .runner = runner, .zig = if (at) |index| label[index + marker.len ..] else null };
 }
 

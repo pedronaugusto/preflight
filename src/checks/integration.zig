@@ -4951,3 +4951,37 @@ test "owner cross objects preserve expected compile failure diagnostics without 
     if (!command.succeeded(native)) std.debug.print("{s}", .{native.stderr});
     try std.testing.expect(command.succeeded(native));
 }
+
+test "a job that builds the held git says why before it starts, and times the build in its summary" {
+    // Its programs are scripts; Windows unpacks Git for Windows' release and builds none.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const digest: [64]u8 = @splat('0');
+    for ([_][]const u8{ "ci", "bin", "store" }) |sub| try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = try a.print("{{\"git\": {{\"version\": \"2.56.1\", \"sha256\": \"{s}\", \"windows\": {{\"x86_64\": \"{s}\", \"aarch64\": \"{s}\"}}}}}}", .{ digest, digest, digest }) });
+    // An older git, and a Zig that builds nothing: what is read is what `prepare` says of it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/git", .data = "#!/bin/sh\necho 'git version 2.54.0'\n", .flags = .{ .permissions = .executable_file } });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/zig", .data = "#!/bin/sh\necho \"built: $*\" >&2\n", .flags = .{ .permissions = .executable_file } });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "GITHUB_ENV", "GITHUB_OUTPUT", "BAY" }) |name| _ = env.swapRemove(name);
+    try env.put("PATH", try a.print("{s}/bin:/usr/bin:/bin", .{base}));
+    try env.put("RUNNER_TEMP", try a.print("{s}/store", .{base}));
+    try env.put("GITHUB_STEP_SUMMARY", try a.print("{s}/summary", .{base}));
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const ran = try seam.build(a, io, .{ .argv = &.{ program, "prepare", "--held-git" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const why = try a.print("build git 2.56.1, as the machine's is older ({s}/bin/git, git version 2.54.0)", .{base});
+    const said = std.mem.find(u8, ran.stderr, try a.print("held-git: {s}\n", .{why}));
+    const built = std.mem.find(u8, ran.stderr, "built: build ci-held-git");
+    if (!command.succeeded(ran) or said == null or built == null) std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(command.succeeded(ran));
+    try std.testing.expect(said.? < built.?);
+    const summary = try seam.packageFile(io, tmp.dir, "summary", a);
+    try std.testing.expect(std.mem.startsWith(u8, summary, try a.print("- phase `{s}`: ", .{why})));
+}

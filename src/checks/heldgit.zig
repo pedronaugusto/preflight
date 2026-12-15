@@ -115,17 +115,26 @@ pub fn meets(said: []const u8, floor: []const u8) bool {
     return true;
 }
 
-/// The machine's own git, the first on `PATH`, where it is the configuration's release or newer.
+/// The machine's own git, the first on `PATH`.
 pub const MachineGit = struct {
     /// Its path, for `PREFLIGHT_GIT`.
     path: []const u8,
     /// What it says of its release (`git version 2.56.1`).
     said: []const u8,
+    /// Whether it is the configuration's release or newer: a job runs it, and preflight builds or
+    /// installs none.
+    serves: bool,
+
+    /// What the phase that builds git `version` is named: the release, and why the machine's git
+    /// (`machine`, null for none) is not the job's.
+    pub fn building(a: std.mem.Allocator, version: []const u8, machine: ?MachineGit) std.mem.Allocator.Error![]const u8 {
+        const git = machine orelse return a.print("build git {s}, as the machine has none", .{version});
+        return a.print("build git {s}, as the machine's is older ({s}, {s})", .{ version, git.path, git.said });
+    }
 };
 
-/// The machine's own git where it is `floor` or newer: the first `git` on `PATH`, as a job's steps
-/// find it. A job runs it, and preflight builds or installs none; null where there is none, or the
-/// first is older.
+/// The machine's own git, held to `floor`: the first `git` on `PATH`, as a job's steps find it;
+/// null where there is none.
 pub fn machineGit(c: *src.Context, environ: *const std.process.Environ.Map, floor: []const u8) !?MachineGit {
     const name = if (builtin.target.os.tag == .windows) "git.exe" else "git";
     const search = environ.get("PATH") orelse return null;
@@ -144,7 +153,7 @@ pub fn machineGit(c: *src.Context, environ: *const std.process.Environ.Map, floo
         };
         if (!command.succeeded(said)) continue;
         const line = std.mem.trimEnd(u8, said.stdout, "\r\n");
-        return if (meets(line, floor)) .{ .path = path, .said = line } else null;
+        return .{ .path = path, .said = line, .serves = meets(line, floor) };
     }
     return null;
 }
@@ -798,7 +807,7 @@ test "a git meets the configuration's release when it is that release or later, 
     try std.testing.expectEqual(@as(?[3]u32, null), release("git version 2.56"));
 }
 
-test "the machine's git is the first on PATH, the job's where it meets the release, and none where it is older" {
+test "the machine's git is the first on PATH, the job's where it meets the release, and why git is built where it does not" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -818,10 +827,14 @@ test "the machine's git is the first on PATH, the job's where it meets the relea
     const found = (try machineGit(&c, &environ, "2.56.1")).?;
     try std.testing.expectEqualStrings(try a.print("{s}/new/git", .{root}), found.path);
     try std.testing.expectEqualStrings("git version 2.57.0", found.said);
+    try std.testing.expect(found.serves);
     try environ.put("PATH", try a.print("{s}/old:{s}/new", .{ root, root }));
-    try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
+    const older = (try machineGit(&c, &environ, "2.56.1")).?;
+    try std.testing.expect(!older.serves);
+    try std.testing.expectEqualStrings(try a.print("build git 2.56.1, as the machine's is older ({s}/old/git, git version 2.56.0)", .{root}), try MachineGit.building(a, "2.56.1", older));
     try environ.put("PATH", try a.print("{s}/none", .{root}));
     try std.testing.expectEqual(@as(?MachineGit, null), try machineGit(&c, &environ, "2.56.1"));
+    try std.testing.expectEqualStrings("build git 2.56.1, as the machine has none", try MachineGit.building(a, "2.56.1", null));
 }
 
 test "a held git its store keeps is held with no build of the package, and one it lacks is left to the build" {

@@ -121,7 +121,8 @@ fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @Fie
     if (names_git and (args.held_git or args.find_git or !hosted)) {
         const held = checks.heldgit.parse(config) catch null;
         const machine = if (held) |h| try checks.heldgit.machineGit(c, environ, h.version) else null;
-        if (machine) |git| {
+        if (if (machine) |git| git.serves else false) {
+            const git = machine.?;
             c.report("held-git: the machine's git ({s}, {s}) is git {s} or newer: the job runs it\n", .{ git.path, git.said, held.?.version });
             if (environ.get("GITHUB_ENV")) |env_file| try append(c.*, env_file, try c.a.print("PREFLIGHT_GIT={s}\n", .{git.path}));
         } else if (args.find_git) {
@@ -129,7 +130,15 @@ fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @Fie
         } else if (if (held) |h| try checks.heldgit.withoutBuild(c, environ, h, builtin.target, try checks.heldgit.defaultStore(c, environ)) else null) |on| {
             // Kept in the store, or Git for Windows' release: no build of the package.
             try firstOnPath(c, environ, on.bin, on.program);
-        } else try checks.command.execute(c.*, "ci-held-git", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+        } else {
+            // Minutes of a job, so said before it starts and timed: a replaying job runs no other
+            // build. A configuration `parse` refuses is refused by the step, by name.
+            const label = if (held) |h| try checks.heldgit.MachineGit.building(c.a, h.version, machine) else "build the held git";
+            c.report("held-git: {s}\n", .{label});
+            const timer = checks.phases.Timer.begin(c.*, label);
+            defer timer.end(c.*, .init(environ));
+            try checks.command.execute(c.*, "ci-held-git", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+        }
     }
     if (args.find_git) {
         if (environ.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (build) "build=true\n" else "build=false\n");

@@ -656,7 +656,9 @@ newer: `preflight prepare --held-git` asks it for its release and names it in `P
 and nothing is configured, fetched or built for it. A hosted job asks first, in a step of its
 own (`preflight prepare --find-git`, whose output `build` says whether the job builds), and
 restores, builds and saves the store only where it does, so a job that runs the runner's git
-has no store to keep. preflight provides the release only where
+has no store to keep. A build says why before it starts, the machine's git and the release
+named, and is timed as a phase of its own in the job's log and summary; a job that replays its
+compile's runs finds its git the same way. preflight provides the release only where
 the runner's is older, or where the machine has no git of its own (the riscv64 and FreeBSD
 machines, whose git the tests' step builds), as follows.
 

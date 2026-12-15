@@ -443,19 +443,69 @@ fn title(mode: Mode) []const u8 {
 /// (`bounded`).
 pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
     try validate(a, config);
-    var jobs: std.ArrayList(Job) = .empty;
+    var base: std.ArrayList(Job) = .empty;
     if (tier == .fuzz) {
-        if (try fuzzJob(a, config, tier)) |job| try jobs.append(a, job);
-    } else try tierJobs(a, config, tier, &jobs);
-    try addSuiteArgs(a, config, tier, jobs.items);
-    if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs);
-    if (tier != .fuzz) try compiledApart(a, config, tier, &jobs);
+        if (try fuzzJob(a, config, tier)) |job| try base.append(a, job);
+    } else try tierJobs(a, config, tier, &base);
+    try addSuiteArgs(a, config, tier, base.items);
+    // Each leg and each link its own job while the tier's runners hold them, folded into one
+    // job of its kind, a step after another, only when they do not. The cheaper fold goes
+    // first: a leg compiled apart (`compiledApart`) only runs in its job, so a package that
+    // compiles apart folds its legs before its links, each of which links minutes (relic's two
+    // Windows links ran 9 minutes and more each, release 49440296505); any other package's leg
+    // compiles a whole suite, so it folds its links first (warp's legs took 4.5 minutes each,
+    // and their job ran out in its third, release 49443647039). macOS's links fold before
+    // Windows', which link with the Windows SDK on the slowest runner the plan holds.
+    const apart = try compileMinutes(a, config) != null;
+    const order: [4]Fold = if (apart) .{ .none, .legs, .macos_links, .windows_links } else .{ .none, .macos_links, .windows_links, .legs };
+    var jobs = base;
+    for (order, 0..) |_, step| {
+        jobs = try base.clone(a);
+        for (order[1 .. step + 1]) |fold| switch (fold) {
+            .none => unreachable,
+            .legs => if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs),
+            .macos_links => try foldLinks(a, &jobs, "macOS"),
+            .windows_links => try foldLinks(a, &jobs, "Windows"),
+        };
+        if (tier != .fuzz) try compiledApart(a, config, tier, &jobs);
+        if (tier == .fuzz or fits(tier, jobs.items)) break;
+    }
     for (jobs.items) |*job| {
         job.cache_key = try key(a, job.*);
         job.compile_key = try compileKey(a, job.*);
     }
     if (tier != .fuzz) try bounded(a, tier, jobs.items);
     return jobs.toOwnedSlice(a);
+}
+
+/// What a plan folds to fit its tier's runners, each fold keeping those before it.
+const Fold = enum { none, legs, macos_links, windows_links };
+
+/// Whether `jobs` fit their tier's runners (`limits`), as `bounded` holds them.
+fn fits(tier: Tier, jobs: []const Job) bool {
+    const limit = limits(tier);
+    return heldAtOnce(jobs, null) <= limit.jobs and heldAtOnce(jobs, hosts[1]) <= limit.macos;
+}
+
+/// The links of `system` (`linkJobs`, named "(macOS)" or "(Windows)") as one job, its targets
+/// one after another.
+fn foldLinks(a: std.mem.Allocator, jobs: *std.ArrayList(Job), system: []const u8) !void {
+    var i: usize = 0;
+    while (i < jobs.items.len) : (i += 1) {
+        if (jobs.items[i].operation != .link) continue;
+        const first = &jobs.items[i];
+        const name = first.name[0 .. std.mem.findScalarLast(u8, first.name, ')').? + 1];
+        if (!std.mem.endsWith(u8, name[0 .. name.len - 1], system)) continue;
+        first.name = name;
+        var j = i + 1;
+        while (j < jobs.items.len) {
+            const other = jobs.items[j];
+            if (other.operation == .link and std.mem.eql(u8, other.os, first.os) and std.mem.startsWith(u8, other.name, name)) {
+                first.targets = try a.print("{s} {s}", .{ first.targets, other.targets });
+                _ = jobs.orderedRemove(j);
+            } else j += 1;
+        }
+    }
 }
 
 /// The target a macOS runner's suites build, the runner's own, when they are compiled on Linux.
@@ -684,7 +734,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // suites, the links and the safety-on hardened run. A release run then meets nothing
             // for the first time on a release's head. ReleaseFast runs on Linux: macOS's three
             // nightly jobs hold one mode's shards, and the one that ships is ReleaseSafe.
-            try out.append(a, try lintJob(a, config, .release));
+            try out.append(a, try lintJob(a, config, .nightly, .release));
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
@@ -710,7 +760,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
 /// first, its source checks at the release bar, with the object compile of every configured
 /// target (`crossJobs`), the release tier's alone.
 fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
-    try out.append(a, try lintJob(a, config, tier));
+    try out.append(a, try lintJob(a, config, tier, tier));
     try out.append(a, try snippetsJob(a, config, tier));
     for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
     try crossJobs(a, config, out, tier);
@@ -1357,28 +1407,49 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
     }
 }
 
-/// The source checks: format, structure, the code rules, layout and the package's own extra
-/// checks. Nothing in them runs a test, so they need neither the external tools nor a test
-/// build. The release tier's (`-Dci-release`) fail on every aegis-pack finding; a landing's
-/// report the flow rules'.
-fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !Job {
-    return single(tier, .{
+/// The source checks: format, structure, the code rules but glint's, layout, the hosted jobs'
+/// configures and the package's own extra checks (`lint -Dci-lint=false`, the lint's source
+/// half). Nothing in them runs a test, so they need neither the external tools nor a test
+/// build. The lint's other half, glint over the types its compiled roots give it, is
+/// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes (run
+/// 49436967923: compiled roots 146 s, glint 45 s, the hosted configures 81 s). The release
+/// bar (`-Dci-release`) fails on every aegis-pack finding; a landing's reports the flow rules'.
+/// In the nightly, which plans no snippets job, the source checks hold the types leg.
+fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier, bar: Tier) !Job {
+    var job = single(tier, .{
         .os = hosts[0],
         .name = "source checks",
         .step = "lint",
-        .args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ if (tier == .release) " -Dci-release" else "", try buildArgs(a, src.get(config, "build_args")) }), " "),
+        .args = try a.print("-Dci-lint=false{s}{s}", .{ if (bar == .release) " -Dci-release" else "", try buildArgs(a, src.get(config, "build_args")) }),
     });
+    if (tier == .nightly) job.then = try a.dupe(Job.Folded, &.{try typesLeg(a, config, bar)});
+    return job;
+}
+
+/// The lint's types half (`lint-types`: the compiled roots for x86_64-linux and glint over
+/// them), at the bar of the source checks beside it. A leg of the snippets job, the one job
+/// of every ci and release plan with minutes to spare (relic's ran 137 s cold of ten).
+fn typesLeg(a: std.mem.Allocator, config: src.Value, bar: Tier) !Job.Folded {
+    return .{
+        .directory = "",
+        .step = "lint-types",
+        .args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ if (bar == .release) " -Dci-release" else "", try buildArgs(a, src.get(config, "build_args")) }), " "),
+        .setup = false,
+    };
 }
 
 /// The documented snippets, a leg of their own: a red lint, or one that refuses its
-/// configuration, never hides a broken snippet.
+/// configuration, never hides a broken snippet. The lint's types half runs after them
+/// (`typesLeg`), whatever they did.
 fn snippetsJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !Job {
-    return single(tier, .{
+    var job = single(tier, .{
         .os = hosts[0],
         .name = "documented snippets",
         .step = "snippets",
         .args = std.mem.trimStart(u8, try buildArgs(a, src.get(config, "build_args")), " "),
     });
+    job.then = try a.dupe(Job.Folded, &.{try typesLeg(a, config, tier)});
+    return job;
 }
 
 /// The target a `targets` entry names: a triple, or an object's `target`.
@@ -1589,33 +1660,42 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     };
 }
 
-/// The links of the configured targets that need a system's SDK or linker, one job per system:
+/// The links of the configured targets that need a system's SDK or linker, one job per target:
 /// Windows' on the Windows runner, and macOS's on a Mac when one of them links a framework, else
-/// on Linux (Zig links any other macOS program there with the libSystem it ships).
+/// on Linux (Zig links any other macOS program there with the libSystem it ships). One job held
+/// a system's links one after another, and relic's two Windows links outran it (release run
+/// 49440296505: 9m03 for the first, the second cut 6m30 in).
 fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
-    var windows: std.ArrayList(u8) = .empty;
-    var macos: std.ArrayList(u8) = .empty;
+    var windows: std.ArrayList([]const u8) = .empty;
+    var macos: std.ArrayList([]const u8) = .empty;
     var framework = false;
     for (try src.items(src.get(config, "targets"))) |target| {
         const name = try targetName(target);
         _ = try crossOptions(a, config, target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
-        const list = switch (query.os_tag orelse return error.InvalidCrossTarget) {
-            .macos => list: {
+        switch (query.os_tag orelse return error.InvalidCrossTarget) {
+            .macos => {
                 framework = framework or try linksFramework(a, config, name);
-                break :list &macos;
+                try macos.append(a, name);
             },
-            .windows => &windows,
-            else => continue,
-        };
-        if (list.items.len != 0) try list.append(a, ' ');
-        try list.appendSlice(a, name);
+            .windows => try windows.append(a, name),
+            else => {},
+        }
     }
-    if (windows.items.len != 0) try out.append(a, single(.release, .{ .os = hosts[2], .name = "SDK link (Windows)", .step = "preflight-link", .targets = windows.items, .setup = true, .operation = .link }));
-    if (macos.items.len != 0) {
-        const host = if (framework) hosts[1] else hosts[0];
-        try out.append(a, single(.release, .{ .os = host, .name = if (framework) "SDK link (macOS)" else "link (macOS)", .step = "preflight-link", .targets = macos.items, .setup = true, .operation = .link }));
-    }
+    try linkEach(a, out, hosts[2], "SDK link (Windows)", windows.items);
+    try linkEach(a, out, if (framework) hosts[1] else hosts[0], if (framework) "SDK link (macOS)" else "link (macOS)", macos.items);
+}
+
+/// A job for each of `targets` on `host`, named `name` and, where there are several, its target.
+fn linkEach(a: std.mem.Allocator, out: *std.ArrayList(Job), host: []const u8, name: []const u8, targets: []const []const u8) !void {
+    for (targets) |target| try out.append(a, single(.release, .{
+        .os = host,
+        .name = if (targets.len == 1) name else try a.print("{s} {s}", .{ name, target }),
+        .step = "preflight-link",
+        .targets = target,
+        .setup = true,
+        .operation = .link,
+    }));
 }
 
 /// Whether the build for the macOS target `name` links a framework, as `sdk_targets` says.
@@ -1719,12 +1799,16 @@ fn baseNames(a: std.mem.Allocator, jobs: []const Job) ![]const []const u8 {
     return out.items;
 }
 
-/// The legs' job runs ReleaseFast, the one suite that smoke-runs the benchmarks; no job's own
-/// step does.
+/// Linux's ReleaseFast suite, a job of its own or a step folded into the legs' job, is the one
+/// suite that smoke-runs the benchmarks; no other step does.
 fn expectSmokeInLegs(jobs: []const Job) !void {
     var smoked: usize = 0;
     for (jobs) |job| {
-        try std.testing.expect(std.mem.find(u8, job.args, "-Dci-bench-smoke=true") == null);
+        if (std.mem.find(u8, job.args, "-Dci-bench-smoke=true") != null) {
+            try std.testing.expectEqualStrings(release_legs[1].job, baseName(job.name));
+            try std.testing.expect(std.mem.startsWith(u8, job.args, "-Doptimize=fast "));
+            smoked += 1;
+        }
         if (job.then) |folded| for (folded) |step| if (std.mem.find(u8, step.args, "-Dci-bench-smoke=true") != null) {
             try std.testing.expect(std.mem.startsWith(u8, job.name, release_legs_name));
             try std.testing.expect(std.mem.startsWith(u8, step.args, "-Doptimize=fast "));
@@ -1775,6 +1859,34 @@ test "every job of a tier ends within its minutes: ten in ci, twenty in release 
     try std.testing.expectEqual(@as(usize, 20), jobMinutes(.nightly));
     // No job passes a test timeout: the watchdog bounds each test.
     for (try plan(a, config, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
+}
+
+test "each tier runs the lint's two halves once each, at its bar: the source half in the source checks, the types half after the snippets, or in the nightly after the source checks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"build_args\":[\"-Dx=1\"]}");
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const bar = if (tier == .ci) "" else " -Dci-release";
+        var sources: usize = 0;
+        var types: usize = 0;
+        for (try plan(a, config, tier)) |job| {
+            if (std.mem.eql(u8, job.step, "lint")) {
+                sources += 1;
+                try std.testing.expectEqualStrings("source checks", job.name);
+                try std.testing.expectEqualStrings(try a.print("-Dci-lint=false{s} -Dx=1", .{bar}), job.args);
+            }
+            for (job.then orelse &.{}) |leg| if (std.mem.eql(u8, leg.step, "lint-types")) {
+                types += 1;
+                try std.testing.expectEqualStrings(if (tier == .nightly) "source checks" else "documented snippets", job.name);
+                try std.testing.expectEqualStrings(std.mem.trimStart(u8, try a.print("{s} -Dx=1", .{bar}), " "), leg.args);
+                try std.testing.expectEqualStrings("", leg.directory);
+                try std.testing.expect(!leg.setup);
+            };
+        }
+        try std.testing.expectEqual(@as(usize, 1), sources);
+        try std.testing.expectEqual(@as(usize, 1), types);
+    }
 }
 
 test "the ci tier is the source checks, the suite in Debug on every host, the configurations, and no cross compile" {
@@ -1859,10 +1971,12 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
         "test (windows-latest, ReleaseSafe)", "Cross compile",
         "SDK link (Windows)",
         // Linux's ReleaseSafe and ReleaseFast suites and, under the family's policy, where the
-        // hardened profile is every package's, its safety-on run: one job, a step each.
-                        "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",
+        // hardened profile is every package's, its safety-on run: a job each, as the tier has the
+        // runners for them.
+                        "test (ubuntu-latest, ReleaseSafe)",
+        "test (ubuntu-latest, ReleaseFast)",  "hardened",
     });
-    try std.testing.expectEqual(@as(usize, 8), jobs.len);
+    try std.testing.expectEqual(@as(usize, 10), jobs.len);
     for (jobs) |job| try std.testing.expect(job.machine == .none);
     const cross = for (jobs) |job| {
         if (std.mem.eql(u8, job.name, "Cross compile")) break job;
@@ -1909,13 +2023,14 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
-        "source checks",                                                     "Cross compile",
-        "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)", "test (macos-latest, ReleaseSafe)",
-        "test (windows-latest, ReleaseSafe)",                                "test (ubuntu-24.04-arm, Debug)",
-        "test (windows-11-arm, ReleaseSafe)",                                "test (x86_64-linux-musl on ubuntu-latest, Debug)",
-        "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",        "test (x86_64-freebsd on its kernel under KVM, Debug)",
-        "hardened-tsan",                                                     "hardened-fuzz",
-        "fuzz",
+        "source checks",                                        "Cross compile",
+        "test (ubuntu-latest, ReleaseSafe)",                    "test (ubuntu-latest, ReleaseFast)",
+        "hardened",                                             "coverage",
+        "test (macos-latest, ReleaseSafe)",                     "test (windows-latest, ReleaseSafe)",
+        "test (ubuntu-24.04-arm, Debug)",                       "test (windows-11-arm, ReleaseSafe)",
+        "test (x86_64-linux-musl on ubuntu-latest, Debug)",     "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
+        "test (x86_64-freebsd on its kernel under KVM, Debug)", "hardened-tsan",
+        "hardened-fuzz",                                        "fuzz",
     });
     // The emulated suite, windows-11-arm's and the fuzz campaign run in ReleaseSafe.
     for (jobs) |job| if (std.mem.eql(u8, job.name, "hardened-fuzz") or std.mem.eql(u8, job.os, arm_hosts[1])) {
@@ -1986,12 +2101,18 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
             windows_compiles += 1;
         };
         try std.testing.expectEqual(@as(usize, 1), windows_compiles);
-        // The Linux legs' job runs three or four steps, each compiled.
+        // Each Linux leg, a job of its own or folded into one, is compiled.
         if (tier != .ci) {
-            const legs = for (jobs) |job| {
-                if (job.then != null) break job;
-            } else return error.TestExpectedLegs;
-            try std.testing.expect(legs.compiled != null);
+            var legs: usize = 0;
+            for (jobs) |job| {
+                const leg = std.mem.startsWith(u8, job.name, release_legs_name) or for (release_legs[0..3]) |each| {
+                    if (std.mem.eql(u8, baseName(job.name), each.job)) break true;
+                } else false;
+                if (!leg or job.operation != .execute) continue;
+                legs += 1;
+                try std.testing.expect(job.compiled != null);
+            }
+            try std.testing.expect(legs > 0);
         }
         // The gate's matrix holds neither; each has its own.
         const parts = try split(a, jobs);
@@ -2024,6 +2145,44 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
     }
 }
 
+/// Whether `name` is a Linux release leg's job, its own or the job the legs fold into.
+fn isLeg(name: []const u8) bool {
+    if (std.mem.startsWith(u8, name, release_legs_name)) return true;
+    for (release_legs) |leg| if (std.mem.eql(u8, baseName(name), leg.job)) return true;
+    return false;
+}
+
+/// How many of `jobs` hold a Linux release leg folded into another's (`releaseLegs`).
+fn foldedLegs(jobs: []const Job) usize {
+    var found: usize = 0;
+    for (jobs) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) {
+        found += 1;
+    };
+    return found;
+}
+
+test "warp's release runs each Linux leg and each Windows link a job and folds its macOS links, as its legs compile in their jobs; every tier fits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // warp's ci/workflow.json, with the shards of its re-pin onto X: run one after another, its
+    // Linux legs took 4.5 minutes each and the job ran out 17 minutes in, in hardened (release
+    // run 49443647039).
+    const config = try parseJson(a,
+        \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos","x86_64-freebsd","powerpc64-linux-musl"],
+        \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":4,"cross":2},
+        \\"jobs":[{"name":"sizes","step":"check-sizes","tiers":["ci","release"],"setup":false}]}
+    );
+    const release = try plan(a, config, .release);
+    try std.testing.expectEqual(@as(usize, 0), foldedLegs(release));
+    for (release_legs[0..3]) |leg| try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, leg.job));
+    // Its macOS links fold into one job, as its legs and links each a job would hold 15 runners
+    // of 14: a link is minutes, where each leg compiles a suite, and a Windows link is the
+    // slowest. Its Windows links stay a job each.
+    for (release) |job| if (job.operation == .link) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| try std.testing.expect(fits(tier, try plan(a, config, tier)));
+}
+
 test "relic compiled apart fits its ci, release and nightly runs in their shares of the runners" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2047,6 +2206,17 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
             try std.testing.expect(!std.mem.eql(u8, job.os, hosts[1]));
         };
         try std.testing.expect(compiles > 0);
+        // Each Windows link its own job, as two in one outran it (release run 49440296505):
+        // relic compiles apart, so its legs, which then only run, fold first, then macOS's
+        // links (the nightly's 20 jobs of 19). The release run holds every link a job.
+        if (tier != .ci) {
+            var links: usize = 0;
+            for (jobs) |job| if (job.operation == .link) {
+                links += 1;
+                if (std.mem.eql(u8, job.os, hosts[2]) or tier == .release) try std.testing.expect(std.mem.findScalar(u8, job.targets, ' ') == null);
+            };
+            try std.testing.expectEqual(@as(usize, if (tier == .release) 4 else 3), links);
+        }
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
     }
@@ -2065,20 +2235,20 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
             if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args)) break true;
         } else false;
         if (in_ci) continue;
-        // The Linux release legs' job holds the nightly's coverage leg too, which its name says.
-        const legs = std.mem.startsWith(u8, job.name, release_legs_name);
+        // A Linux release leg or a link the nightly folded runs in its folded job.
         const in_nightly = for (nightly) |other| {
-            const named = std.mem.eql(u8, other.name, job.name) or (legs and std.mem.startsWith(u8, other.name, release_legs_name));
-            if (named and std.mem.eql(u8, other.args, job.args) and std.mem.eql(u8, other.step, job.step)) break true;
+            if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args) and std.mem.eql(u8, other.step, job.step)) break true;
+            if (isLeg(job.name) and std.mem.startsWith(u8, other.name, release_legs_name)) break true;
+            if (job.operation == .link and other.operation == .link and std.mem.eql(u8, other.os, job.os) and std.mem.find(u8, other.targets, job.targets) != null) break true;
         } else false;
         if (!in_nightly) std.debug.print("the release tier's {s} runs in no nightly job\n", .{job.name});
         try std.testing.expect(in_nightly);
     }
     // The release bar's source checks, the cross job with its built CPU, the links, and the
     // package's job that names release alone, among them.
-    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)", "report formats" }) |name| {
+    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "test (ubuntu-latest, ReleaseSafe)", coverage_leg, "report formats" }) |name| {
         for (nightly) |job| {
-            if (std.mem.eql(u8, job.name, name)) break;
+            if (std.mem.eql(u8, job.name, name) or (isLeg(name) and std.mem.startsWith(u8, job.name, release_legs_name))) break;
         } else {
             std.debug.print("no nightly job {s}\n", .{name});
             return error.TestExpectedNightlyJob;
@@ -2425,7 +2595,7 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     try std.testing.expectEqualStrings("-Dcpu=baseline", argv[5]);
     try std.testing.expectEqualStrings("-Dfeature=true", argv[6]);
     try std.testing.expectEqualStrings("-Dtrust-store=true", argv[7]);
-    // One link job per system, naming its targets; each link is configured for its target
+    // One link job per target, as the plan has the runners for them; each link is configured for its target
     // (crossOptions, as main.zig's linkTargets builds it), its CPU and arguments with it.
     var linked: usize = 0;
     for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, job.step, "preflight-link")) {
@@ -2433,10 +2603,10 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
         try std.testing.expect(job.operation == .link);
         try std.testing.expect(job.setup);
         try std.testing.expect(!std.mem.eql(u8, job.os, hosts[0]));
-        if (std.mem.eql(u8, job.os, hosts[1])) try std.testing.expectEqualStrings("x86_64-macos aarch64-macos", job.targets);
+        if (std.mem.eql(u8, job.os, hosts[1])) try std.testing.expect(std.mem.eql(u8, job.targets, "x86_64-macos") or std.mem.eql(u8, job.targets, "aarch64-macos"));
         if (std.mem.eql(u8, job.os, hosts[2])) try std.testing.expectEqualStrings("aarch64-windows-gnu", job.targets);
     };
-    try std.testing.expectEqual(@as(usize, 2), linked);
+    try std.testing.expectEqual(@as(usize, 3), linked);
     const options = try crossOptions(a, config, cross[0]);
     try std.testing.expectEqualStrings("-Dtarget=x86_64-macos", options[1]);
     try std.testing.expectEqualStrings("-Dcpu=baseline", options[2]);
@@ -2505,12 +2675,12 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
                 try std.testing.expectEqualStrings(hosts[2], job.os);
                 try std.testing.expectEqualStrings("SDK link (Windows)", job.name);
             } else {
-                try std.testing.expectEqualStrings("x86_64-macos aarch64-macos", job.targets);
+                // One job each, as the plan has the runners for them.
+                try std.testing.expectEqualStrings(try a.print("{s} {s}", .{ case.name, job.targets }), job.name);
                 try std.testing.expectEqualStrings(case.os, job.os);
-                try std.testing.expectEqualStrings(case.name, job.name);
             }
         }
-        try std.testing.expectEqual(@as(usize, 2), seen);
+        try std.testing.expectEqual(@as(usize, 3), seen);
     }
     // No target that needs a system's linker, no link job.
     for (try plan(a, try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}"), .release)) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "preflight-link"));

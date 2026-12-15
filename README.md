@@ -150,8 +150,9 @@ hosted test jobs run `ci-test`, the tests alone, on each system; the source chec
 read the same files on every system, run once. The lint has two halves: `lint -Dci-lint=false`
 runs every source check but glint's, the configures of the hosted jobs' builds among them, and
 `lint-types` compiles the roots glint takes its types from and runs glint's lint over them.
-`lint` runs both; the hosted plan runs each in a job of its own, as a cold compile of the roots
-and the configures together outran one job (relic's source checks, run 49436967923).
+`lint` runs both; the hosted plan runs the source half in the source checks and the types half
+after the documented snippets, in their job (both in the nightly's source checks), as a cold
+compile of the roots and the configures together outran one job (relic's, run 49436967923).
 Compiled caches never skip test execution: each gate runs the test binaries even
 when their build products are already available.
 
@@ -463,7 +464,7 @@ with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache 
 ### Coverage
 
 The nightly tier reports which of the package's lines and branches its tests run, per file:
-`zig build ci-coverage`, a leg of the nightly's Linux release legs job. It runs the tests again
+`zig build ci-coverage`, a job of the nightly's Linux release legs (or a step of their folded job). It runs the tests again
 in a coverage build (`-Dci-coverage=true`), whose modules (the package's own, each a test
 compiles) are compiled from its sources instrumented as `go test -cover` instruments a package:
 `preflight instrument` copies the module roots' directories into the build's cache and gives

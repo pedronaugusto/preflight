@@ -684,9 +684,14 @@ fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(
     if (args.zig_exe) |zig| c.zig = zig;
     const config = try c.options(args.config);
     const log = checks.phases.Log.init(init.environ_map);
+    var held: std.ArrayList([]const u8) = .empty;
+    if (args.checks) |path| try held.append(c.a, try c.a.print("-Dci-checks={s}", .{path}));
+    if (args.bay) |path| try held.append(c.a, try c.a.print("-Dci-bay={s}", .{path}));
     for (try checks.command.Extra.merged(c.a, try src.items(src.get(config, "extra_checks")))) |extra| {
-        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, extra.options });
-        const label = try std.mem.join(c.a, " ", argv);
+        // Before the check's own options, whose words from `--` on go to its steps' runs.
+        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, held.items, extra.options });
+        // Named as the configuration names it.
+        const label = try std.mem.join(c.a, " ", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, extra.options }));
         const timer = checks.phases.Timer.begin(c.*, label);
         defer timer.end(c.*, log);
         try checks.command.runExtra(c.*, label, argv);

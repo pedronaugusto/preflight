@@ -589,6 +589,9 @@ const Steps = struct {
     fn extraChecks(b: *std.Build, package: *std.Build, config: Config, executable: Tool, lint: *std.Build.Step) *std.Build.Step.Run {
         const extras = executable.run(b);
         extras.addArgs(&.{ "extra-checks", "--config", config.config, "--zig-exe", b.graph.zig_exe });
+        // Their builds take what this one was given, or each compiles preflight anew.
+        if (prebuilt(b, prebuilt_checks)) |path| extras.addArg(b.fmt("--checks={s}", .{path}));
+        if (prebuilt(b, prebuilt_bay)) |path| extras.addArg(b.fmt("--bay={s}", .{path}));
         extras.setCwd(package.path("."));
         extras.step.dependOn(lint);
         return extras;

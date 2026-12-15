@@ -1283,6 +1283,48 @@ test "an extra check beside the lint runs and passes" {
     try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports: "));
 }
 
+test "an extra check's build takes the preflight the lint's was given, and compiles none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // `check-consumer` runs preflight's program (`fetch-consumer`), which a build not given one
+    // compiles: three minutes of every hosted source checks job (reactor's run 49590106607).
+    // `holds-preflight` fails where this build would compile it, and compiles nothing itself.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n",
+        \\    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
+        \\    const holds = b.step("holds-preflight", "Fail where check-consumer compiles preflight");
+        \\    if (compilesPreflight(&b.top_level_steps.get("check-consumer").?.step)) holds.dependOn(&b.addFail("check-consumer compiles preflight").step);
+        \\
+    );
+    const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        script,
+        \\
+        \\fn compilesPreflight(step: *std.Build.Step) bool {
+        \\    if (step.cast(std.Build.Step.Compile)) |compile| if (std.mem.eql(u8, compile.name, "preflight-checks")) return true;
+        \\    for (step.dependencies.items) |needed| if (compilesPreflight(needed)) return true;
+        \\    return false;
+        \\}
+        \\
+    }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"holds-preflight\"]]}\n" });
+    // The step sees a compile where there is one: the same build, given no preflight.
+    const compiling = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(!command.succeeded(compiling));
+    try std.testing.expect(std.mem.find(u8, compiling.stderr, "check-consumer compiles preflight") != null);
+    // A run that holds a preflight gives it to every fixture's build already (`fixtureBuild`).
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const given: []const []const u8 = if (held_checks == null) &.{try a.print("-Dci-checks={s}", .{program})} else &.{};
+    const held = try lintFixtureWith(a, tmp.dir, given);
+    if (!command.succeeded(held)) std.debug.print("{s}\n", .{held.stderr});
+    try std.testing.expect(command.succeeded(held));
+    try std.testing.expect(std.mem.find(u8, held.stderr, " build holds-preflight: ") != null);
+}
+
 test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, and an option it does not declare" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

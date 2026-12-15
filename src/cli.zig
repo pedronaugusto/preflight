@@ -251,9 +251,17 @@ pub const Pin = struct {
 pub const ExtraChecks = struct {
     config: []const u8 = "ci/preflight.json",
     zig_exe: ?[]const u8 = null,
+    /// The preflight and the bay the lint's build was given in place of compiling them.
+    checks: ?[]const u8 = null,
+    bay: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Run the configuration's extra checks after the lint: one build of every check's steps that share their options",
-        .options = .{ .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `extra_checks` names the checks" }, .zig_exe = zig_exe },
+        .options = .{
+            .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `extra_checks` names the checks" },
+            .zig_exe = zig_exe,
+            .checks = .{ .value_name = "PATH", .hint = .file, .help = "The preflight the checks' builds take in place of compiling one (their -Dci-checks)" },
+            .bay = .{ .value_name = "PATH", .hint = .file, .help = "The bay they take in place of compiling one (their -Dci-bay)" },
+        },
     };
 };
 
@@ -499,6 +507,11 @@ test "extra-checks as the lint's step calls it" {
     const extra = (try parsed(arena.allocator(), &.{ "extra-checks", "--config", "ci/preflight.json", "--zig-exe", "/z/zig" })).command.extra_checks;
     try std.testing.expectEqualStrings("ci/preflight.json", extra.config);
     try std.testing.expectEqualStrings("/z/zig", extra.zig_exe.?);
+    try std.testing.expectEqual(null, extra.checks);
+    try std.testing.expectEqual(null, extra.bay);
+    const held = (try parsed(arena.allocator(), &.{ "extra-checks", "--checks=/held/preflight", "--bay=/held/bay" })).command.extra_checks;
+    try std.testing.expectEqualStrings("/held/preflight", held.checks.?);
+    try std.testing.expectEqualStrings("/held/bay", held.bay.?);
 }
 
 test "facts and lint take the build's configuration, the options keeping their dashes" {

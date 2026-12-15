@@ -2258,6 +2258,63 @@ test "warp's release runs each Linux leg and each Windows link a job and folds i
     for ([_]Tier{ .ci, .release, .nightly }) |tier| try std.testing.expect(fits(tier, try plan(a, config, tier)));
 }
 
+test "the runner kind's CPU is only a suite's compiled apart: what a package releases, its cross objects, links and own steps, keeps the CPU it names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's shape, a release target whose CPU the package names, and a step of its own that
+    // builds what people download.
+    const config = try parseJson(a,
+        \\{"compile_step":"install","targets":["x86_64-linux-gnu",{"target":"x86_64-linux-musl","cpu":"znver4"},"x86_64-windows-gnu","x86_64-macos","aarch64-macos"],
+        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,
+        \\"shards":{"linux":1,"macos":1,"windows":1,"linux_arm":1,"windows_arm":1,"tsan":1},
+        \\"jobs":[{"name":"release binaries","step":"dist","args":["-Doptimize=fast"],"tiers":["release","nightly"]}]}
+    );
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const jobs = try plan(a, config, tier);
+        var floors: usize = 0;
+        var dists: usize = 0;
+        var crosses: usize = 0;
+        for (jobs) |job| {
+            if (job.operation == .objects) crosses += 1;
+            var parts: std.ArrayList(Job.Folded) = .empty;
+            try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
+            for (job.then orelse &.{}) |leg| try parts.append(a, leg);
+            for (parts.items) |part| {
+                const given = std.mem.count(u8, part.args, "-Dcpu=");
+                // Only a suite compiled apart on its own system, never a cross object, a link,
+                // a target's job or a step of the package's own.
+                const suite = job.operation != .objects and job.operation != .link and compiledStep(part.step) and job.compiled != null and job.target == null;
+                if (std.mem.eql(u8, part.step, "dist")) dists += 1;
+                if (!suite) {
+                    // None, or the one the package names for its target (its own target's suite).
+                    if (given == 1) try std.testing.expect(job.target != null and std.mem.find(u8, part.args, "-Dcpu=znver4") != null);
+                    continue;
+                }
+                try std.testing.expectEqual(@as(usize, 1), given);
+                try std.testing.expect(std.mem.find(u8, part.args, try a.print(" -Dcpu={s}", .{kindCpu(job.os)})) != null);
+                floors += 1;
+            }
+        }
+        try std.testing.expectEqual(@as(usize, @intFromBool(tier != .ci)), dists);
+        // The cross job, which builds the release targets' objects, runs in the release and nightly tiers.
+        try std.testing.expectEqual(tier != .ci, crosses > 0);
+        try std.testing.expect(floors > 0);
+    }
+    // Each release target builds as the package names it: its own CPU where it gives one, else
+    // none, so Zig's default for the target, never a runner kind's.
+    for (src.get(config, "targets").array) |target| {
+        const options = try crossOptions(a, config, target);
+        const named = target == .object;
+        var cpus: usize = 0;
+        for (options) |option| if (std.mem.startsWith(u8, option, "-Dcpu=")) {
+            cpus += 1;
+            try std.testing.expectEqualStrings("-Dcpu=znver4", option);
+        };
+        try std.testing.expectEqual(@as(usize, @intFromBool(named)), cpus);
+    }
+}
+
 test "relic compiled apart fits its ci, release and nightly runs in their shares of the runners" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

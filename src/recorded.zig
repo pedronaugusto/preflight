@@ -37,7 +37,17 @@ pub const Spec = struct {
 
 /// Each copied argument's role, ahead of its own prefix: what the recording program reads.
 pub const Role = struct {
+    /// An argument given as text.
     pub const arg = "arg=";
+    /// An argument that is a path the Maker resolved, after the length of its own prefix:
+    /// `path=<length>:<prefix><path><suffix>`.
+    pub const path = "path=";
+    /// The places the compile's paths are in (`checks/roots.zig`), which the replay has its own of.
+    pub const package = "package=";
+    /// The root of another package the run names a file of, once for each file.
+    pub const other_package = "other_package=";
+    pub const zig = "zig=";
+    pub const zig_lib = "zig_lib=";
     pub const cwd = "cwd=";
     pub const stdin = "stdin=";
     pub const cache = "cache=";
@@ -46,7 +56,8 @@ pub const Role = struct {
 /// A recorded run's file: the run's spec and what the Maker resolved for it.
 pub const Recorded = struct {
     spec: Spec,
-    /// Its command line, each argument as the Maker gave it, paths absolute.
+    /// Its command line, each argument as the Maker gave it, each path from the name of the
+    /// place it is in (`checks/roots.zig`), as every path here is.
     argv: []const []const u8,
     /// Its directory; null runs it in the package's.
     cwd: ?[]const u8 = null,

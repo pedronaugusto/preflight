@@ -761,13 +761,25 @@ Linux runner and 10.3 GB at its peak, past the 7 GB macOS runner, and every shar
 again. For each suite job (each host, mode and step; each leg of the Linux legs' job) a compile
 job (`compile (ubuntu-latest, ReleaseSafe)`) builds the job's step with its arguments and
 `-Dci-compile-only`, running none of it, within `compile_timeout_minutes`, and hands on Zig's
-caches as an artifact; the suite's jobs build the same step with the same arguments, find every
-compile in those caches and only run their shard. Zig's cache digest takes each input's path as
+caches as an artifact, with each run of the tests recorded; the suite's jobs replay their shard
+of those runs with no Zig build. The Linux legs' job, and a package with a `before_tests_step`,
+build the same step with the same arguments instead, and find every compile in those caches.
+Zig's cache digest takes each input's path as
 its system writes it, so Linux and Windows compile on their own runners, and macOS on Linux for
 `aarch64-macos` (`-Dtarget`, which its jobs take too), both with the caches at one path, as a
 macOS binary's debug information stays in the objects it names by path; a package whose build
 links a framework for that target keeps the Mac's compile on the Mac, which only there has
-Apple's SDK. A compile job holds a runner of the tier's share as every other; a package without
+Apple's SDK.
+
+A replayed run finds what its job has: the caches, the package as checked out, preflight, Zig,
+and a copy of each other package it names a file of. The compile job refuses, by name, a run
+that needs more: one that names a path in none of these, that waits on a step which writes
+outside the caches (an install, so give an example `b.tmpPath()` to run in and not `zig-out`),
+that makes or captures what another step reads, that checks a snapshot or that expects a signal.
+A path compiled into a test binary (`addOptionPath`) is the compile job's, which no replay can
+change: hand it to the run instead, as `--preflight-env=NAME=` does.
+
+A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.
 
 A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts

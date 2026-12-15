@@ -461,9 +461,9 @@ const Steps = struct {
         // its suite's jobs to replay with no Zig.
         if (steps.compile_only) if (steps.recorded) |dir| {
             const replay_roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ replayed, &.{&arguments.step} }) catch @panic("OOM");
-            const machine = recording.add(b, steps.tests_only, replay_roots, executable, b.pathJoin(&.{ dir, "tests" }), null);
+            const machine = recording.add(b, package, steps.tests_only, replay_roots, executable, b.pathJoin(&.{ dir, "tests" }), null);
             if (steps.recorded_setup) |name| if (b.top_level_steps.get(name)) |setup| {
-                _ = recording.add(b, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine);
+                _ = recording.add(b, package, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine);
             } else steps.tests_only.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
         };
     }

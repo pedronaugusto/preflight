@@ -1985,6 +1985,41 @@ const replayed_caller =
     \\
 ;
 
+/// Reads the files it is given and `given.txt` where it runs.
+const replayed_reader =
+    \\const std = @import("std");
+    \\pub fn main(init: std.process.Init) !void {
+    \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    \\    const cwd = std.Io.Dir.cwd();
+    \\    for (args[1..]) |path| try cwd.access(init.io, path, .{});
+    \\    try cwd.access(init.io, "given.txt", .{});
+    \\    try std.Io.File.stdout().writeStreamingAll(init.io, "read\n");
+    \\}
+    \\
+;
+
+/// The fixtures' warm cache as the compile cache under a caches' root, `carried`: a compile that
+/// carries its caches records no path outside them. A cold one where the system allows no link.
+fn warmCarried(a: std.mem.Allocator, carried: std.Io.Dir) ![]const u8 {
+    const io = std.testing.io;
+    carried.symLink(io, try std.Io.Dir.cwd().realPathFileAlloc(io, try fixtureCache(a), a), "local", .{ .is_directory = true }) catch |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied => {},
+        else => return err,
+    };
+    return std.Io.Dir.path.join(a, &.{ try carried.realPathFileAlloc(io, ".", a), "local" });
+}
+
+/// The command line of the run recorded at `sub_path` in the caches' root `carried`, its paths
+/// in the caches there (`checks/roots.zig`).
+fn recordedArgv(a: std.mem.Allocator, carried: std.Io.Dir, sub_path: []const u8) ![]const []const u8 {
+    const io = std.testing.io;
+    const Recorded = struct { argv: []const []const u8 };
+    const recorded = try std.json.parseFromSliceLeaky(Recorded, a, try carried.readFileAlloc(io, sub_path, a, .limited(1 << 20)), .{ .ignore_unknown_fields = true });
+    const argv = try a.alloc([]const u8, recorded.argv.len);
+    for (argv, recorded.argv) |*arg, named| arg.* = try std.mem.replaceOwned(u8, a, named, "\x00cache\x00", try carried.realPathFileAlloc(io, ".", a));
+    return argv;
+}
+
 /// `environ`'s `PATH` without each directory that holds a Zig: a job that installed none.
 fn pathWithoutZig(a: std.mem.Allocator, environ: *std.process.Environ.Map) !void {
     const io = std.testing.io;
@@ -2013,6 +2048,8 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = replayed_sample });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
     // relic's helpers (ci 49490306037): its macOS shard 2/2 compiled the programs its run names
     // for 3.5 minutes before its tests, as the compile carried none of them.
@@ -2026,6 +2063,13 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
         \\    calls.addArtifactArg(helper);
         \\    calls.expectStdOutEqual("helper ran\n");
         \\    step.dependOn(&calls.step);
+        \\    const reader = b.addExecutable(.{ .name = "sample-reader", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/reader.zig"), .target = target, .optimize = optimize }) });
+        \\    const reads = b.addRunArtifact(reader);
+        \\    reads.addFileArg(b.path("ci/given.txt"));
+        \\    reads.addFileArg((b.dependencyLazy("shakedown", .{}) catch return).path("build.zig"));
+        \\    reads.setCwd(b.path("ci"));
+        \\    reads.expectStdOutEqual("read\n");
+        \\    step.dependOn(&reads.step);
         \\
     );
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
@@ -2059,6 +2103,25 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
     if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
     try std.testing.expect(command.succeeded(unpacked));
+    // The job's checkout, elsewhere than the compile's (a Mac's, whose suite Linux compiles), with
+    // no package fetched into it; the compile's is gone.
+    var checkout = std.testing.tmpDir(.{ .iterate = true });
+    defer checkout.cleanup();
+    {
+        var kept = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+        defer kept.close(io);
+        var walker = try kept.walkSelectively(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| switch (entry.kind) {
+            .directory => if (!std.mem.eql(u8, entry.basename, ".zig-cache") and !std.mem.eql(u8, entry.basename, "zig-pkg")) {
+                try checkout.dir.createDirPath(io, entry.path);
+                try walker.enter(io, entry);
+            },
+            .file => try kept.copyFile(entry.path, checkout.dir, entry.path, io, .{}),
+            else => {},
+        };
+    }
+    for ([_][]const u8{ "src", "ci" }) |sub| try tmp.dir.deleteTree(io, sub);
     // The suite's job, as a Windows shard on a CPU the run's Maker was not built for: no Zig on
     // its path or named by ZIG, and a global cache with no Maker in it. Any build it started
     // would need both, and fail.
@@ -2069,7 +2132,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try carried.dir.createDirPath(io, "empty-global");
     try job.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "empty-global" }));
     try pathWithoutZig(a, &job);
-    const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &job });
+    const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
     const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
     const whole = command.succeeded(replayed) and std.mem.find(u8, said, " runs replayed (0 dealt to other shards), ") != null and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
     if (!whole) std.debug.print("{s}\n", .{said});
@@ -2078,7 +2141,55 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try std.testing.expectError(error.FileNotFound, carried.dir.access(io, "local/tmp", .{}));
 }
 
-test "a compile for another machine records the setup step's program built for the machine its tests run on, not the compiling one" {
+test "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    // Files of this machine's alone, one given as a path and one as text.
+    var outside = std.testing.tmpDir(.{});
+    defer outside.cleanup();
+    const root_path = try outside.dir.realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "as-path", "as-text" }) |name| try outside.dir.writeFile(io, .{ .sub_path = name, .data = "" });
+    const given = try std.Io.Dir.path.join(a, &.{ root_path, "as-path" });
+    const written = try std.Io.Dir.path.join(a, &.{ root_path, "as-text" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n", try a.print(
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const helper = b.addExecutable(.{{ .name = "sample-helper", .root_module = b.createModule(.{{ .root_source_file = b.path("src/testing/helper.zig"), .target = target, .optimize = optimize }}) }});
+        \\    const strays = b.addRunArtifact(helper);
+        \\    strays.addFileArg(.{{ .cwd_relative = "{f}" }});
+        \\    strays.addArg("--file={f}");
+        \\    step.dependOn(&strays.step);
+        \\
+    , .{ std.zig.fmtString(given), std.zig.fmtString(written) }));
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "ci-test");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", try carried.dir.realPathFileAlloc(io, ".", a));
+    try env.put("PREFLIGHT_RECORD", "true");
+    try env.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const said = try std.mem.concat(a, u8, &.{ compiled.stdout, compiled.stderr });
+    for ([_][]const u8{ given, written }) |path| {
+        const refusal = try a.print("names {s}, which is in none of the places a suite's job has", .{path});
+        if (std.mem.find(u8, said, refusal) == null) std.debug.print("{s}\n", .{said});
+        try std.testing.expect(std.mem.find(u8, said, refusal) != null);
+    }
+    try std.testing.expect(!command.succeeded(compiled));
+}
+
+test "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2096,6 +2207,7 @@ test "a compile for another machine records the setup step's program built for t
         \\    const setup_run = b.addRunArtifact(setup_tool);
         \\    setup_run.addPassthruArgs();
         \\    b.step("sample-setup", "The sample's tools").dependOn(&setup_run.step);
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "sample-setup-tests", .root_module = setup_tool.root_module })).step);
         \\
     );
     // A machine of another system than this one, and the first bytes its programs start with.
@@ -2116,20 +2228,30 @@ test "a compile for another machine records the setup step's program built for t
     try env.put("PREFLIGHT_RECORD", "true");
     try env.put("BUILD_ARGS", try a.print("-Dci-lint=false -Dci-compile-only=true -Dtarget={s}", .{other.target}));
     // Nothing is carried: the fixtures' cache, warm.
-    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
-    const text = try carried.dir.readFileAlloc(io, "preflight-runs/setup/00000.json", a, .limited(1 << 20));
-    const Argv = struct { argv: []const []const u8 };
-    const recorded = try std.json.parseFromSliceLeaky(Argv, a, text, .{ .ignore_unknown_fields = true });
-    var head: [4]u8 = undefined;
-    const file = try std.Io.Dir.cwd().openFile(io, recorded.argv[0], .{});
-    defer file.close(io);
-    var reader = file.reader(io, &.{});
-    try reader.interface.readSliceAll(&head);
-    if (!std.mem.eql(u8, other.magic, &head)) std.debug.print("{s} starts {x}, not {s}'s {x}\n", .{ recorded.argv[0], head, other.target, other.magic });
-    try std.testing.expectEqualSlices(u8, other.magic, &head);
+    var programs: std.ArrayList([]const u8) = .empty;
+    try programs.append(a, (try recordedArgv(a, carried.dir, "preflight-runs/setup/00000.json"))[0]);
+    // The package's tests and its setup program's: each a test binary's own run.
+    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    defer runs.close(io);
+    var listing = runs.iterate();
+    while (try listing.next(io)) |entry| {
+        const name = try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name });
+        if (std.mem.find(u8, try carried.dir.readFileAlloc(io, name, a, .limited(1 << 20)), "\"zig_test\"") != null) try programs.append(a, (try recordedArgv(a, carried.dir, name))[0]);
+    }
+    try std.testing.expectEqual(3, programs.items.len);
+    for (programs.items) |started| {
+        var head: [4]u8 = undefined;
+        const file = try std.Io.Dir.cwd().openFile(io, started, .{});
+        defer file.close(io);
+        var reader = file.reader(io, &.{});
+        try reader.interface.readSliceAll(&head);
+        if (!std.mem.eql(u8, other.magic, &head)) std.debug.print("{s} starts {x}, not {s}'s {x}\n", .{ started, head, other.target, other.magic });
+        try std.testing.expectEqualSlices(u8, other.magic, &head);
+    }
 }
 
 test "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" {
@@ -2172,14 +2294,12 @@ test "a compile for its runner kind's CPU records the setup step's program built
     try env.put("PREFLIGHT_RECORD", "true");
     // The tests built for the architecture's baseline, as the plan's `-Dcpu` names a kind's.
     try env.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true -Dcpu=baseline");
-    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
-    const text = try carried.dir.readFileAlloc(io, "preflight-runs/setup/00000.json", a, .limited(1 << 20));
-    const Argv = struct { argv: []const []const u8 };
-    const recorded = try std.json.parseFromSliceLeaky(Argv, a, text, .{ .ignore_unknown_fields = true });
-    const said = try seam.build(a, io, .{ .argv = recorded.argv[0..1] });
+    const recorded = try recordedArgv(a, carried.dir, "preflight-runs/setup/00000.json");
+    const said = try seam.build(a, io, .{ .argv = recorded[0..1] });
     try std.testing.expect(command.succeeded(said));
     // Where this machine's CPU is the baseline (an M1), the old recording passed this too.
     try std.testing.expectEqualStrings(std.Target.Cpu.baseline(builtin.cpu.arch, builtin.os).model.name, said.stdout);

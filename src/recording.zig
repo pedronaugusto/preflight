@@ -53,8 +53,8 @@ pub const setup_option = "ci-recorded-setup";
 /// steps that group others and through runs. A run a compile waits for (a generator) runs in the
 /// compile job, as the compile does. `machine` is where the runs replay: null takes the target
 /// of the test binaries they run, which is returned, for the setup step's runs.
-pub fn add(b: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget) ?std.Build.ResolvedTarget {
-    var walk: Walk = .{ .b = b, .step = step, .tool = tool, .dir = dir, .machine = machine };
+pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget) ?std.Build.ResolvedTarget {
+    var walk: Walk = .{ .b = b, .package = package, .step = step, .tool = tool, .dir = dir, .machine = machine };
     for (roots) |root| switch (root.tag) {
         .top_level, .run => walk.visit(root),
         else => if (!made(root.tag)) walk.refuse(root.name, "is a step of the tests that writes outside the caches it is carried in"),
@@ -80,6 +80,8 @@ fn made(tag: std.Build.Step.Tag) bool {
 
 const Walk = struct {
     b: *std.Build,
+    /// The package the suite is of: `b` itself, or what its development build builds.
+    package: *std.Build,
     step: *std.Build.Step,
     tool: Tool,
     dir: []const u8,
@@ -163,7 +165,13 @@ const Walk = struct {
         var json: std.Io.Writer.Allocating = .init(b.allocator);
         std.json.Stringify.value(spec, .{}, &json.writer) catch @panic("OOM");
         recorder.addArgs(&.{ "--spec-json", json.written(), "--" });
-        // Each argument after `--`, its role ahead of it.
+        // Each argument after `--`, its role ahead of it; first the places the run's paths are
+        // in, which the replay has its own of (`checks/roots.zig`).
+        recorder.addDirectoryArg2(walk.package.path("."), .{ .prefix = Role.package, .make_absolute = true });
+        recorder.addFileArg2(.zig_exe, .{ .prefix = Role.zig, .make_absolute = true });
+        recorder.addDirectoryArg2(.zig_lib, .{ .prefix = Role.zig_lib, .make_absolute = true });
+        if (stdin_file) |path| walk.packageOf(recorder, path);
+        if (run.cwd) |path| walk.packageOf(recorder, path);
         if (stdin_file) |path| recorder.addFileArg2(path, .{ .prefix = Role.stdin, .make_absolute = true });
         if (run.cwd) |cwd| recorder.addDirectoryArg2(cwd, .{ .prefix = Role.cwd, .make_absolute = true });
         // A test binary is given Zig's cache directory as its build gives it (`--cache-dir`).
@@ -202,15 +210,31 @@ const Walk = struct {
         spec.unset = unset.items;
     }
 
+    /// Gives `recorder` the root of the package `path` is in, where that is another than the
+    /// suite's: the recording carries it, as a suite's job fetches none.
+    fn packageOf(walk: *Walk, recorder: *Run, path: std.Build.LazyPath) void {
+        const owner = switch (path) {
+            .src_path => |source| source.owner,
+            .dependency => |source| source.dependency.builder,
+            else => return,
+        };
+        if (owner == walk.b or owner == walk.package) return;
+        recorder.addDirectoryArg2(owner.path("."), .{ .prefix = Role.other_package, .make_absolute = true });
+    }
+
     /// `arg` of `run` as an argument of `recorder`, resolved by the Maker as it is for the run;
     /// false where it cannot be replayed, refused.
     fn copy(walk: *Walk, recorder: *Run, run: *Run, arg: Run.Arg) bool {
         const b = walk.b;
         switch (arg) {
+            .lazy_path, .decorated_directory => |given| walk.packageOf(recorder, given.lazy_path),
+            else => {},
+        }
+        switch (arg) {
             .bytes => |text| recorder.addArg(b.fmt("{s}{s}", .{ Role.arg, text })),
-            .artifact => |given| recorder.addArtifactArg2(walk.forMachine(given.artifact) orelse return false, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
-            .lazy_path => |given| recorder.addFileArg2(walk.pathForMachine(run, given.lazy_path) orelse return false, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
-            .decorated_directory => |given| recorder.addDirectoryArg2(given.lazy_path, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .artifact => |given| recorder.addArtifactArg2(walk.forMachine(given.artifact) orelse return false, .{ .prefix = b.fmt("{s}{d}:{s}", .{ Role.path, given.prefix.len, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .lazy_path => |given| recorder.addFileArg2(walk.pathForMachine(run, given.lazy_path) orelse return false, .{ .prefix = b.fmt("{s}{d}:{s}", .{ Role.path, given.prefix.len, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
+            .decorated_directory => |given| recorder.addDirectoryArg2(given.lazy_path, .{ .prefix = b.fmt("{s}{d}:{s}", .{ Role.path, given.prefix.len, given.prefix }), .suffix = given.suffix, .make_absolute = true }),
             .file_content => |given| recorder.addFileContentArg2(given.lazy_path, .{ .prefix = b.fmt("{s}{s}", .{ Role.arg, given.prefix }), .suffix = given.suffix }),
             // What follows `--` on the build's command line: a job's build gives none.
             .passthru => {},
@@ -248,12 +272,17 @@ const Walk = struct {
         if (walk.onMachine(compile.rootModuleTarget())) return compile;
         if (walk.remade.get(compile)) |known| return known;
         const b = walk.b;
-        if (compile.kind != .exe) {
-            walk.refuse(compile.step.name, "is built for the compiling machine, not the one its run replays on, and only a program is made again for it");
+        if (compile.kind != .exe and compile.kind != .@"test") {
+            walk.refuse(compile.step.name, "is built for the compiling machine, not the one its run replays on, and only a program or a test is made again for it");
             return null;
         }
         const module = walk.moduleForMachine(compile.step.name, compile.rootModuleTarget(), compile.root_module) orelse return null;
-        const again = b.addExecutable(.{ .name = compile.name, .root_module = module, .use_llvm = compile.use_llvm, .use_lld = compile.use_lld });
+        // A test of the build's own programs (relic's of its `ci-setup`) is one of theirs, under
+        // the runner it was given.
+        const again = if (compile.kind == .exe)
+            b.addExecutable(.{ .name = compile.name, .root_module = module, .use_llvm = compile.use_llvm, .use_lld = compile.use_lld })
+        else
+            b.addTest(.{ .name = compile.name, .root_module = module, .filters = compile.filters, .test_runner = compile.test_runner, .use_llvm = compile.use_llvm, .use_lld = compile.use_lld });
         walk.remade.put(b.allocator, compile, again) catch @panic("OOM");
         return again;
     }

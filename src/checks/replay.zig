@@ -15,34 +15,106 @@ const src = @import("source.zig");
 const input = @import("input.zig");
 const format = @import("../recorded.zig");
 const dealt = @import("../dealt.zig");
+const roots = @import("roots.zig");
 const Server = std.zig.Server.Message;
 const Client = std.zig.Client.Message;
 
 /// Writes the run `given` resolves (`preflight recorded`): each argument as the Maker gave it,
-/// its role ahead of it (`recorded.Role`), with the run's spec, to `out`.
+/// its role ahead of it (`recorded.Role`), with the run's spec, to `out`
+/// (`<caches>/preflight-runs/<kind>/<run>.json`). Each path is written from the place it is in
+/// (`roots.zig`), and each other package one is in is carried; one in no place is refused.
 pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
     var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
+    const runs = std.Io.Dir.path.dirname(out) orelse return error.InvalidRecordPath;
+    var places: roots.Roots = .{ .cache = roots.cacheOf(runs), .package = "", .preflight = try std.process.executablePathAlloc(c.io, c.a) };
+    var packages: std.ArrayList([]const u8) = .empty;
+    for (given) |token| {
+        // The Maker gives a package's root as `<root>/.`.
+        if (valueOf(token, format.Role.package)) |root| places.package = try std.Io.Dir.path.resolve(c.a, &.{root});
+        if (valueOf(token, format.Role.other_package)) |root| try packages.append(c.a, try std.Io.Dir.path.resolve(c.a, &.{root}));
+        if (valueOf(token, format.Role.zig)) |root| places.zig = root;
+        if (valueOf(token, format.Role.zig_lib)) |root| places.zig_lib = root;
+    }
+    places.packages = packages.items;
+    var namer: Namer = .{ .c = c, .places = places, .run = recorded.spec.name };
     var argv: std.ArrayList([]const u8) = .empty;
     for (given) |token| {
-        if (std.mem.startsWith(u8, token, format.Role.arg)) {
-            try argv.append(c.a, token[format.Role.arg.len..]);
-        } else if (std.mem.startsWith(u8, token, format.Role.cwd)) {
-            recorded.cwd = token[format.Role.cwd.len..];
-        } else if (std.mem.startsWith(u8, token, format.Role.stdin)) {
-            recorded.stdin_file = token[format.Role.stdin.len..];
-        } else if (std.mem.startsWith(u8, token, format.Role.cache)) {
-            recorded.cache_dir = token[format.Role.cache.len..];
+        if (valueOf(token, format.Role.arg)) |text| {
+            try argv.append(c.a, try namer.text(text));
+        } else if (valueOf(token, format.Role.path)) |sized| {
+            const colon = std.mem.findScalar(u8, sized, ':') orelse return error.UnknownRecordedArgument;
+            const prefix = std.fmt.parseUnsigned(usize, sized[0..colon], 10) catch return error.UnknownRecordedArgument;
+            try argv.append(c.a, try namer.path(sized[colon + 1 ..], prefix));
+        } else if (valueOf(token, format.Role.cwd)) |directory| {
+            recorded.cwd = try namer.path(directory, 0);
+        } else if (valueOf(token, format.Role.stdin)) |file| {
+            recorded.stdin_file = try namer.path(file, 0);
+        } else if (valueOf(token, format.Role.cache)) |directory| {
+            recorded.cache_dir = try namer.path(directory, 0);
+        } else for ([_][]const u8{ format.Role.package, format.Role.other_package, format.Role.zig, format.Role.zig_lib }) |role| {
+            if (valueOf(token, role) != null) break;
         } else {
             c.report("preflight recorded: {s}: an argument with no role; the build helper writes each with one\n", .{token});
             return error.UnknownRecordedArgument;
         }
     }
     recorded.argv = argv.items;
+    const variables = try c.a.alloc([2][]const u8, recorded.spec.env.len);
+    for (variables, recorded.spec.env) |*variable, pair| variable.* = .{ pair[0], try namer.text(pair[1]) };
+    recorded.spec.env = variables;
+    if (namer.refused) return error.PathInNoPlace;
+    for (namer.packages.keys()) |package| try roots.carry(c, places.cache, package);
     var text: std.Io.Writer.Allocating = .init(c.a);
     try strand.json.write(&text.writer, recorded, .{});
     const cwd = std.Io.Dir.cwd();
-    if (std.Io.Dir.path.dirname(out)) |parent| try cwd.createDirPath(c.io, parent);
+    try cwd.createDirPath(c.io, runs);
     try cwd.writeFile(c.io, .{ .sub_path = out, .data = text.written() });
+}
+
+fn valueOf(token: []const u8, role: []const u8) ?[]const u8 {
+    return std.mem.cutPrefix(u8, token, role);
+}
+
+/// Writes a run's paths from their places (`roots.zig`), naming each that is in none.
+const Namer = struct {
+    c: src.Context,
+    places: roots.Roots,
+    run: []const u8,
+    packages: std.array_hash_map.String(void) = .empty,
+    refused: bool = false,
+
+    /// What the Maker resolved to a path, after `prefix` bytes of the argument's own.
+    fn path(namer: *Namer, given: []const u8, prefix: usize) ![]const u8 {
+        const named = try namer.places.name(namer.c.a, given[prefix..], &namer.packages);
+        if (!roots.placed(named, 0)) namer.refuse(given[prefix..]);
+        return std.mem.concat(namer.c.a, u8, &.{ given[0..prefix], named });
+    }
+
+    fn text(namer: *Namer, given: []const u8) ![]const u8 {
+        const named = try namer.places.name(namer.c.a, given, &namer.packages);
+        if (roots.stray(namer.c.io, named)) |outside| namer.refuse(outside);
+        return named;
+    }
+
+    fn refuse(namer: *Namer, outside: []const u8) void {
+        namer.refused = true;
+        namer.c.report("preflight recorded: {s}: names {s}, which is in none of the places a suite's job has (the package as checked out, the other packages it depends on, the caches, preflight, Zig): keep it in the package or make it in a step of the build, or run this in a step of its own, outside the tests\n", .{ namer.run, outside });
+    }
+};
+
+/// `recorded` with this job's places in its paths.
+fn placedHere(c: src.Context, places: roots.Roots, recorded: format.Recorded) !format.Recorded {
+    var filled = recorded;
+    const argv = try c.a.alloc([]const u8, recorded.argv.len);
+    for (argv, recorded.argv) |*arg, named| arg.* = try places.fill(c.a, named);
+    filled.argv = argv;
+    const variables = try c.a.alloc([2][]const u8, recorded.spec.env.len);
+    for (variables, recorded.spec.env) |*variable, pair| variable.* = .{ pair[0], try places.fill(c.a, pair[1]) };
+    filled.spec.env = variables;
+    if (recorded.cwd) |named| filled.cwd = try places.fill(c.a, named);
+    if (recorded.stdin_file) |named| filled.stdin_file = try places.fill(c.a, named);
+    if (recorded.cache_dir) |named| filled.cache_dir = try places.fill(c.a, named);
+    return filled;
 }
 
 /// What a job's replay ran.
@@ -77,10 +149,15 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
         c.report("preflight: PREFLIGHT_SHARD={s}: a shard is i/n, from 1/n to n/n\n", .{text});
         return error.InvalidShard;
     } else null;
+    const places = try roots.here(c, environ, dir);
     var tally: Tally = .{};
     for (names.items) |name| {
         const text = try input.file(c.io, opened, name, c.a, .record);
-        const recorded = try strand.json.parseLeaky(format.Recorded, c.a, text, .{});
+        const named = try strand.json.parseLeaky(format.Recorded, c.a, text, .{});
+        const recorded = placedHere(c, places, named) catch |err| {
+            if (err == error.NoZigForRun) c.report("preflight: {s}: names Zig, and this job has none on its path or at ZIG\n", .{named.spec.name});
+            return err;
+        };
         if (shard) |job| if (recorded.spec.once and job.count > 1 and dealt.shardOf(recorded.spec.name, job.count) != job.index) {
             tally.away += 1;
             continue;

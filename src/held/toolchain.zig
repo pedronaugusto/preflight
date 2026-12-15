@@ -42,18 +42,20 @@ comptime {
     std.debug.assert(backoff.len == attempts - 1);
 }
 
-/// The longest every try of a job's fetch before its first build takes together, in seconds.
-const fetch_within_s = 300;
+/// The longest every try of a job's fetch before its first build takes together.
+const fetch_within: Io.Duration = .fromSeconds(300);
+/// What each minute of the job's limit gives them: a quarter of it.
+const fetch_share: Io.Duration = .fromSeconds(15);
 
 /// How long the tries of a job's fetch before its first build may take together, its waits
-/// among them: `fetch_within_s`, or a quarter of the job's limit where that is less, so a
+/// among them: `fetch_within`, or a quarter of the job's limit where that is less, so a
 /// network that is down fails by name with the job's time left. `job_timeout` is the limit in
 /// minutes, `PREFLIGHT_JOB_TIMEOUT`, null outside a job.
 pub fn fetchWithin(job_timeout: ?[]const u8) error{InvalidJobTimeout}!Io.Duration {
-    const text = job_timeout orelse return .fromSeconds(fetch_within_s);
+    const text = job_timeout orelse return fetch_within;
     const minutes = std.fmt.parseInt(u16, text, 10) catch return error.InvalidJobTimeout;
     if (minutes == 0) return error.InvalidJobTimeout;
-    return .fromSeconds(@min(fetch_within_s, @as(u32, minutes) * 60 / 4));
+    return .{ .nanoseconds = @min(fetch_within.nanoseconds, fetch_share.nanoseconds * minutes) };
 }
 
 test "a job's fetch takes a quarter of the job's limit at the most, and never more than its own" {

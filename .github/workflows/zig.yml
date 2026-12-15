@@ -428,14 +428,13 @@ jobs:
       # What a compile apart made, Zig's caches but their scratch directories, for its suite's
       # jobs; packed first, as an artifact keeps no file's mode and a test binary must run where
       # it is unpacked. The archive is named as the artifact, as a job takes several into one
-      # directory, and by its name alone: GNU tar reads Windows' "D:" as a remote host.
+      # directory.
       - name: Pack what the compile made
         if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
         continue-on-error: ${{ matrix.advisory == true }}
         timeout-minutes: 5
         shell: bash
-        working-directory: ${{ runner.temp }}
-        run: tar -C "$PREFLIGHT_CACHE_ROOT" --exclude=./local/tmp --exclude=./global/tmp -cf "${{ matrix.compiled }}.tar" .
+        run: preflight compiled pack --root "$PREFLIGHT_CACHE_ROOT" --out "$RUNNER_TEMP/${{ matrix.compiled }}.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.operation == 'compile' && steps.suite.outcome == 'success'
         continue-on-error: ${{ matrix.advisory == true }}
@@ -465,6 +464,7 @@ jobs:
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           packages-key: ${{ steps.setup.outputs.packages-key }}
+          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
           packages-hit: ${{ steps.setup.outputs.packages-hit }}
           products-key: ${{ steps.setup.outputs.products-key }}
           products-hit: ${{ steps.setup.outputs.products-hit }}

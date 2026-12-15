@@ -37,6 +37,8 @@ pub const Cli = struct {
         counts: Counts,
         cache: Cache,
         maker: Maker,
+        compiled: Compiled,
+        save: Save,
         docs: Docs,
         extra_checks: ExtraChecks,
         snippets: Snippets,
@@ -561,6 +563,32 @@ pub const Maker = struct {
             .into = .{ .value_name = "DIR", .hint = .directory, .help = "Zig's global cache, for place" },
             .label = .{ .value_name = "RUNNER", .help = "The runner the summary names" },
             .zig_exe = zig_exe,
+        },
+    };
+};
+
+pub const Compiled = struct {
+    action: enum { pack, unpack },
+    root: []const u8 = "",
+    out: ?[]const u8 = null,
+    from: ?[]const u8 = null,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "What a compile apart made, for its suite's jobs: `pack` writes Zig's caches under --root (global/ and local/, less their scratch directories) as the tar --out, each file with its mode and time; `unpack` unpacks every tar in --from into --root, refusing a directory that holds none, and removes it",
+        .options = .{
+            .action = .{ .positional = true, .value_name = "ACTION", .help = "pack or unpack" },
+            .root = .{ .value_name = "DIR", .hint = .directory, .help = "Where Zig's caches are for a suite compiled apart (PREFLIGHT_CACHE_ROOT)" },
+            .out = .{ .value_name = "FILE", .hint = .file, .help = "The tar pack writes" },
+            .from = .{ .value_name = "DIR", .hint = .directory, .help = "Where the compiles' artifacts were downloaded, for unpack" },
+        },
+    };
+};
+
+pub const Save = struct {
+    compiled: []const u8 = "",
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Which of a hosted job's caches its save keeps (GITHUB_OUTPUT's packages, products and tools: each the job made), and with --compiled the package's compile cache bounded for its save (compiled): what no run made in 14 days goes, and one past 2 GiB is not saved, named in the summary",
+        .options = .{
+            .compiled = .{ .value_name = "KEY", .help = "The compile cache's key, when it is to be saved (it did not come back under it); empty leaves it as it is" },
         },
     };
 };

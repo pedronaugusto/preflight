@@ -14,7 +14,7 @@ inputs:
     description: The arguments the job builds with; the fetch configures that build and fetches what it asks for
     default: ''
   compile-key:
-    description: What the job's compile is keyed on, the planner's `compile_key` (its arguments less those that change only how its steps run, its targets and directory); empty keys it on the build arguments
+    description: What the job's compile is keyed on, the planner's `compile_key` (its arguments less those that change only how its steps run, its targets and directory), so a release run's source checks save the key a ci run's restore; empty for the one job the planner does not plan, the Zig master leg, whose build-key names its one set of arguments
     default: ''
   zig-version:
     description: The Zig to install, 0.17.0, a verified release a job names (0.17.1), or master; cache keys carry it
@@ -103,25 +103,7 @@ runs:
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-        case "$RUNNER_OS" in
-          # An ARM Linux names no model in /proc/cpuinfo; lscpu does.
-          Linux) cpu=$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2 || true)
-            [ -n "$cpu" ] || cpu=$(lscpu | grep -m1 "Model name" | cut -d: -f2) ;;
-          macOS) cpu=$(sysctl -n machdep.cpu.brand_string) ;;
-          *) cpu=$PROCESSOR_IDENTIFIER ;;
-        esac
-        echo "cpu_name=$cpu" >> "$GITHUB_OUTPUT"
-        # What the job's compile is keyed on: the planner's compile key, which leaves out the
-        # arguments that change only how the build's steps run, so a release run's source checks
-        # save the key a ci run's restore; a job with none, its build arguments.
-        if [ -n "$COMPILE_KEY" ]; then
-          echo "args=$COMPILE_KEY" >> "$GITHUB_OUTPUT"
-        else
-          echo "args=$(printf %s "$BUILD_ARGS" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-        fi
       env:
-        BUILD_ARGS: ${{ inputs.build-args }}
-        COMPILE_KEY: ${{ inputs.compile-key }}
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
       id: global
@@ -143,24 +125,13 @@ runs:
         pattern: ${{ inputs.compiled }}
         merge-multiple: true
         path: ${{ runner.temp }}/compiled
-    # Each archive by its name in the directory, never by a path: GNU tar reads Windows' "D:"
-    # as a remote host.
+    # Each archive into the cache root, each file with its mode and time; none downloaded fails.
     - name: Unpack what the compiles made
       if: inputs.compiled != ''
       shell: bash
-      run: |
-        cd "$RUNNER_TEMP/compiled"
-        unpacked=0
-        for archive in *.tar; do
-          [ -f "$archive" ] || continue
-          tar -C "$CACHE_ROOT" -xf "$archive"
-          unpacked=$((unpacked + 1))
-        done
-        [ "$unpacked" -gt 0 ] || { echo "::error::no compile's archive matched $COMPILED"; exit 1; }
-        cd .. && rm -rf compiled
+      run: preflight compiled unpack --from "$RUNNER_TEMP/compiled" --root "$CACHE_ROOT"
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
-        COMPILED: ${{ inputs.compiled }}
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
     # a save only on success never did (a member's first run under a new pin is cold, and one
@@ -228,9 +199,9 @@ runs:
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/c
-        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}
+        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}
         restore-keys: |
-          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-
+          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-
     # Zig's Maker joins Zig's global cache before the first `zig build`, which then compiles none.
     # Its entries are addressed by content: one already restored is the same file.
     - name: Put Zig's Maker in its global cache
@@ -250,50 +221,22 @@ runs:
         key: preflight-tools-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ hashFiles(format('{0}/ci/**', inputs.working-directory)) }}
     # A fallback restore holds the packages an earlier pin named. Zig compiles the build
     # script of every package it finds in the store, so before the fetch the store keeps only
-    # those the dependency tree names: each `.hash` of the package's manifests and
-    # preflight's, and of each named package's own manifest the store holds, transitively.
-    - name: Prune the packages the dependency tree no longer names
-      if: steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key != ''
-      working-directory: ${{ inputs.working-directory }}
-      shell: bash
-      run: |
-        store="$ZIG_GLOBAL_CACHE_DIR/p"
-        [ -d "$store" ] || exit 0
-        # macOS's bash is 3.2: no associative arrays, so the names are a file of lines.
-        named="$RUNNER_TEMP/preflight-named-packages"
-        : > "$named"
-        queue=$(find . "$GITHUB_WORKSPACE/.preflight" -name build.zig.zon -not -path '*/.zig-cache/*' -not -path '*/zig-pkg/*' 2> /dev/null || true)
-        while [ -n "$queue" ]; do
-          next=""
-          for hash in $(printf '%s\n' "$queue" | while IFS= read -r manifest; do if [ -n "$manifest" ]; then grep -o '\.hash *= *"[^"]*"' "$manifest" 2> /dev/null | sed 's/.*"\(.*\)"/\1/' || true; fi; done); do
-            if grep -qxF "$hash" "$named"; then continue; fi
-            echo "$hash" >> "$named"
-            if [ -f "$store/$hash/build.zig.zon" ]; then next="$next$store/$hash/build.zig.zon"$'\n'; fi
-          done
-          queue=$next
-        done
-        pruned=0
-        for entry in "$store"/*; do
-          if [ ! -e "$entry" ] || grep -qxF "$(basename "$entry")" "$named"; then continue; fi
-          rm -rf "$entry"; pruned=$((pruned + 1))
-        done
-        echo "- packages: $(wc -l < "$named" | tr -d ' ') named by the dependency tree; $pruned others pruned from the store restored under ${{ steps.packages.outputs.cache-matched-key }}" | tee -a "$GITHUB_STEP_SUMMARY"
+    # those the dependency tree names (`preflight fetch`, given the key it was restored under):
+    # each `.hash` of the package's manifests and preflight's, and of each named package's own
+    # manifest the store holds, transitively. The fetch reports its seconds and what Zig's own
+    # cache held before and after it, on the machine Zig builds for.
     - name: Fetch what the job's build asks for, with retries
       env:
         BUILD_ARGS: ${{ inputs.build-args }}
         PREBUILT: ${{ inputs.toolchain }}
-        CPU: ${{ steps.global.outputs.cpu_name }}
+        PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}
       working-directory: ${{ inputs.working-directory }}
       run: |
-        before=$(ls "$ZIG_GLOBAL_CACHE_DIR/o" 2> /dev/null | wc -l || true)
-        started=$(date +%s)
         if [ -n "$PREBUILT" ]; then
           preflight fetch
         else
           zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$PWD" fetch
         fi
-        after=$(ls "$ZIG_GLOBAL_CACHE_DIR/o" 2> /dev/null | wc -l || true)
-        echo "- phase \`fetch\`: $(($(date +%s) - started)) s; Zig's own cache held $before entries before it and $after after, on $CPU" | tee -a "$GITHUB_STEP_SUMMARY"
       shell: bash
     - name: Record cache hits
       env:

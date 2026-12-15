@@ -25,50 +25,35 @@ inputs:
   tools-hit:
     description: The setup action's tools-hit
     default: ''
+  toolchain:
+    description: The setup action's toolchain, whose preflight answers which caches the job made; empty runs it through its build, as the Zig master leg does
+    default: ''
 runs:
   using: composite
   steps:
     # A cache the job never made (a package with no external tools has none) is not saved:
     # the save would warn that its path is not there, on every job of such a package.
-    - name: Find the caches the job made
-      id: made
-      shell: bash
-      run: |
-        made() { [ -n "$(ls -A "$1" 2> /dev/null)" ] && echo true || echo false; }
-        echo "packages=$(made "$ZIG_GLOBAL_CACHE_DIR/p")" >> "$GITHUB_OUTPUT"
-        products=false
-        for part in o h z b; do [ "$(made "$ZIG_GLOBAL_CACHE_DIR/$part")" = true ] && products=true; done
-        echo "products=$products" >> "$GITHUB_OUTPUT"
-        echo "tools=$(made "$RUNNER_TEMP/preflight-tools")" >> "$GITHUB_OUTPUT"
     # The package's compile cache carries forward what each run finds in it, so it is kept
-    # bounded before its save: what no run made in 14 days goes (the save keeps each entry's
-    # time, so a restored one is as old as the run that made it, and one still in use is
-    # compiled again once), and a cache past 2 GiB, near 1 GiB compressed, is not saved,
-    # named in the summary. strand's macOS Debug ci-test makes 576 MiB, 141 MiB compressed.
-    # The configurations (c) are kept whatever their age: a run that uses one rewrites its
-    # manifest (h) and only reads it, so one pruned by its own age is one a kept manifest still
-    # names, which Zig reads and fails on. Each is about 100 KiB, within the bound with the rest.
-    - name: Bound the package's compile cache
-      id: compiled
-      if: always() && inputs.compiled-hit != 'true' && inputs.compiled-key != ''
+    # bounded before its save (`preflight save --compiled`): what no run made in 14 days goes
+    # (the save keeps each entry's time, so a restored one is as old as the run that made it,
+    # and one still in use is compiled again once), and a cache past 2 GiB, near 1 GiB
+    # compressed, is not saved, named in the summary. strand's macOS Debug ci-test makes 576 MiB,
+    # 141 MiB compressed. The configurations (c) are kept whatever their age: a run that uses
+    # one rewrites its manifest (h) and only reads it, so one pruned by its own age is one a
+    # kept manifest still names, which Zig reads and fails on.
+    - name: Find the caches the job made, the compile cache bounded
+      id: made
+      if: always()
       shell: bash
+      env:
+        PREBUILT: ${{ inputs.toolchain }}
+        COMPILED: ${{ inputs.compiled-hit != 'true' && inputs.compiled-key || '' }}
       run: |
-        cache="$ZIG_LOCAL_CACHE_DIR"
-        made=false
-        for part in o h z; do
-          [ -d "$cache/$part" ] || continue
-          find "$cache/$part" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2> /dev/null || true
-          [ -n "$(ls -A "$cache/$part" 2> /dev/null)" ] && made=true
-        done
-        [ -n "$(ls -A "$cache/c" 2> /dev/null)" ] && made=true
-        if [ "$made" = true ]; then
-          kib=$(du -sk "$cache/o" "$cache/h" "$cache/z" "$cache/c" 2> /dev/null | awk '{ total += $1 } END { print total + 0 }')
-          if [ "$kib" -gt $((2 * 1024 * 1024)) ]; then
-            echo "- compile cache: $((kib / 1024)) MiB, past the 2048 MiB a save keeps, so ${{ inputs.compiled-key }} is not saved" | tee -a "$GITHUB_STEP_SUMMARY"
-            made=false
-          fi
+        if [ -n "$PREBUILT" ]; then
+          preflight save --compiled "$COMPILED"
+        else
+          zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE" save -- --compiled "$COMPILED"
         fi
-        echo "save=$made" >> "$GITHUB_OUTPUT"
     # Each path is the setup action's restore path to the character: the cache's version is
     # made from its paths, and a save under other paths is one no restore finds.
     - name: Save fetched Zig packages
@@ -88,7 +73,7 @@ runs:
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/b
         key: ${{ inputs.products-key }}
     - name: Save the package's compile cache
-      if: always() && steps.compiled.outputs.save == 'true'
+      if: always() && steps.made.outputs.compiled == 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |

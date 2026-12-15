@@ -7,12 +7,11 @@
 //! own machine: the one kept for it, else the run's (the maker job's) when compiled on the same
 //! machine, else one compiled here. The machine is named by Zig's own detection
 //! (`std.zig.system`, which the compiler's own native target comes from), and the Maker travels
-//! as a tar that keeps each file's mode: an artifact's own archive keeps none, and a Maker it
-//! held could not be run ("failed to execve with AccessDenied", warp's 49393059125).
+//! as a tar that keeps each file's mode (`archive.zig`).
 const std = @import("std");
-const hold = @import("hold");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const tar = @import("archive.zig");
 
 /// What `preflight maker` does: `machine` names the machine, `take` puts its Maker in the
 /// directory, `pack` makes the run's artifact of it, `place` moves it into Zig's global cache.
@@ -124,57 +123,13 @@ fn holdsMaker(c: src.Context, global: []const u8) !bool {
 /// The Maker in `dir` as the run's artifact in `out`: `archive`, each file with its mode, and
 /// `machine_file`, its machine's key.
 pub fn pack(c: src.Context, dir: []const u8, out: []const u8, self: Machine) !void {
-    const cwd = std.Io.Dir.cwd();
-    var from = try cwd.openDir(c.io, dir, .{ .iterate = true });
-    defer from.close(c.io);
-    try cwd.createDirPath(c.io, out);
-    var to = try cwd.openDir(c.io, out, .{});
-    defer to.close(c.io);
-    var paths: std.ArrayList([]const u8) = .empty;
-    var walker = try from.walk(c.a);
-    defer walker.deinit();
-    while (try walker.next(c.io)) |entry| if (entry.kind == .file) try paths.append(c.a, try c.a.dupe(u8, entry.path));
-    std.mem.sort([]const u8, paths.items, {}, lessThan);
-    const file = try to.createFile(c.io, archive, .{});
-    defer file.close(c.io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var writer = file.writerStreaming(c.io, &buffer);
-    var tar: hold.tar.Writer = .init(&writer.interface, &.{}, .{});
-    for (paths.items) |path| {
-        const stat = try from.statFile(c.io, path, .{});
-        const bytes = try seam.file(c.io, from, path, c.a, .site);
-        // A tar names its members with `/`, whatever the system.
-        const name = try std.mem.replaceOwned(u8, c.a, path, std.Io.Dir.path.sep_str, "/");
-        try tar.add(.{ .entry = .{ .name = name, .mode = mode(stat.permissions), .uid = 0, .gid = 0 } }, bytes);
-    }
-    try tar.finish();
-    try writer.interface.flush();
-    try to.writeFile(c.io, .{ .sub_path = machine_file, .data = self.key });
-}
-
-/// A file's mode as a tar keeps it: its own where the system has one, else a plain file's.
-fn mode(permissions: std.Io.File.Permissions) u32 {
-    if (comptime std.Io.File.Permissions.has_executable_bit) return @intCast(permissions.toMode() & 0o777);
-    return 0o644;
-}
-
-fn lessThan(_: void, left: []const u8, right: []const u8) bool {
-    return std.mem.lessThan(u8, left, right);
+    _ = try tar.pack(c, dir, try std.Io.Dir.path.join(c.a, &.{ out, archive }), &.{});
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ out, machine_file }), .data = self.key });
 }
 
 /// The run's Maker, `from`'s `archive`, unpacked into `dir` with each file's mode.
 fn unpack(c: src.Context, from: []const u8, dir: []const u8) !void {
-    const cwd = std.Io.Dir.cwd();
-    var run_dir = try cwd.openDir(c.io, from, .{});
-    defer run_dir.close(c.io);
-    var reader: std.Io.Reader = .fixed(try seam.file(c.io, run_dir, archive, c.a, .site));
-    var contents: [64 * 1024]u8 = undefined;
-    var tar: hold.tar.Reader = .init(c.a, &reader, &contents, .{});
-    defer tar.deinit();
-    try cwd.createDirPath(c.io, dir);
-    var to = try cwd.openDir(c.io, dir, .{});
-    defer to.close(c.io);
-    _ = try hold.extract(c.io, c.a, to, .{ .tar = &tar }, .{});
+    try tar.unpack(c, try std.Io.Dir.path.join(c.a, &.{ from, archive }), dir);
 }
 
 /// The Maker in `dir` moved into `global`, Zig's global cache, each file with its mode; a file

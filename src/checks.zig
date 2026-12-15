@@ -7,6 +7,8 @@ pub const workflow = @import("checks/workflow.zig");
 pub const matrix = @import("checks/matrix.zig");
 pub const cache = @import("checks/cache.zig");
 pub const maker = @import("checks/maker.zig");
+pub const archive = @import("checks/archive.zig");
+pub const caches = @import("checks/caches.zig");
 pub const glint = @import("checks/glint.zig");
 pub const fuzz = @import("checks/fuzz.zig");
 pub const campaign = @import("checks/campaign.zig");
@@ -77,6 +79,8 @@ test {
     _ = workflow;
     _ = cache;
     _ = maker;
+    _ = archive;
+    _ = caches;
     _ = glint;
     _ = fuzz;
     _ = coverage;

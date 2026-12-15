@@ -33,6 +33,8 @@ pub fn main(init: std.process.Init) !void {
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
         .maker => |args| try makerCommand(c, init.environ_map, args),
+        .compiled => |args| try compiledCommand(c, args),
+        .save => |args| try saveCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
             c.fail("{s}: a test runner of its own runs every shard's tests; drop the shards or the runner", .{args.name});
@@ -78,7 +80,7 @@ pub fn main(init: std.process.Init) !void {
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
             try checks.runners.check(&c, init.environ_map);
         },
-        .fetch => for (try checks.command.fetches(a, c.buildCommand(), init.environ_map.get("BUILD_ARGS") orelse "")) |argv| try checks.command.retry(c, "fetch", argv),
+        .fetch => try fetchCommand(c, init.environ_map),
         .fuzz_campaign => |args| {
             c.environ_map = init.environ_map;
             try checks.campaign.run(&c, args.cache, args.cwd, args.build);
@@ -701,6 +703,91 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
             try stdout(c, try c.a.print("Zig's Maker: {d} files into {s}\n", .{ placed, args.into.? }));
         },
     }
+}
+
+/// A hosted job's fetch: the package store kept to the dependency tree when the setup restored
+/// it from an earlier key (PREFLIGHT_PACKAGES_RESTORED names it), the fetch retried, and its
+/// seconds and what Zig's own cache held before and after it in the job's summary, with the
+/// machine Zig builds for.
+fn fetchCommand(c: src.Context, env: *std.process.Environ.Map) !void {
+    const global = environment(env, "ZIG_GLOBAL_CACHE_DIR");
+    const summary = environment(env, "GITHUB_STEP_SUMMARY");
+    if (environment(env, "PREFLIGHT_PACKAGES_RESTORED")) |restored| if (global) |cache| {
+        var roots: std.ArrayList([]const u8) = .empty;
+        try roots.append(c.a, ".");
+        if (environment(env, "GITHUB_WORKSPACE")) |workspace| try roots.append(c.a, try std.Io.Dir.path.join(c.a, &.{ workspace, ".preflight" }));
+        const pruned = try checks.caches.prune(c, try std.Io.Dir.path.join(c.a, &.{ cache, "p" }), roots.items);
+        try summarize(c, summary, try c.a.print("- packages: {d} named by the dependency tree; {d} others pruned from the store restored under {s}\n", .{ pruned.named, pruned.pruned, restored }));
+    };
+    const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
+    const timer: checks.phases.Timer = .begin(c, "fetch");
+    for (try checks.command.fetches(c.a, c.buildCommand(), env.get("BUILD_ARGS") orelse "")) |argv| try checks.command.retry(c, "fetch", argv);
+    const cache = global orelse return;
+    const seconds: u64 = @intFromFloat(timer.seconds(c));
+    const self = try checks.maker.machine(c.a, c.io);
+    try summarize(c, summary, try c.a.print("- phase `fetch`: {d} s; Zig's own cache held {d} entries before it and {d} after, on {s}\n", .{ seconds, before, try checks.caches.entries(c, cache), self.name }));
+}
+
+/// What a compile apart made, packed for its suite's jobs or unpacked where they build.
+fn compiledCommand(c: src.Context, args: @FieldType(Command, "compiled")) !void {
+    if (args.root.len == 0) return error.MissingCacheRoot;
+    switch (args.action) {
+        .pack => {
+            const out = args.out orelse return error.MissingCompiledOut;
+            // Zig's scratch directories are made by each job, not carried (the setup makes them).
+            const packed_files = try checks.archive.pack(c, args.root, out, &.{ "local/tmp", "global/tmp" });
+            try stdout(c, try c.a.print("{s}: {d} files of the compile's caches\n", .{ out, packed_files }));
+        },
+        .unpack => {
+            const from = args.from orelse return error.MissingCompiledFrom;
+            const cwd = std.Io.Dir.cwd();
+            var dir = try cwd.openDir(c.io, from, .{ .iterate = true });
+            var names: std.ArrayList([]const u8) = .empty;
+            var listing = dir.iterate();
+            while (try listing.next(c.io)) |entry| {
+                if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".tar")) try names.append(c.a, try c.a.dupe(u8, entry.name));
+            }
+            dir.close(c.io);
+            if (names.items.len == 0) {
+                c.report("{s}: no compile's archive was downloaded there; the job's pattern matched none\n", .{from});
+                return error.NoCompiledArchive;
+            }
+            for (names.items) |name| try checks.archive.unpack(c, try std.Io.Dir.path.join(c.a, &.{ from, name }), args.root);
+            try cwd.deleteTree(c.io, from);
+            try stdout(c, try c.a.print("{d} compiles' caches unpacked into {s}\n", .{ names.items.len, args.root }));
+        },
+    }
+}
+
+/// Which of the job's caches its save keeps, written to the step's outputs: each the job made,
+/// and the compile cache bounded first when it is to be saved.
+fn saveCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "save")) !void {
+    const caches = checks.caches;
+    const outputs = environment(env, "GITHUB_OUTPUT") orelse return error.MissingGithubOutput;
+    const global = environment(env, "ZIG_GLOBAL_CACHE_DIR") orelse return error.MissingGlobalCache;
+    const tools = try std.Io.Dir.path.join(c.a, &.{ environment(env, "RUNNER_TEMP") orelse return error.MissingRunnerTemp, "preflight-tools" });
+    var lines: std.ArrayList(u8) = .empty;
+    try lines.print(c.a, "packages={}\nproducts={}\ntools={}\n", .{
+        try caches.made(c, global, &.{"p"}),
+        try caches.made(c, global, &.{ "o", "h", "z", "b" }),
+        try caches.made(c, tools, &.{"."}),
+    });
+    if (args.compiled.len > 0) {
+        const local = environment(env, "ZIG_LOCAL_CACHE_DIR") orelse return error.MissingLocalCache;
+        const kept = try caches.bound(c, local, .now(c.io, .real));
+        const fits = kept.bytes.compare(caches.compiled_bound) != .gt;
+        if (kept.made and !fits) {
+            try summarize(c, environment(env, "GITHUB_STEP_SUMMARY"), try c.a.print("- compile cache: {f}, past the {f} a save keeps, so {s} is not saved\n", .{ kept.bytes, caches.compiled_bound, args.compiled }));
+        }
+        try lines.print(c.a, "compiled={}\n", .{kept.made and fits});
+    }
+    try append(c, outputs, lines.items);
+}
+
+/// `line` in the job's summary, where it has one, and on standard output.
+fn summarize(c: src.Context, summary: ?[]const u8, line: []const u8) !void {
+    if (summary) |path| try append(c, path, line);
+    try stdout(c, line);
 }
 
 fn append(c: src.Context, path: []const u8, text: []const u8) !void {

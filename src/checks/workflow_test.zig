@@ -586,20 +586,20 @@ test "the setup restores the package, product, compile and tool caches, and the 
     }
     try contains(setup, "    value: ${{ steps.products.outputs.cache-primary-key }}\n");
     // The packages are one entry for every kind of job on a system, falling back to an earlier
-    // pin's, pruned to what the dependency tree names before the fetch.
+    // pin's, pruned to what the dependency tree names by the fetch, which is given the key a
+    // fallback restored them under.
     try contains(setup, "        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
-    const prune = std.mem.find(u8, setup, "    - name: Prune the packages the dependency tree no longer names\n") orelse return error.MissingPrune;
-    try std.testing.expect(prune < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
+    try contains(setup, "        PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}\n");
     // What Zig builds for itself and the package's compile are each kind of job's own, weekly.
     try contains(setup, "-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
-    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.args }}-\n");
+    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-\n");
     try contains(setup, "  compiled-key:\n");
     try contains(setup, "  compiled-hit:\n");
-    // The compile cache is bounded before its save: 14 days of what runs made, and no save past 2 GiB.
-    try contains(save, "-mtime +14");
-    try contains(save, "$((2 * 1024 * 1024))");
-    try contains(save, "      if: always() && inputs.compiled-hit != 'true' && inputs.compiled-key != ''\n");
-    try contains(save, "      if: always() && steps.compiled.outputs.save == 'true'\n");
+    // The compile cache is bounded before its save (`preflight save --compiled`, caches.zig's
+    // tests), and only where it did not come back under its own key.
+    try contains(save, "        COMPILED: ${{ inputs.compiled-hit != 'true' && inputs.compiled-key || '' }}\n");
+    try contains(save, "          preflight save --compiled \"$COMPILED\"\n");
+    try contains(save, "      if: always() && steps.made.outputs.compiled == 'true'\n");
     try contains(save, "        key: ${{ inputs.compiled-key }}\n");
     const text = try read(a, ".github/workflows/zig.yml");
     for ([_][]const u8{ "gate", "master" }) |name| {
@@ -720,16 +720,39 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try std.testing.expect(std.mem.find(u8, setup, "outputs.cpu }}") == null);
 }
 
-test "the compile cache is keyed on the planner's compile key, which every gate job passes, and on the build arguments where a job has none" {
+test "the compile cache is keyed on the planner's compile key, which every gate job passes; the master leg's build key names its one set of arguments" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const setup = try read(a, ".github/actions/setup/action.yml");
     const zig = try read(a, ".github/workflows/zig.yml");
     try contains(setup, "  compile-key:\n");
-    try contains(setup, "        if [ -n \"$COMPILE_KEY\" ]; then\n          echo \"args=$COMPILE_KEY\" >> \"$GITHUB_OUTPUT\"\n        else\n          echo \"args=$(printf %s \"$BUILD_ARGS\" | cksum | cut -d' ' -f1)\" >> \"$GITHUB_OUTPUT\"\n        fi\n");
-    try contains(setup, "        COMPILE_KEY: ${{ inputs.compile-key }}\n");
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, setup, "-${{ inputs.build-key }}-${{ inputs.compile-key }}-"));
     try contains(zig, "          build-key: ${{ matrix.step }}\n          compile-key: ${{ matrix.compile_key }}\n");
+    // The one setup the planner does not plan passes no compile key, and its build key is its own.
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, zig, "          compile-key: "));
+    try contains(try job(zig, "master"), "          build-key: master-linux-debug\n");
+}
+
+test "the setup, the save and the Maker's action hand every decision to preflight: no shell text tool, hash or archiver in them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const zig = try read(a, ".github/workflows/zig.yml");
+    const pack = std.mem.find(u8, zig, "      - name: Pack what the compile made\n") orelse return error.MissingPack;
+    const pack_end = std.mem.findPos(u8, zig, pack + 1, "      - ") orelse zig.len;
+    for ([_][]const u8{ ".github/actions/setup/action.yml", ".github/actions/save/action.yml", ".github/actions/maker/action.yml", ".github/workflows/zig.yml" }) |path| {
+        var text = try read(a, path);
+        if (std.mem.endsWith(u8, path, "zig.yml")) text = text[pack..pack_end];
+        if (try shellTool(text)) |found| {
+            std.debug.print("{s} runs `{s}`: preflight answers it\n", .{ path, found });
+            return error.ShellInAction;
+        }
+    }
+    // The check finds one: the shell the setup ran before.
+    try std.testing.expectEqualStrings("cksum", (try shellTool("      run: |\n        # the build arguments\n        echo \"args=$(printf %s \"$BUILD_ARGS\" | cksum | cut -d' ' -f1)\"\n")).?);
+    try contains(zig[pack..pack_end], "        run: preflight compiled pack --root \"$PREFLIGHT_CACHE_ROOT\" --out \"$RUNNER_TEMP/${{ matrix.compiled }}.tar\"\n");
+    try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$CACHE_ROOT\"\n");
 }
 
 test "a ci run dispatched on main runs the whole gate: only a branch other than main filters its paths against main" {
@@ -756,6 +779,22 @@ test "each job of the gate names its token's permissions, and none writes" {
     try std.testing.expectEqual(0, std.mem.count(u8, workflow, "contents: write"));
     // The heavy legs' Zig master is the nightly tier's.
     try contains(try job(workflow, "master"), "if: inputs.tier == 'nightly'");
+}
+
+/// The first shell text tool, hash, archiver or machine probe a line of `text` runs, its
+/// comments and descriptions aside: a word of a command, not of prose.
+fn shellTool(text: []const u8) !?[]const u8 {
+    const tools = [_][]const u8{ "tar", "cksum", "awk", "grep", "sed", "cut", "wc", "du", "find", "tr", "ls", "cp", "rm", "chmod", "lscpu", "sysctl", "unzip", "jq" };
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " ");
+        if (std.mem.startsWith(u8, trimmed, "#") or std.mem.startsWith(u8, trimmed, "description:")) continue;
+        if (std.mem.find(u8, trimmed, "zig targets") != null) return "zig targets";
+        if (std.mem.find(u8, trimmed, "/proc/cpuinfo") != null) return "/proc/cpuinfo";
+        var words = std.mem.tokenizeAny(u8, trimmed, " \t|;&()$\"'`");
+        while (words.next()) |word| for (tools) |tool| if (std.mem.eql(u8, word, tool)) return tool;
+    }
+    return null;
 }
 
 /// The paths of the `path: |` block of the action step `step`, as the action names each.

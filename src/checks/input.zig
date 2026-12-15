@@ -67,6 +67,13 @@ pub const Limit = enum {
     }
 };
 
+/// An opened file read as it streams, never held whole: an archive of Zig's
+/// caches or a file going into one (`archive.zig`), as large as a compile's test binaries.
+/// `buffer` bounds what is held at once; the caller owns `opened` and closes it after the reader.
+pub fn streamed(io: std.Io, opened: std.Io.File, buffer: []u8) std.Io.File.Reader {
+    return opened.reader(io, buffer);
+}
+
 /// The file at `path` under `dir`, at most `limit`'s bytes, owned by the caller.
 pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocator, limit: Limit) aegis.own.ReadFileError![]u8 {
     return aegis.own.readFile(io, dir, path, gpa, limit.bytes());

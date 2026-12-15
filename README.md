@@ -1051,7 +1051,10 @@ not, so what a landing passes does not depend on a path filter.
 
 Each host's suites run in the jobs `"shards"` gives it, a number per host, one by default:
 `"shards": {"windows": 2, "macos": 2}` (keys `linux`, `macos`, `windows`, `linux_arm`,
-`windows_arm`, `riscv64`, `freebsd`, and `tsan` for the hardened ThreadSanitizer run). A
+`windows_arm`, `riscv64`, `freebsd`, and `tsan` for the hardened ThreadSanitizer run), or a
+number per mode where a host's modes take their own time: `"shards": {"windows": {"Debug": 2}}`
+gives the Debug suite two jobs and every other mode one (warp's Windows Debug suite takes 411 s
+to ReleaseSafe's 188). Each count is the package's, fixed, never tuned by a run. A
 count past what the tier's caps leave is refused at `generate`, naming each runner's jobs.
 `cross` deals the release tier's cross job's targets into that many jobs, each target's
 builds (its Debug and ReleaseSmall checks, and its objects where it builds them) in one, by

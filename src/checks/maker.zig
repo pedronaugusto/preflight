@@ -52,21 +52,38 @@ pub fn describe(a: std.mem.Allocator, target: *const std.Target) !Machine {
 
 /// The Maker in `dir`, a directory laid out as Zig's global cache: the run's from `run` (the
 /// maker job's artifact, downloaded there) when it names `self`, else compiled with `zig`.
-/// Says which it was; a compiled Maker is the one a run on main keeps for the machine.
-pub const Taken = enum { run, compiled };
+/// Says which it was, and for a compiled one the machine the run's was compiled on (null where
+/// the run had none); a compiled Maker is the one a run on main keeps for the machine.
+pub const Taken = union(enum) { run, compiled: ?Machine };
 
 pub fn take(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, dir: []const u8, run: ?[]const u8, self: Machine) !Taken {
-    if (run) |from| if (try runMachine(c, from)) |key| if (std.mem.eql(u8, key, self.key)) {
-        try unpack(c, from, dir);
+    const runs = if (run) |from| try runMachine(c, from) else null;
+    if (runs) |other| if (std.mem.eql(u8, other.key, self.key)) {
+        try unpack(c, run.?, dir);
         return .run;
     };
     try compile(c, env, zig, dir);
-    return .compiled;
+    return .{ .compiled = runs };
 }
 
-/// The key the run's Maker names, or null where there is none (no maker job, or its artifact
-/// was not downloaded).
-fn runMachine(c: src.Context, from: []const u8) !?[]const u8 {
+/// What the summary's line says the runner is: " for <runner>", nothing where it names none
+/// (a job's setup gives no label, and an empty one would print "for :").
+pub fn labelled(a: std.mem.Allocator, label: ?[]const u8) ![]const u8 {
+    const runner = label orelse return "";
+    return if (runner.len == 0) "" else a.print(" for {s}", .{runner});
+}
+
+/// Why a job compiled its own Maker rather than take the run's, compiled on `other`: the same
+/// CPU model with other features (or another dynamic linker) is another machine to Zig's cache.
+pub fn missed(a: std.mem.Allocator, self: Machine, other: ?Machine) ![]const u8 {
+    const run = other orelse return "the run had none";
+    if (std.mem.eql(u8, run.name, self.name)) return a.print("the run's was compiled on {s} too, with other CPU features", .{run.name});
+    return a.print("the run's was compiled on {s}", .{run.name});
+}
+
+/// The machine the run's Maker names, or null where there is none (no maker job, or its
+/// artifact was not downloaded).
+fn runMachine(c: src.Context, from: []const u8) !?Machine {
     var run_dir = std.Io.Dir.cwd().openDir(c.io, from, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
@@ -76,7 +93,9 @@ fn runMachine(c: src.Context, from: []const u8) !?[]const u8 {
         error.FileNotFound => return null,
         else => return err,
     };
-    return std.mem.trim(u8, bytes, " \t\r\n");
+    var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
+    const key = lines.next() orelse return error.MakerMachineUnnamed;
+    return .{ .key = key, .name = lines.next() orelse return error.MakerMachineUnnamed };
 }
 
 /// A build of nothing in a directory of its own, with `dir` as Zig's global cache: what it
@@ -121,10 +140,10 @@ fn holdsMaker(c: src.Context, global: []const u8) !bool {
 }
 
 /// The Maker in `dir` as the run's artifact in `out`: `archive`, each file with its mode, and
-/// `machine_file`, its machine's key.
+/// `machine_file`, its machine's key and name.
 pub fn pack(c: src.Context, dir: []const u8, out: []const u8, self: Machine) !void {
     _ = try tar.pack(c, dir, try std.Io.Dir.path.join(c.a, &.{ out, archive }), &.{});
-    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ out, machine_file }), .data = self.key });
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ out, machine_file }), .data = try c.a.print("{s}\n{s}\n", .{ self.key, self.name }) });
 }
 
 /// The run's Maker, `from`'s `archive`, unpacked into `dir` with each file's mode.
@@ -212,7 +231,17 @@ test "the run's Maker travels with each file's mode and its machine, and is plac
     const self: Machine = .{ .key = "0123456789abcdef", .name = "this machine" };
     try pack(c, at(root, a, "made"), at(root, a, "artifact"), self);
     // The run's artifact names its machine; a job on another machine does not take it.
-    try std.testing.expectEqualStrings(self.key, (try runMachine(c, at(root, a, "artifact"))).?);
+    const named = (try runMachine(c, at(root, a, "artifact"))).?;
+    try std.testing.expectEqualStrings(self.key, named.key);
+    try std.testing.expectEqualStrings(self.name, named.name);
+    // A job that compiles its own says on which machine the run's was compiled.
+    try std.testing.expectEqualStrings("the run's was compiled on this machine", try missed(a, .{ .key = "1", .name = "another machine" }, named));
+    try std.testing.expectEqualStrings("the run's was compiled on this machine too, with other CPU features", try missed(a, .{ .key = "1", .name = "this machine" }, named));
+    try std.testing.expectEqualStrings("the run had none", try missed(a, self, null));
+    // The summary names the runner where the job gives one, and nothing where it gives none.
+    try std.testing.expectEqualStrings(" for windows", try labelled(a, "windows"));
+    try std.testing.expectEqualStrings("", try labelled(a, ""));
+    try std.testing.expectEqualStrings("", try labelled(a, null));
     try std.testing.expect((try runMachine(c, at(root, a, "nothing"))) == null);
     // Taken on the same machine: the program keeps its mode, the object its own.
     try unpack(c, at(root, a, "artifact"), at(root, a, "taken"));

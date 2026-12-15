@@ -844,7 +844,7 @@ fn releaseJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
         .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke=true{s}", .{ Mode.fast, try buildArgs(a, src.get(config, "build_args")) }),
         .setup = true,
     };
-    try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0]));
+    try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0], .fast));
     try linkJobs(a, config, out);
 }
 
@@ -857,12 +857,12 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     if (tier == .release) {
         var job = base;
         job.step = "hardened";
-        try suiteJobs(a, out, tier, job, "hardened", try shardsOf(a, config, host_names[0]));
+        try suiteJobs(a, out, tier, job, "hardened", try shardsOf(a, config, host_names[0], .debug));
         return;
     }
     var tsan = base;
     tsan.step = "hardened-tsan";
-    try suiteJobs(a, out, tier, tsan, "hardened-tsan", try shardsOf(a, config, tsan_name));
+    try suiteJobs(a, out, tier, tsan, "hardened-tsan", try shardsOf(a, config, tsan_name, .debug));
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
     var fuzz = base;
@@ -1190,7 +1190,7 @@ fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), t
             .args = try a.print("-Doptimize={t} -Dci-lint=false{s}", .{ mode, try buildArgs(a, src.get(config, "build_args")) }),
             .setup = true,
         };
-        try suiteJobs(a, out, tier, base, name, try shardsOf(a, config, host_name));
+        try suiteJobs(a, out, tier, base, name, try shardsOf(a, config, host_name, mode));
     }
 }
 
@@ -1209,15 +1209,36 @@ fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
         .setup = true,
         .machine = .riscv64,
     };
-    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, emulated_host_name));
+    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, emulated_host_name, .safe));
 }
 
-/// The jobs a host's suites run in: `shards.<host>`, a count of at least one, or one where the
-/// package says none.
-fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8) !usize {
+/// The jobs a host's suite in `mode` runs in: `shards.<host>`, a count for every mode, or the
+/// counts by mode's name (`{"Debug": 2}`), one job for a mode it leaves out; one where the
+/// package says none. A mode's suite takes its own time (warp's Windows Debug 411 s, its
+/// ReleaseSafe 188 s), so its jobs are its own. The cross job's builds have no one mode
+/// (`mode` null): its count is a number.
+fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8, mode: ?Mode) !usize {
     const value = src.get(src.get(config, "shards"), host);
+    if (value == .object) {
+        for (value.object) |member| {
+            for (std.enums.values(Mode)) |known| {
+                if (std.mem.eql(u8, member.key, title(known))) break;
+            } else {
+                problem = try a.print("shards.{s}: `{s}` is no mode: Debug, ReleaseSafe, ReleaseFast or ReleaseSmall", .{ host, member.key });
+                return error.InvalidShardCount;
+            }
+        }
+        const which = mode orelse {
+            problem = try a.print("shards.{s}: a number of jobs; its builds have no one mode", .{host});
+            return error.InvalidShardCount;
+        };
+        return shardCount(src.get(value, title(which))) catch {
+            problem = try a.print("shards.{s}.{s}: a number of jobs, at least 1", .{ host, title(which) });
+            return error.InvalidShardCount;
+        };
+    }
     return shardCount(value) catch {
-        problem = try a.print("shards.{s}: a number of jobs, at least 1", .{host});
+        problem = try a.print("shards.{s}: a number of jobs, at least 1, or the number by mode ({{\"Debug\": 2}})", .{host});
         return error.InvalidShardCount;
     };
 }
@@ -1235,7 +1256,7 @@ fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
         .setup = true,
         .machine = .freebsd,
     };
-    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, freebsd_host_name));
+    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, freebsd_host_name, .debug));
 }
 
 /// The hosted runners by the system and architecture each one is, and its `shards` key.
@@ -1332,7 +1353,7 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
             .setup = true,
             .target = name,
         };
-        try suiteJobs(a, out, .nightly, base, suite, try shardsOf(a, config, runner.name));
+        try suiteJobs(a, out, .nightly, base, suite, try shardsOf(a, config, runner.name, .debug));
     }
 }
 
@@ -1387,7 +1408,7 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
 fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const all = try src.items(src.get(config, "targets"));
     if (tier != .release or all.len == 0) return;
-    const count = try shardsOf(a, config, cross_name);
+    const count = try shardsOf(a, config, cross_name, null);
     if (count > all.len) {
         problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, all.len });
         return error.InvalidShardCount;
@@ -1550,7 +1571,13 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     try validSuiteArgs(a, config);
     const shards = src.get(config, "shards");
     if (shards != .null_value and shards != .object) return error.InvalidShardCount;
-    for (shard_hosts) |host| _ = try shardsOf(a, config, host);
+    for (shard_hosts) |host| {
+        if (std.mem.eql(u8, host, cross_name)) {
+            _ = try shardsOf(a, config, host, null);
+        } else for (std.enums.values(Mode)) |mode| {
+            _ = try shardsOf(a, config, host, mode);
+        }
+    }
     if (shards == .object) for (shards.object) |member| {
         const host = member.key;
         for (shard_hosts) |known| {
@@ -2117,10 +2144,33 @@ test "a host's suites run in the jobs `shards` gives it, and a floor or cap obje
     };
     problem = "";
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"shards\":{\"windows\":{\"max\":4}}}"), .ci));
-    try std.testing.expect(std.mem.find(u8, problem, "shards.windows: a number of jobs, at least 1") != null);
-    for ([_][]const u8{ "{\"shards\":{\"windows\":0}}", "{\"shards\":{\"plan9\":2}}", "{\"shards\":2}" }) |text| {
+    try std.testing.expect(std.mem.find(u8, problem, "shards.windows: `max` is no mode") != null);
+    for ([_][]const u8{ "{\"shards\":{\"windows\":0}}", "{\"shards\":{\"plan9\":2}}", "{\"shards\":2}", "{\"shards\":{\"windows\":{\"Debug\":0}}}" }) |text| {
         try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, text), .ci));
     }
+}
+
+test "a host's shards are counted by mode where the package names one: its slow Debug suite in more jobs, the other modes in theirs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // warp's Windows Debug suite (411 s against ReleaseSafe's 188) outran a cold ci job; two
+    // jobs for every mode put its nightly past its 19 jobs.
+    const config = try parseJson(a, "{\"shards\":{\"windows\":{\"Debug\":2},\"macos\":{\"Debug\":2,\"ReleaseSafe\":1}}}");
+    const ci = try plan(a, config, .ci);
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (windows-latest, Debug)"));
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (macos-latest, Debug)"));
+    for ([_]Tier{ .release, .nightly }) |tier| {
+        const jobs = try plan(a, config, tier);
+        try std.testing.expectEqual(@as(usize, 1), jobsNamed(jobs, "test (windows-latest, ReleaseSafe)"));
+        try std.testing.expectEqual(@as(usize, 1), jobsNamed(jobs, "test (macos-latest, ReleaseSafe)"));
+    }
+    // The plain number still counts every mode's jobs.
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(try plan(a, try parseJson(a, "{\"shards\":{\"windows\":2}}"), .nightly), "test (windows-latest, ReleaseSafe)"));
+    // The cross job's builds have no one mode: its count is a number.
+    problem = "";
+    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-macos\"],\"shards\":{\"cross\":{\"Debug\":2}}}"), .release));
+    try std.testing.expect(std.mem.find(u8, problem, "shards.cross: a number of jobs; its builds have no one mode") != null);
 }
 test "the cross bundle retains every target, CPU and caller compile step" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

@@ -678,7 +678,7 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
     const self = try maker.machine(c.a, c.io);
     const outputs = env.get("GITHUB_OUTPUT");
     const summary = env.get("GITHUB_STEP_SUMMARY");
-    const label = if (args.label) |runner| try c.a.print(" for {s}", .{runner}) else "";
+    const label = try maker.labelled(c.a, args.label);
     if (args.action != .machine and args.dir.len == 0) return error.MissingMakerDirectory;
     switch (args.action) {
         .machine => {
@@ -691,7 +691,7 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
             const seconds: u64 = @intFromFloat(timer.seconds(c));
             const line = switch (taken) {
                 .run => try c.a.print("- Zig's Maker{s}: the run's, on {s}\n", .{ label, self.name }),
-                .compiled => try c.a.print("- Zig's Maker{s}: compiled in {d} s, on {s}{s}\n", .{ label, seconds, self.name, if (args.run != null) " (the run's was compiled on another machine, or there was none)" else "" }),
+                .compiled => |other| try c.a.print("- Zig's Maker{s}: compiled in {d} s, on {s}{s}{s}\n", .{ label, seconds, self.name, if (args.run != null) "; " else "", if (args.run != null) try maker.missed(c.a, self, other) else "" }),
             };
             if (summary) |path| try append(c, path, line);
             try stdout(c, line);

@@ -12,6 +12,7 @@ const heldtoolchain = @import("heldtoolchain.zig");
 const held = @import("../held/toolchain.zig");
 const toolchain_name = @import("../toolchain_name.zig");
 const matrix = @import("matrix.zig");
+const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
 
 /// A `.tar.gz` of `files` (name, bytes), as the release tier packs a runner's toolchain.
 fn tarball(a: std.mem.Allocator, files: []const [2][]const u8) ![]const u8 {
@@ -42,8 +43,11 @@ fn fetchJob(a: std.mem.Allocator, root: []const u8, runner: []const u8, record: 
     const program = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.held_fetch, a);
     const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
     const bin = try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin" });
-    const cache = try std.Io.Dir.path.join(a, &.{ root, "cache" });
-    return seam.build(a, std.testing.io, .{ .argv = &.{ program, runner, bin, "--record", record, "--zig", try zig(a), "--cache", cache, "--from", releases } });
+    var parent = try std.Io.Dir.openDirAbsolute(std.testing.io, root, .{});
+    defer parent.close(std.testing.io);
+    var cache = try LinkedCache.init(a, std.testing.io, parent, "cache", test_options.zig_global_cache);
+    defer cache.deinit(std.testing.io);
+    return seam.build(a, std.testing.io, .{ .argv = &.{ program, runner, bin, "--record", record, "--zig", try zig(a), "--cache", cache.path, "--from", releases } });
 }
 
 test "the toolchain job takes the asset whose hash is recorded, and refuses a tampered one naming the asset, the release and both hashes" {
@@ -168,11 +172,10 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
     config = try src.with(a, config, matrix.zig_key, .{ .string = "0.17.1" });
     config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
     config = try src.with(a, config, "fuzzed", .{ .boolean = true });
-    // Zig compiles its own fetch into an empty cache, most of a minute of CPU time: one cache for
-    // the labels that are not this machine's, whose job alone is followed to its end.
     var shared = std.testing.tmpDir(.{});
     defer shared.cleanup();
-    const cache = try shared.dir.realPathFileAlloc(io, ".", a);
+    var cache = try LinkedCache.init(a, io, shared.dir, "cache", test_options.zig_global_cache);
+    defer cache.deinit(io);
     var on_path = false;
     for ([_]matrix.Tier{ .nightly, .release }) |tier| {
         const labels = try matrix.toolchainRunnerNames(a, try matrix.plan(a, config, tier), "0.17.1", if (tier == .release) .every else .taken);
@@ -212,12 +215,10 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             };
             try env.put("HELD", try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"}}}}", .{ label, hash }));
             const fetched = try std.Io.Dir.path.join(a, &.{ root, "fetched" });
-            const own = std.mem.eql(u8, directory, toolchain_name.Runner.host.directory());
-            const more: []const []const u8 = &.{ "--zig", try zig(a), "--from", releases, "--cache", cache };
-            _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, if (own) more[0..4] else more, fetched, &env);
+            _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, &.{ "--zig", try zig(a), "--from", releases, "--cache", cache.path }, fetched, &env);
             for ([_][]const u8{ "preflight", "bay" }) |program| try std.testing.expectEqualStrings(label, try tmp.dir.readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, program }), a, .limited(64)));
             // This machine's: carried to a job, whose path holds its programs, built or fetched.
-            if (!own) continue;
+            if (!std.mem.eql(u8, directory, toolchain_name.Runner.host.directory())) continue;
             on_path = true;
             for ([_][]const u8{ built, fetched }) |from| {
                 _ = try runStep(a, action, "zig run .preflight/src/carry.zig -- pack ", test_options.carry, &.{}, from, &env);

@@ -5,6 +5,7 @@ const std = @import("std");
 const test_options = @import("test_options");
 const seam = @import("input.zig");
 const Fake = @import("carry_test.zig").Fake;
+const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
 
 fn program(a: std.mem.Allocator, built: []const u8) ![]const u8 {
     return std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, built, a);
@@ -44,7 +45,9 @@ test "the packages a build asks for are fetched before it, a failed try made aga
     const zig = test_options.zig;
     // Hashed in a store of its own, which the build never reads.
     var apart = try env.clone(a);
-    try apart.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ root, "apart" }));
+    var store = try LinkedCache.init(a, io, tmp.dir, "apart", test_options.zig_global_cache);
+    defer store.deinit(io);
+    try apart.put("ZIG_GLOBAL_CACHE_DIR", store.path);
     const hashed = try seam.build(a, io, .{ .argv = &.{ zig, "fetch", "../lib" }, .cwd = .{ .path = try std.Io.Dir.path.join(a, &.{ root, "app" }) }, .environ_map = &apart });
     const hash = std.mem.trim(u8, hashed.stdout, " \r\n");
     try std.testing.expect(std.mem.startsWith(u8, hash, "lib-0.1.0-"));

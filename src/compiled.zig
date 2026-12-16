@@ -31,6 +31,7 @@
 //! to it (`dependOnFileContents`), so an import added or dropped configures again.
 const std = @import("std");
 const configure = @import("configure.zig");
+const package_listing = @import("package_listing.zig");
 const Tool = @import("tool.zig").Tool;
 
 /// The step the lint runs, configured for x86_64 Linux, to build the roots.
@@ -266,28 +267,14 @@ const Roots = struct {
     fn scripts(r: *Roots, package: *std.Build) void {
         const b = r.b;
         const target = r.target orelse b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
-        var listing: std.Io.Writer.Allocating = .init(b.allocator);
-        const w = &listing.writer;
         var modules: std.array_hash_map.String(*std.Build.Module) = .empty;
-        w.writeAll("pub const packages = struct {\n") catch @panic("OOM");
         for (std.Build.package_map.keys(), std.Build.package_map.values()) |hash, entry| {
-            w.print("    pub const @\"{s}\" = struct {{\n        pub const available = {};\n", .{ hash, entry.available }) catch @panic("OOM");
-            if (entry.available) {
-                w.print("        pub const build_root = \"{f}\";\n", .{std.zig.fmtString(entry.build_root)}) catch @panic("OOM");
-                if (entry.run_build != null) {
-                    w.print("        pub const build_zig = @import(\"{s}\");\n", .{hash}) catch @panic("OOM");
-                    const script = b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ entry.build_root, "build.zig" })), .target = target, .optimize = .debug });
-                    modules.put(b.allocator, hash, script) catch @panic("OOM");
-                }
-                w.writeAll("        pub const deps: []const struct { []const u8, []const u8 } = &.{") catch @panic("OOM");
-                for (entry.deps) |dependency| w.print(" .{{ \"{s}\", \"{s}\" }},", .{ dependency[0], dependency[1] }) catch @panic("OOM");
-                w.writeAll(" };\n") catch @panic("OOM");
-            }
-            w.writeAll("    };\n") catch @panic("OOM");
+            if (!entry.available or entry.run_build == null) continue;
+            const script = b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(b.pathJoin(&.{ entry.build_root, "build.zig" })), .target = target, .optimize = .debug });
+            modules.put(b.allocator, hash, script) catch @panic("OOM");
         }
-        w.writeAll("};\npub const root_deps: []const struct { []const u8, []const u8 } = &.{") catch @panic("OOM");
-        for (b.available_deps) |dependency| w.print(" .{{ \"{s}\", \"{s}\" }},", .{ dependency[0], dependency[1] }) catch @panic("OOM");
-        w.writeAll(" };\n") catch @panic("OOM");
+        var listing: std.Io.Writer.Allocating = .init(b.allocator);
+        package_listing.write(&listing.writer, std.Build.package_map.keys(), std.Build.package_map.values(), b.available_deps) catch @panic("OOM");
         for (std.Build.package_map.keys(), std.Build.package_map.values()) |hash, entry| {
             const script = modules.get(hash) orelse continue;
             for (entry.deps) |dependency| if (modules.get(dependency[1])) |imported| script.addImport(dependency[0], imported);

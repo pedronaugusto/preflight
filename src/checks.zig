@@ -44,6 +44,8 @@ test {
     _ = @import("checks/attributes.zig");
     _ = @import("consumer.zig");
     _ = @import("nested.zig");
+    _ = @import("package_listing.zig");
+    _ = @import("testing/linked_cache.zig");
     _ = @import("checks/poisoned.zig");
     _ = @import("plain.zig");
     _ = @import("record.zig");

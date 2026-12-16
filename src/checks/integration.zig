@@ -9,6 +9,7 @@ const campaign = @import("campaign.zig");
 const coverage = @import("coverage.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const linked_cache = @import("../testing/linked_cache.zig");
 const paths = @import("paths.zig");
 const test_order = @import("preflight_order");
 
@@ -120,7 +121,7 @@ fn entries(a: std.mem.Allocator, dir: std.Io.Dir) ![][]const u8 {
 /// the Mac, more on a hosted runner); the cleanup unlinks each, as it does the whole link.
 fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) !void {
     const io = std.testing.io;
-    try unlink(dir, "zig-pkg");
+    try linked_cache.unlink(std.testing.io, dir, "zig-pkg");
     try dir.createDir(io, "zig-pkg", .default_dir);
     var held = try std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ package_root, "zig-pkg" }), .{ .iterate = true });
     defer held.close(io);
@@ -133,18 +134,6 @@ fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) 
             else => return err,
         };
     }
-}
-
-/// Removes the directory link `path` as the system made it: a file link (POSIX's) by unlinking
-/// it, a directory link (Windows') by removing it as a directory, which removes the link and
-/// never what it names (nightly run 46185923570 refused `deleteFile` on Windows: IsDir).
-fn unlink(dir: std.Io.Dir, path: []const u8) !void {
-    dir.deleteFile(std.testing.io, path) catch |err| switch (err) {
-        // No link: the system refused one, or none was made.
-        error.FileNotFound => {},
-        error.IsDir => try dir.deleteDir(std.testing.io, path),
-        else => return err,
-    };
 }
 
 /// A consumer that names none of the sample's declarations, for a fixture whose test writes
@@ -1079,28 +1068,24 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     // Zig's global cache with what it compiled and none of its packages: Zig unpacks a lazy
     // package it finds there whether or not a build asks for it, so one that holds a machine's
     // says nothing of what the lint asked for.
-    const global = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").zig_global_cache, a);
     var bare = std.testing.tmpDir(.{});
     defer bare.cleanup();
-    for ([_][]const u8{ "b", "h", "o", "tmp", "z" }) |name| {
-        bare.dir.symLink(io, try std.Io.Dir.path.join(a, &.{ global, name }), name, .{ .is_directory = true }) catch |err| switch (err) {
-            // Without links the packages are copied from the global cache this test takes away.
-            error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
-            else => return err,
-        };
-    }
+    var cache = try linked_cache.LinkedCache.init(a, io, bare.dir, "cache", @import("test_options").zig_global_cache);
+    defer cache.deinit(io);
+    // Without links the packages are copied from the global cache this test takes away.
+    if (!cache.linked) return error.SkipZigTest;
     // The fixture's packages are preflight's but the machines'.
     try fixture(a, tmp.dir);
     try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
     const pins = (try ownManifest(struct { dependencies: MachinePins }, a)).dependencies;
-    inline for (@typeInfo(MachinePins).@"struct".field_names) |name| try unlink(tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", @field(pins, name).hash }));
+    inline for (@typeInfo(MachinePins).@"struct".field_names) |name| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", @field(pins, name).hash }));
     const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     // And no network: a build that asks for a machine's package fails.
     var env = try std.testing.environ.createMap(a);
     for ([_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }) |name| try env.put(name, "http://127.0.0.1:9");
     for ([_][]const u8{ "no_proxy", "NO_PROXY", "GITHUB_STEP_SUMMARY" }) |name| _ = env.swapRemove(name);
-    try env.put("ZIG_GLOBAL_CACHE_DIR", try bare.dir.realPathFileAlloc(io, ".", a));
+    try env.put("ZIG_GLOBAL_CACHE_DIR", cache.path);
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
     const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     errdefer std.debug.print("{s}\n", .{linted.stderr});
@@ -1755,7 +1740,8 @@ test "the semantic check catches an error only a target's or a mode's analysis r
         var lines = std.mem.tokenizeScalar(u8, result.stderr, '\n');
         while (lines.next()) |line| {
             if (std.mem.find(u8, line, " build-obj ") == null and std.mem.find(u8, line, " test-obj ") == null) continue;
-            if (std.mem.find(u8, line, "src/sample.zig") == null) continue;
+            // The path as the system writes it, quoted on Windows: `src\\sample.zig`.
+            if (std.mem.find(u8, line, "src/sample.zig") == null and std.mem.find(u8, line, "src\\\\sample.zig") == null) continue;
             compiles += 1;
             try std.testing.expect(std.mem.find(u8, line, "-fno-emit-bin") != null);
             try std.testing.expect(std.mem.find(u8, line, "-femit-bin") == null);

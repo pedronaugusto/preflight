@@ -326,6 +326,8 @@ test "a release that holds no asset by the toolchain's name stops generate in on
     }
     try std.testing.expectEqual(@as(usize, 1), refusals);
     for ([_][]const u8{ "FileNotFound", "could not be fetched", "tries" }) |zig_said| try std.testing.expect(std.mem.find(u8, said.written(), zig_said) == null);
+    // So is a Windows path that is not there, which `zig fetch` reads as a URL of the scheme `D`.
+    try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", null)));
     // Nothing recorded from a fetch that failed.
     try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
 }
@@ -345,7 +347,7 @@ test "a release asset generate cannot fetch stops it, naming the asset, what Zig
     c.held = &said;
     try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v9.9.9", &.{"linux-zig-0.17.0"}, try std.Io.Dir.path.join(a, &.{ root, "releases" })));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
-    for ([_][]const u8{ "/releases/v9.9.9/toolchain-linux-zig-0.17.0.tar.gz could not be fetched", "its GitHub Release must hold toolchain-linux-zig-0.17.0.tar.gz", "publish it with `bay release` at v9.9.9 in preflight" }) |part| {
+    for ([_][]const u8{ "releases/v9.9.9/toolchain-linux-zig-0.17.0.tar.gz could not be fetched", "its GitHub Release must hold toolchain-linux-zig-0.17.0.tar.gz", "publish it with `bay release` at v9.9.9 in preflight" }) |part| {
         if (std.mem.find(u8, said.written(), part) == null) std.debug.print("expected {s} in:\n{s}\n", .{ part, said.written() });
         try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }

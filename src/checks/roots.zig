@@ -64,7 +64,9 @@ pub const Roots = struct {
     }
 
     /// `text` with each path in a place written from the place's name (`mark`), and one in
-    /// another package from where the compile carries it, its root added to `named_packages`.
+    /// another package from where the compile carries it, its root added to `named_packages`. What
+    /// this writes has `/` on every system, as Windows reads it too and the replay may be another
+    /// system's; what follows the place stays as the run wrote it.
     pub fn name(roots: Roots, a: std.mem.Allocator, text: []const u8, named_packages: *std.array_hash_map.String(void)) ![]const u8 {
         var named: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -80,7 +82,7 @@ pub const Roots = struct {
                 });
             } else {
                 try named_packages.put(a, found.root, {});
-                try named.appendSlice(a, try path.join(a, &.{ comptime mark(.cache) ++ "/" ++ carried, try carriedName(a, found.root) }));
+                try named.appendSlice(a, try a.print("{s}/{s}", .{ comptime mark(.cache) ++ "/" ++ carried, try carriedName(a, found.root) }));
             }
             i += found.root.len;
         }
@@ -258,8 +260,8 @@ test "a recorded path is written from the place it is in and filled with another
         .{ "/home/runner/work/_temp/preflight", "/Users/runner/work/_temp/preflight" },
         .{ "/opt/zig/zig", "/Users/runner/zig/zig" },
         .{ "/opt/zig/lib/std", "/Users/runner/zig/lib/std" },
-        .{ "/home/runner/work/relic/relic/zig-pkg/dep-1.0.0-abc/data", try path.join(a, &.{ "/opt/caches/preflight-runs/packages", try carriedName(a, linux.packages[0]), "data" }) },
-        .{ "/home/runner/work/relic/relic/.zig-cache/bay/forks/tool-2.0.0-def/x.zig", try path.join(a, &.{ "/opt/caches/preflight-runs/packages", try carriedName(a, linux.packages[1]), "x.zig" }) },
+        .{ "/home/runner/work/relic/relic/zig-pkg/dep-1.0.0-abc/data", try a.print("/opt/caches/preflight-runs/packages/{s}/data", .{try carriedName(a, linux.packages[0])}) },
+        .{ "/home/runner/work/relic/relic/.zig-cache/bay/forks/tool-2.0.0-def/x.zig", try a.print("/opt/caches/preflight-runs/packages/{s}/x.zig", .{try carriedName(a, linux.packages[1])}) },
         // What a build made in the compile's checkout is in no other.
         .{ "/home/runner/work/relic/relic/zig-pkg/other-1.0.0/data", "/home/runner/work/relic/relic/zig-pkg/other-1.0.0/data" },
         .{ "/home/runner/work/relic/relic/zig-out", "/home/runner/work/relic/relic/zig-out" },

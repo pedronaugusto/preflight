@@ -66,6 +66,9 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 /// it in): its package hash, or what Zig said on the last of `attempts` tries. A hash is Zig's
 /// answer about the bytes, and never asked again.
 pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, environ: ?*const std.process.Environ.Map) !Fetched {
+    // A release tree's file is looked for here: `zig fetch` takes a path that is not there for a
+    // URL, and says what it makes of that one (`D:\...` has the scheme `D`).
+    if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().access(io, at, .{}) catch |err| if (err == error.FileNotFound) return .missing;
     var said: []const u8 = "";
     for (0..attempts) |attempt| {
         if (attempt != 0) try Io.sleep(io, backoff[attempt - 1], .awake);
@@ -79,11 +82,10 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, envi
     return .{ .failed = said };
 }
 
-/// Whether Zig's `said` is that the asset is not there: the release's server answering 404, or
-/// a release tree's directory holding no such file (Zig 0.17's `zig fetch` words, std's
-/// `Fetch.zig`).
+/// Whether Zig's `said` is that the release's server answered 404 (Zig 0.17's `zig fetch` words,
+/// std's `Fetch.zig`).
 fn absent(said: []const u8) bool {
-    return std.mem.find(u8, said, "bad HTTP response code: '404") != null or std.mem.find(u8, said, "could not be recognized as a file path (FileNotFound)") != null;
+    return std.mem.find(u8, said, "bad HTTP response code: '404") != null;
 }
 
 /// Whether `text` reads as a Zig package hash: printable, with no space or quote, as the

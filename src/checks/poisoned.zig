@@ -44,7 +44,9 @@ const Scan = struct {
     fn file(s: *Scan, base: []const u8, relative: []const u8) !void {
         // Out of its module's directory, an import is a compile error of its own.
         if (std.mem.startsWith(u8, relative, "..") or !std.mem.endsWith(u8, relative, ".zig")) return;
-        const full = try path.join(s.a, &.{ base, relative });
+        // `/` on every system, as `relative` has: one file has one name, and a depfile reads `\`
+        // before a space or a `#` as their escape.
+        const full = try s.a.print("{s}/{s}", .{ base, relative });
         const entry = try s.seen.getOrPut(s.a, full);
         if (entry.found_existing) return;
         const bytes = seam.packageFile(s.io, s.dir.get(), full, s.a) catch |err| switch (err) {

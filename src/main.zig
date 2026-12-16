@@ -934,7 +934,6 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     const step = env.get("STEP") orelse "ci";
     const config = try c.options("ci/workflow.json");
     const log = checks.phases.Log.init(env);
-    if (std.mem.eql(u8, step, "preflight-cross-release")) return crossCompile(c, env, config);
     // A suite compiled apart: the tests' runs its compile recorded, replayed with no Zig. Its
     // tools were set up before, the setup step's runs replayed (`prepare`).
     if (replaying(env)) {
@@ -957,9 +956,14 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
             try checks.command.execute(c, before.string, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{before.string} }));
         }
     }
-    if (std.mem.eql(u8, step, "preflight-link")) return linkTargets(c, env, log, config);
-    // Every step of the job runs whatever the ones before it did, and the job fails if any did.
-    const own = buildStep(c, env, log, step, env.get("BUILD_ARGS") orelse "");
+    // Every step of the job runs whatever the ones before it did, and the job fails if any did:
+    // each kind of job ends here, so that none passes over the steps the plan folded into it.
+    const own = if (std.mem.eql(u8, step, "preflight-cross-release"))
+        crossCompile(c, env, config)
+    else if (std.mem.eql(u8, step, "preflight-link"))
+        linkTargets(c, env, log, config)
+    else
+        buildStep(c, env, log, step, env.get("BUILD_ARGS") orelse "");
     const folded = foldedSteps(c, env, log);
     try own;
     try folded;

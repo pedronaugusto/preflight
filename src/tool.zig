@@ -20,4 +20,21 @@ pub const Tool = union(enum) {
             },
         }
     }
+
+    /// A run of the program that states every file it reads (its arguments and a depfile) and
+    /// whose outputs the build takes: cached, the prebuilt binary an input of it as a compiled
+    /// one is. Zig names its output by its arguments and what its input files hold, and locks the
+    /// entry while it is made, so two runs alike make it once. A run with side effects takes no
+    /// lock, and its input files are no part of its output's name: the API roots' listings of one
+    /// build removed each other's output (DirNotEmpty), and a root compiled with another's.
+    pub fn generate(tool: Tool, b: *std.Build) *std.Build.Step.Run {
+        switch (tool) {
+            .compiled => |compile| return b.addRunArtifact(compile),
+            .prebuilt => |path| {
+                const command = b.addSystemCommand(&.{path});
+                command.addFileInput(b.graph.cwdRelativePath(path));
+                return command;
+            },
+        }
+    }
 };

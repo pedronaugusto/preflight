@@ -202,6 +202,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
     .{ .part = 2, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" },
     .{ .part = 2, .name = "an extra check's build takes the preflight the lint's was given, and compiles none" },
+    .{ .part = 2, .name = "a prebuilt preflight lists what the API roots leave unnamed in a cached run: made once under Zig's lock, and again when a source changes" },
     .{ .part = 3, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
     .{ .part = 1, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own" },
 };

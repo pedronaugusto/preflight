@@ -237,7 +237,7 @@ const Roots = struct {
     /// The API root of `group`'s modules, one compile.
     fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
         const b = r.b;
-        const listing = r.tool.run(b);
+        const listing = r.tool.generate(b);
         listing.addArg("poisoned");
         const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
         _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });

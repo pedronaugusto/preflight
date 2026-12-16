@@ -2969,6 +2969,11 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqualStrings("jobs: x: `within` names `test (macos-latest, ReleaseSafe)`, which is no job of the nightly tier on windows-latest", problem);
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"shards\":2,\"within\":\"hardened\"}]}"), .nightly));
     try std.testing.expectEqualStrings("jobs: x: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", problem);
+    // The cross job takes one as any other does.
+    const cross = for (try plan(a, try parseJson(a, "{\"targets\":[\"riscv64-linux-musl\"],\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"within\":\"Cross compile\"}]}"), .nightly)) |job| {
+        if (std.mem.eql(u8, job.name, "Cross compile")) break job;
+    } else return error.TestExpectedCrossJob;
+    try std.testing.expectEqual(@as(usize, 1), cross.then.?.len);
 }
 
 test "a package's own jobs join the tiers they name, on the hosts they name, with the gate's setup" {

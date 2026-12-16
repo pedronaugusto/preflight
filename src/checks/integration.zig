@@ -790,6 +790,36 @@ fn compiledRootsWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []c
     return count;
 }
 
+test "a prebuilt preflight lists what the API roots leave unnamed in a cached run: made once under Zig's lock, and again when a source changes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const given: []const []const u8 = if (held_checks == null) &.{try a.print("-Dci-checks={s}", .{program})} else &.{};
+    const argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots", "--summary", "all" }, given }));
+    const job: seam.Command = .{ .argv = argv, .cwd = .{ .dir = tmp.dir } };
+    // A declaration no other fixture has, so this fixture's listings are its own: one build's
+    // API roots list the same files more than once, and each listing with side effects removed
+    // the others' output as it was made (glint-c's gate, 2026-12-16: DirNotEmpty).
+    const sample = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    for ([_][]const u8{ "first_poisoned", "second_poisoned" }) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print("{s}\n/// Gone.\npub const {s} = @compileError(\"gone\");\n", .{ sample, name }) });
+        // Listed anew, or the API root would name the declaration and not compile.
+        const made = try seam.build(a, io, job);
+        errdefer std.debug.print("{s}", .{made.stderr});
+        try std.testing.expect(command.succeeded(made));
+        const again = try seam.build(a, io, job);
+        errdefer std.debug.print("{s}", .{again.stderr});
+        try std.testing.expect(command.succeeded(again));
+        try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) cached") != null);
+        try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) success") == null);
+    }
+}
+
 /// How many sites of `rule` the lint said no compiled root holds, 0 where it named none.
 fn notReached(stderr: []const u8, rule: []const u8) usize {
     const said = "preflight: glint: not reached (no compiled root holds them): ";
@@ -4656,37 +4686,59 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const plain = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.step(\"test\", \"nothing to run\");\n}\n";
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = plain });
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
-    // The folded job's build, of its own: its step fails by name, so its run shows.
-    try tmp.dir.createDirPath(std.testing.io, "folded");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "folded/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    b.step(\"mark\", \"the folded step\").dependOn(&b.addFail(\"the folded step ran in folded\").step);\n}\n" });
-    const fixture_root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
-    const owner = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, root, a);
+    // A build with the step each kind of job runs, and the options the cross and link jobs pass.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.standardTargetOptions(.{});
+        \\    _ = b.standardOptimizeOption(.{});
+        \\    for ([_][]const u8{ "ci-lint", "ci-semantic" }) |name| _ = b.option(bool, name, "taken, and nothing to do");
+        \\    for ([_][]const u8{ "test", "ci-check", "ci-link" }) |name| _ = b.step(name, "nothing to run");
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-linux-gnu\"]}" });
+    // The folded job's build, of its own: one step fails by name, so its run shows, one passes.
+    try tmp.dir.createDirPath(io, "folded");
+    try tmp.dir.writeFile(io, .{ .sub_path = "folded/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    b.step(\"mark\", \"the folded step\").dependOn(&b.addFail(\"the folded step ran in folded\").step);\n    _ = b.step(\"pass\", \"a folded step that passes\");\n}\n" });
+    const fixture_root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const owner = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
     const build = try std.Io.Dir.path.join(a, &.{ owner, "build.zig" });
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    try env.put("STEP", "test");
     try env.put("BUILD_ARGS", "");
     try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_TARGETS", "x86_64-linux-gnu");
     try env.put("GITHUB_WORKSPACE", fixture_root);
-    try env.put("PREFLIGHT_THEN", "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]");
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
-    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    try std.testing.expect(!command.succeeded(result));
-    if (std.mem.find(u8, result.stderr, "the folded step ran in folded") == null) std.debug.print("{s}", .{result.stderr});
-    try std.testing.expect(std.mem.find(u8, result.stderr, "the folded step ran in folded") != null);
-    // The job's own step ran first, and passed.
-    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase zig build test: ") != null);
-    // With none folded, the job is its step alone.
-    try env.put("PREFLIGHT_THEN", "");
-    const alone = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    if (!command.succeeded(alone)) std.debug.print("{s}", .{alone.stderr});
-    try std.testing.expect(command.succeeded(alone));
+    const job: seam.Command = .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env };
+    // Each kind of job: the cross and link jobs once ended before their folded steps, and passed.
+    for ([_]struct { step: []const u8, own: []const u8 }{
+        .{ .step = "test", .own = "preflight: phase zig build test: " },
+        .{ .step = "preflight-cross-release", .own = "check ReleaseSmall x86_64-linux-gnu" },
+        .{ .step = "preflight-link", .own = "preflight: phase zig build ci-link" },
+    }) |kind| {
+        errdefer std.debug.print("in the job of {s}\n", .{kind.step});
+        try env.put("STEP", kind.step);
+        // One that fails is run and fails the job, whose own step passed; one that passes is run
+        // and the job passes; with none folded, the job is its step alone.
+        for ([_]struct { then: []const u8, passes: bool, said: ?[]const u8 }{
+            .{ .then = "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]", .passes = false, .said = "the folded step ran in folded" },
+            .{ .then = "[{\"directory\":\"folded\",\"step\":\"pass\",\"args\":\"\",\"setup\":false}]", .passes = true, .said = "preflight: phase pass in folded: " },
+            .{ .then = "", .passes = true, .said = null },
+        }) |case| {
+            try env.put("PREFLIGHT_THEN", case.then);
+            const result = try seam.build(a, io, job);
+            errdefer std.debug.print("{s}", .{result.stderr});
+            try std.testing.expectEqual(case.passes, command.succeeded(result));
+            try std.testing.expect(std.mem.find(u8, result.stderr, kind.own) != null);
+            if (case.said) |said| try std.testing.expect(std.mem.find(u8, result.stderr, said) != null) else try std.testing.expect(std.mem.find(u8, result.stderr, " in folded: ") == null);
+        }
+    }
 }
 
 test "toolchain hosted runner refuses a test that joined the tests after addCi read them" {

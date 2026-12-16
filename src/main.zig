@@ -1115,6 +1115,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         }
         try argv.append(c.a, token);
     }
+    if (checks.compiling.jobsFor(build_args)) |jobs| try argv.append(c.a, jobs);
     // Custom legacy steps may not use addCi. Ask the configured compiler
     // graph whether it declares these controls instead of guessing from source.
     {
@@ -1184,6 +1185,8 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         // summary comes only at its end, which a job its deadline ends never reaches.
         var printer: checks.progress.Printer = .{ .c = c, .path = "", .started = .now(c.io, .awake) };
         const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
+        // The job's log says how to run it at the desk, its `-j` and the options added here too.
+        if (hosted) c.report("preflight: runs {s}\n", .{try std.mem.join(c.a, " ", argv.items)});
         if (hosted) try printer.start(env);
         defer if (hosted) printer.stop();
         try checks.command.execute(counting, step, argv.items);

@@ -784,6 +784,17 @@ macOS binary's debug information stays in the objects it names by path; a packag
 links a framework for that target keeps the Mac's compile on the Mac, which only there has
 Apple's SDK.
 
+Zig's build runner starts compiles in a shuffled order, so a suite's, the most of its job, began
+minutes late behind small ones (relic's ReleaseSafe suite, 8 minutes of a 13-minute job, began 4
+to 5 minutes in). The package names the order in `addCi`'s `compiles`: `first`, the suite's one
+or two, start as the job does; the rest wait on one another in chains beside them, the ones in
+`then` ahead, longest first, and any it names in neither after those. A name the tests do not
+reach fails them. No other job's order changes.
+
+```zig
+.compiles = .{ .first = &.{tests}, .then = &.{ servers, contract } },
+```
+
 A replayed run finds what its job has: the caches, the package as checked out, preflight, Zig,
 and a copy of each other package it names a file of. The compile job refuses, by name, a run
 that needs more: one that names a path in none of these, that waits on a step which writes
@@ -1223,7 +1234,7 @@ but a one-element array literal is named, line by line, for a person.
 | Declaration | What it does |
 |---|---|
 | `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
-| `Config`, `TestTimeout`, `Bench`, `Hardened` | The gate's paths, unsharded binaries, watchdog, test log level and benchmarks |
+| `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
 | `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |

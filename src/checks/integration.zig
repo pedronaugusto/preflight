@@ -2343,9 +2343,15 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
     try compile.put("PREFLIGHT_RECORD", "true");
     try compile.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "local" }));
+    // A hosted job, which prints the build it runs.
+    try compile.put("PREFLIGHT_JOB", "compile-sample");
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
-    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    const ran = std.mem.find(u8, try std.mem.concat(a, u8, &.{ compiled.stdout, compiled.stderr }), "preflight: runs ");
+    if (!command.succeeded(compiled) or ran == null) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
+    // Past the steps it has ready, so that the suite's compile waits for no slot (compiling.zig).
+    const line = std.mem.sliceTo((try std.mem.concat(a, u8, &.{ compiled.stdout, compiled.stderr }))[ran.?..], '\n');
+    try std.testing.expect(std.mem.find(u8, line, " -Dci-compile-only=true -j64 ") != null);
     // Carried as a hosted run carries it: packed, and unpacked into a root that held nothing.
     var moved = std.testing.tmpDir(.{});
     defer moved.cleanup();
@@ -2393,6 +2399,74 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try std.testing.expect(whole);
     // The Maker's and the configure's scratch were never made: no build ran.
     try std.testing.expectError(error.FileNotFound, carried.dir.access(io, "local/tmp", .{}));
+}
+
+/// The fixture's tests beside six programs they run, with `compiles` as its order.
+fn orderedFixture(a: std.mem.Allocator, dir: std.Io.Dir, compiles: []const u8) !void {
+    try fixture(a, dir);
+    try dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/helper.zig", .data = "pub fn main() void {}\n" });
+    try edit(a, dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    var helpers: [6]*std.Build.Step.Compile = undefined;
+        \\    for (&helpers, 0..) |*helper, nth| {
+        \\        helper.* = b.addExecutable(.{ .name = b.fmt("helper-{d}", .{nth}), .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/helper.zig"), .target = target, .optimize = optimize }) });
+        \\        if (nth != 5) step.dependOn(&b.addRunArtifact(helper.*).step);
+        \\    }
+        \\
+    );
+    try edit(a, dir, "build.zig", "        .tests = step,\n", try a.print("        .tests = step,\n        .compiles = {s},\n", .{compiles}));
+}
+
+test "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try orderedFixture(a, tmp.dir, ".{ .first = &.{tests}, .then = &.{ helpers[3], helpers[1] } }");
+    // The build reads its own graph as the gate left it, which is what Zig's build runner starts
+    // steps from, in whatever order its seed gives those that are ready.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(",
+        \\    if (b.user_input_options.contains("ci-compile-only")) {
+        \\        var others: usize = 0;
+        \\        var starting: usize = 0;
+        \\        for (b.top_level_steps.get("ci-test").?.step.dependencies.items) |dependency| {
+        \\            const compile = dependency.cast(std.Build.Step.Compile) orelse continue;
+        \\            var waits: usize = 0;
+        \\            for (dependency.dependencies.items) |on| waits += @intFromBool(on.cast(std.Build.Step.Compile) != null);
+        \\            if (compile == tests) {
+        \\                if (waits != 0) @panic("the suite's compile waits on another");
+        \\                continue;
+        \\            }
+        \\            others += 1;
+        \\            starting += @intFromBool(waits == 0);
+        \\            if ((compile == helpers[3] or compile == helpers[1]) and waits != 0) @panic("the longest of the rest are not ahead");
+        \\        }
+        \\        if (others < 5) @panic("the compile apart lacks the tests' programs");
+        \\        if (starting > 3) @panic("more compiles start beside the suite's than there are chains");
+        \\        std.debug.print("graph read: {d} others\\n", .{others});
+        \\    }
+        \\    preflight.addConsumerCheck(
+    );
+    const compiled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", "-j64" }), .cwd = .{ .dir = tmp.dir } });
+    const whole = command.succeeded(compiled) and std.mem.find(u8, compiled.stderr, "graph read: ") != null;
+    if (!whole) std.debug.print("{s}\n", .{compiled.stderr});
+    try std.testing.expect(whole);
+}
+
+test "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try orderedFixture(a, tmp.dir, ".{ .first = &.{tests}, .then = &.{ helpers[5], helpers[1], helpers[1] } }");
+    const refused = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    const named = !command.succeeded(refused) and std.mem.find(u8, refused.stderr, "compiles: the tests do not reach helper-5") != null and std.mem.find(u8, refused.stderr, "compiles: helper-1 is named twice") != null;
+    if (!named) std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(named);
 }
 
 test "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" {

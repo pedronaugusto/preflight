@@ -16,6 +16,7 @@ const held = @import("held.zig");
 const vm = @import("vm.zig");
 const parts = @import("parts.zig");
 const dealt = @import("dealt.zig");
+const compiling = @import("compiling.zig");
 const recording = @import("recording.zig");
 const own_options = @import("own_options.zig");
 const family = @import("family.zig");
@@ -83,6 +84,11 @@ pub const Config = struct {
     /// leave waiting on a side that never ran. A host step of such a binary runs where its
     /// tests do: on shard 1/n, or where `PREFLIGHT_SHARD` is unset.
     unsharded: []const *std.Build.Step.Compile = &.{},
+    /// The order a job that compiles the suite apart (`compile_timeout_minutes` in
+    /// ci/workflow.json) starts its compiles in: the suite's, `first`, as the job does, and the
+    /// rest in chains beside them, `then`'s ahead, longest first. Zig's own order is shuffled, so
+    /// a suite's compile began minutes late behind small ones (`compiling.zig`).
+    compiles: Compiles = .{},
     /// The project's own compiled glint rules: a module whose root declares
     /// `pub const rules: []const glint.ProjectRule`, given preflight's glint as its `glint`
     /// import. The lint and `fix` run them in the same glint run as glint's rules and those
@@ -95,6 +101,7 @@ pub const Config = struct {
 
 pub const Bench = bench.Bench;
 pub const Hardened = hardened.Profile;
+pub const Compiles = compiling.Compiles;
 pub const ReleaseFast = struct { artifact: []const u8, reason: []const u8 };
 
 pub const TestTimeout = record.TestTimeout;
@@ -714,15 +721,28 @@ fn underRunner(b: *std.Build, roots: [2]*std.Build.Step, profile: Hardened) [3]*
 /// step, where it is not the tests, the same way: hardened-tsan's build runs it. A sharded job's
 /// leaves out the runs another shard runs (`away_runs`, `dealt.zig`).
 fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool, away_runs: *const std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+    // In every build, so that a name the compile job could not order fails at the desk.
+    var under: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    everyStep(b, config.tests, &under);
+    compiling.refuse(b, config.tests, config.compiles, &under);
     if (!compile_only) {
         dealt.dependOnDealt(b, step, config.tests, away_runs);
         return;
     }
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     dependOnCompiles(b, step, config.tests, &reached);
+    compiling.order(b, step, config.compiles);
     const given = config.hardened orelse return;
     const own = b.top_level_steps.get(given.tsan_step) orelse return;
     if (&own.step != config.tests) compilesAlone(b, &own.step);
+}
+
+/// Every step under `step`, at any depth.
+fn everyStep(b: *std.Build, step: *std.Build.Step, found: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+    for (step.dependencies.items) |dependency| {
+        const entry = found.getOrPut(b.allocator, dependency) catch @panic("OOM");
+        if (!entry.found_existing) everyStep(b, dependency, found);
+    }
 }
 
 /// `step` made to build each compile it reached and run nothing of it: a step the planned compile

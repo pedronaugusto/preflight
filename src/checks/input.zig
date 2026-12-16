@@ -47,6 +47,8 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) R
 pub const Limit = enum {
     /// A record a tool of the family wrote (a fuzz finding, a lint list): small text.
     record,
+    /// A file of the system's own settings (apt's repositories, `machine.zig`): small text.
+    settings,
     /// A program the held git's build made, read for what it links, or a portable build the
     /// held git's store keeps: git's largest program is tens of MB, a portable build under 100.
     program,
@@ -59,7 +61,7 @@ pub const Limit = enum {
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
-            .record => 1024 * 1024,
+            .record, .settings => 1024 * 1024,
             .program => 512 * 1024 * 1024,
             .coverage => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,

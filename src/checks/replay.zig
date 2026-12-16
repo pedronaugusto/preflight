@@ -26,14 +26,16 @@ const Client = std.zig.Client.Message;
 pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
     var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
     const runs = std.Io.Dir.path.dirname(out) orelse return error.InvalidRecordPath;
-    var places: roots.Roots = .{ .cache = roots.cacheOf(runs), .package = "", .preflight = try std.process.executablePathAlloc(c.io, c.a) };
+    const cache = roots.cacheOf(runs);
+    var places: roots.Roots = .{ .cache = if (cache.len == 0) cache else try std.Io.Dir.path.resolveAlloc(c.a, &.{cache}), .package = "", .preflight = try std.process.executablePathAlloc(c.io, c.a) };
     var packages: std.ArrayList([]const u8) = .empty;
     for (given) |token| {
-        // The Maker gives a package's root as `<root>/.`.
+        // The Maker gives a package's root as `<root>/.`, and bay's development build has the
+        // package's as `<root>/.zig-cache/bay/../../.`.
         if (valueOf(token, format.Role.package)) |root| places.package = try std.Io.Dir.path.resolveAlloc(c.a, &.{root});
         if (valueOf(token, format.Role.other_package)) |root| try packages.append(c.a, try std.Io.Dir.path.resolveAlloc(c.a, &.{root}));
-        if (valueOf(token, format.Role.zig)) |root| places.zig = root;
-        if (valueOf(token, format.Role.zig_lib)) |root| places.zig_lib = root;
+        if (valueOf(token, format.Role.zig)) |root| places.zig = try std.Io.Dir.path.resolveAlloc(c.a, &.{root});
+        if (valueOf(token, format.Role.zig_lib)) |root| places.zig_lib = try std.Io.Dir.path.resolveAlloc(c.a, &.{root});
     }
     places.packages = packages.items;
     var namer: Namer = .{ .c = c, .places = places, .run = recorded.spec.name };
@@ -85,13 +87,13 @@ const Namer = struct {
 
     /// What the Maker resolved to a path, after `prefix` bytes of the argument's own.
     fn path(namer: *Namer, given: []const u8, prefix: usize) ![]const u8 {
-        const named = try namer.places.name(namer.c.a, given[prefix..], &namer.packages);
+        const named = try namer.places.name(namer.c.io, namer.c.a, given[prefix..], .path, &namer.packages);
         if (!roots.placed(named, 0)) namer.refuse(given[prefix..]);
         return std.mem.concat(namer.c.a, u8, &.{ given[0..prefix], named });
     }
 
     fn text(namer: *Namer, given: []const u8) ![]const u8 {
-        const named = try namer.places.name(namer.c.a, given, &namer.packages);
+        const named = try namer.places.name(namer.c.io, namer.c.a, given, .text, &namer.packages);
         if (try roots.stray(namer.c.io, named)) |outside| namer.refuse(outside);
         return named;
     }

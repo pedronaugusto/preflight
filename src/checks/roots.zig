@@ -5,6 +5,11 @@
 //! package's checkout, preflight's own program, Zig and its library. Another package a run names
 //! a file of is carried with the caches, as a replay's checkout has fetched none. A path in none
 //! of these is nowhere a replay can be sure of, so recording it is refused.
+//!
+//! A path is in the place it leads to, however it is written: each is resolved before it is
+//! matched. bay's development build takes the package as `../../.` from its own directory, so
+//! Zig gives every path in it as `<package>/.zig-cache/bay/../../<path>`, which read as written
+//! is in what a build makes.
 const std = @import("std");
 const builtin = @import("builtin");
 const src = @import("source.zig");
@@ -45,8 +50,8 @@ pub const Roots = struct {
         place: ?Place,
     };
 
-    /// The place `text` starts in, the deepest where one holds another (caches in a checkout).
-    fn within(roots: Roots, text: []const u8) ?Found {
+    /// The deepest place `text` is written in, where one holds another (caches in a checkout).
+    fn deepest(roots: Roots, text: []const u8) ?Found {
         var found: Found = .{ .root = "", .place = null };
         for (std.enums.values(Place)) |place| {
             const root = roots.at(place) orelse continue;
@@ -55,7 +60,13 @@ pub const Roots = struct {
         for (roots.packages) |root| if (root.len > found.root.len and under(root, text)) {
             found = .{ .root = root, .place = null };
         };
-        if (found.root.len == 0) return null;
+        return if (found.root.len == 0) null else found;
+    }
+
+    /// The place `text`, resolved, starts in; null for what a build makes in the package, which
+    /// no other job's checkout has.
+    fn within(roots: Roots, text: []const u8) ?Found {
+        const found = roots.deepest(text) orelse return null;
         if (found.place == .package) {
             const rest = text[found.root.len..];
             if (rest.len == 0 or !separator(rest[0])) return found;
@@ -69,27 +80,69 @@ pub const Roots = struct {
     /// `text` with each path in a place written from the place's name (`mark`), and one in
     /// another package from where the compile carries it, its root added to `named_packages`. What
     /// this writes has `/` on every system, as Windows reads it too and the replay may be another
-    /// system's; what follows the place stays as the run wrote it.
-    pub fn name(roots: Roots, a: std.mem.Allocator, text: []const u8, named_packages: *std.array_hash_map.String(void)) ![]const u8 {
+    /// system's; what follows the place stays as the run wrote it, but for a path written
+    /// through `.`, `..` or an empty name, which is written as it resolves.
+    pub fn name(roots: Roots, io: std.Io, a: std.mem.Allocator, text: []const u8, given: Given, named_packages: *std.array_hash_map.String(void)) ![]const u8 {
         var named: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < text.len) {
-            const found = (if (starts(text, i)) roots.within(text[i..]) else null) orelse {
+            if (!starts(text, i)) {
+                try named.append(a, text[i]);
+                i += 1;
+                continue;
+            }
+            if (roots.indirect(text[i..], given)) |written| {
+                const leads = try resolved(io, a, written);
+                if (roots.within(leads)) |found| {
+                    try put(a, &named, found, named_packages);
+                    try named.appendSlice(a, leads[found.root.len..]);
+                } else try named.appendSlice(a, written);
+                i += written.len;
+                continue;
+            }
+            const found = roots.within(text[i..]) orelse {
                 try named.append(a, text[i]);
                 i += 1;
                 continue;
             };
-            if (found.place) |place| {
-                try named.appendSlice(a, switch (place) {
-                    inline else => |known| mark(known),
-                });
-            } else {
-                try named_packages.put(a, found.root, {});
-                try named.appendSlice(a, try a.print("{s}/{s}", .{ comptime mark(.cache) ++ "/" ++ carried, try carriedName(a, found.root) }));
-            }
+            try put(a, &named, found, named_packages);
             i += found.root.len;
         }
         return named.items;
+    }
+
+    /// How an argument was given: as a path, the whole of it, or as text that may hold some.
+    pub const Given = enum { path, text };
+
+    /// The path `text` starts with, where it is whole and written through `.`, `..` or an empty
+    /// name: read as written it may start in another place than it leads to. Null for any other.
+    fn indirect(roots: Roots, text: []const u8, given: Given) ?[]const u8 {
+        if (!path.isAbsolute(text) or (text.len > 1 and separator(text[1]))) return null;
+        var end = text.len;
+        if (given == .text) {
+            // A place's own name may hold what ends a path in text, as a space does.
+            end = if (roots.deepest(text)) |found| found.root.len else 0;
+            while (end < text.len and (pathByte(text[end]) or separator(text[end]) or (builtin.target.os.tag == .windows and end == 1 and text[end] == ':'))) end += 1;
+        }
+        const written = text[0..end];
+        var names = std.mem.splitAny(u8, written, separators);
+        _ = names.first();
+        while (names.next()) |part| {
+            const last = names.peek() == null;
+            if ((part.len == 0 and !last) or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return written;
+        }
+        return null;
+    }
+
+    fn put(a: std.mem.Allocator, named: *std.ArrayList(u8), found: Found, named_packages: *std.array_hash_map.String(void)) !void {
+        if (found.place) |place| {
+            try named.appendSlice(a, switch (place) {
+                inline else => |known| mark(known),
+            });
+        } else {
+            try named_packages.put(a, found.root, {});
+            try named.appendSlice(a, try a.print("{s}/{s}", .{ comptime mark(.cache) ++ "/" ++ carried, try carriedName(a, found.root) }));
+        }
     }
 
     /// `text`, as `name` wrote it, with this job's places.
@@ -113,8 +166,43 @@ pub fn placed(named: []const u8, start: usize) bool {
     return named.len > start and named[start] == 0;
 }
 
+/// What divides a path's names on this system.
+const separators = if (builtin.target.os.tag == .windows) "/\\" else "/";
+
 fn separator(byte: u8) bool {
-    return byte == '/' or (builtin.target.os.tag == .windows and byte == '\\');
+    return std.mem.findScalar(u8, separators, byte) != null;
+}
+
+/// `written`, an absolute path, as the path it leads to, with no `.`, `..` or empty name, and
+/// its last separator where it has one. `..` after a link leaves the directory the link leads
+/// to, not the one that holds it, everywhere but on Windows, which resolves it as text.
+fn resolved(io: std.Io, a: std.mem.Allocator, written: []const u8) ![]const u8 {
+    const led = if (builtin.target.os.tag == .windows) null else try throughLinks(io, a, written);
+    const plain = try path.resolveAlloc(a, &.{led orelse written});
+    return if (separator(written[written.len - 1]) and !separator(plain[plain.len - 1])) std.mem.concat(a, u8, &.{ plain, "/" }) else plain;
+}
+
+/// `written` from where its last `..` leads, where a link before it leads that elsewhere than
+/// its text does; null where they agree, or where this machine has no such directory.
+fn throughLinks(io: std.Io, a: std.mem.Allocator, written: []const u8) !?[]const u8 {
+    var up: []const u8 = "";
+    var names = std.mem.splitScalar(u8, written, '/');
+    while (names.next()) |part| if (std.mem.eql(u8, part, "..")) {
+        up = written[0 .. names.index orelse written.len];
+    };
+    if (up.len == 0) return null;
+    const real = try realOf(io, a, up) orelse return null;
+    const read = try realOf(io, a, try path.resolveAlloc(a, &.{up})) orelse return null;
+    if (std.mem.eql(u8, real, read)) return null;
+    return try std.mem.concat(a, u8, &.{ real, "/", written[up.len..] });
+}
+
+fn realOf(io: std.Io, a: std.mem.Allocator, name: []const u8) !?[]const u8 {
+    return std.Io.Dir.cwd().realPathFileAlloc(io, name, a) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => return err,
+        // No such directory here, or one this user may not read: its text is what there is.
+        else => null,
+    };
 }
 
 /// Whether `text` starts with the path `root` or one under it.
@@ -137,7 +225,7 @@ test "the counts of a package built in another cache are placed in the caches, a
     // A cache of its own place, shared with other packages, and the package's own.
     for ([_][]const u8{ "/shared", "/w/relic/.zig-cache" }) |cache| {
         const roots: Roots = .{ .cache = cache, .package = "/w/relic", .preflight = "/p/preflight" };
-        const named = try roots.name(a, counts, &packages);
+        const named = try roots.name(std.testing.io, a, counts, .text, &packages);
         try std.testing.expectEqualStrings("--preflight-records=" ++ comptime mark(.cache) ++ "/preflight-counts", named);
         const there: Roots = .{ .cache = "/job/caches", .package = "/job/relic", .preflight = "/p/preflight" };
         try std.testing.expectEqualStrings("--preflight-records=/job/caches/preflight-counts", try there.fill(a, named));
@@ -297,11 +385,11 @@ test "a recorded path is written from the place it is in and filled with another
         .{ "/home/runner/work/relic/relic-2/x", "/home/runner/work/relic/relic-2/x" },
         .{ "plain", "plain" },
     }) |case| {
-        const named = try linux.name(a, case[0], &packages);
+        const named = try linux.name(std.testing.io, a, case[0], .text, &packages);
         try std.testing.expectEqualStrings(case[1], try mac.fill(a, named));
     }
     try std.testing.expectEqualDeep(linux.packages, packages.keys());
-    const named = try linux.name(a, "--zig=/opt/zig/zig", &packages);
+    const named = try linux.name(std.testing.io, a, "--zig=/opt/zig/zig", .text, &packages);
     try std.testing.expect(placed(named, "--zig=".len));
     try std.testing.expectError(error.NoZigForRun, (Roots{ .cache = "/c", .package = "/p", .preflight = "/f" }).fill(a, named));
     // Text given as an argument: a path this machine has, in no place, is refused; what only
@@ -312,4 +400,60 @@ test "a recorded path is written from the place it is in and filled with another
     try std.testing.expectEqual(null, try stray(std.testing.io, "/no/such/route"));
     try std.testing.expectEqual(null, try stray(std.testing.io, "/"));
     try std.testing.expectEqual(null, try stray(std.testing.io, named));
+}
+
+test "a path is in the place it leads to, however it is written: through bay's own directory in the package, out of a place, or through a link" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    // relic's ci 49775577887: bay's development build has the package as `../../.`.
+    const compile: Roots = .{ .cache = "/opt/caches", .package = "/w/my relic", .preflight = "/w/preflight", .packages = &.{"/w/my relic/zig-pkg/dep-1.0.0-abc"} };
+    const job: Roots = .{ .cache = "/job/caches", .package = "/job/relic", .preflight = "/job/preflight" };
+    const dep = try a.print("/job/caches/preflight-runs/packages/{s}", .{try carriedName(a, compile.packages[0])});
+    var packages: std.array_hash_map.String(void) = .empty;
+    for ([_][2][]const u8{
+        .{ "/w/my relic/.zig-cache/bay/../../.zig-cache/preflight-counts", "/job/caches/preflight-counts" },
+        .{ "/w/my relic/.zig-cache/bay/../../src/x.zig", "/job/relic/src/x.zig" },
+        .{ "/w/my relic/.zig-cache/bay/../../.", "/job/relic" },
+        .{ "/w/my relic/.zig-cache/bay/../../data/", "/job/relic/data/" },
+        .{ "/w/my relic/./src//x.zig", "/job/relic/src/x.zig" },
+        .{ "/w/my relic/.zig-cache/bay/../../zig-pkg/dep-1.0.0-abc/data", try a.print("{s}/data", .{dep}) },
+        .{ "/w/other/../preflight", "/job/preflight" },
+        // Names that hold dots and lead nowhere else are as written.
+        .{ "/w/my relic/src/..x/...", "/job/relic/src/..x/..." },
+    }) |case| {
+        // Given whole, then as text with what may stand around a path.
+        const whole = try compile.name(io, a, case[0], .path, &packages);
+        try std.testing.expect(placed(whole, 0));
+        try expectPath(a, case[1], try job.fill(a, whole));
+        const text = try compile.name(io, a, try a.print("--at={s},end", .{case[0]}), .text, &packages);
+        try expectPath(a, try a.print("--at={s},end", .{case[1]}), try job.fill(a, text));
+    }
+    try std.testing.expectEqualDeep(compile.packages, packages.keys());
+    // One that leads out of every place, or to what a build makes, is in none, whatever it
+    // starts in: it stays as written, for its refusal to name.
+    for ([_][]const u8{ "/w/my relic/../other/x", "/opt/caches/../x", "/w/my relic/src/../zig-out/x", "/w/my relic//.zig-cache/o/1" }) |outside| {
+        for (std.enums.values(Roots.Given)) |given| try std.testing.expectEqualStrings(outside, try compile.name(io, a, outside, given, &packages));
+    }
+    if (builtin.target.os.tag == .windows) return;
+    // `..` after a link leaves what it leads to: `package/link/../x` is `away/x`, in no place.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "package/src", "away/in" }) |sub| try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.symLink(io, "../away/in", "package/link", .{ .is_directory = true });
+    try tmp.dir.symLink(io, "../package/src", "away/back", .{ .is_directory = true });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const linked: Roots = .{ .cache = "/opt/caches", .package = try path.join(a, &.{ root, "package" }), .preflight = "/w/preflight" };
+    const out = try path.join(a, &.{ root, "package/link/../x" });
+    try std.testing.expectEqualStrings(out, try linked.name(io, a, out, .path, &packages));
+    const back = try linked.name(io, a, try path.join(a, &.{ root, "away/back/../x" }), .path, &packages);
+    try std.testing.expectEqualStrings("/job/relic/x", try job.fill(a, back));
+}
+
+/// Two paths alike but for the separator: what resolves one on Windows writes `\`.
+fn expectPath(a: std.mem.Allocator, expected: []const u8, actual: []const u8) !void {
+    const slashed = try a.dupe(u8, actual);
+    if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, slashed, '\\', '/');
+    try std.testing.expectEqualStrings(expected, slashed);
 }

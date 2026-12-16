@@ -2234,6 +2234,45 @@ const replayed_caller =
     \\
 ;
 
+/// The replayed package's build, developed with bay: what it ships is `build`'s, and `dev` wires
+/// its tests, a run that names a program, one that names another's, and one that reads files.
+const replayed_build =
+    \\const std = @import("std");
+    \\
+    \\pub fn build(b: *std.Build) void {
+    \\    const target = b.standardTargetOptions(.{});
+    \\    const optimize = b.standardOptimizeOption(.{});
+    \\    _ = b.addModule("preflight_sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+    \\}
+    \\
+    \\pub fn dev(b: *std.Build, tools: type) void {
+    \\    const target = b.standardTargetOptions(.{});
+    \\    const optimize = b.standardOptimizeOption(.{});
+    \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
+    \\    const step = b.step("test", "Run the sample tests");
+    \\    // relic's helpers (ci 49490306037): its macOS shard 2/2 compiled the programs its run names
+    \\    // for 3.5 minutes before its tests, as the compile carried none of them.
+    \\    const helper = b.addExecutable(.{ .name = "sample-helper", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/helper.zig"), .target = target, .optimize = optimize }) });
+    \\    const caller = b.addExecutable(.{ .name = "sample-caller", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/caller.zig"), .target = target, .optimize = optimize }) });
+    \\    const run = b.addRunArtifact(b.addTest(.{ .root_module = package.module("preflight_sample") }));
+    \\    run.addPrefixedFileArg("--preflight-env=SAMPLE_HELPER=", helper.getEmittedBin());
+    \\    step.dependOn(&run.step);
+    \\    const calls = b.addRunArtifact(caller);
+    \\    calls.addArtifactArg(helper);
+    \\    calls.expectStdOutEqual("helper ran\n");
+    \\    step.dependOn(&calls.step);
+    \\    const reader = b.addExecutable(.{ .name = "sample-reader", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/reader.zig"), .target = target, .optimize = optimize }) });
+    \\    const reads = b.addRunArtifact(reader);
+    \\    reads.addFileArg(package.path("ci/given.txt"));
+    \\    reads.addFileArg(b.dependency("shakedown", .{}).path("build.zig"));
+    \\    reads.setCwd(package.path("ci"));
+    \\    reads.expectStdOutEqual("read\n");
+    \\    step.dependOn(&reads.step);
+    \\    tools.preflight.addCi(b, package.builder, .{ .tests = step });
+    \\}
+    \\
+;
+
 /// Reads the files it is given and `given.txt` where it runs.
 const replayed_reader =
     \\const std = @import("std");
@@ -2305,27 +2344,14 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
-    // relic's helpers (ci 49490306037): its macOS shard 2/2 compiled the programs its run names
-    // for 3.5 minutes before its tests, as the compile carried none of them.
-    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
-        \\    const helper = b.addExecutable(.{ .name = "sample-helper", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/helper.zig"), .target = target, .optimize = optimize }) });
-        \\    const caller = b.addExecutable(.{ .name = "sample-caller", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/caller.zig"), .target = target, .optimize = optimize }) });
-        \\    const run = b.addRunArtifact(tests);
-        \\    run.addPrefixedFileArg("--preflight-env=SAMPLE_HELPER=", helper.getEmittedBin());
-        \\    step.dependOn(&run.step);
-        \\    const calls = b.addRunArtifact(caller);
-        \\    calls.addArtifactArg(helper);
-        \\    calls.expectStdOutEqual("helper ran\n");
-        \\    step.dependOn(&calls.step);
-        \\    const reader = b.addExecutable(.{ .name = "sample-reader", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/reader.zig"), .target = target, .optimize = optimize }) });
-        \\    const reads = b.addRunArtifact(reader);
-        \\    reads.addFileArg(b.path("ci/given.txt"));
-        \\    reads.addFileArg((b.dependencyLazy("shakedown", .{}) catch return).path("build.zig"));
-        \\    reads.setCwd(b.path("ci"));
-        \\    reads.expectStdOutEqual("read\n");
-        \\    step.dependOn(&reads.step);
-        \\
-    );
+    // Developed with bay, as every package of the family is: its development build has the
+    // package as `../..` from its own directory, so each path in it goes through there and back
+    // (relic's ci 49775577887, which refused the first).
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = replayed_build });
+    const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
+    const wired = try std.mem.replaceOwned(u8, a, manifest, ".dependencies = ", ".dependencies = .{}, .dev_dependencies = ");
+    try std.testing.expect(!std.mem.eql(u8, manifest, wired));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, a, wired, ", .lazy = true", "") });
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
     // The caches' root, as a hosted compile and its jobs hold it: the package's compile cache
     // under it, carried whole; Zig's global cache stays the run's, as it holds nothing a run reads.
@@ -2342,6 +2368,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     var compile = try env.clone(a);
     try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
     try compile.put("PREFLIGHT_RECORD", "true");
+    try compile.put("BAY", try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a));
     try compile.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "local" }));
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });

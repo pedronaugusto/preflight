@@ -73,6 +73,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A suite compiled apart records a path by where it leads, however it is written: each is resolved before it is matched to a place its jobs have. bay's development build gives every path in the package as `<package>/.zig-cache/bay/../../<path>`, which was read as what a build makes there and refused: each compile job of a package developed with bay failed (relic's ci 49775577887, `PathInNoPlace`). A path that starts in the package and leads out of it is now refused.
 - `ci-check` compiles none of preflight's own program. `check` runs it, to compile the other targets and the options' values, and where a package has a `check` of its own `ci-check` took the program from those runs: every build of the release tier's cross job compiled or analyzed preflight beside the package, its largest compile (warp's nightly 49711383016, 19 builds, out of time), and so did each target a `check` at hand compiles.
 - `ci-coverage` runs the tests the package gives `addCi`, which are those it instruments, where it ran the package's `test` step: one that holds more (bay's, its release tests too) failed to compile them, `no module named 'preflight_coverage'`.
 - Builds run side by side (the cross builds, the options' compiles) no longer crash preflight when a process one of them left still holds its output two seconds after it ended: the output's forwarding used the worker's memory after the worker had freed it.

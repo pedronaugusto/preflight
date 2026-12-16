@@ -107,6 +107,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "an extra check beside the lint runs and passes" },
     .{ .part = 2, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, and an option it does not declare" },
     .{ .part = 2, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
+    .{ .part = 1, .name = "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" },
     .{ .part = 1, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 1, .name = "hosted output appends to existing records" },
     .{ .part = 3, .name = "compiled caches never skip a second CI execution" },

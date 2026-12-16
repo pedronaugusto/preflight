@@ -403,16 +403,15 @@ const Steps = struct {
         // the target, for glint's compiled roots; its jobs run in its sample), has no other target.
         const own_check: ?*std.Build.Step = if (b.top_level_steps.get("check")) |own| &own.step else null;
         const check = own_check orelse configure.claim(b, "check", "Compile, without linking or running, the tests, the programs they run, the benchmarks and the public modules, and the package for every configured target");
-        const targets: ?*std.Build.Step = if (b.available_options_map.contains("target") and b.available_options_map.contains("optimize")) step: {
+        if (b.available_options_map.contains("target") and b.available_options_map.contains("optimize")) {
             const run = executable.run(b);
             run.addArgs(&.{ "targets", "--zig-exe", b.graph.zig_exe });
             run.setCwd(package.path("."));
             run.has_side_effects = true;
             check.dependOn(&run.step);
-            break :step &run.step;
-        } else null;
+        }
         steps.optionsCompile(b, package, executable, check);
-        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .targets = targets, .check = own_check, .semantic = steps.semantic });
+        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .check = own_check, .semantic = steps.semantic });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         addCommandSteps(b, package, executable, config);

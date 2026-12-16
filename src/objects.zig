@@ -14,27 +14,29 @@ const std = @import("std");
 /// their optimizing compile takes longer than all the rest of a target, and a
 /// benchmark's Debug object holds what a target accepts of its source. The
 /// release tier's Linux ReleaseFast suite compiles and runs each once.
-/// `targets` is `check`'s compile of the other targets, which runs builds of its own: no
-/// projection reaches into it. `check` is the development build's own, null where preflight's is the step.
+/// `program` is the source of preflight's own program. The steps a package's graph holds run it
+/// (`check`'s compiles of the other targets and of the options' values), and it is none of the
+/// package's: no projection takes it from a run, or every target's check compiled preflight
+/// beside the package. `check` is the development build's own, null where preflight's is the step.
 /// `semantic` (`-Dci-semantic`) analyzes each object without emitting it (`-fno-emit-bin`): the
 /// release tier's cross job checks every target so, in Debug and in ReleaseSmall, and builds
 /// one per CPU no suite builds, which alone compiles inline assembly and C sources. An object
 /// whose file a module reads (a helper program a test names by path) is still emitted.
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, targets: ?*std.Build.Step, check: ?*std.Build.Step, semantic: bool = false };
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
     const links = steps.links;
-    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .skip = steps.targets, .semantic = steps.semantic };
+    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = steps.program, .semantic = steps.semantic };
     projection.collect(tests, links);
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .debug = true, .semantic = steps.semantic };
+        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = steps.program, .debug = true, .semantic = steps.semantic };
         debug.collect(bench, links);
     }
-    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .skip = steps.targets, .libc = true, .semantic = steps.semantic };
+    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = steps.program, .libc = true, .semantic = steps.semantic };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
         const object = b.addObject(.{ .name = "ci-root", .root_module = projection.module(module) });
@@ -51,8 +53,8 @@ const Projection = struct {
     b: *std.Build,
     objects: *std.Build.Step,
     sdk: ?[]const u8,
-    /// `check`'s compile of the other targets: builds of its own, never projected.
-    skip: ?*std.Build.Step,
+    /// The source of preflight's own program, which a run of it brings into no projection.
+    program: std.Build.LazyPath,
     /// Compile every module in Debug, whatever the graph asks.
     debug: bool = false,
     /// Link libc in every module: the tests alone, each where Zig ships the
@@ -70,7 +72,6 @@ const Projection = struct {
     /// `links`: where the compiles found go to be linked, null for a
     /// projection that only compiles.
     fn collect(p: *Projection, step: *std.Build.Step, links: ?*std.Build.Step) void {
-        if (step == p.skip) return;
         const entry = p.steps.getOrPut(p.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
         if (step.cast(std.Build.Step.Compile)) |compiled| {
@@ -80,7 +81,19 @@ const Projection = struct {
             p.objects.dependOn(&p.artifact(compiled).step);
             return;
         }
-        for (step.dependencies.items) |dependency| p.collect(dependency, links);
+        const runs = step.cast(std.Build.Step.Run) != null;
+        for (step.dependencies.items) |dependency| {
+            if (runs and p.ownProgram(dependency)) continue;
+            p.collect(dependency, links);
+        }
+    }
+
+    /// Whether `step` compiles preflight's own program.
+    fn ownProgram(p: *const Projection, step: *std.Build.Step) bool {
+        const compiled = step.cast(std.Build.Step.Compile) orelse return false;
+        const root = compiled.root_module.root_source_file orelse return false;
+        if (root != .src_path) return false;
+        return root.src_path.owner == p.program.src_path.owner and std.mem.eql(u8, root.src_path.sub_path, p.program.src_path.sub_path);
     }
 
     /// Whether Zig ships a libc for the module's target, which a module

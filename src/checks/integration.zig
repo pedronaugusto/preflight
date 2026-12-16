@@ -1501,6 +1501,41 @@ test "a package whose suites compile apart lints on a machine of another archite
     try std.testing.expect(command.succeeded(result));
 }
 
+test "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The sample has a `check` of its own, which preflight's compiles of the other targets and of
+    // the options' values join: each of warp's 19 cross builds compiled preflight so (nightly run
+    // 49711383016). `holds-program` fails by what `ci-check` depends on, and compiles none of it.
+    const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
+    try edit(a, tmp.dir, "build.zig", consumer, consumer ++
+        \\    const holds = b.step("holds-program", "Fail where ci-check compiles preflight's program, or check runs none");
+        \\    if (compiles(&b.top_level_steps.get("ci-check").?.step)) holds.dependOn(&b.addFail("ci-check compiles preflight").step);
+        \\    if (!compiles(&b.top_level_steps.get("check").?.step)) holds.dependOn(&b.addFail("check runs no preflight").step);
+        \\
+    );
+    const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        script,
+        \\
+        \\fn compiles(step: *std.Build.Step) bool {
+        \\    if (step.cast(std.Build.Step.Compile)) |compile| if (std.mem.eql(u8, compile.name, "preflight-checks")) return true;
+        \\    for (step.dependencies.items) |needed| if (compiles(needed)) return true;
+        \\    return false;
+        \\}
+        \\
+    }) });
+    // Given no preflight, as a build at hand and each of `check`'s own is.
+    const held = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-program" }, .cwd = .{ .dir = tmp.dir } });
+    if (!command.succeeded(held)) std.debug.print("{s}\n", .{held.stderr});
+    try std.testing.expect(command.succeeded(held));
+}
+
 test "a manifest whose version is not the changelog's newest release fails the lint by name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

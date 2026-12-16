@@ -144,11 +144,12 @@
             .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
         },
         // The machines' gzip (vm/gzip.zig) and FreeBSD's image layer (vm/freebsd.zig): the family's
-        // codecs, pinned as bay pins them, which bay requires of one version in one graph; lazy,
-        // fetched by a build that boots a machine and by preflight's own.
+        // codecs. Ahead of the warp bay and hold pin, whose xz decoder can stop at overlapping memory:
+        // bay builds the graph with the newest commit pinned, this one. Lazy, fetched by a build
+        // that boots a machine and by preflight's own.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
-            .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
+            .url = "git+https://github.com/pedronaugusto/warp#4fbe707af63ee63fd364ed265f5bc0d716088d87",
+            .hash = "warp-0.5.1-JASxFZF0MQDU4dqo24XmOAcV1aGP5MTCs_BXXv9Sqh2P",
             .lazy = true,
         },
         .hold = .{

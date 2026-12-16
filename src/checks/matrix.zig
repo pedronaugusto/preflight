@@ -1414,6 +1414,48 @@ pub fn runsOn(os: []const u8, tag: std.Target.Os.Tag, arch: std.Target.Cpu.Arch)
     return system.os == tag and system.arch == arch;
 }
 
+/// `options`, those of a job on the hosted runner `os`, as a machine of CPU `arch` configures
+/// the job's build to read it (the lint's `hostedRefusals`): without a `-Dcpu` that comes with
+/// no `-Dtarget` where the runner is of another architecture. It names a CPU of the runner's,
+/// the plan's floor for a suite compiled apart (`kindCpu`), and Zig refuses a build given one
+/// its architecture has none of (`unknown CPU: "x86_64_v3"` on an aarch64 Mac).
+pub fn optionsOn(a: std.mem.Allocator, options: []const []const u8, os: []const u8, arch: std.Target.Cpu.Arch) ![]const []const u8 {
+    const foreign = if (runnerSystem(os)) |system| system.arch != arch else false;
+    const targeted = for (options) |option| {
+        if (std.mem.startsWith(u8, option, "-Dtarget=")) break true;
+    } else false;
+    if (!foreign or targeted) return options;
+    var kept: std.ArrayList([]const u8) = .empty;
+    for (options) |option| if (!std.mem.startsWith(u8, option, "-Dcpu=")) try kept.append(a, option);
+    return kept.items;
+}
+
+test "a job's CPU is its runner's: a machine of another architecture reads the job's build without it, and keeps one given with a target" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"compile_timeout_minutes\":19}");
+    var dropped: usize = 0;
+    for (std.enums.values(Tier)) |tier| for (try plan(a, config, tier)) |job| {
+        var options: std.ArrayList([]const u8) = .empty;
+        var words = std.mem.tokenizeScalar(u8, job.args, ' ');
+        while (words.next()) |word| try options.append(a, word);
+        for ([_]std.Target.Cpu.Arch{ .aarch64, .x86_64 }) |arch| {
+            const read = try optionsOn(a, options.items, job.os, arch);
+            const given = std.mem.count(u8, job.args, "-Dcpu=");
+            const floor = given == 1 and job.target == null and std.mem.find(u8, job.args, "-Dtarget=") == null;
+            if (floor and runnerSystem(job.os).?.arch != arch) {
+                dropped += 1;
+                try std.testing.expectEqual(options.items.len - 1, read.len);
+                for (read) |option| try std.testing.expect(!std.mem.startsWith(u8, option, "-Dcpu="));
+            } else try std.testing.expectEqual(options.items.len, read.len);
+        }
+    };
+    try std.testing.expect(dropped > 0);
+    const named: []const []const u8 = &.{ "-Dtarget=x86_64-linux-gnu", "-Dcpu=x86_64_v3" };
+    try std.testing.expectEqual(named.len, (try optionsOn(a, named, hosts[0], .aarch64)).len);
+}
+
 test "a host refusal counts against the jobs of runners of the machine's own system and CPU, not another CPU's" {
     // The FreeBSD machine runs under KVM on ubuntu-latest, x86_64: an aarch64 Linux host's
     // build refuses it, and the lint there reads none of that job's refusals.

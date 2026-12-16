@@ -472,7 +472,9 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
                 c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
             }
         }
-        try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, declared.items), job.step);
+        // A job's CPU is its runner's, which this machine may be another architecture than.
+        const options = try checks.matrix.optionsOn(c.a, declared.items, job.os, builtin.target.cpu.arch);
+        try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), job.step);
     };
 }
 

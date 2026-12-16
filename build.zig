@@ -198,6 +198,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
     .{ .part = 2, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
+    .{ .part = 1, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },
     .{ .part = 2, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
     .{ .part = 2, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" },
     .{ .part = 2, .name = "an extra check's build takes the preflight the lint's was given, and compiles none" },

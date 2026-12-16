@@ -1394,6 +1394,24 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     };
 }
 
+test "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The plan gives its x86_64 runners' suites `-Dcpu=x86_64_v3`, a CPU no aarch64 Mac has.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"sdk_targets\": [], \"compile_timeout_minutes\": 19}" });
+    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(command.succeeded(formatted));
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir } });
+    errdefer std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "unknown CPU") == null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase the hosted jobs' configured builds") != null);
+    try std.testing.expect(command.succeeded(result));
+}
+
 test "a manifest whose version is not the changelog's newest release fails the lint by name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

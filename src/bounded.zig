@@ -62,10 +62,15 @@ pub const Ended = union(enum) {
 /// that is ending lets go well within it, as the test runner's supervisor allows.
 const release: std.Io.Duration = .fromSeconds(2);
 
-/// Runs `command` under its bound. `gpa` holds what the forwarding of its output needs; when a
-/// process outside the tree (one that made a session of its own) still holds that output past
-/// `release`, the forwarding is left to end with this process, and what it holds with it.
-pub fn run(io: std.Io, gpa: std.mem.Allocator, command: Command) !Ended {
+/// What the forwarding of a run's output needs, this process's own: forwarding left to itself
+/// (`run`) uses it after the run has returned, when a caller's memory may be gone (a worker's
+/// arena, `checks.command.SideBySide`).
+const forwarding = std.heap.smp_allocator;
+
+/// Runs `command` under its bound. When a process outside the tree (one that made a session of
+/// its own) still holds the run's output past `release`, the forwarding is left to end with this
+/// process, and what it holds with it.
+pub fn run(io: std.Io, command: Command) !Ended {
     const wait = watchdog.bound(io, command.limit, command.deadline);
     const bounded = command.limit != null or command.deadline != null;
     if (wait.job) |left| if (left.nanoseconds == 0) {
@@ -83,8 +88,8 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, command: Command) !Ended {
         .start_suspended = builtin.target.os.tag == .windows,
     });
     const tree = try process_tree.Tree.hold(&child);
-    const output = try gpa.create(Output);
-    output.* = .{ .io = io, .gpa = gpa, .whole = command.whole };
+    const output = try forwarding.create(Output);
+    output.* = .{ .io = io, .whole = command.whole };
     // The pipes are the forwarding's: `wait` closes what the child still names.
     const streams = [2]std.Io.File{ child.stdout.?, child.stderr.? };
     child.stdout = null;
@@ -114,7 +119,7 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, command: Command) !Ended {
         for (forwarders) |thread| thread.join();
         for (streams) |stream| stream.close(io);
     }
-    defer if (!held) gpa.destroy(output);
+    defer if (!held) forwarding.destroy(output);
     if (watch.expired.load(.acquire)) {
         try say(command, watch.ending, wait, output.lastLine());
         return .expired;
@@ -221,8 +226,7 @@ const Output = struct {
     /// Set once both streams have ended.
     ended: std.Io.Event = .unset,
     open: std.atomic.Value(u8) = .init(2),
-    /// Holds each stream's output for its forwarder until it ends (`Command.whole`).
-    gpa: std.mem.Allocator,
+    /// Whether each stream's output is held for its forwarder until it ends (`Command.whole`).
     whole: bool,
 
     const tail_len = 4096;
@@ -232,7 +236,7 @@ const Output = struct {
         var buffer: [4096]u8 = undefined;
         // A stream this process can no longer write loses only the copy: the tail keeps the rest.
         var copying = true;
-        var held: whole_output.Held = .init(output.gpa, output.whole);
+        var held: whole_output.Held = .init(forwarding, output.whole);
         defer held.deinit();
         while (true) {
             // The stream's end and a read that fails alike end the forwarding.

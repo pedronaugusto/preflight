@@ -1081,7 +1081,7 @@ fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const environ = child.environ_map orelse c.environ_map;
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
-    const ended = try bounded.run(c.io, c.a, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .measure = c.peak != null, .whole = child.whole });
+    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .measure = c.peak != null, .whole = child.whole });
     // The bound runs it with std; the context holds how it ended as conduit's runs say it.
     if (c.ended) |slot| slot.* = if (ended == .exited) switch (ended.exited.term) {
         .exited => |code| .{ .exited = code },

@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
         try environ.put("PATH", joined);
     }
     const deadline = watchdog.parseDeadline(environ.get("PREFLIGHT_DEADLINE")) catch fail("preflight-bound: PREFLIGHT_DEADLINE is no whole number of seconds\n", .{});
-    const ended = bounded.run(io, init.gpa, .{
+    const ended = bounded.run(io, .{
         .name = given.step,
         .argv = given.argv,
         .environ_map = environ,

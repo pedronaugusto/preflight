@@ -253,10 +253,10 @@ pub fn dev(b: *std.Build, _: type) void {
     const fixtures = b.option(bool, "fixtures", "Run the integration tests, which build fixture packages, and warm their fixtures first; false leaves both out (the release tier's run)") orelse true;
     // One fixed part of them (`suite_parts`), as a nightly job runs it: the suite compiled with
     // that part's names, and the units in a binary of their own beside the first part.
-    const part = suitePart(b, test_step, b.option([]const u8, "suite-part", "Run one fixed part of the integration tests, 1/3, 2/3 or 3/3 (the Windows nightly jobs'), and the units with the first"));
+    const part = b.option(Part, "suite-part", "Run one fixed part of the integration tests, 1/3, 2/3 or 3/3 (the Windows nightly jobs'), and the units with the first");
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = if (part) |given| partNames(b, given) else test_filters });
     tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures));
-    const units: ?*std.Build.Step.Compile = if (part) |given| (if (given.index == 1) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null) else null;
+    const units: ?*std.Build.Step.Compile = if (part) |given| (if (given.index() == 1) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null) else null;
     if (units) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, false));
     const options = b.addOptions();
     options.addOptionPathUntracked("root", package.path("."));
@@ -463,22 +463,18 @@ pub fn dev(b: *std.Build, _: type) void {
     if (held_checks == null) verify.dependOn(&executable.step);
 }
 
-/// A part of `suite_parts` (`-Dsuite-part`), `index` of `count`; null when none is asked for.
-/// Any other value fails the tests' build by name.
-const Part = struct { index: u8, count: u8 };
-fn suitePart(b: *std.Build, tests: *std.Build.Step, given: ?[]const u8) ?Part {
-    const text = given orelse return null;
-    const slash = std.mem.findScalar(u8, text, '/');
-    const index = if (slash) |at| std.fmt.parseUnsigned(u8, text[0..at], 10) catch 0 else 0;
-    const count = if (slash) |at| std.fmt.parseUnsigned(u8, text[at + 1 ..], 10) catch 0 else 0;
-    if (count != 3 or index < 1 or index > count) {
-        // On the tests, which every step that runs them reaches: on the install step, `ci-test`
-        // given a part that is none ran the whole suite.
-        tests.dependOn(&b.addFail(b.fmt("-Dsuite-part={s}: a part is 1/3, 2/3 or 3/3", .{text})).step);
-        return null;
+/// A part of `suite_parts` (`-Dsuite-part`). Any other value is no value of the option's, so Zig
+/// refuses the build before it runs a step: a step that failed by name left the rest of the suite
+/// to run whole first.
+const Part = enum {
+    @"1/3",
+    @"2/3",
+    @"3/3",
+
+    fn index(part: Part) u8 {
+        return @as(u8, @backingInt(part)) + 1;
     }
-    return .{ .index = index, .count = count };
-}
+};
 
 /// The integration tests a warm run serves alone, which only the part holding them runs.
 const developed_test = "a package developed with bay runs the gate from dev, and its consumers fetch none of it";
@@ -487,14 +483,14 @@ const tsan_test = "toolchain TSan executes a native consumer and detects an inte
 /// Whether `part` runs the integration test `name`; every part does with no part asked for.
 fn partHolds(part: ?Part, name: []const u8) bool {
     const given = part orelse return true;
-    for (suite_parts) |entry| if (std.mem.eql(u8, entry.name, name)) return entry.part == given.index;
+    for (suite_parts) |entry| if (std.mem.eql(u8, entry.name, name)) return entry.part == given.index();
     @panic("a warm run names a test suite_parts does not hold");
 }
 
 /// The names of `part`'s integration tests, as Zig filters them.
 fn partNames(b: *std.Build, part: Part) []const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    for (suite_parts) |entry| if (entry.part == part.index) names.append(b.allocator, entry.name) catch @panic("OOM");
+    for (suite_parts) |entry| if (entry.part == part.index()) names.append(b.allocator, entry.name) catch @panic("OOM");
     return names.items;
 }
 

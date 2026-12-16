@@ -94,3 +94,7 @@ test "the build helper names a run's part with the runner's own argument" {
     try std.testing.expectEqualStrings(order.part_flag, @import("parts.zig").flag);
     try std.testing.expectEqualStrings(order.records_flag, @import("parts.zig").records_flag);
 }
+
+test {
+    _ = @import("printed_test.zig");
+}

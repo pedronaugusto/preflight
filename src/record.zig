@@ -135,7 +135,7 @@ pub const records_dir = recorded.counts_directory;
 /// The modules this file gives a test's root module for preflight's runner, by their names
 /// there: the runner's, never the code under test, which a coverage build instruments alone
 /// (`coverage.zig`).
-pub const runner_imports = [_][]const u8{ "preflight_timings", "preflight_order", "preflight_watchdog", "preflight_cputime", "preflight_runner_options", "preflight_default_test_runner", "preflight_quarantine" };
+pub const runner_imports = [_][]const u8{ "preflight_timings", "preflight_order", "preflight_watchdog", "preflight_cputime", "preflight_printed", "preflight_runner_options", "preflight_default_test_runner", "preflight_quarantine" };
 
 /// Gives the test artifact `run` runs preflight's runner and its modules,
 /// and the run its watchdog, shard and count record.
@@ -157,6 +157,7 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         artifact.root_module.addAnonymousImport("preflight_order", .{ .root_source_file = context.pkg.path("src/order.zig") });
         artifact.root_module.addAnonymousImport("preflight_watchdog", .{ .root_source_file = context.pkg.path("src/watchdog.zig") });
         artifact.root_module.addAnonymousImport("preflight_cputime", .{ .root_source_file = context.pkg.path("src/runner/cputime.zig") });
+        artifact.root_module.addAnonymousImport("preflight_printed", .{ .root_source_file = context.pkg.path("src/runner/printed.zig") });
         const runner = b.addOptions();
         // The generated options schema is raw u64, validated by TestTimeout.duration and
         // wrapped by the runner.

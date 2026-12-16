@@ -124,6 +124,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
     .{ .part = 3, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 2, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
+    .{ .part = 2, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker" },
     .{ .part = 2, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
     .{ .part = 3, .name = "a step other than the tests step that runs the tests' run runs every test in a hosted job" },
     .{ .part = 1, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },

@@ -10,6 +10,7 @@ const order_module = @import("preflight_order");
 const options = @import("preflight_runner_options");
 const bound = @import("preflight_watchdog");
 const inbound = @import("runner/input.zig");
+const Printed = @import("preflight_printed").Printed;
 const process_tree = @import("runner/tree.zig");
 const dispatch = @import("runner/dispatch.zig");
 const cpu_time = @import("preflight_cputime");
@@ -835,7 +836,8 @@ const Supervisor = struct {
         child.stderr = null;
         defer output.close(sio);
         const stderr = std.Io.File.stderr();
-        var forwarding = try sio.concurrent(pump, .{ sio, output, stderr, .none });
+        var printed: Printed = .{};
+        var forwarding = try sio.concurrent(pump, .{ sio, output, stderr, &printed, .none });
         // Everything the tests' process wrote is in the pipe once it has
         // ended. The forwarding stops then, losing nothing it read, and the
         // rest is read here, until the pipe ends or stays quiet for `release`
@@ -849,7 +851,7 @@ const Supervisor = struct {
         const held = switch (forwarded) {
             .ended => false,
             .quiet => unreachable, // forwarding has no quiet bound
-            .canceled => try pump(sio, output, stderr, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
+            .canceled => try pump(sio, output, stderr, &printed, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
         };
         if (held) try nameHolders(sio, output, stderr);
         // The tests' output is through first: a failed answering is the run's error after it.
@@ -1007,10 +1009,14 @@ const Supervisor = struct {
 
     /// Forwards `from` to `to` until `from` ends, nothing comes for `quiet`
     /// (`.none`: never), or the task is canceled. Every byte read is written
-    /// however it stops: a read is canceled through its batch, which still
+    /// however it stops, bytes that are no text as their count (`printed`, which a pump that
+    /// goes on from a canceled one takes over): a read is canceled through its batch, which still
     /// yields a read that completed as it was canceled, and the write that
     /// follows is never canceled.
-    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, quiet: std.Io.Timeout) !Pumped {
+    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, printed: *Printed, quiet: std.Io.Timeout) !Pumped {
+        var out_buffer: [4096]u8 = undefined;
+        var out = to.writerStreaming(sio, &out_buffer);
+        const w = &out.interface;
         var buffer: [4096]u8 = @splat(0);
         const data: [1][]u8 = .{&buffer};
         var storage: [1]std.Io.Operation.Storage = undefined;
@@ -1027,12 +1033,24 @@ const Supervisor = struct {
             const protection = sio.swapCancelProtection(.blocked);
             defer _ = sio.swapCancelProtection(protection);
             if (stop != null) batch.cancel(sio);
-            const read = batch.next() orelse return stop orelse error.ReadVanished;
+            const read = batch.next() orelse {
+                // A canceled pump is followed by one that reads the rest.
+                if (stop == .quiet) {
+                    try printed.end(w);
+                    try w.flush();
+                }
+                return stop orelse error.ReadVanished;
+            };
             const n = read.result.file_read_streaming catch |err| switch (err) {
-                error.EndOfStream => return .ended,
+                error.EndOfStream => {
+                    try printed.end(w);
+                    try w.flush();
+                    return .ended;
+                },
                 else => |e| return e,
             };
-            try to.writeStreamingAll(sio, buffer[0..n]);
+            try printed.write(w, buffer[0..n]);
+            try w.flush();
             // Bytes came, so it was not quiet; a cancel still stops here.
             if (stop == .canceled) return .canceled;
         }

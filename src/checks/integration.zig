@@ -2663,6 +2663,33 @@ test "a dispatched test that crashes its worker fails alone, with what it wrote,
     for (names, 1..) |name, i| try std.testing.expectEqualStrings(try a.print("case-{d}", .{i}), name);
 }
 
+test "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A comparison with what was no longer text, as one with freed memory printed 80 MB of it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "compares memory" { try std.testing.expectEqualStrings("expected text", &@as([9000]u8, @splat(0))); }
+        \\test "passes" {}
+        \\
+    });
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } }) |args| {
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args), .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(!command.succeeded(result));
+        for ([_][]const u8{ "compares memory", "expected text", " bytes that are no text]" }) |said| {
+            if (std.mem.find(u8, result.stderr, said) != null) continue;
+            std.log.err("the run did not say `{s}`: {d} bytes, {d} of them zero", .{ said, result.stderr.len, std.mem.countScalar(u8, result.stderr, 0) });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expectEqual(@as(usize, 0), std.mem.countScalar(u8, result.stderr, 0));
+    }
+}
+
 test "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

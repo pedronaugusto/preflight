@@ -61,9 +61,10 @@ pub const Instrumented = struct { bytes: []const u8, counters: u32, lines: []con
 
 const Kind = enum { body, excluded, container };
 const Region = struct { start: u32, end: u32, kind: Kind };
-/// Text put in at `at`; at one offset, by `order`. A closer that ends a statement's arm takes
-/// the statement's `;` into the arm's block (`semicolon`).
-const Insert = struct { at: u32, order: i64, text: []const u8, semicolon: bool = false };
+/// Text put in at `at`; at one offset, by `order`. `closes`: the arm it closes the block of, a
+/// statement there, whose `;` it writes where Zig's grammar takes one (`takesSemicolon`).
+/// `semicolon`: the source's own `;` is at `at` and goes inside the block.
+const Insert = struct { at: u32, order: i64, text: []const u8, semicolon: bool = false, closes: ?Ast.Node.Index = null };
 /// `owner`: the block or branch the counter is of, which holds none where Zig refuses this one.
 const Counter = struct { owner: Ast.Node.Index, spans: std.ArrayList([2]u32) = .empty, arm: ?u32 = null };
 
@@ -78,6 +79,15 @@ const Walk = struct {
     regions: std.ArrayList(Region) = .empty,
     /// Nodes in a statement's place: a block's statements, and arms of those that are.
     statements: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
+    /// The statements among those that the source's next token may end: a block's, and an arm
+    /// one of them ends with. A loop that is a value has a body that is a statement, and the `;`
+    /// after it is not the body's (`var s = while (true) break x;`, shakedown's nightly
+    /// 49703180333).
+    ended: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
+    /// The branches whose arms are counted: each arm a block, as it was or wrapped.
+    branches: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
+    /// Every node but the root by where it starts, the wider first.
+    by_position: []const Ast.Node.Index = &.{},
     /// Blocks that are an arm, by the branch each is an arm of: their first run's counter is the
     /// arm's.
     arm_blocks: std.AutoHashMapUnmanaged(Ast.Node.Index, Ast.Node.Index) = .empty,
@@ -92,6 +102,15 @@ const Walk = struct {
     fn end(w: *const Walk, n: Ast.Node.Index) u32 {
         const last = w.tree.lastToken(n);
         return w.tree.tokenStart(last) + @as(u32, @intCast(w.tree.tokenSlice(last).len)); // safe: a token ends within the file, whose length glint holds in u32
+    }
+
+    /// Where text goes in after `n`: its end, or past the line of a multiline string it ends
+    /// with, which would take the text into the string.
+    fn after(w: *const Walk, n: Ast.Node.Index) u32 {
+        const at = w.end(n);
+        if (w.tree.tokenTag(w.tree.lastToken(n)) != .multiline_string_literal_line) return at;
+        const line_end = std.mem.findScalarPos(u8, w.tree.source, at, '\n') orelse return at;
+        return @intCast(line_end + 1); // safe: within the file, whose length glint holds in u32
     }
 
     fn hit(w: *Walk, counter: usize) ![]const u8 {
@@ -119,24 +138,66 @@ const Walk = struct {
         const open = try w.a.print("{{ {s}", .{try w.hit(c)});
         if (statement) {
             try w.statements.put(w.a, n, {});
-            // A switch, if or loop whose arms are blocks ends with `}` and takes no `;`.
-            const braced = tree.fullIf(n) != null or tree.fullWhile(n) != null or tree.fullFor(n) != null or tree.fullSwitch(n) != null;
-            const close: []const u8 = if (braced) " }" else "; }";
             try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = open });
+            try w.leadingInParentheses(n);
             // The statement's own `;`, where it ends with the arm, goes inside the arm's block.
-            const next = tree.lastToken(n) + 1;
-            if (next < tree.tokens.len and tree.tokenTag(next) == .semicolon) {
-                try w.inserts.append(w.a, .{ .at = tree.tokenStart(next), .order = width, .text = close, .semicolon = true });
-            } else try w.inserts.append(w.a, .{ .at = e, .order = width, .text = close });
+            const last = tree.lastToken(n);
+            const next = last + 1;
+            if (w.ended.contains(branch) and last == tree.lastToken(branch)) try w.ended.put(w.a, n, {});
+            const own = w.ended.contains(n) and next < tree.tokens.len and tree.tokenTag(next) == .semicolon;
+            try w.inserts.append(w.a, .{ .at = if (own) tree.tokenStart(next) else w.after(n), .order = width, .text = " }", .semicolon = own, .closes = n });
         } else if (noreturnish(tree, n) or assignment(tag)) {
             // `x catch return e;`: the statement's `;` stays the statement's.
             try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = open });
-            try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
+            try w.leadingInParentheses(n);
+            try w.inserts.append(w.a, .{ .at = w.after(n), .order = width, .text = "; }" });
         } else {
             w.labels += 1;
             try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = try w.a.print("pfcov_{d}: {{ {s}break :pfcov_{d} ", .{ w.labels, try w.hit(c), w.labels }) });
-            try w.inserts.append(w.a, .{ .at = e, .order = width, .text = "; }" });
+            try w.inserts.append(w.a, .{ .at = w.after(n), .order = width, .text = "; }" });
         }
+    }
+
+    /// An arm that starts with a branch or a block and goes on (`switch (x) { ... } catch {}`) is
+    /// an expression where it was, and as a block's statement would end where that does: what it
+    /// starts with goes in parentheses.
+    fn leadingInParentheses(w: *Walk, n: Ast.Node.Index) !void {
+        const tree = w.tree;
+        switch (tree.nodeTag(n)) {
+            .@"comptime", .@"nosuspend", .@"suspend" => return w.leadingInParentheses(tree.nodeData(n).node),
+            else => {},
+        }
+        if (startsStatement(tree, n)) return;
+        const s = w.start(n);
+        var k = std.sort.lowerBound(Ast.Node.Index, w.by_position, Place{ .walk = w, .start = s }, Place.order);
+        while (k < w.by_position.len and w.start(w.by_position[k]) == s) : (k += 1) {
+            const leading = w.by_position[k];
+            if (!startsStatement(tree, leading)) continue;
+            const width: i64 = w.end(leading) - s;
+            try w.inserts.append(w.a, .{ .at = s, .order = -width, .text = "(" });
+            return w.inserts.append(w.a, .{ .at = w.end(leading), .order = width, .text = ")" });
+        }
+    }
+
+    /// Whether `n`, a block's statement once instrumented, ends with a `;`, as std's parser has
+    /// it (`Parse.expectStatement`): what ends with a block that is the statement's does not.
+    fn takesSemicolon(w: *const Walk, n: Ast.Node.Index) bool {
+        const tree = w.tree;
+        if (isBlock(tree.nodeTag(n)) or tree.fullSwitch(n) != null) return false;
+        const then, const otherwise = if (tree.fullIf(n)) |full|
+            .{ full.ast.then_expr, full.ast.else_expr }
+        else if (tree.fullWhile(n)) |full|
+            .{ full.ast.then_expr, full.ast.else_expr }
+        else if (tree.fullFor(n)) |full|
+            .{ full.ast.then_expr, full.ast.else_expr }
+        else switch (tree.nodeTag(n)) {
+            .@"comptime", .@"nosuspend", .@"suspend" => return !isBlock(tree.nodeTag(tree.nodeData(n).node)),
+            else => return true,
+        };
+        const counted = w.branches.contains(n);
+        // An `else if` is a statement of its own, counted by its own arms.
+        if (otherwise.unwrap()) |e| return (!counted or (tree.fullIf(n) != null and tree.fullIf(e) != null)) and w.takesSemicolon(e);
+        return !counted and !isBlock(tree.nodeTag(then));
     }
 
     /// A block's runs of statements, each counted from its first; an empty block counts
@@ -243,10 +304,12 @@ const Walk = struct {
         var buffer: [2]Ast.Node.Index = undefined;
         for (0..tree.nodes.len) |i| {
             const n: Ast.Node.Index = @fromBackingInt(@intCast(i));
-            if (tree.blockStatements(&buffer, n)) |statements| for (statements) |s| try w.statements.put(a, s, {});
+            if (tree.blockStatements(&buffer, n)) |statements| for (statements) |s| {
+                try w.statements.put(a, s, {});
+                try w.ended.put(a, s, {});
+            };
         }
-        // Every node but the root by where it starts, the wider first: an arm's statement place
-        // comes from the branch it belongs to, which is met first.
+        // An arm's statement place comes from the branch it belongs to, which is met first.
         const by_position = try a.alloc(Ast.Node.Index, tree.nodes.len - 1);
         for (by_position, 1..) |*n, i| n.* = @fromBackingInt(@intCast(i));
         std.mem.sort(Ast.Node.Index, by_position, w, struct {
@@ -257,15 +320,22 @@ const Walk = struct {
                 return walk.end(x) > walk.end(y);
             }
         }.before);
+        w.by_position = by_position;
         var arms: Sweep = .{ .regions = w.regions.items };
         for (by_position) |n| {
             if (try arms.kind(a, w.start(n)) != .body) continue;
             const statement = w.statements.contains(n);
+            if (tree.fullIf(n) != null or tree.fullWhile(n) != null or tree.fullFor(n) != null) try w.branches.put(a, n, {});
             if (tree.fullIf(n)) |full| {
                 try w.arm(n, full.ast.then_expr, statement);
                 if (full.ast.else_expr.unwrap()) |e| {
                     // An `else if` is no arm of its own: its arms are.
-                    if (tree.fullIf(e) == null) try w.arm(n, e, statement) else if (statement) try w.statements.put(a, e, {});
+                    if (tree.fullIf(e) == null) {
+                        try w.arm(n, e, statement);
+                    } else if (statement) {
+                        try w.statements.put(a, e, {});
+                        if (w.ended.contains(n)) try w.ended.put(a, e, {});
+                    }
                 }
             } else if (tree.fullWhile(n)) |full| {
                 try w.arm(n, full.ast.then_expr, true);
@@ -300,16 +370,28 @@ const Walk = struct {
         const edits = try a.alloc(Edit, w.inserts.items.len);
         var taken: ?u32 = null;
         for (w.inserts.items, edits) |insert, *edit| {
-            edit.* = if (!insert.semicolon)
-                .{ .start = insert.at, .end = insert.at, .text = insert.text, .nests = true }
-            else if (taken == insert.at)
-                .{ .start = insert.at + 1, .end = insert.at + 1, .text = " }", .nests = true }
-            else
-                .{ .start = insert.at, .end = insert.at + 1, .text = insert.text, .nests = true };
+            const first_there = insert.semicolon and taken != insert.at;
+            const semicolon = if (insert.closes) |n| w.takesSemicolon(n) else false;
+            edit.* = .{
+                .start = if (insert.semicolon and !first_there) insert.at + 1 else insert.at,
+                .end = if (insert.semicolon) insert.at + 1 else insert.at,
+                .text = if (semicolon and (first_there or !insert.semicolon)) "; }" else insert.text,
+                .nests = true,
+            };
             if (insert.semicolon) taken = insert.at;
         }
         const edited = try glint.Fix.edit(a, file.source, edits);
         return .{ .bytes = edited.bytes, .counters = @intCast(w.counters.items.len), .lines = try lines(a, w), .arms = try armsOf(a, w) };
+    }
+};
+
+/// Where nodes that start at `start` stand in `Walk.by_position`.
+const Place = struct {
+    walk: *const Walk,
+    start: u32,
+
+    fn order(p: Place, n: Ast.Node.Index) std.math.Order {
+        return std.math.order(p.start, p.walk.start(n));
     }
 };
 
@@ -339,6 +421,11 @@ fn isBlock(tag: Ast.Node.Tag) bool {
         .block, .block_two, .block_semicolon, .block_two_semicolon => true,
         else => false,
     };
+}
+
+/// A block or a branch, which a block's statement that starts with it ends with.
+fn startsStatement(tree: *const Ast, n: Ast.Node.Index) bool {
+    return isBlock(tree.nodeTag(n)) or tree.fullSwitch(n) != null or tree.fullIf(n) != null or tree.fullWhile(n) != null or tree.fullFor(n) != null;
 }
 
 /// An expression that never gives a value: `return`, `break`, `continue`, `unreachable`,
@@ -728,6 +815,67 @@ test "no counter stands where Zig evaluates at compile time by syntax, whatever 
     var lowered = try File.init(std.testing.allocator, got.bytes, .{});
     defer lowered.deinit();
     try std.testing.expectEqual(.parsed, lowered.status);
+}
+
+test "instrumented, a file is one Zig takes wherever its source is, whatever form an arm has and wherever it stands" {
+    // A place for an arm, at `@`, in a function's body, and what may stand there.
+    const places = [_][]const u8{
+        "if (c) @;",                                 "if (c) @",
+        "if (c) @ else f();",                        "if (c) f() else @;",
+        "if (c) f() else @",                         "if (c) f() else if (!c) @;",
+        "while (c) @;",                              "while (c) @",
+        "while (c) : (x += 1) f() else @;",          "for (0..2) |_| @;",
+        "for (0..2) |_| @",                          "for (0..2) |_| f() else @;",
+        "defer @;",                                  "defer @",
+        "errdefer @;",                               "switch (x) { 0 => @, else => {} }",
+        "if (c) if (!c) @;",                         "if (c) while (c) @;",
+        "_ = if (c) @ else @;",                      "_ = while (c) @;",
+        "const z = while (true) @; _ = z;",          "const z = while (c) @ else 1; _ = z;",
+        "const z = for (0..2) |_| @ else 1; _ = z;", "_ = switch (x) { 0 => @, else => {} };",
+        "_ = o orelse @;",                           "_ = e catch @;",
+        "return while (c) @;",                       "_ = if (c) while (c) @ else {};",
+        "nosuspend if (c) @;",                       "f2(while (c) @);",
+    };
+    const arm_forms = [_][]const u8{
+        "f()",                                                 "x = 1",
+        "return",                                              "break",
+        "break 1",                                             "{}",
+        "{ f(); }",                                            "blk: { break :blk; }",
+        "blk: { break :blk e; } catch {}",                     "if (c) f()",
+        "if (c) f() else f()",                                 "if (c) {} else {}",
+        "if (c) f() else if (!c) f()",                         "while (c) f()",
+        "while (c) {}",                                        "lp: while (c) break :lp",
+        "inline for (0..2) |_| f()",                           "while (c) f() else f()",
+        "switch (x) { else => f() }",                          "switch (x) { else => e } catch {}",
+        "switch (x) { else => S{} }.m()",                      "sw: switch (x) { 0 => continue :sw 1, else => e } catch {}",
+        "switch (x) { else => &x }.* = 1",                     "comptime {}",
+        "comptime f()",                                        "comptime if (c) {} else {}",
+        "nosuspend {}",                                        "nosuspend f()",
+        "nosuspend switch (x) { else => e } catch {}",         "o orelse return",
+        "break e catch |err| switch (err) { else => return }", "\\\\a\n",
+        "g(\n\\\\a\n)",                                        "(switch (x) { else => e }) catch {}",
+    };
+    var taken: usize = 0;
+    var wrong: usize = 0;
+    for (places) |place| for (arm_forms) |form| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const body = try std.mem.replaceOwned(u8, a, place, "@", form);
+        const source = try a.printSentinel("fn probe(c: bool) !void {{\n{s}\n}}\n", .{body}, 0);
+        const tree = try Ast.parse(a, source, .{});
+        if (tree.errors.len != 0) continue;
+        taken += 1;
+        var project = try glint.Project.init(a, &.{.{ .name = "probe.zig", .bytes = source }}, &.{}, .{ .lowering = false, .io = std.testing.io });
+        const got = try instrument(a, project.at(try project.fileAt(0)).file, 0);
+        const instrumented = try Ast.parse(a, try a.dupeSentinel(u8, got.bytes, 0), .{});
+        if (instrumented.errors.len == 0) continue;
+        wrong += 1;
+        std.debug.print("{t}, instrumented from `{s}`:\n{s}\n", .{ instrumented.errors[0].tag, body, got.bytes });
+    };
+    try std.testing.expectEqual(0, wrong);
+    // Most of them are Zig: a form or a place mistyped would hold nothing.
+    try std.testing.expect(taken > places.len * arm_forms.len / 2);
 }
 
 fn hitForTests(comptime counter: u32) []const u8 {

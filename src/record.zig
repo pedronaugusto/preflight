@@ -8,6 +8,7 @@ const builtin = @import("builtin");
 const configure = @import("configure.zig");
 const family = @import("family.zig");
 const parts = @import("parts.zig");
+const recorded = @import("recorded.zig");
 const Tool = @import("tool.zig").Tool;
 
 pub const Options = struct {
@@ -58,8 +59,8 @@ pub const TestTimeout = union(enum) {
 /// all take the runner, one way. `checker` is preflight's command program,
 /// which refuses a shard at run time for a test runner that cannot honour one,
 /// and counts the tests step's tests per root after its runs (`counts`).
-pub fn add(b: *std.Build, roots: []const *std.Build.Step, pkg: *std.Build, checker: Tool, options: Options) Counted {
-    var state: State = .{ .context = .{ .pkg = pkg, .checker = checker, .options = options } };
+pub fn add(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step, pkg: *std.Build, checker: Tool, options: Options) Counted {
+    var state: State = .{ .package = package, .context = .{ .pkg = pkg, .checker = checker, .options = options } };
     for (roots, 0..) |root, index| visit(b, root, &state, index == 0);
     return .{ .names = state.counted.keys(), .parts = state.counted.values(), .runs = state.runs.items };
 }
@@ -77,6 +78,7 @@ const Context = struct {
 
 const State = struct {
     context: Context,
+    package: *std.Build,
     seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     /// The record names given out, timing and count alike.
     names: std.StringHashMapUnmanaged(void) = .empty,
@@ -114,19 +116,21 @@ fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void 
 /// go where the gate prints them. The count is preflight's program, no test: it joins the
 /// tests step after every walk of that step (the compile checks, the hardened profile) has
 /// read it.
-pub fn counts(b: *std.Build, holder: *std.Build.Step, checker: Tool, counted: Counted) void {
+pub fn counts(b: *std.Build, package: *std.Build, holder: *std.Build.Step, checker: Tool, counted: Counted) void {
     if (counted.names.len == 0) return;
     const count = checker.run(b);
     count.addArg("counts");
-    count.addDirectoryArg2(std.Build.LazyPath.cache_root.join(b.allocator, records_dir) catch @panic("OOM"), .{ .prefix = "--records=" });
+    count.addDirectoryArg2(package.path(records_dir), .{ .prefix = "--records=" });
     for (counted.names, counted.parts) |name, processes| count.addArgs(&.{ "--expect", name, "--parts", b.fmt("{d}", .{processes}) });
     count.has_side_effects = true;
     for (counted.runs) |run| count.step.dependOn(run);
     holder.dependOn(&count.step);
 }
 
-/// Where the runner writes the count records, in the build's cache.
-pub const records_dir = "preflight-counts";
+/// Where the runner writes the count records, in the package's own directory and never the
+/// build's cache: packages may share one (`--cache-dir`), and the records are named by binary, so
+/// two built at once read each other's.
+pub const records_dir = recorded.counts_directory;
 
 /// The modules this file gives a test's root module for preflight's runner, by their names
 /// there: the runner's, never the code under test, which a coverage build instruments alone
@@ -160,7 +164,7 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         runner.addOption(std.log.Level, "test_log_level", options.test_log_level);
         const name = recordName(b, artifact, &state.names);
         state.records.put(b.allocator, artifact.root_module, name) catch @panic("OOM");
-        runner.addOption([]const u8, "counts", b.fmt("{s}/{s}", .{ records_dir, name }));
+        runner.addOption([]const u8, "counts", name);
         // The root as the package names it: its own file, or one a development build takes
         // from the package as a dependency (`package.path`); a generated one by its artifact.
         runner.addOption([]const u8, "root", switch (artifact.root_module.root_source_file.?) {
@@ -201,6 +205,9 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         // directory and seed from argv, which only `.zig_test` passes, and a
         // `.protocol` run cannot fuzz.
         run.stdio = .zig_test;
+        // Whole, so it is the package's own in what Zig keys a run by: a run replayed from
+        // another package's would leave this one no record.
+        run.addDirectoryArg2(state.package.path(records_dir), .{ .prefix = parts.records_flag, .make_absolute = true });
     }
     if (options.test_timeout.toNanoseconds() != 0 and singleThreaded(artifact)) refuse("{s}: a single-threaded build has no watchdog; set .test_timeout = .{{ .off = reason }}", b, run, .{artifact.name});
 }

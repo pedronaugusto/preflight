@@ -384,7 +384,7 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
+        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);
         coverage.add(b, package, if (steps.profile_options.coverage) roots else null, executable);
@@ -418,7 +418,7 @@ const Steps = struct {
         const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, gantry_zig, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         const source = lint.checks;
         if (policy == .family) releaseModes(b, config);
-        record.counts(b, config.tests, executable, counted);
+        record.counts(b, package, config.tests, executable, counted);
         // Last, so that every run the gate added is in front of the machine too.
         if (steps.vm) vm.add(b, config.tests, package, pkg, executable, host, config.vm_packages, config.vm_trees, steps.bound);
         // `ci-test`, the hosted test jobs' step, is the tests as every walk above left them;

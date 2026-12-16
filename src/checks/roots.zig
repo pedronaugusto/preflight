@@ -13,7 +13,7 @@ const format = @import("../recorded.zig");
 const path = std.Io.Dir.path;
 
 /// What a build makes in a package's checkout, which no other job's checkout has.
-const made = [_][]const u8{ ".zig-cache", "zig-out", "zig-pkg", ".git" };
+const made = [_][]const u8{ format.package_cache, "zig-out", "zig-pkg", ".git" };
 /// Where the compile carries the packages its runs name, beside the runs.
 const carried = format.directory ++ "/packages";
 
@@ -56,10 +56,13 @@ pub const Roots = struct {
             found = .{ .root = root, .place = null };
         };
         if (found.root.len == 0) return null;
-        if (found.place == .package) for (made) |directory| {
+        if (found.place == .package) {
             const rest = text[found.root.len..];
-            if (rest.len > 0 and separator(rest[0]) and under(directory, rest[1..])) return null;
-        };
+            if (rest.len == 0 or !separator(rest[0])) return found;
+            // The counts a run writes anew, in the caches a replay has.
+            if (under(format.counts_directory, rest[1..])) return .{ .root = text[0 .. found.root.len + 1 + format.package_cache.len], .place = .cache };
+            for (made) |directory| if (under(directory, rest[1..])) return null;
+        }
         return found;
     }
 
@@ -123,6 +126,27 @@ fn under(root: []const u8, text: []const u8) bool {
         if (if (builtin.target.os.tag == .windows) std.ascii.toLower(left) != std.ascii.toLower(right) else left != right) return false;
     }
     return text.len == root.len or separator(text[root.len]) or !pathByte(text[root.len]);
+}
+
+test "the counts of a package built in another cache are placed in the caches, and nothing else its build makes is placed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var packages: std.array_hash_map.String(void) = .empty;
+    const counts = "--preflight-records=/w/relic/" ++ format.counts_directory;
+    // A cache of its own place, shared with other packages, and the package's own.
+    for ([_][]const u8{ "/shared", "/w/relic/.zig-cache" }) |cache| {
+        const roots: Roots = .{ .cache = cache, .package = "/w/relic", .preflight = "/p/preflight" };
+        const named = try roots.name(a, counts, &packages);
+        try std.testing.expectEqualStrings("--preflight-records=" ++ comptime mark(.cache) ++ "/preflight-counts", named);
+        const there: Roots = .{ .cache = "/job/caches", .package = "/job/relic", .preflight = "/p/preflight" };
+        try std.testing.expectEqualStrings("--preflight-records=/job/caches/preflight-counts", try there.fill(a, named));
+    }
+    const apart: Roots = .{ .cache = "/shared", .package = "/w/relic", .preflight = "/p/preflight" };
+    for ([_][]const u8{ "/w/relic/.zig-cache/preflight-counts-2", "/w/relic/.zig-cache/o/1", "/w/relic/zig-out" }) |other| {
+        try std.testing.expect(apart.within(other) == null);
+    }
+    try std.testing.expectEqual(@as(usize, 0), packages.count());
 }
 
 /// Whether `byte` goes on with a file's name, so that `/a/relic` does not hold `/a/relic-2`.

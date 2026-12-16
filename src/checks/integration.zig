@@ -3146,6 +3146,79 @@ test "the tests' process ends with the runner the build kills" {
     try expectEnded(try std.fmt.parseInt(std.posix.pid_t, try tmp.dir.readFile(io, "started.pid", &buffer), 10));
 }
 
+/// A sample whose first test says it started and waits for the file `go` beside it, so another
+/// package's whole run falls between this one's count and what reads it.
+const waiting_sample =
+    \\const std = @import("std");
+    \\test "waits" {
+    \\    const io = std.testing.io;
+    \\    var env = try std.testing.environ.createMap(std.testing.allocator);
+    \\    defer env.deinit();
+    \\    var dir = try std.Io.Dir.openDirAbsolute(io, env.get("SAMPLE_MARKS").?, .{});
+    \\    defer dir.close(io);
+    \\    try dir.writeFile(io, .{ .sub_path = "started", .data = "" });
+    \\    for (0..6000) |_| {
+    \\        if (dir.access(io, "go", .{})) |_| return else |_| try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    \\    }
+    \\    return error.NeverTold;
+    \\}
+    \\
+;
+
+test "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var first = std.testing.tmpDir(.{});
+    defer first.cleanup();
+    var second = std.testing.tmpDir(.{});
+    defer second.cleanup();
+    for ([_]std.Io.Dir{ first.dir, second.dir }) |dir| try fixture(a, dir);
+    try first.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = waiting_sample });
+    try second.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub fn sum(a: i32, b: i32) i32 {\n    return a + b;\n}\ntest \"one\" {}\ntest \"two\" {}\n" });
+    var first_env = try std.testing.environ.createMap(a);
+    defer first_env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "GITHUB_STEP_SUMMARY" }) |name| _ = first_env.swapRemove(name);
+    var second_env = try first_env.clone(a);
+    defer second_env.deinit();
+    const marked = try first.dir.realPathFileAlloc(io, ".", a);
+    try first_env.put("SAMPLE_MARKS", marked);
+    // Each build's counts where this test reads them, as the gate names its own.
+    try first_env.put("PREFLIGHT_COUNTS", try std.Io.Dir.path.join(a, &.{ marked, "counted.txt" }));
+    try second_env.put("PREFLIGHT_COUNTS", try std.Io.Dir.path.join(a, &.{ try second.dir.realPathFileAlloc(io, ".", a), "counted.txt" }));
+    const argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" });
+    // The waiting build allocates on its own thread, so not from this test's arena.
+    var apart = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer apart.deinit();
+    var waiting = try io.concurrent(seam.build, .{ apart.allocator(), io, seam.Command{ .argv = argv, .cwd = .{ .dir = first.dir }, .environ_map = &first_env } });
+    defer if (waiting.cancel(io)) |_| {} else |_| {};
+    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(240), .clock = .awake });
+    while (true) {
+        if (first.dir.access(io, "started", .{})) |_| break else |err| if (err != error.FileNotFound) return err;
+        if (std.Io.Clock.Timestamp.compare(.now(io, .awake), .gte, deadline)) return error.FirstNeverStarted;
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    }
+    const ran = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = second.dir }, .environ_map = &second_env });
+    try first.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    const waited = try waiting.await(io);
+    for ([_]seam.Ran{ waited, ran }) |result| {
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+    }
+    const one = try first.dir.readFileAlloc(io, "counted.txt", a, .limited(1024));
+    const two = try second.dir.readFileAlloc(io, "counted.txt", a, .limited(1024));
+    if (std.mem.find(u8, one, "src/sample.zig 1 (") == null or std.mem.find(u8, two, "src/sample.zig 2 (") == null) {
+        std.log.err("one test and two were counted as:\n{s}{s}", .{ one, two });
+        return error.TestUnexpectedResult;
+    }
+    // The consumer's project is written in the package it is of, not where the cache is.
+    const consumed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"check-consumer"}), .cwd = .{ .dir = second.dir }, .environ_map = &second_env });
+    if (!command.succeeded(consumed)) std.debug.print("{s}\n", .{consumed.stderr});
+    try std.testing.expect(command.succeeded(consumed));
+    try second.dir.access(io, ".zig-cache/preflight-consumer/src/main.zig", .{});
+}
+
 test "the consumer check builds the package as a dependency with nothing fetched" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

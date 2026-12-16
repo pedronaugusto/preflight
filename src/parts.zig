@@ -21,6 +21,10 @@ pub const flag = "--preflight-part=";
 /// `dispatch.workers_flag`; a test holds the two the same.
 pub const workers_flag = "--preflight-workers=";
 
+/// The runner's argument naming where a run writes its count of tests, `order.records_flag`; a
+/// test holds the two the same.
+pub const records_flag = "--preflight-records=";
+
 /// The processes a run's binary runs as: the count its `--preflight-part=i/n` names, else 1.
 /// A run that dispatches to workers is one process to the build, its records one.
 pub fn countOf(run: *const Run) usize {

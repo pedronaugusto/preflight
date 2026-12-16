@@ -179,13 +179,17 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         build.setName(b.fmt("check-consumer {s}", .{configuration.name}));
         build.addArg(b.graph.zig_exe);
         const project = if (single) "preflight-consumer" else b.fmt("preflight-consumer/{s}", .{configuration.name});
-        build.addDirectoryArg2(b.graph.path(.local_cache, project), .{});
-        build.addDirectoryArg2(b.graph.path(.local_cache, b.fmt("{s}.packages", .{project})), .{});
+        // The project and its packages are the package's own, written anew by each check: the
+        // build's cache may be another package's too. What the consumer compiles is keyed by
+        // its content, and stays in the build's.
+        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{project})), .{});
+        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}.packages", .{project})), .{});
         build.addDirectoryArg2(package.path("."), .{});
         build.addFileArg(options.program);
         build.addArg(options.package);
         build.addDirectoryArg2(b.graph.path(.global_cache, "."), .{});
         build.addDirectoryArg2(b.graph.path(.local_cache, consumers_cache), .{});
+        build.addDirectoryArg2(b.graph.path(.local_cache, b.fmt("{s}/.zig-cache", .{project})), .{});
         for (merged) |option| build.addArg(switch (option.value) {
             .flag => |flag| b.fmt("-D{s}=bool:{}", .{ option.name, flag }),
             .number => |number| b.fmt("-D{s}=i64:{d}", .{ option.name, number }),
@@ -278,6 +282,7 @@ const Arguments = struct {
     package: []const u8,
     global_cache: []const u8,
     consumers_cache: []const u8,
+    compiled: []const u8,
     /// The package's options as the consumer gives them, `name=value`.
     define: []const []const u8 = &.{},
     /// A package the consumer's build takes, `<hash>=<path>`.
@@ -296,6 +301,7 @@ const Arguments = struct {
             .package = .{ .positional = true, .help = "The package's name" },
             .global_cache = .{ .positional = true, .hint = .directory, .help = "The build's global cache" },
             .consumers_cache = .{ .positional = true, .hint = .directory, .help = "The consumers' global cache" },
+            .compiled = .{ .positional = true, .hint = .directory, .help = "The local cache the consumer is compiled in" },
             .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
             .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
             .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
@@ -369,9 +375,10 @@ pub fn main(init: std.process.Init) !void {
         try stderr.interface.writeAll("check-consumer: this system refused a link to Zig's own cache, so the consumer's build compiles Zig's build tools and compiler_rt anew, which takes longer\n");
         try stderr.interface.flush();
     }
+    try cwd.createDirPath(io, args.compiled);
     try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.consumers_cache, a));
     const packages = try cwd.realPathFileAlloc(io, args.packages, a);
-    var child = try conduit.Child.spawn(a, io, .{ .argv = &.{ args.zig, "build", "--system", packages }, .cwd = directory, .environ = &env });
+    var child = try conduit.Child.spawn(a, io, .{ .argv = &.{ args.zig, "build", "--cache-dir", try cwd.realPathFileAlloc(io, args.compiled, a), "--system", packages }, .cwd = directory, .environ = &env });
     defer child.deinit(io);
     if (!conduit.succeeded(try child.wait(io))) {
         // Which configuration failed: its options, as the dependency took them.
@@ -646,10 +653,11 @@ test "a package fetched by hash is copied for the consumer, one reached by path 
 test "the consumer check's program reads what add writes: its options, packages and modules apart" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "-Dlevel=i64:2", "-Dc=bool:false", "--package=aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
+    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "compiled", "-Dlevel=i64:2", "-Dc=bool:false", "--package=aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
     const args = outcome.parsed;
     try std.testing.expectEqualStrings("warp", args.package);
     try std.testing.expectEqualStrings("consumers", args.consumers_cache);
+    try std.testing.expectEqualStrings("compiled", args.compiled);
     try std.testing.expectEqual(@as(usize, 2), args.define.len);
     try std.testing.expectEqualStrings("level=i64:2", args.define[0]);
     try std.testing.expectEqualStrings("aegis-0.5.0-x=/p/aegis", args.package_place[0]);

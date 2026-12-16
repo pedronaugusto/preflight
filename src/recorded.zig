@@ -6,6 +6,13 @@ const std = @import("std");
 /// The directory under the caches' root that holds the runs.
 pub const directory = "preflight-runs";
 
+/// What a build makes in a package's directory, Zig's cache unless it is named another.
+pub const package_cache = ".zig-cache";
+/// Where a package's test runs write the count of their tests and its count step reads them, in
+/// its own directory: packages may share a cache, and the records are named by binary. A
+/// recording places it in the caches (`checks/roots.zig`), which a replay's job has to itself.
+pub const counts_directory = package_cache ++ "/preflight-counts";
+
 /// The recorded run's file: `<order>.json`, the order the build starts the runs in.
 pub fn fileName(a: std.mem.Allocator, order: usize) std.mem.Allocator.Error![]const u8 {
     return a.print("{d:0>5}.json", .{order});

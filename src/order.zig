@@ -95,6 +95,9 @@ pub fn share(parsed: Shard, unsharded: bool) ?Shard {
 /// a test binary as several processes at once, one per core, each its part.
 pub const part_flag = "--preflight-part=";
 
+/// The argument that names the directory a run writes the count of its tests in, its package's own.
+pub const records_flag = "--preflight-records=";
+
 /// The tests part `part` of the job's shard `job` runs: the job's own split again, by the same
 /// hash, so the parts of a shard are its tests and no others, each once. Part p of n within shard
 /// k of s is shard k + s*p of s*n: a test there has a hash that is k modulo s, so it is the job's.

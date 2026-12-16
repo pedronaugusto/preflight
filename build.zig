@@ -123,6 +123,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" },
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
     .{ .part = 3, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
+    .{ .part = 2, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
     .{ .part = 2, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
     .{ .part = 3, .name = "a step other than the tests step that runs the tests' run runs every test in a hosted job" },
     .{ .part = 1, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },
@@ -449,11 +450,7 @@ pub fn dev(b: *std.Build, _: type) void {
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache", .limit = .fromSeconds(1800), .reason = "the sample's whole lint and its consumer check, which compile preflight's checks, runner and tools and the consumers' global cache from cold" }) catch @panic("OOM");
     if (fixtures and partHolds(part, developed_test)) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with a package developed with bay", .limit = .fromSeconds(1800), .reason = "a development build's checks, build runner and benchmarks, compiled from cold: 200 to 290 s at rest" }) catch @panic("OOM");
     if (program_warmed) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with the program", .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
-    // The suite's binary runs whole in a hosted job, never in parts (`parts.zig`): its
-    // integration tests share one fixtures cache (integration.zig's fixtureCache), where the
-    // fixtures' builds keep their count records by binary name, so two at once overwrote each
-    // other's (nightly 46505241499: "its parts hold 1 and 2 tests").
-    ci.addCi(b, package, .{ .tests = test_step, .unsharded = &.{tests}, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(300), .reason = "an integration test may compile the checks a fixture's gate runs from cold, before the shared fixture cache is warm" } }, .run_bounds = warm_bounds.items, .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }, .bench = .{
+    ci.addCi(b, package, .{ .tests = test_step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(300), .reason = "an integration test may compile the checks a fixture's gate runs from cold, before the shared fixture cache is warm" } }, .run_bounds = warm_bounds.items, .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }, .bench = .{
         .programs = &.{ .{ .name = "source", .source = "bench/source.zig" }, .{ .name = "workflow", .source = "bench/workflow.zig" }, .{ .name = "configuration", .source = "bench/configuration.zig" } },
         .imports = &bench_imports,
         .target = target,

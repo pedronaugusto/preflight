@@ -496,7 +496,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     workers = dispatch.wanted(args) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ dispatch.workers_flag, err });
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) listen = true;
-        if (std.mem.startsWith(u8, arg, "--cache-dir=")) build_cache = arg["--cache-dir=".len..];
+        if (std.mem.startsWith(u8, arg, order_module.records_flag)) records = arg[order_module.records_flag.len..];
         if (std.mem.startsWith(u8, arg, Supervisor.flag)) lifeline = arg[Supervisor.flag.len..];
         if (std.mem.startsWith(u8, arg, order_module.part_flag)) part = arg[order_module.part_flag.len..];
     }
@@ -1304,18 +1304,17 @@ fn metadata(server: *std.zig.Server) !void {
     try server.serveTestMetadata(.{ .names = names, .expected_panic_msgs = panics, .string_bytes = bytes.items });
 }
 
-/// The build's cache, which the build names to a run of the tests (`--cache-dir`), where it
-/// replays them too; null for a binary run by hand.
-var build_cache: ?[]const u8 = null;
+/// Where this run writes its count (`--preflight-records`); null for a binary run by hand.
+var records: ?[]const u8 = null;
 /// This run's part of its job's tests (`--preflight-part`, `2/4`), empty for the whole.
 var part: []const u8 = "";
 
 /// The count of this binary's tests, for the build's count of its tests per root: written
 /// when the build asks which tests there are, so a run that starts writes it.
 fn counted(init: std.process.Init.Minimal) !void {
-    const cache = build_cache orelse return;
+    const directory = records orelse return;
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const stem = std.mem.print(&buffer, "{s}/{s}", .{ cache, options.counts }) catch return error.NameTooLong;
+    const stem = std.mem.print(&buffer, "{s}/{s}", .{ directory, options.counts }) catch return error.NameTooLong;
     try timings.count(io, init.environ, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len });
 }
 

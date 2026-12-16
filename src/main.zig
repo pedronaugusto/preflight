@@ -374,7 +374,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             continue;
         };
         const options = try std.mem.concat(a, []const u8, &.{ args.build_option, &.{try a.print("-Dtarget={s}", .{name})} });
-        const built = facts.read(c.*, c.zig, options) catch |err| {
+        const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| {
             c.fail("lint: the build for {s} could not be configured ({t}), so its modules are not mapped", .{ name, err });
             continue;
         };
@@ -450,7 +450,7 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// only for a job that runs on a machine of this one's system.
 fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8) !void {
     const workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
-    var refusing: Refusing = .{ .c = c };
+    var refusing: Refusing = .{ .c = c, .base = base };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
     // Each option the build does not declare, reported at the first job that passes it.
     var dead: std.array_hash_map.String(void) = .empty;
@@ -537,6 +537,8 @@ fn runsHere(os: []const u8) bool {
 
 const Refusing = struct {
     c: *src.Context,
+    /// The build as lint configured it first, which says what it declares.
+    base: facts.Snapshot,
     /// The build configured with each set of options, by the options joined.
     snapshots: std.array_hash_map.String(facts.Snapshot) = .empty,
     /// The steps checked, by their options and name: a step the tiers share is reported once.
@@ -549,7 +551,7 @@ const Refusing = struct {
         const key = try std.mem.join(c.a, " ", options);
         if ((try refusing.checked.getOrPut(c.a, try c.a.print("{s}\x00{s}", .{ key, name }))).found_existing) return;
         const held = try refusing.snapshots.getOrPut(c.a, key);
-        if (!held.found_existing) held.value_ptr.* = try facts.read(c.*, c.zig, options);
+        if (!held.found_existing) held.value_ptr.* = try facts.readAgain(c.*, c.zig, options, refusing.base);
         const snapshot = held.value_ptr.*;
         if (!facts.hasStep(snapshot, name)) {
             c.fail("lint: the {t} tier's job `{s}` runs the step `{s}`, which the build ({s}) has none of", .{ job.tier, job.name, name, key });

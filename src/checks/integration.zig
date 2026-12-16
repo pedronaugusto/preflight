@@ -120,15 +120,7 @@ fn entries(a: std.mem.Allocator, dir: std.Io.Dir) ![][]const u8 {
 /// the Mac, more on a hosted runner); the cleanup unlinks each, as it does the whole link.
 fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) !void {
     const io = std.testing.io;
-    // The link goes as the system made it: a file link (POSIX's) by unlinking it, a directory
-    // link (Windows') by removing it as a directory, which removes the link and never what it
-    // names (nightly run 46185923570 refused `deleteFile` on Windows: IsDir).
-    dir.deleteFile(io, "zig-pkg") catch |err| switch (err) {
-        // No link: the system refused one.
-        error.FileNotFound => {},
-        error.IsDir => try dir.deleteDir(io, "zig-pkg"),
-        else => return err,
-    };
+    try unlink(dir, "zig-pkg");
     try dir.createDir(io, "zig-pkg", .default_dir);
     var held = try std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ package_root, "zig-pkg" }), .{ .iterate = true });
     defer held.close(io);
@@ -143,6 +135,18 @@ fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) 
     }
 }
 
+/// Removes the directory link `path` as the system made it: a file link (POSIX's) by unlinking
+/// it, a directory link (Windows') by removing it as a directory, which removes the link and
+/// never what it names (nightly run 46185923570 refused `deleteFile` on Windows: IsDir).
+fn unlink(dir: std.Io.Dir, path: []const u8) !void {
+    dir.deleteFile(std.testing.io, path) catch |err| switch (err) {
+        // No link: the system refused one, or none was made.
+        error.FileNotFound => {},
+        error.IsDir => try dir.deleteDir(std.testing.io, path),
+        else => return err,
+    };
+}
+
 /// A consumer that names none of the sample's declarations, for a fixture whose test writes
 /// the sample's source anew: the sample's own consumer calls `sum`, which that source need not
 /// have, and a consumer program naming a declaration its package lacks is no program.
@@ -152,14 +156,17 @@ fn bareConsumer(dir: std.Io.Dir) !void {
 
 const Pin = struct { url: []const u8, hash: []const u8 };
 
-/// The shakedown preflight's own manifest pins as a dev dependency.
-fn shakedownPin(a: std.mem.Allocator) !Pin {
+/// What preflight's own manifest says of `Manifest`'s fields.
+fn ownManifest(comptime Manifest: type, a: std.mem.Allocator) !Manifest {
     const path = try std.Io.Dir.path.join(a, &.{ root, "build.zig.zon" });
     const text = try seam.packageFile(std.testing.io, std.Io.Dir.cwd(), path, a);
-    const Manifest = struct { dev_dependencies: struct { shakedown: Pin } };
     var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const manifest = try std.zon.parse.fromSlice(Manifest, .{ .gpa = a, .arena = a, .source = try a.dupeSentinel(u8, text, 0), .diagnostics = &diagnostics, .ignore_unknown_fields = true });
-    return manifest.dev_dependencies.shakedown;
+    return std.zon.parse.fromSlice(Manifest, .{ .gpa = a, .arena = a, .source = try a.dupeSentinel(u8, text, 0), .diagnostics = &diagnostics, .ignore_unknown_fields = true });
+}
+
+/// The shakedown preflight's own manifest pins as a dev dependency.
+fn shakedownPin(a: std.mem.Allocator) !Pin {
+    return (try ownManifest(struct { dev_dependencies: struct { shakedown: Pin } }, a)).dev_dependencies.shakedown;
 }
 
 fn run(a: std.mem.Allocator, dir: std.Io.Dir) !seam.Ran {
@@ -1018,6 +1025,58 @@ test "lint reads the configured graph as the build wrote it: identical to the gr
     try std.testing.expect(std.mem.find(u8, read[0], "run exe tool") != null);
     // Configured with the bound, as every run is, the graph holds its program.
     try std.testing.expect(std.mem.find(u8, read[2], "preflight-bound") != null);
+}
+
+/// preflight's pins a test machine is made of: its kernel, its image and its own Zig.
+const MachinePins = struct {
+    alpine_riscv64: Pin,
+    alpine_riscv64_rootfs: Pin,
+    freebsd_amd64_kernel: Pin,
+    freebsd_amd64_runtime: Pin,
+    zig_riscv64_linux_0_17_0: Pin,
+    zig_riscv64_linux_0_17_1: Pin,
+    zig_x86_64_freebsd_0_17_0: Pin,
+    zig_x86_64_freebsd_0_17_1: Pin,
+};
+
+test "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Zig's global cache with what it compiled and none of its packages: Zig unpacks a lazy
+    // package it finds there whether or not a build asks for it, so one that holds a machine's
+    // says nothing of what the lint asked for.
+    const global = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").zig_global_cache, a);
+    var bare = std.testing.tmpDir(.{});
+    defer bare.cleanup();
+    for ([_][]const u8{ "b", "h", "o", "tmp", "z" }) |name| {
+        bare.dir.symLink(io, try std.Io.Dir.path.join(a, &.{ global, name }), name, .{ .is_directory = true }) catch |err| switch (err) {
+            // Without links the packages are copied from the global cache this test takes away.
+            error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+            else => return err,
+        };
+    }
+    // The fixture's packages are preflight's but the machines'.
+    try fixture(a, tmp.dir);
+    try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
+    const pins = (try ownManifest(struct { dependencies: MachinePins }, a)).dependencies;
+    inline for (@typeInfo(MachinePins).@"struct".field_names) |name| try unlink(tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", @field(pins, name).hash }));
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(command.succeeded(formatted));
+    // And no network: a build that asks for a machine's package fails.
+    var env = try std.testing.environ.createMap(a);
+    for ([_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }) |name| try env.put(name, "http://127.0.0.1:9");
+    for ([_][]const u8{ "no_proxy", "NO_PROXY", "GITHUB_STEP_SUMMARY" }) |name| _ = env.swapRemove(name);
+    try env.put("ZIG_GLOBAL_CACHE_DIR", try bare.dir.realPathFileAlloc(io, ".", a));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    errdefer std.debug.print("{s}\n", .{linted.stderr});
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "fetching lazy dependency") == null);
+    try std.testing.expect(command.succeeded(linted));
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "preflight: phase the hosted jobs' configured builds") != null);
 }
 
 /// The one Zig cache every fixture's build shares: each fixture is a fresh directory, and a

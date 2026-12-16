@@ -28,7 +28,13 @@ pub const slowdown = 10;
 /// its `/usr/local`. Every machine is given the package's held git (`git` in its
 /// ci/workflow.json), built for that machine (`heldGit`). Called after every other part of
 /// the gate has added its runs.
-pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath) void {
+///
+/// Where the build is configured to be read and not run (`boots` false, `-Dci-bound=false`), it
+/// refuses by name what it refuses here and makes no machine, so it asks for none of a
+/// machine's pins: lint configures the nightly tier's builds on every source checks job, and
+/// each fetched kernels, images and a Zig no step of it runs (37 to 81 s of a job that had not
+/// cached them, 7 s of one that had).
+pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath, boots: bool) void {
     const holds_git = held.named(package);
     for (packages) |entry| if (refusal(entry, holds_git)) |reason| {
         tests.dependOn(&b.addFail(b.fmt("vm_packages: {s}: {s}", .{ entry, reason })).step);
@@ -38,18 +44,22 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     visit(b, tests, &runs, &seen);
     if (runs.get(.riscv64_linux).items.len > 0) {
-        const machine = riscv64Machine(b, package, pkg, tool, host, packages, holds_git, trees) orelse return;
-        const zig = guestZig(b, tests, pkg, .riscv64_linux, runs.get(.riscv64_linux).items);
-        if (zig == .unavailable) return;
-        for (runs.get(.riscv64_linux).items) |run| machine.wrap(b, run, zig.given());
+        if (refusesZig(b, tests, pkg, .riscv64_linux, runs.get(.riscv64_linux).items)) return;
+        if (boots) {
+            const machine = riscv64Machine(b, package, pkg, tool, host, packages, holds_git, trees) orelse return;
+            const zig = guestZig(b, pkg, .riscv64_linux, runs.get(.riscv64_linux).items);
+            if (zig == .unavailable) return;
+            for (runs.get(.riscv64_linux).items) |run| machine.wrap(b, run, zig.given());
+        }
     }
     if (runs.get(.x86_64_freebsd).items.len > 0) {
         if (host.result.os.tag != .linux or host.result.cpu.arch != .x86_64) {
             tests.dependOn(configure.hostRefusal(b, "ci-vm=freebsd: the FreeBSD machine is x86_64 under KVM, which only an x86_64 Linux host runs; it runs on the nightly tier's x86_64 Linux runner"));
             return;
         }
+        if (refusesZig(b, tests, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items) or !boots) return;
         const machine = freebsdMachine(b, package, pkg, tool, host, holds_git) orelse return;
-        const zig = guestZig(b, tests, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items);
+        const zig = guestZig(b, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items);
         if (zig == .unavailable) return;
         for (runs.get(.x86_64_freebsd).items) |run| machine.wrap(b, run, zig.given());
     }
@@ -95,8 +105,8 @@ const GuestZig = union(enum) {
     unnamed,
     /// The machine's Zig's directory.
     machine: std.Build.LazyPath,
-    /// No machine is made: its Zig is not fetched yet (the build configures again once it
-    /// lands), or the build's Zig is another version than the machines', refused by name.
+    /// No machine is made: its Zig is not fetched yet, and the build configures again once it
+    /// lands.
     unavailable,
 
     /// The Zig a machine's runs are given, null where they keep their own arguments.
@@ -108,19 +118,24 @@ const GuestZig = union(enum) {
     }
 };
 
-fn guestZig(b: *std.Build, tests: *std.Build.Step, pkg: *std.Build, kind: Kind, runs: []const *std.Build.Step.Run) GuestZig {
+/// Refuses, by name, runs that name the build's Zig where preflight pins no Zig of its version
+/// for the machine: the machine's Zig is the build's own release, and a build of another (Zig
+/// master) has none. Whether it did.
+fn refusesZig(b: *std.Build, tests: *std.Build.Step, pkg: *std.Build, kind: Kind, runs: []const *std.Build.Step.Run) bool {
+    const named = for (runs) |run| {
+        if (namesZig(b, run)) break true;
+    } else false;
+    if (!named or pinned(pkg, guestZigName(b.allocator, kind, builtin.zig_version_string) catch @panic("OOM"))) return false;
+    tests.dependOn(&b.addFail(b.fmt("ci-vm: a run names the build's Zig, {s}, and preflight pins the machine's own Zig only for the releases it verifies ({s}): build with one of them", .{ builtin.zig_version_string, @import("zig_version.zig").supported })).step);
+    return true;
+}
+
+fn guestZig(b: *std.Build, pkg: *std.Build, kind: Kind, runs: []const *std.Build.Step.Run) GuestZig {
     for (runs) |run| {
         if (!namesZig(b, run)) continue;
-        // The machine's Zig is the build's own release: a build of another (Zig master) has
-        // none pinned, and is refused by name.
-        const name = guestZigName(b.allocator, kind, builtin.zig_version_string) catch @panic("OOM");
-        if (!pinned(pkg, name)) {
-            tests.dependOn(&b.addFail(b.fmt("ci-vm: a run names the build's Zig, {s}, and preflight pins the machine's own Zig only for the releases it verifies ({s}): build with one of them", .{ builtin.zig_version_string, @import("zig_version.zig").supported })).step);
-            return .unavailable;
-        }
         // Fetched on first use: a build that asks for it configures again once it lands. Zig
         // roots the package at the release archive's one top directory.
-        const release = pkg.dependencyLazy(name, .{}) catch return .unavailable;
+        const release = pkg.dependencyLazy(guestZigName(b.allocator, kind, builtin.zig_version_string) catch @panic("OOM"), .{}) catch return .unavailable;
         return .{ .machine = release.path(".") };
     }
     return .unnamed;

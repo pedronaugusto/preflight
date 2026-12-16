@@ -11,7 +11,8 @@
 //! budget's (`checks/budget.zig`), a planned end with its grace.
 //!
 //! Lint's reading of the configured graph (`facts.read`) configures with `-Dci-bound=false`, so it
-//! reads each run as the build wrote it: the bound program is never in it.
+//! reads each run as the build wrote it: the bound program is never in it, nor the machine a run
+//! is booted on (`vm.zig`), whose kernel and image a reading would fetch and never boot.
 const std = @import("std");
 const Tool = @import("tool.zig").Tool;
 

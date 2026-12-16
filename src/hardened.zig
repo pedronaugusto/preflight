@@ -3,6 +3,7 @@
 //! belong to glint.
 const std = @import("std");
 const configure = @import("configure.zig");
+const compiling = @import("compiling.zig");
 const builtin = @import("builtin");
 const zig_version = @import("zig_version.zig");
 const Tool = @import("tool.zig").Tool;
@@ -235,6 +236,10 @@ pub fn forward(b: *std.Build, run: *std.Build.Step.Run) void {
             else => run.step.dependOn(&b.addFail("hardened: unsupported non-CLI configuration option").step),
         }
     }
+    // The build run again compiles apart as this one does, in the same order, and needs its jobs.
+    if (b.user_input_options.get("ci-compile-only")) |value| if (value == .scalar) {
+        if (compiling.jobsFor(b.fmt("-Dci-compile-only={s}", .{value.scalar}))) |jobs| run.addArg(jobs);
+    };
 }
 
 /// Whether a test that `step` builds is built with ThreadSanitizer, whoever

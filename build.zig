@@ -111,6 +111,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 1, .name = "hosted output appends to existing records" },
     .{ .part = 3, .name = "compiled caches never skip a second CI execution" },
+    .{ .part = 2, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
+    .{ .part = 1, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 1, .name = "compile-only test graph builds foreign binaries without executing failing tests" },
     .{ .part = 3, .name = "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" },
     .{ .part = 3, .name = "the compile check compiles a module's assembly sources for COFF, each to an object of its own" },

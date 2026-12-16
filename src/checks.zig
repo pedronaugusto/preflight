@@ -35,6 +35,7 @@ pub const coverage = @import("checks/coverage.zig");
 pub const instrument = @import("checks/instrument.zig");
 pub const pages = @import("checks/pages.zig");
 pub const graph = @import("checks/graph.zig");
+pub const compiling = @import("compiling.zig");
 pub const replay = @import("checks/replay.zig");
 
 test {
@@ -51,6 +52,7 @@ test {
     _ = @import("record.zig");
     _ = @import("own_options.zig");
     _ = @import("dealt.zig");
+    _ = @import("compiling.zig");
     _ = @import("checks/counts.zig");
     _ = @import("checks/input.zig");
     _ = @import("vm.zig");

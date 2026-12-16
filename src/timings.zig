@@ -55,8 +55,8 @@ pub fn count(io: std.Io, environ: std.process.Environ, stem: []const u8, part: [
 }
 
 /// The directory a hosted job's test runners write their progress into, one file per process:
-/// a line for each test slower than `slow_ns` as it ends, and one for the binary as the build
-/// ends it. `preflight run` prints each line as it lands, so a job its deadline ends still shows
+/// a line for each test slower than `slow_ns` as it ends, one for a test that runs on or that
+/// the watchdog ends, as it happens, and one for the binary as the build ends it. `preflight run` prints each line as it lands, so a job its deadline ends still shows
 /// where its time went, where the build's summary of its steps comes only at its end.
 pub const progress_variable = "PREFLIGHT_PROGRESS";
 /// A test that runs longer than this gets a line of its own.
@@ -67,6 +67,8 @@ pub const slow_ns = std.time.ns_per_s;
 pub const Progress = struct {
     file: ?std.Io.File = null,
     artifact: []const u8 = "",
+    /// Held by the thread writing a line: the tests' and the watchdog's each write theirs.
+    writing: std.atomic.Mutex = .unlocked,
 
     /// The progress file of the binary `artifact`, in the directory `environ` names, if any.
     pub fn open(io: std.Io, environ: std.process.Environ, artifact: []const u8) Progress {
@@ -94,6 +96,8 @@ pub const Progress = struct {
 
     /// Writes one line, `<artifact>: ` and `format` with `args`.
     pub fn line(progress: *Progress, io: std.Io, comptime format: []const u8, args: anytype) void {
+        while (!progress.writing.tryLock()) std.atomic.spinLoopHint();
+        defer progress.writing.unlock();
         const file = progress.file orelse return;
         var buffer: [1024]u8 = undefined;
         const text = std.mem.print(&buffer, "{s}: " ++ format ++ "\n", .{progress.artifact} ++ args) catch |err| switch (err) {

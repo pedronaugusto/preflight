@@ -1907,6 +1907,44 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
 }
 
+test "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
+    // One uses CPU time for longer than the limit and passes; one uses none and is ended.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "works on" {
+        \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
+        \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 2 * std.time.ns_per_s) {}
+        \\}
+        \\test "hangs" {
+        \\    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);
+        \\}
+        \\
+    });
+    try tmp.dir.createDirPath(io, "progress");
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("PREFLIGHT_PROGRESS", try tmp.dir.realPathFileAlloc(io, "progress", a));
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(result));
+    var directory = try tmp.dir.openDir(io, "progress", .{ .iterate = true });
+    defer directory.close(io);
+    var files = directory.iterate();
+    var text: std.ArrayList(u8) = .empty;
+    while (try files.next(io)) |entry| try text.appendSlice(a, try directory.readFileAlloc(io, entry.name, a, .limited(64 * 1024)));
+    for ([_][]const u8{ "works on: still running after ", "works on: 2.", "hangs made no progress for 300ms" }) |said| if (std.mem.find(u8, text.items, said) == null) {
+        std.debug.print("the progress file lacks \"{s}\"; it holds:\n{s}\nand the build said:\n{s}", .{ said, text.items, result.stderr });
+        return error.TestExpectedProgress;
+    };
+}
+
 /// Five tests, each taking a while and marking the process it ran in: a file named by a number
 /// each process draws once, in the directory `SAMPLE_MARKS` names.
 const marking_sample =

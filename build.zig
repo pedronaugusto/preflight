@@ -120,6 +120,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "shards split the tests once between them by name" },
     .{ .part = 2, .name = "a sharded job runs each run that holds no test on one shard, and its other shards leave it out" },
     .{ .part = 2, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" },
+    .{ .part = 2, .name = "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" },
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
     .{ .part = 2, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 2, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },

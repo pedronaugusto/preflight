@@ -415,7 +415,8 @@ const Watchdog = struct {
     fn watch(watchdog: *Watchdog) void {
         const wait = bound.bound(io, test_timeout, job_deadline);
         // The global single-threaded Io never cancels a wait.
-        const ending = bound.watch(io, &watchdog.done, wait, Progress{});
+        var reading: Progress = .{ .name = watchdog.name, .started = .now(io, .awake) };
+        const ending = bound.watch(io, &watchdog.done, wait, &reading);
         if (ending == .done) return;
         // Not through the stderr lock: a test stalled in a crash handler
         // that hangs holds it, and the watchdog must still say what ran
@@ -432,6 +433,9 @@ const Watchdog = struct {
             .stalled => text.print("\npreflight: watchdog: {s} made no progress for {f}: its processes used under {f} of CPU time in it; phase {t}; seed {d}\n", .{ name, test_timeout, bound.progress_floor, phase, testing.random_seed }) catch cut(&text),
             .unread => |err| text.print("\npreflight: watchdog: {s}: its processes' CPU time is unread ({t}), so its progress is unknown; phase {t}; seed {d}\n", .{ name, err, phase, testing.random_seed }) catch cut(&text),
         }
+        // First in the job's log, as it happens: the build holds the tests' stderr until their run
+        // ends, so a job its deadline ends in the next stalled test named neither.
+        progress.line(io, "{s}", .{std.mem.trim(u8, text.buffered(), "\n")});
         var stderr = diagnosticsFile().writerStreaming(io, &.{});
         // The process ends next either way: a line lost on stderr has nowhere else to go.
         stderr.interface.writeAll(text.buffered()) catch std.process.exit(1);
@@ -442,11 +446,28 @@ const Watchdog = struct {
     /// outside the tree, less the watchdog thread's own, whose asking is no work of the test's.
     /// Read before this thread's, so the asking's own cost is taken off whole.
     const Progress = struct {
-        pub fn cpu(_: Progress) !u64 {
+        name: []const u8,
+        started: std.Io.Clock.Timestamp,
+        /// When the test is next named as running: at the watchdog's limit or a minute, the
+        /// sooner, then each time it has run twice as long.
+        named_at: i96 = @min(test_timeout.nanoseconds, std.time.ns_per_min),
+
+        pub fn cpu(reading: *Progress) !u64 {
+            reading.nameRunning();
             const asked = readings orelse return error.Unsupervised;
             const used = try asked.cpu();
             const watching = std.Io.Clock.cpu_thread.now(io).nanoseconds;
             return used -| (std.math.cast(u64, watching) orelse 0);
+        }
+
+        /// Names a test that runs on in the job's log while it runs. One that uses CPU time
+        /// without end is ended by the job's deadline alone, which ends the build too, its name
+        /// unsaid.
+        fn nameRunning(reading: *Progress) void {
+            const ran = reading.started.untilNow(io).raw.nanoseconds;
+            if (ran < reading.named_at) return;
+            progress.line(io, "{s}: still running after {d:.1}s", .{ reading.name, seconds(ran) });
+            while (reading.named_at <= ran) reading.named_at *= 2;
         }
     };
 

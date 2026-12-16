@@ -28,5 +28,9 @@
     {"file": "src/record.zig", "rules": ["A011"], "reason": "std alone by design: the test runner, its modules and the build module are compiled into every package's tests and build, aegis's own among them, so they cannot import aegis, whose types these rules ask for"},
     {"file": "build.zig", "rules": ["A011"], "reason": "the package's build script, which a build runs before any module exists, so it cannot import aegis: the test timeout it gives preflight's build API is std's Duration, the type that API takes"},
     {"file": "src/build.zig", "rules": ["A011"], "reason": "std alone by design: the test runner, its modules and the build module are compiled into every package's tests and build, aegis's own among them, so they cannot import aegis, whose types these rules ask for"}
+  ],
+  "disallowed": [
+    {"source": "std", "declaration": "Io.Dir.setTimestamps", "reason": "std panics on Windows (Threaded's dirSetTimestamps is a TODO), where preflight's suite and a hosted job's commands run too", "replacement": "Io.File.setTimestamps on the file open, which std has on every system; std sets no directory's time on Windows"},
+    {"source": "std", "declaration": "Io.Dir.setTimestampsNow", "reason": "std panics on Windows (Threaded's dirSetTimestamps is a TODO), where preflight's suite and a hosted job's commands run too", "replacement": "Io.File.setTimestampsNow on the file open, which std has on every system; std sets no directory's time on Windows"}
   ]
 }

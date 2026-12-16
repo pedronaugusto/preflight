@@ -209,20 +209,33 @@ test "a compile cache is bounded by age before its save, its configurations kept
     // Nothing made: nothing to save.
     try std.testing.expect(!(try bound(c, cache, .now(io, .real))).made);
     try std.testing.expect(!try made(c, cache, &compiled_parts));
-    for ([_][]const u8{ "cache/o/new", "cache/o/old", "cache/h", "cache/c" }) |path| try tmp.dir.createDirPath(io, path);
-    try tmp.dir.writeFile(io, .{ .sub_path = "cache/o/new/test", .data = "12345678" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "cache/o/old/test", .data = "1234" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "cache/h/old.txt", .data = "12" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "cache/c/old", .data = "1" });
-    const now: std.Io.Timestamp = .now(io, .real);
-    const old = now.subDuration(compiled_age.toIoDuration()).subDuration(aegis.units.Duration(.minute, u32).fromRaw(1).toIoDuration());
-    for ([_][]const u8{ "cache/o/old", "cache/h/old.txt", "cache/c/old" }) |path| try tmp.dir.setTimestamps(io, path, .{ .modify_timestamp = .{ .new = old } });
-    const bounded = try bound(c, cache, now);
-    try std.testing.expect(bounded.made);
-    try std.testing.expectEqual(@as(u64, 9), bounded.bytes.raw());
-    try tmp.dir.access(io, "cache/o/new/test", .{});
-    try tmp.dir.access(io, "cache/c/old", .{});
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/o/old", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/h/old.txt", .{}));
+    for ([_][]const u8{ "cache/o/made", "cache/h", "cache/c" }) |path| try tmp.dir.createDirPath(io, path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "cache/o/made/test", .data = "1234" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "cache/h/made.txt", .data = "12" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "cache/c/made", .data = "1" });
+    const written: std.Io.Timestamp = .now(io, .real);
+    const aged = written.addDuration(compiled_age.toIoDuration());
+    // The clock moves and the entries made now stay: std sets no directory's time on Windows,
+    // where a hosted job bounds its cache too, and a file's only through the file open.
+    {
+        const later = try tmp.dir.createFile(io, "cache/h/later.txt", .{});
+        defer later.close(io);
+        try later.writeStreamingAll(io, "12345678");
+        try later.setTimestamps(io, .{ .modify_timestamp = .{ .new = aged } });
+    }
+    const minute = aegis.units.Duration(.minute, u32).fromRaw(1).toIoDuration();
+    // Younger than the age, everything stays.
+    const young = try bound(c, cache, aged.subDuration(minute));
+    try std.testing.expect(young.made);
+    try std.testing.expectEqual(@as(u64, 15), young.bytes.raw());
     try std.testing.expectEqual(@as(usize, 1), try entries(c, cache));
+    // Past it, what was made then goes, a configuration aside, and what a later run made stays.
+    const old = try bound(c, cache, aged.addDuration(minute));
+    try std.testing.expect(old.made);
+    try std.testing.expectEqual(@as(u64, 9), old.bytes.raw());
+    try tmp.dir.access(io, "cache/h/later.txt", .{});
+    try tmp.dir.access(io, "cache/c/made", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/o/made", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/h/made.txt", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try entries(c, cache));
 }

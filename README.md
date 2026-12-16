@@ -377,9 +377,18 @@ more) and a line of the shipped bans' findings.
 
 ```json
 "glint": {
-  "rules": [{"id": "A004", "level": "gate"}, {"id": "Z006", "level": "gate"}],
+  "rules": [{"id": "A004", "level": "gate"}, {"id": "Z006", "level": "gate"}]
+}
+```
+
+glint's own code options have one home, the repository's `glint.json`, which a glint run without
+preflight reads too: `max_line_length`, `seams`, `test_inputs` and the declarations P006 refuses,
+the package's or std's:
+
+```json
+{
   "max_line_length": 100,
-  "disallowed": [{"source": "src/io.zig", "declaration": "write", "reason": "...", "replacement": "..."}]
+  "disallowed": [{"source": "std", "declaration": "Io.Dir.setTimestamps", "reason": "...", "replacement": "..."}]
 }
 ```
 

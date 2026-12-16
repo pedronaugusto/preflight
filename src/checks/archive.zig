@@ -105,7 +105,11 @@ test "a directory travels as a tar with each file's mode and time, less what it 
     try tmp.dir.setFilePermissions(io, "made/local/o/1f/test", .fromMode(0o755), .{});
     try tmp.dir.writeFile(io, .{ .sub_path = "made/local/o/1f/test.o", .data = "object" });
     const then: std.Io.Timestamp = .fromNanoseconds(1_700_000_000 * std.time.ns_per_s);
-    try tmp.dir.setTimestamps(io, "made/local/o/1f/test.o", .{ .modify_timestamp = .{ .new = then } });
+    {
+        const object = try tmp.dir.openFile(io, "made/local/o/1f/test.o", .{ .mode = .read_write });
+        defer object.close(io);
+        try object.setTimestamps(io, .{ .modify_timestamp = .{ .new = then } });
+    }
     for ([_][]const u8{ "made/local/tmp", "made/global/tmp", "made/global/tmpfile" }) |scratch| try tmp.dir.createDirPath(io, scratch);
     try tmp.dir.writeFile(io, .{ .sub_path = "made/local/tmp/config", .data = "scratch" });
     try tmp.dir.writeFile(io, .{ .sub_path = "made/global/tmp/config", .data = "scratch" });

@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         .argv = given.argv,
         .environ_map = environ,
         .limit = given.limit,
-        .deadline = deadline,
+        .deadline = watchdog.innerDeadline(deadline),
         .hint = ". A run that needs longer names its bound, with its reason, in the build's `run_bounds`",
     }) catch |err| fail("preflight: `{s}` could not run {s}: {t}\n", .{ given.step, given.argv[0], err });
     switch (ended) {

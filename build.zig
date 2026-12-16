@@ -136,6 +136,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a process a test leaves holding the tests' output is named at once, and a crash's report still reaches the build" },
     .{ .part = 3, .name = "a test the watchdog ends leaves no process it started running" },
     .{ .part = 1, .name = "the watchdog ends a test that deadlocks, by name, and lets a test a throttle slows run on far past its limit" },
+    .{ .part = 2, .name = "the watchdog ends a test that spins, by name, once it has used its CPU time" },
     .{ .part = 2, .name = "the tests' process ends with the runner the build kills" },
     .{ .part = 1, .name = "the consumer check builds the package as a dependency with nothing fetched" },
     .{ .part = 1, .name = "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" },

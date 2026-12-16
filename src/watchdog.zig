@@ -4,7 +4,8 @@
 //! tree that hangs (a deadlock, a wait nothing completes) uses none, and a slow machine's still
 //! uses some, so a busy host never fails a live run, where a bound on its wall time did (three of
 //! preflight's own integration tests at a load average of 70). A tree that spins uses CPU time
-//! without end: only the job's deadline, the host's own limit, ends it.
+//! without end, so a test is also given an amount of it to use (`Bound.work`): CPU time, not wall
+//! time, since a machine that slows a test gives it less and never more.
 const std = @import("std");
 // Compiled into every package's test binaries: std alone, as order.zig.
 
@@ -37,7 +38,25 @@ pub const Bound = struct {
     limit: ?std.Io.Duration,
     /// What is left of the job's time when the bound is taken; null outside a hosted job.
     job: ?std.Io.Duration,
+    /// The CPU time the tree may use in all; null for a run whose work has no such bound (a build).
+    /// Read only where there is a `limit`, whose samples it is counted over.
+    work: ?std.Io.Duration = null,
 };
+
+/// The CPU time a test may use, its processes' together, by how long it may make no progress:
+/// ten minutes for the default two. A test past it spins, or is too large to be one test.
+pub fn testWork(limit: std.Io.Duration) std.Io.Duration {
+    return .fromNanoseconds(limit.nanoseconds *| 5);
+}
+
+/// How long before the job's deadline a run inside the job's build ends. The gate ends that build
+/// at the deadline itself: a run given the same one was killed with it, its name unsaid.
+pub const naming_s = 20;
+
+/// The deadline of a run inside the job's build, by the job's own.
+pub fn innerDeadline(job_deadline: ?i64) ?i64 {
+    return (job_deadline orelse return null) -| naming_s;
+}
 
 /// `job_deadline` is the job's, in seconds of `io`'s real clock, or null for a
 /// job with none.
@@ -54,6 +73,8 @@ pub const Ending = union(enum) {
     done,
     /// Its tree made no progress for the whole limit.
     stalled,
+    /// Its tree used all the CPU time it was given: it spins.
+    spun,
     /// It was running when the job's time ran out.
     job_ran_out,
     /// The job's time had run out before its turn: it never ran.
@@ -63,8 +84,8 @@ pub const Ending = union(enum) {
     unread: anyerror,
 };
 
-/// Watches a run until `done` is set, its tree makes no progress for `b.limit`, or the job's
-/// time in `b` runs out. `reading.cpu()` is the tree's CPU time in nanoseconds, any count that
+/// Watches a run until `done` is set, its tree makes no progress for `b.limit` or has used
+/// `b.work`, or the job's time in `b` runs out. `reading.cpu()` is the tree's CPU time in nanoseconds, any count that
 /// grows as the tree works; the count falling (a process left the tree with its time) is no
 /// progress, and what it grows by from there is.
 pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending {
@@ -77,6 +98,10 @@ pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending
     };
     var mark = reading.cpu() catch |err| return .{ .unread = err };
     var since = start;
+    // What the tree used since the watch began: the rises between readings alone, a fall being a
+    // process that left with its time.
+    var last = mark;
+    var used: u64 = 0;
     const every = sampling(limit);
     while (true) {
         var next: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = every, .clock = .awake });
@@ -93,6 +118,9 @@ pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending
         const now: std.Io.Clock.Timestamp = .now(io, .awake);
         if (job_end) |end| if (std.Io.Clock.Timestamp.compare(now, .gte, end)) return .job_ran_out;
         const cpu: u64 = reading.cpu() catch |err| return .{ .unread = err };
+        used +|= cpu -| last;
+        last = cpu;
+        if (b.work) |work| if (used >= work.nanoseconds) return .spun;
         if (cpu < mark) {
             mark = cpu;
         } else if (cpu - mark >= progress_floor.nanoseconds) {

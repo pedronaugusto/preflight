@@ -114,6 +114,39 @@ test "a tree that keeps using CPU time, however little in each reading, runs on 
     try std.testing.expectEqual(watchdog.Ending.done, w.ending.?);
 }
 
+test "a tree that uses all the CPU time it is given is ended, and one that waits or whose processes leave uses none of it" {
+    var clock: Clock = .init(std.testing.io, .{});
+    const io = clock.io();
+    var tree: Tree = .{};
+    tree.ns.store(50 * std.time.ns_per_s, .release);
+    var w: Watched = .{};
+    const limit: std.Io.Duration = .fromMilliseconds(800);
+    const thread = try std.Thread.spawn(.{}, Watched.run, .{ &w, io, watchdog.Bound{ .limit = limit, .job = null, .work = watchdog.testWork(limit) }, &tree });
+    // 100 ms of CPU time in each reading, a whole core, and a process that leaves with 30 s of it:
+    // the fortieth finds the four seconds used.
+    for (0..40) |reading| {
+        try clock.awaitArmed(1, barrier);
+        try std.testing.expectEqual(null, w.ending);
+        // A reading with no rise uses nothing, and is no stall yet.
+        _ = clock.advanceToNext();
+        try clock.awaitArmed(1, barrier);
+        if (reading == 20) {
+            tree.ns.store(20 * std.time.ns_per_s, .release);
+            _ = clock.advanceToNext();
+            try clock.awaitArmed(1, barrier);
+        }
+        _ = tree.ns.fetchAdd(100 * std.time.ns_per_ms, .acq_rel);
+        _ = clock.advanceToNext();
+    }
+    thread.join();
+    try std.testing.expectEqual(watchdog.Ending.spun, w.ending.?);
+}
+
+test "a run inside the job's build ends before the gate ends the build" {
+    try std.testing.expectEqual(@as(?i64, null), watchdog.innerDeadline(null));
+    try std.testing.expectEqual(@as(?i64, 1_000 - watchdog.naming_s), watchdog.innerDeadline(1_000));
+}
+
 test "a tree whose CPU time falls, a process leaving it with its time, makes progress only from there" {
     var clock: Clock = .init(std.testing.io, .{});
     const io = clock.io();

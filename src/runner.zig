@@ -389,7 +389,8 @@ fn report(comptime format: []const u8, args: anytype) void {
 
 /// Ends the process when one test, its Io teardown included, makes no progress for the
 /// package's `test_timeout` (its process tree uses no CPU time: a deadlock, a wait nothing
-/// completes), or runs when the job's deadline comes, and says which test and phase it was in.
+/// completes), uses more CPU time than a test is given (`bound.testWork`: it spins), or runs when
+/// the job's deadline nears, and says which test and phase it was in.
 /// A test on a busy machine still uses CPU time, however slowly, and runs on.
 const Watchdog = struct {
     name: []const u8,
@@ -413,7 +414,8 @@ const Watchdog = struct {
     }
 
     fn watch(watchdog: *Watchdog) void {
-        const wait = bound.bound(io, test_timeout, job_deadline);
+        var wait = bound.bound(io, test_timeout, job_deadline);
+        wait.work = bound.testWork(test_timeout);
         // The global single-threaded Io never cancels a wait.
         var reading: Progress = .{ .name = watchdog.name, .started = .now(io, .awake) };
         const ending = bound.watch(io, &watchdog.done, wait, &reading);
@@ -431,6 +433,7 @@ const Watchdog = struct {
             .not_started => text.print("\npreflight: watchdog: {s} did not start: the job's time had run out before its turn; seed {d}\n", .{ name, testing.random_seed }) catch cut(&text),
             .job_ran_out => text.print("\npreflight: watchdog: {s} was running when the job's time ran out, {f} into it; phase {t}; seed {d}\n", .{ name, wait.job.?, phase, testing.random_seed }) catch cut(&text),
             .stalled => text.print("\npreflight: watchdog: {s} made no progress for {f}: its processes used under {f} of CPU time in it; phase {t}; seed {d}\n", .{ name, test_timeout, bound.progress_floor, phase, testing.random_seed }) catch cut(&text),
+            .spun => text.print("\npreflight: watchdog: {s} spins, or is too much for one test: its processes used {f} of CPU time, five times its limit of {f}; phase {t}; seed {d}\n", .{ name, wait.work.?, test_timeout, phase, testing.random_seed }) catch cut(&text),
             .unread => |err| text.print("\npreflight: watchdog: {s}: its processes' CPU time is unread ({t}), so its progress is unknown; phase {t}; seed {d}\n", .{ name, err, phase, testing.random_seed }) catch cut(&text),
         }
         // First in the job's log, as it happens: the build holds the tests' stderr until their run
@@ -460,9 +463,7 @@ const Watchdog = struct {
             return used -| (std.math.cast(u64, watching) orelse 0);
         }
 
-        /// Names a test that runs on in the job's log while it runs. One that uses CPU time
-        /// without end is ended by the job's deadline alone, which ends the build too, its name
-        /// unsaid.
+        /// Names a test that runs on in the job's log while it runs, long before its bounds end it.
         fn nameRunning(reading: *Progress) void {
             const ran = reading.started.untilNow(io).raw.nanoseconds;
             if (ran < reading.named_at) return;
@@ -701,7 +702,7 @@ extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]
 fn readDeadline(environ: std.process.Environ) !?i64 {
     var env = try environ.createMap(std.heap.page_allocator);
     defer env.deinit();
-    return bound.parseDeadline(env.get("PREFLIGHT_DEADLINE"));
+    return bound.innerDeadline(try bound.parseDeadline(env.get("PREFLIGHT_DEADLINE")));
 }
 
 fn serve(init: std.process.Init.Minimal) !void {

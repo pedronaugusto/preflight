@@ -114,8 +114,10 @@ tests. A watchdog in the shared test runner fails a test that makes no progress 
 the CPU time of the test's process tree, every process it started included, read from outside
 the tests' process, whose descriptors a test may count, so a deadlock
 or a wait nothing completes fails, and a test a busy machine slows still uses CPU time and
-runs on. A test that spins uses CPU time without end: a hosted job's deadline ends it, named,
-and locally nothing does. A
+runs on. A test that spins uses CPU time without end: one whose processes together have used
+five times the bound (ten minutes of CPU time by default) fails the same way, however long that
+took, locally too. In a hosted job a test still running 20 seconds before the job's deadline is
+ended and named. A
 package that needs another bound says why: `.test_timeout = .{ .bound = .{ .limit =
 .fromSeconds(30), .reason = "..." } }`, or `.{ .off = "..." }` for a test runner of its
 own or a single-threaded build, which otherwise fail the build by name. preflight

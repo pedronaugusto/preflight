@@ -2856,6 +2856,31 @@ test "a test the watchdog ends leaves no process it started running" {
     while (pids.next()) |text| try expectEnded(try std.fmt.parseInt(std.posix.pid_t, text, 10));
 }
 
+test "the watchdog ends a test that spins, by name, once it has used its CPU time" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "preflight.addCi(b, b, .{", "preflight.addCi(b, b, .{ .test_timeout = .{ .bound = .{ .limit = .fromSeconds(1), .reason = \"a spinning test\" } },");
+    // Ends of itself after two minutes, so that a watchdog that lets it spin fails this test
+    // rather than hanging it.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "spins" {
+        \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
+        \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 120 * std.time.ns_per_s) {}
+        \\}
+        \\
+    });
+    const spun = try gate(a, tmp.dir, &.{});
+    const named = "preflight: watchdog: sample.test.spins spins, or is too much for one test: its processes used 5s of CPU time, five times its limit of 1s; phase body";
+    if (command.succeeded(spun) or std.mem.find(u8, spun.stderr, named) == null) std.debug.print("{s}", .{spun.stderr});
+    try std.testing.expect(!command.succeeded(spun));
+    try std.testing.expect(std.mem.find(u8, spun.stderr, named) != null);
+}
+
 test "the watchdog ends a test that deadlocks, by name, and lets a test a throttle slows run on far past its limit" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

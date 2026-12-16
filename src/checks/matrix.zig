@@ -776,6 +776,38 @@ fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
     }
 }
 
+/// Whether `nightly_suites` moves the ci tier's suite on `host` (its `shards` key) to the nightly
+/// tier: in the mode the ci tier runs, in the host's shards of it, in the nightly's minutes.
+fn inNightly(config: src.Value, host: []const u8) bool {
+    const declared = src.get(config, "nightly_suites");
+    if (declared != .array) return false;
+    for (declared.array) |named| if (std.mem.eql(u8, named.string, host)) return true; // safe: validNightlySuites refused any other value
+    return false;
+}
+
+/// `nightly_suites`, checked: a list of `macos` and `windows`. Linux's suite stays in the ci
+/// tier, so a landing always runs the package's tests on one system.
+fn validNightlySuites(a: std.mem.Allocator, config: src.Value) !void {
+    const declared = src.get(config, "nightly_suites");
+    if (declared == .null_value) return;
+    if (declared != .array) {
+        problem = "nightly_suites: a list of the hosts whose ci suite runs in the nightly tier instead: macos, windows (`[\"windows\"]`)";
+        return error.InvalidNightlySuites;
+    }
+    for (declared.array) |named| {
+        const name = if (named == .string) named.string else "";
+        for (host_names[1..]) |known| {
+            if (std.mem.eql(u8, name, known)) break;
+        } else {
+            problem = if (std.mem.eql(u8, name, host_names[0]))
+                "nightly_suites: `linux` stays in the ci tier, so a landing always runs the package's tests; lower its time with `shards.linux`"
+            else
+                try a.print("nightly_suites: `{s}` is no host it moves: macos or windows", .{name});
+            return error.InvalidNightlySuites;
+        }
+    }
+}
+
 /// The jobs of a tier that runs on its own account: ci, release or nightly.
 fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.ArrayList(Job)) !void {
     const policy = family.of(src.get(config, family.key)) catch {
@@ -809,6 +841,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             try releaseJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
+            for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
             for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
             // After the suites, so the cross job builds objects only for a CPU none of them builds
             // (`suiteBuilds`): planned before them, it built x86_64's and aarch64's again.
@@ -833,7 +866,10 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
 fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     try out.append(a, try lintJob(a, config, tier, tier));
     try out.append(a, try snippetsJob(a, config, tier));
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
+    for (hosts, host_names) |host, host_name| {
+        if (tier == .ci and inNightly(config, host_name)) continue;
+        try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
+    }
     try crossJobs(a, config, out, tier);
     const first_configuration = out.items.len;
     try configurationJobs(a, config, out, tier);
@@ -1753,6 +1789,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     for (try src.items(targets)) |target| _ = try crossOptions(a, config, target);
     _ = try validatedArgs(a, src.get(config, "build_args"));
     try validSuiteArgs(a, config);
+    try validNightlySuites(a, config);
     const shards = src.get(config, "shards");
     if (shards != .null_value and shards != .object) return error.InvalidShardCount;
     for (shard_hosts) |host| {
@@ -2460,6 +2497,53 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
     }
     // A job of the package's own that the ci tier runs stays out of the nightly.
     for (nightly) |job| try std.testing.expect(!std.mem.eql(u8, job.name, "sizes"));
+}
+
+test "nightly_suites moves a host's ci suite to the nightly tier, whole, and the nightly's caps still refuse it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = "\"shards\":{\"windows\":{\"Debug\":2}},\"suite_args\":{\"ci\":[\"-Dquick=true\"]}";
+    const plain = try parseJson(a, "{" ++ base ++ "}");
+    const moved = try parseJson(a, "{" ++ base ++ ",\"nightly_suites\":[\"windows\"]}");
+    const suite = struct {
+        fn jobs(all: []const Job, prefix: []const u8) usize {
+            var count: usize = 0;
+            for (all) |job| count += @intFromBool(std.mem.startsWith(u8, job.name, prefix));
+            return count;
+        }
+    }.jobs;
+    const debug = "test (windows-latest, Debug) shard ";
+    // The ci tier loses the suite's two shards and nothing else, the nightly gains them.
+    const ci = try plan(a, moved, .ci);
+    try std.testing.expectEqual(2, suite(try plan(a, plain, .ci), debug));
+    try std.testing.expectEqual((try plan(a, plain, .ci)).len - 2, ci.len);
+    for (ci) |job| try std.testing.expect(!std.mem.startsWith(u8, job.os, "windows-"));
+    const nightly = try plan(a, moved, .nightly);
+    try std.testing.expectEqual(0, suite(try plan(a, plain, .nightly), debug));
+    try std.testing.expectEqual(2, suite(nightly, debug));
+    try std.testing.expectEqual((try plan(a, plain, .nightly)).len + 2, nightly.len);
+    // It runs there in the nightly's minutes, with the nightly's `suite_args`, not ci's.
+    for (nightly) |job| if (std.mem.startsWith(u8, job.name, debug)) {
+        try std.testing.expectEqualStrings("windows-latest", job.os);
+        try std.testing.expectEqual(jobMinutes(.nightly), job.job_timeout);
+        try std.testing.expect(std.mem.find(u8, job.args, "-Doptimize=debug") != null);
+        try std.testing.expect(std.mem.find(u8, job.args, "-Dquick") == null);
+    };
+    // The release tier runs no Debug suite on that host either way.
+    try std.testing.expectEqualStrings(try include(a, try plan(a, plain, .release)), try include(a, try plan(a, moved, .release)));
+    // The nightly's caps hold with the suite in it: three macOS jobs, ReleaseSafe's shards and Debug's.
+    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":{\"ReleaseSafe\":2}},\"nightly_suites\":[\"macos\"]}"), .nightly);
+    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":2},\"nightly_suites\":[\"macos\"]}"), .nightly));
+    try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs at once, more than the 3") != null);
+    // Linux's suite is what a landing always runs; any other value is refused by name.
+    try std.testing.expectError(error.InvalidNightlySuites, plan(a, try parseJson(a, "{\"nightly_suites\":[\"linux\"]}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "`linux` stays in the ci tier") != null);
+    try std.testing.expectError(error.InvalidNightlySuites, plan(a, try parseJson(a, "{\"nightly_suites\":[\"windows_arm\"]}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "`windows_arm` is no host it moves") != null);
+    for ([_][]const u8{ "\"windows\"", "[1]" }) |value| {
+        try std.testing.expectError(error.InvalidNightlySuites, plan(a, try parseJson(a, try a.print("{{\"nightly_suites\":{s}}}", .{value})), .nightly));
+    }
 }
 
 test "each tier is held to its share of the account's runners, its macOS jobs too, refused by name" {

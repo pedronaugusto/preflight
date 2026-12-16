@@ -893,6 +893,11 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   the package's own jobs); another key is refused, and the flags are checked as
   `build_args`' are. A suite job given them is a record of its own, its arguments being in
   its key.
+- `nightly_suites`: the hosts, `macos` or `windows`, whose ci suite runs in the nightly tier
+  instead, as `["windows"]`: for a suite that cannot finish in a ci job's 10 minutes from cold
+  caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
+  nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
+  Linux's suite always runs in the ci tier; a package that names none runs all three there.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.

@@ -23,7 +23,7 @@ const written = [_][]const u8{
     "jobs",      "targets",                 "build_args",     "shards",
     "hardened",  "compile_step",            "setup_step",     "before_tests_step",
     "git",       "fuzz_minutes",            "configurations", "suite_args",
-    "toolchain", "compile_timeout_minutes",
+    "toolchain", "compile_timeout_minutes", "nightly_suites",
 };
 
 /// Added as the planner reads the file, never written in it.

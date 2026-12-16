@@ -191,7 +191,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
     .{ .part = 2, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
     .{ .part = 3, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" },
-    .{ .part = 1, .name = "a coverage build run for a step that holds the tests step runs the tests alone: no source check, which the source checks job runs" },
+    .{ .part = 1, .name = "a coverage build runs the tests the package gives preflight alone: no other test of its `test` step, and no source check" },
     .{ .part = 1, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" },
     .{ .part = 2, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
     .{ .part = 1, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },

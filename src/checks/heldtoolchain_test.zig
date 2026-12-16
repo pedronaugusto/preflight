@@ -168,6 +168,11 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
     config = try src.with(a, config, matrix.zig_key, .{ .string = "0.17.1" });
     config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
     config = try src.with(a, config, "fuzzed", .{ .boolean = true });
+    // Zig compiles its own fetch into an empty cache, most of a minute of CPU time: one cache for
+    // the labels that are not this machine's, whose job alone is followed to its end.
+    var shared = std.testing.tmpDir(.{});
+    defer shared.cleanup();
+    const cache = try shared.dir.realPathFileAlloc(io, ".", a);
     var on_path = false;
     for ([_]matrix.Tier{ .nightly, .release }) |tier| {
         const labels = try matrix.toolchainRunnerNames(a, try matrix.plan(a, config, tier), "0.17.1", if (tier == .release) .every else .taken);
@@ -207,10 +212,12 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             };
             try env.put("HELD", try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"}}}}", .{ label, hash }));
             const fetched = try std.Io.Dir.path.join(a, &.{ root, "fetched" });
-            _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, &.{ "--zig", try zig(a), "--from", releases }, fetched, &env);
+            const own = std.mem.eql(u8, directory, toolchain_name.Runner.host.directory());
+            const more: []const []const u8 = &.{ "--zig", try zig(a), "--from", releases, "--cache", cache };
+            _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, if (own) more[0..4] else more, fetched, &env);
             for ([_][]const u8{ "preflight", "bay" }) |program| try std.testing.expectEqualStrings(label, try tmp.dir.readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, program }), a, .limited(64)));
             // This machine's: carried to a job, whose path holds its programs, built or fetched.
-            if (!std.mem.eql(u8, directory, toolchain_name.Runner.host.directory())) continue;
+            if (!own) continue;
             on_path = true;
             for ([_][]const u8{ built, fetched }) |from| {
                 _ = try runStep(a, action, "zig run .preflight/src/carry.zig -- pack ", test_options.carry, &.{}, from, &env);

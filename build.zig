@@ -253,7 +253,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const fixtures = b.option(bool, "fixtures", "Run the integration tests, which build fixture packages, and warm their fixtures first; false leaves both out (the release tier's run)") orelse true;
     // One fixed part of them (`suite_parts`), as a nightly job runs it: the suite compiled with
     // that part's names, and the units in a binary of their own beside the first part.
-    const part = suitePart(b, b.option([]const u8, "suite-part", "Run one fixed part of the integration tests, 1/3, 2/3 or 3/3 (the Windows nightly jobs'), and the units with the first"));
+    const part = suitePart(b, test_step, b.option([]const u8, "suite-part", "Run one fixed part of the integration tests, 1/3, 2/3 or 3/3 (the Windows nightly jobs'), and the units with the first"));
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = if (part) |given| partNames(b, given) else test_filters });
     tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures));
     const units: ?*std.Build.Step.Compile = if (part) |given| (if (given.index == 1) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null) else null;
@@ -466,13 +466,15 @@ pub fn dev(b: *std.Build, _: type) void {
 /// A part of `suite_parts` (`-Dsuite-part`), `index` of `count`; null when none is asked for.
 /// Any other value fails the tests' build by name.
 const Part = struct { index: u8, count: u8 };
-fn suitePart(b: *std.Build, given: ?[]const u8) ?Part {
+fn suitePart(b: *std.Build, tests: *std.Build.Step, given: ?[]const u8) ?Part {
     const text = given orelse return null;
     const slash = std.mem.findScalar(u8, text, '/');
     const index = if (slash) |at| std.fmt.parseUnsigned(u8, text[0..at], 10) catch 0 else 0;
     const count = if (slash) |at| std.fmt.parseUnsigned(u8, text[at + 1 ..], 10) catch 0 else 0;
     if (count != 3 or index < 1 or index > count) {
-        b.getInstallStep().dependOn(&b.addFail(b.fmt("-Dsuite-part={s}: a part is 1/3, 2/3 or 3/3", .{text})).step);
+        // On the tests, which every step that runs them reaches: on the install step, `ci-test`
+        // given a part that is none ran the whole suite.
+        tests.dependOn(&b.addFail(b.fmt("-Dsuite-part={s}: a part is 1/3, 2/3 or 3/3", .{text})).step);
         return null;
     }
     return .{ .index = index, .count = count };

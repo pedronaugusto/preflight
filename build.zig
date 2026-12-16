@@ -199,6 +199,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 2, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
     .{ .part = 2, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" },
+    .{ .part = 2, .name = "an extra check's build takes the preflight the lint's was given, and compiles none" },
+    .{ .part = 1, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

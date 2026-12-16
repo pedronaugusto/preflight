@@ -17,10 +17,12 @@ const counters_module = "preflight_coverage";
 /// Under the instrumented tree, the counters module's root (`checks/instrument.zig`).
 const counters_root = ".preflight-coverage/counters.zig";
 
-/// The step, `ci-coverage`: the tests (`tests`, the tests alone where it is the package's
-/// tests step) run again in a coverage build on this build's cache, then the report. In that
-/// coverage build (`-Dci-coverage`), `instrumented` are the steps whose tests it instruments.
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, instrumented: ?[]const *std.Build.Step, tool: Tool) void {
+/// The step, `ci-coverage`: the tests the package gives preflight, alone (`ci-test`), run again
+/// in a coverage build on this build's cache, then the report. In that coverage build
+/// (`-Dci-coverage`), `instrumented` are the steps whose tests it instruments, those among them:
+/// the package's own `test` step may hold more (bay's, its release tests too), which would
+/// compile for a runner that dumps counters with none to dump.
+pub fn add(b: *std.Build, package: *std.Build, instrumented: ?[]const *std.Build.Step, tool: Tool) void {
     if (instrumented) |roots| instrument(b, package, roots, tool);
     const run = tool.run(b);
     run.addArgs(&.{ "coverage", "--package" });
@@ -29,7 +31,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, instrumen
     run.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
     run.addArg("--");
     run.addArgs(configure.rerun(b, package));
-    run.addArgs(&.{ hardened.testsAlone(b, tests, "test"), "-Dci-coverage=true", "-Dci-lint=false", "-Dci-bench-smoke=false", "--cache-dir" });
+    run.addArgs(&.{ "ci-test", "-Dci-coverage=true", "-Dci-lint=false", "-Dci-bench-smoke=false", "--cache-dir" });
     run.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
     hardened.forward(b, run);
     run.setCwd(package.path("."));

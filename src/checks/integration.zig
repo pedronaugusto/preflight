@@ -3614,18 +3614,19 @@ test "the coverage job reports each line and arm the tests ran as run, and each 
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/testing/hardened.zig") != null);
 }
 
-test "a coverage build run for a step that holds the tests step runs the tests alone: no source check, which the source checks job runs" {
+test "a coverage build runs the tests the package gives preflight alone: no other test of its `test` step, and no source check" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // bay's shape: the tests step `addCi` is given (its `test-ci`) inside a wider `test`, which
-    // the coverage build is run for (`testsAlone` gives `ci-test` only for the tests step itself).
+    // bay's shape: the tests step `addCi` is given (its `test-ci`) inside a wider `test`, whose
+    // other tests are no part of the coverage build: it instruments those it is given.
     const build_zig = try seam.packageFile(std.testing.io, tmp.dir, "build.zig", a);
-    const nested = try std.mem.replaceOwned(u8, a, build_zig, "const step = b.step(\"test\", \"Run the sample tests\");", "const step = b.step(\"test-inner\", \"Run the sample tests\");\n    b.step(\"test\", \"Run the sample tests and more\").dependOn(step);");
+    const nested = try std.mem.replaceOwned(u8, a, build_zig, "const step = b.step(\"test\", \"Run the sample tests\");", "const step = b.step(\"test-inner\", \"Run the sample tests\");\n    b.step(\"test\", \"Run the sample tests and more\").dependOn(step);\n    const outer = b.addTest(.{ .name = \"outer\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/outer.zig\"), .target = target, .optimize = optimize }) });\n    b.top_level_steps.get(\"test\").?.step.dependOn(&b.addRunArtifact(outer).step);");
     try std.testing.expect(!std.mem.eql(u8, build_zig, nested));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/outer.zig", .data = "test \"outer\" {\n    return error.RunOutsideTheTestsGiven;\n}\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = nested });
     // A source check that fails wherever it runs: a file zig fmt would change.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/unformatted.zig", .data = "pub   const x = 1;\n" });
@@ -3639,6 +3640,7 @@ test "a coverage build run for a step that holds the tests step runs the tests a
     try std.testing.expect(command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "GeneratedTestRootUnavailable") == null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "unformatted.zig") == null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "RunOutsideTheTestsGiven") == null);
     // The package's own build still holds its tests to the source checks.
     const checked = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(checked));

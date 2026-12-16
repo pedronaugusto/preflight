@@ -1723,8 +1723,9 @@ test "the semantic check catches an error only a target's or a mode's analysis r
     const Case = struct { target: []const u8, optimize: []const u8, err: ?[]const u8 };
     for ([_]Case{
         .{ .target = "x86_64-linux-gnu", .optimize = "debug", .err = null },
-        .{ .target = "x86_64-windows-gnu", .optimize = "debug", .err = "src/sample.zig:4:28: error: expected type 'u32'" },
-        .{ .target = "x86_64-linux-gnu", .optimize = "small", .err = "src/sample.zig:11:27: error: type 'u8' cannot represent integer value '300'" },
+        // Zig names the file as the system writes it.
+        .{ .target = "x86_64-windows-gnu", .optimize = "debug", .err = "src" ++ std.Io.Dir.path.sep_str ++ "sample.zig:4:28: error: expected type 'u32'" },
+        .{ .target = "x86_64-linux-gnu", .optimize = "small", .err = "src" ++ std.Io.Dir.path.sep_str ++ "sample.zig:11:27: error: type 'u8' cannot represent integer value '300'" },
     }) |case| {
         const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-check", try a.print("-Dtarget={s}", .{case.target}), try a.print("-Doptimize={s}", .{case.optimize}), "-Dci-lint=false", "-Dci-semantic=true", "--verbose" }), .cwd = .{ .dir = tmp.dir } });
         if (case.err) |expected| {
@@ -2717,6 +2718,51 @@ test "a failed test that prints memory's bytes is named with their count, its te
     }
 }
 
+test "each failed test is reported with all it wrote and no other's words, in one process and from workers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Each writes more than one read of a pipe takes, and answers at once after it.
+    const failing = 12;
+    var text: std.Io.Writer.Allocating = .init(a);
+    for (0..failing) |i| try text.writer.print(
+        \\test "fails-{d}" {{
+        \\    const std = @import("std");
+        \\    for (0..2000) |line| std.debug.print("fails-{d} says line {{d}} of what it has to say\n", .{{line}});
+        \\    std.debug.print("fails-{d} said all\n", .{{}});
+        \\    return error.Meant;
+        \\}}
+        \\test "passes-{d}" {{
+        \\    @import("std").debug.print("passes-{d} speaks\n", .{{}});
+        \\}}
+        \\
+    , .{ i, i, i, i, i });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
+    for ([_]bool{ false, true }) |workers| {
+        const args: []const []const u8 = if (workers) &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } else &.{ "ci-test", "-Dci-lint=false" };
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args), .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(!command.succeeded(result));
+        for (0..failing) |i| {
+            const opening = try a.print("error: 'sample.test.fails-{d}' failed", .{i});
+            const from = std.mem.find(u8, result.stderr, opening) orelse return error.FailureUnreported;
+            const after = result.stderr[from + opening.len ..];
+            const said = after[0 .. std.mem.find(u8, after, "\nerror: ") orelse after.len];
+            const own = try a.print("fails-{d} says line", .{i});
+            errdefer std.debug.print("workers {}: fails-{d} is reported with {d} of its lines and {d} of any, in {d} bytes\n", .{ workers, i, std.mem.count(u8, said, own), std.mem.count(u8, said, " says line "), said.len });
+            try std.testing.expectEqual(@as(usize, 2000), std.mem.count(u8, said, own));
+            try std.testing.expectEqual(@as(usize, 2000), std.mem.count(u8, said, " says line "));
+            try std.testing.expect(std.mem.find(u8, said, try a.print("fails-{d} said all", .{i})) != null);
+            // In one process a test's words go to the build as it writes them, a passing one's too.
+            if (workers) try std.testing.expect(std.mem.find(u8, said, " speaks") == null);
+        }
+        for (0..failing) |i| try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, result.stderr, try a.print("passes-{d} speaks", .{i})));
+    }
+}
+
 test "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2786,12 +2832,16 @@ test "a test's environment holds none of preflight's controls, so a build it sta
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
+    // libc's environment is what conduit hands a child given none of its own.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    module.link_libc = true;\n    const tests = b.addTest(.{ .root_module = module });\n");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\test "sees no shard" {
         \\    var env = try std.testing.environ.createMap(std.testing.allocator);
         \\    defer env.deinit();
         \\    if (env.get("PREFLIGHT_SHARD") != null) return error.ShardInherited;
+        \\    if (std.c.getenv("PREFLIGHT_SHARD") != null) return error.ShardInheritedByLibc;
+        \\    if (std.c.getenv("PATH") == null) return error.PathLost;
         \\}
         \\
     });

@@ -27,16 +27,19 @@ pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, ben
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
     const links = steps.links;
-    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = steps.program, .semantic = steps.semantic };
+    // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
+    // compares the two as text.
+    const program = steps.program.dupe(b.graph);
+    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = program, .semantic = steps.semantic };
     projection.collect(tests, links);
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = steps.program, .debug = true, .semantic = steps.semantic };
+        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .debug = true, .semantic = steps.semantic };
         debug.collect(bench, links);
     }
-    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = steps.program, .libc = true, .semantic = steps.semantic };
+    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .libc = true, .semantic = steps.semantic };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
         const object = b.addObject(.{ .name = "ci-root", .root_module = projection.module(module) });

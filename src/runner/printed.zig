@@ -128,3 +128,49 @@ fn character(bytes: []const u8) enum { text, partial, none } {
     if (bytes.len < length) return .partial;
     return if (std.unicode.utf8ValidateSlice(bytes)) .text else .none;
 }
+
+/// The mark, found in output that comes in pieces.
+pub const Mark = struct {
+    /// Its first byte, a zero, is nowhere else in it, so a piece that turns out to be no mark
+    /// holds no start of one; and no text holds it, so none waits for what comes after it.
+    text: [length]u8,
+    /// How much of it the output so far ends in.
+    met: usize = 0,
+
+    const start = "\x00preflight-through-";
+    pub const token_length = 16;
+    pub const length = start.len + token_length;
+
+    /// The mark of `token`, which is one run's alone.
+    pub fn of(token: *const [token_length]u8) Mark {
+        var mark: Mark = .{ .text = undefined };
+        mark.text[0..start.len].* = start.*;
+        mark.text[start.len..].* = token.*;
+        return mark;
+    }
+
+    /// What the first `taken` bytes of a piece are: `text` to forward, then the mark's end
+    /// where `whole`. `text` is the piece's, or the mark's start that was none.
+    pub const Step = struct { text: []const u8 = "", taken: usize, whole: bool = false };
+
+    pub fn step(m: *Mark, bytes: []const u8) Step {
+        if (m.met == 0) {
+            const at = std.mem.findScalar(u8, bytes, m.text[0]) orelse return .{ .text = bytes, .taken = bytes.len };
+            if (at != 0) return .{ .text = bytes[0..at], .taken = at };
+        }
+        var taken: usize = 0;
+        while (taken < bytes.len and m.met < m.text.len and bytes[taken] == m.text[m.met]) : (taken += 1) m.met += 1;
+        if (m.met == m.text.len) {
+            m.met = 0;
+            return .{ .taken = taken, .whole = true };
+        }
+        if (taken == bytes.len) return .{ .taken = taken };
+        return .{ .text = m.rest(), .taken = taken };
+    }
+
+    /// The start of a mark the output ended in, which is output too: nothing comes after it.
+    pub fn rest(m: *Mark) []const u8 {
+        defer m.met = 0;
+        return m.text[0..m.met];
+    }
+};

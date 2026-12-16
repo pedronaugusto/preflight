@@ -2,6 +2,7 @@
 //! gate gives every test: the runner holds the file, and naming it by path would hold it twice.
 const std = @import("std");
 const Printed = @import("preflight_printed").Printed;
+const Mark = @import("preflight_printed").Mark;
 
 fn expectPrinted(expected: []const u8, given: []const u8) !void {
     // However the bytes are cut as they come, what is written is the same.
@@ -33,4 +34,31 @@ test "a dispatcher's fence after bytes that are no text is still a line of its o
     const given = try std.mem.concat(std.testing.allocator, u8, &.{ "\x00\x01\x02", fence });
     defer std.testing.allocator.free(given);
     try expectPrinted("[4 bytes that are no text]\n0123456789abcdef:7\n", given);
+}
+
+test "a mark is taken out of the output however it is cut, and what only starts as one stays" {
+    const token = "0123456789abcdef";
+    const whole: Mark = .of(token);
+    const other: Mark = .of("fedcba9876543210");
+    const given = try std.mem.concat(std.testing.allocator, u8, &.{ &whole.text, "said", &whole.text, &whole.text, "\x00pre", whole.text[0..20], &whole.text, &other.text, "end", whole.text[0..5] });
+    defer std.testing.allocator.free(given);
+    const expected = try std.mem.concat(std.testing.allocator, u8, &.{ "|said||\x00pre", whole.text[0..20], "|", &other.text, "end", whole.text[0..5] });
+    defer std.testing.allocator.free(expected);
+    for ([_]usize{ 1, 2, 3, 7, 36, given.len }) |piece| {
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        var mark: Mark = .of(token);
+        var pieces = std.mem.window(u8, given, piece, piece);
+        while (pieces.next()) |next| {
+            var rest = next;
+            while (rest.len != 0) {
+                const step = mark.step(rest);
+                try out.writer.writeAll(step.text);
+                if (step.whole) try out.writer.writeByte('|');
+                rest = rest[step.taken..];
+            }
+        }
+        try out.writer.writeAll(mark.rest());
+        try std.testing.expectEqualStrings(expected, out.written());
+    }
 }

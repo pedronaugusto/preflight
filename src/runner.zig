@@ -11,6 +11,7 @@ const options = @import("preflight_runner_options");
 const bound = @import("preflight_watchdog");
 const inbound = @import("runner/input.zig");
 const Printed = @import("preflight_printed").Printed;
+const Mark = @import("preflight_printed").Mark;
 const process_tree = @import("runner/tree.zig");
 const dispatch = @import("runner/dispatch.zig");
 const cpu_time = @import("preflight_cputime");
@@ -632,8 +633,10 @@ const FuzzNames = struct {
 /// runner's without preflight's controls (`PREFLIGHT_` and a name). This run's shard, seed and
 /// deadline, and the hosted job's settings, are the runner's, read before any test runs; a
 /// build a test starts is a run of its own. One that inherited the shard ran its share of its
-/// tests alone and passed with the rest unrun. On Windows the environment is the process's
-/// own, so the controls leave it.
+/// tests alone and passed with the rest unrun. The process's own environment is the same one:
+/// what starts a child with no map of its own hands it that, as conduit does, and libc's
+/// `getenv` reads it (a test's `check` skipped the targets its hosted job leaves to others,
+/// nightly 49769378016). On Windows there is no other.
 ///
 /// The run's paths (`--preflight-env=NAME=PATH`, `given_flag`) join it, each as NAME.
 fn testsEnviron(environ: std.process.Environ) std.process.Environ {
@@ -651,8 +654,22 @@ fn testsEnviron(environ: std.process.Environ) std.process.Environ {
         for (controls.items) |name| _ = env.swapRemove(name);
         for (given) |pair| env.put(pair[0], pair[1]) catch @panic("OOM");
         tests_environ = .{ .block = env.createPosixBlock(gpa, .{}) catch @panic("OOM") };
+        if (builtin.link_libc) std.c.environ = processVariables(gpa, &env) catch @panic("OOM");
     }
     return tests_environ.?;
+}
+
+/// `env` as libc keeps a process's: a list of `NAME=VALUE`, which lives as long as the process.
+fn processVariables(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) ![*:null]?[*:0]u8 {
+    const list = try gpa.allocSentinel(?[*:0]u8, env.count(), null);
+    for (list, env.keys(), env.values()) |*slot, name, value| {
+        const text = try gpa.allocSentinel(u8, name.len + 1 + value.len, 0);
+        @memcpy(text[0..name.len], name);
+        text[name.len] = '=';
+        @memcpy(text[name.len + 1 ..], value);
+        slot.* = text.ptr;
+    }
+    return list.ptr;
 }
 
 /// Sets `name` in this process's environment, or takes it out where `value` is null: Windows',
@@ -724,6 +741,7 @@ fn serve(init: std.process.Init.Minimal) !void {
                 Coverage.write();
                 if (dispatcher) |d| {
                     d.finish();
+                    try forward(passed_output.items);
                     progress.line(io, "{d} tests across {d} workers in {d:.1}s", .{ order.len, d.workers.len, seconds(started.untilNow(io).raw.nanoseconds) });
                     return;
                 }
@@ -758,8 +776,12 @@ const Supervisor = struct {
     /// What the supervisor adds to the tests' process's arguments, before
     /// the descriptors (handles, on Windows) the tests' process holds of it,
     /// in decimal: the lifeline's, then the readings' question and answer
-    /// ends, apart by commas.
+    /// ends, then the end it hears on (`heard`); and the mark's token; apart by commas.
     const flag = "--preflight-supervised=";
+    /// In the tests' process: where the supervisor says that the build has read what was written
+    /// before the mark.
+    var heard: ?std.Io.File = null;
+    var mark: Mark = undefined;
     /// Starting a process, and forwarding while waiting for one, take threads.
     const possible = std.process.can_spawn and !builtin.single_threaded;
     /// How long a process the tests left may hold their output after the
@@ -803,17 +825,24 @@ const Supervisor = struct {
         // The answering closes its end as it ends; until it starts, this does.
         var answering_end: ?std.Io.File = answers.write;
         defer if (answering_end) |end| end.close(sio);
-        var number: [96]u8 = undefined;
-        argv[args.len] = try std.mem.print(&number, flag ++ "{d},{d},{d}", .{ Pipe.number(lifeline.read), Pipe.number(questions.write), Pipe.number(answers.read) });
+        const hearing = try Pipe.open();
+        defer hearing.write.close(sio);
+        var random: [Mark.token_length / 2]u8 = undefined;
+        sio.random(&random);
+        const token = std.fmt.bytesToHex(random, .lower);
+        var forwarder: Forwarder = .{ .mark = .of(&token), .heard = hearing.write };
+        var number: [160]u8 = undefined;
+        argv[args.len] = try std.mem.print(&number, flag ++ "{d},{d},{d},{d},{s}", .{ Pipe.number(lifeline.read), Pipe.number(questions.write), Pipe.number(answers.read), Pipe.number(hearing.read), &token });
         var child = spawn: {
             defer lifeline.read.close(sio);
             defer questions.write.close(sio);
+            defer hearing.read.close(sio);
             defer answers.read.close(sio);
             // std, not conduit: the test runner is built into every package's tests, which must not take conduit and reactor with them.
             break :spawn try std.process.spawn(sio, .{
                 .argv = argv,
                 .stderr = .pipe,
-                .inherit_files = &.{ lifeline.read, questions.write, answers.read },
+                .inherit_files = &.{ lifeline.read, questions.write, answers.read, hearing.read },
                 .pgid = if (builtin.target.os.tag == .windows) null else 0,
                 .start_suspended = builtin.target.os.tag == .windows,
             });
@@ -836,8 +865,7 @@ const Supervisor = struct {
         child.stderr = null;
         defer output.close(sio);
         const stderr = std.Io.File.stderr();
-        var printed: Printed = .{};
-        var forwarding = try sio.concurrent(pump, .{ sio, output, stderr, &printed, .none });
+        var forwarding = try sio.concurrent(pump, .{ sio, output, stderr, &forwarder, .none });
         // Everything the tests' process wrote is in the pipe once it has
         // ended. The forwarding stops then, losing nothing it read, and the
         // rest is read here, until the pipe ends or stays quiet for `release`
@@ -851,7 +879,7 @@ const Supervisor = struct {
         const held = switch (forwarded) {
             .ended => false,
             .quiet => unreachable, // forwarding has no quiet bound
-            .canceled => try pump(sio, output, stderr, &printed, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
+            .canceled => try pump(sio, output, stderr, &forwarder, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
         };
         if (held) try nameHolders(sio, output, stderr);
         // The tests' output is through first: a failed answering is the run's error after it.
@@ -968,7 +996,10 @@ const Supervisor = struct {
         var numbers = std.mem.splitScalar(u8, text, ',');
         const end = try kept(numbers.next());
         readings = .{ .questions = try kept(numbers.next()), .answers = try kept(numbers.next()) };
-        if (numbers.next() != null) return error.InvalidSupervision;
+        heard = try kept(numbers.next());
+        const token = numbers.next() orelse return error.InvalidSupervision;
+        if (token.len != Mark.token_length or numbers.next() != null) return error.InvalidSupervision;
+        mark = .of(token[0..Mark.token_length]);
         const watch = try std.Thread.spawn(.{}, awaitEnd, .{end});
         watch.detach();
     }
@@ -1004,16 +1035,103 @@ const Supervisor = struct {
         std.process.exit(1);
     }
 
+    /// In the tests' process: waits until the build has read all this process has written, as it
+    /// must have before the result of the failed test that wrote it. The build takes results and
+    /// output from two pipes, and gives a result what it has read of the output by then; the
+    /// output comes through the supervisor, so the result was there first: a failure was reported
+    /// with none of its words or half of them, and the rest stood under the next failed test
+    /// (nightly 49769378016).
+    fn awaitRead() !void {
+        const end = heard orelse return;
+        {
+            _ = std.debug.lockStderr(&.{});
+            defer std.debug.unlockStderr();
+            try diagnosticsFile().writeStreamingAll(io, &mark.text);
+        }
+        var byte: [1]u8 = undefined;
+        while (try inbound.chunk(io, end, &byte) == 0) {}
+    }
+
+    /// What the supervisor forwards: its bytes that are no text as their count, and the marks in
+    /// it taken out and answered.
+    const Forwarder = struct {
+        printed: Printed = .{},
+        mark: Mark,
+        heard: std.Io.File,
+
+        /// How long the build is waited for to read what is written: it reads as it waits for
+        /// the result, so one that has not by then reads no more, and the result goes all the same.
+        const patience: std.Io.Duration = .fromSeconds(10);
+        /// Between two looks at what is left unread.
+        const look: std.Io.Duration = .fromMilliseconds(1);
+
+        fn write(f: *Forwarder, sio: std.Io, out: *std.Io.File.Writer, bytes: []const u8) !void {
+            const w = &out.interface;
+            var rest = bytes;
+            while (rest.len != 0) {
+                const step = f.mark.step(rest);
+                try f.printed.write(w, step.text);
+                rest = rest[step.taken..];
+                if (!step.whole) continue;
+                try f.printed.end(w);
+                try w.flush();
+                try awaitBuild(sio, out.file);
+                f.heard.writeStreamingAll(sio, "!") catch |err| switch (err) {
+                    // The tests' process has ended since: nothing waits for the answer.
+                    error.BrokenPipe => {},
+                    else => |e| return e,
+                };
+            }
+            try w.flush();
+        }
+
+        /// Forwards what nothing comes after.
+        fn end(f: *Forwarder, w: *std.Io.Writer) !void {
+            try f.printed.write(w, f.mark.rest());
+            try f.printed.end(w);
+            try w.flush();
+        }
+
+        /// Waits until the build has read what is written to `to`, where the system says: the
+        /// BSDs' does not, and what is written there before a result is at least in its pipe first.
+        fn awaitBuild(sio: std.Io, to: std.Io.File) !void {
+            if (builtin.target.os.tag == .windows) {
+                // Returns once the pipe is read. What cannot be flushed (no pipe, or one whose
+                // reader is gone) is waited for no longer.
+                _ = FlushFileBuffers(to.handle);
+                return;
+            }
+            const started: std.Io.Clock.Timestamp = .now(sio, .awake);
+            while (started.untilNow(sio).raw.nanoseconds < patience.nanoseconds) {
+                if ((unread(to) orelse 0) == 0) return;
+                try sio.sleep(look, .awake);
+            }
+        }
+
+        /// The bytes written to the pipe `to` and not read yet; null where `to` is no pipe, or
+        /// the system does not say of a pipe's write end.
+        fn unread(to: std.Io.File) ?usize {
+            if (builtin.target.os.tag == .macos) return Darwin.unread(to);
+            if (builtin.target.os.tag != .linux) return null;
+            const linux = std.os.linux;
+            var count: c_int = 0;
+            if (linux.errno(linux.ioctl(to.handle, linux.T.FIONREAD, @intFromPtr(&count))) != .SUCCESS) return null;
+            return std.math.cast(usize, count);
+        }
+
+        extern "kernel32" fn FlushFileBuffers(file: std.os.windows.HANDLE) callconv(.winapi) std.os.windows.BOOL;
+    };
+
     /// How forwarding stopped.
     const Pumped = enum { ended, quiet, canceled };
 
     /// Forwards `from` to `to` until `from` ends, nothing comes for `quiet`
     /// (`.none`: never), or the task is canceled. Every byte read is written
-    /// however it stops, bytes that are no text as their count (`printed`, which a pump that
-    /// goes on from a canceled one takes over): a read is canceled through its batch, which still
+    /// however it stops, through `forwarder`, which a pump that goes on from a canceled one
+    /// takes over: a read is canceled through its batch, which still
     /// yields a read that completed as it was canceled, and the write that
     /// follows is never canceled.
-    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, printed: *Printed, quiet: std.Io.Timeout) !Pumped {
+    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, forwarder: *Forwarder, quiet: std.Io.Timeout) !Pumped {
         var out_buffer: [4096]u8 = undefined;
         var out = to.writerStreaming(sio, &out_buffer);
         const w = &out.interface;
@@ -1035,22 +1153,17 @@ const Supervisor = struct {
             if (stop != null) batch.cancel(sio);
             const read = batch.next() orelse {
                 // A canceled pump is followed by one that reads the rest.
-                if (stop == .quiet) {
-                    try printed.end(w);
-                    try w.flush();
-                }
+                if (stop == .quiet) try forwarder.end(w);
                 return stop orelse error.ReadVanished;
             };
             const n = read.result.file_read_streaming catch |err| switch (err) {
                 error.EndOfStream => {
-                    try printed.end(w);
-                    try w.flush();
+                    try forwarder.end(w);
                     return .ended;
                 },
                 else => |e| return e,
             };
-            try printed.write(w, buffer[0..n]);
-            try w.flush();
+            try forwarder.write(sio, &out, buffer[0..n]);
             // Bytes came, so it was not quiet; a cancel still stops here.
             if (stop == .canceled) return .canceled;
         }
@@ -1182,6 +1295,15 @@ const Supervisor = struct {
                 if (pipe.peer == handle) return true;
             }
             return false;
+        }
+
+        /// Where `vinfo_stat` holds its size: of either end of a pipe, the bytes in it.
+        const stat_size = 88;
+
+        /// The bytes written to the pipe `to` and not read; null where it is no pipe.
+        fn unread(to: std.Io.File) ?usize {
+            const pipe = pipeOf(std.c.getpid(), to.handle) orelse return null;
+            return std.math.cast(usize, std.mem.readInt(i64, pipe.stat[stat_size..][0..8], .little));
         }
 
         fn pipeOf(pid: c_int, fd: c_int) ?PipeFdInfo {
@@ -1374,17 +1496,33 @@ fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
     return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, workers.?, testing.random_seed, &.{Supervisor.flag});
 }
 
+/// What the tests that passed wrote, in their order, until the run ends: the build gives a failed
+/// test all it has read since the last one that failed, theirs with its own.
+var passed_output: std.ArrayList(u8) = .empty;
+
+/// Writes `text`, a test's, where the build reads it.
+fn forward(text: []const u8) !void {
+    if (text.len == 0) return;
+    _ = std.debug.lockStderr(&.{});
+    defer std.debug.unlockStderr();
+    try std.Io.File.stderr().writeStreamingAll(io, text);
+}
+
 /// Answers the build's request for a test from the dispatch: what the test wrote, then its result.
 fn answer(server: *std.zig.Server, d: *dispatch.Dispatch) !void {
     const index = try server.receiveBody_u32();
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
-    if (result.output.len != 0) {
-        _ = std.debug.lockStderr(&.{});
-        defer std.debug.unlockStderr();
-        try std.Io.File.stderr().writeStreamingAll(io, result.output);
-    }
+    if (reported(result.flags)) {
+        try forward(result.output);
+        try Supervisor.awaitRead();
+    } else try passed_output.appendSlice(std.heap.page_allocator, result.output);
     try server.serveTestResults(.{ .index = index, .flags = result.flags });
+}
+
+/// Whether the build reports a test of this outcome, with what it has read of its output.
+fn reported(flags: std.zig.Server.Message.TestResults.Flags) bool {
+    return flags.status == .fail or flags.leak_count != 0 or flags.log_err_count != 0;
 }
 
 fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
@@ -1445,12 +1583,14 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
         defer std.debug.unlockStderr();
         try diagnosticsFile().writeStreamingAll(io, mark);
     }
-    try server.serveTestResults(.{ .index = index, .flags = .{
+    const flags: std.zig.Server.Message.TestResults.Flags = .{
         .status = status,
         .fuzz = fuzz_called,
         .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), errors.load(.monotonic)),
         .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), leaks),
-    } });
+    };
+    if (worker_token == null and reported(flags)) try Supervisor.awaitRead();
+    try server.serveTestResults(.{ .index = index, .flags = flags });
 }
 
 /// Runs a test that leaked under `untraced_options` again with the stack traces, so its

@@ -180,3 +180,16 @@ test "a process whose /proc entry is gone, or no directory, when its stat is rea
     // A process still listed whose stat cannot be read is a failed reading, not an ended one.
     if (cpu_time.proc_stat_line(io, proc.dir, "400", &buffer)) |_| return error.TestUnexpectedResult else |_| {}
 }
+
+test "a tree that holds a setuid program it started is read, that one process's time left out" {
+    // macOS refuses one user a setuid program's rusage (EPERM): /usr/bin/top is setuid there. The
+    // reading failed whole, and the watchdog ended the test as TreeUnread; the program is alive, so
+    // it is no ended process either, and its children are still the tree's.
+    if (os != .macos) return error.SkipZigTest;
+    const io = std.testing.io;
+    var top = try std.process.spawn(io, .{ .argv = &.{ "/usr/bin/top", "-l", "5", "-s", "1" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    defer top.kill(io);
+    // Past its exec, setuid: read while it runs.
+    try io.sleep(.fromMilliseconds(300), .awake);
+    _ = try cpu_time.tree(io, std.testing.allocator, self());
+}

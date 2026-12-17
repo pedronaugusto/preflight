@@ -744,8 +744,7 @@ these bounds by name.
   checks at the release bar) with the macOS and Windows suites in ReleaseSafe in place of
   Debug, which the head's ci run ran on that commit, and the ReleaseSafe suite on Linux beside
   its Debug one, so ReleaseSafe, which keeps every safety check, on every host; the ReleaseFast
-  suite on Linux, which runs each benchmark once as it is built to
-  run, the one cross job, one link job per system whose
+  suite on Linux, the one cross job, one link job per system whose
   SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
   target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
@@ -761,11 +760,13 @@ these bounds by name.
   Debug suite on Linux with Zig master. With them, every suite the release tier runs and the ci
   tier does not, as the release run would: the source checks at the release bar,
   the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites (the
-  macOS runner's three nightly jobs hold one mode's shards, and ReleaseSafe is what ships), the hardened safety-on run and the
+  macOS runner's three nightly jobs hold one mode's shards, and ReleaseSafe is what ships; the
+  ReleaseFast suite runs each benchmark once as it is built to run), the hardened safety-on run and the
   package's own jobs that name release and not ci, so that a release run meets no failing test
   for the first time. Each check lives in one tier: the release tier's artifact checks, the cross
   job and the links, which run nothing, are its own, run before every release, and the nightly's
-  runners go to its runtime checks. A package whose nightly cannot hold them is refused by name,
+  runners go to its runtime checks, the benchmarks' smoke run among them: no release ships the
+  benchmarks. A package whose nightly cannot hold them is refused by name,
   as any tier past its share of the runners is.
 
 A package whose suite's compile outgrows a test job compiles apart: it sets

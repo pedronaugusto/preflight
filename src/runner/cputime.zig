@@ -176,12 +176,17 @@ const Darwin = struct {
         var ticks: u128 = 0;
         while (pending.pop()) |pid| {
             var info: RusageInfo = undefined;
-            if (proc_pid_rusage(pid, rusage_info_v1, &info) != 0) switch (std.posix.errno(-1)) {
+            if (proc_pid_rusage(pid, rusage_info_v1, &info) == 0) {
+                ticks +|= @as(u128, info.user_time) + info.system_time + info.child_user_time + info.child_system_time;
+            } else switch (std.posix.errno(-1)) {
                 // It ended since its parent listed it: its parent counts it once it has waited.
                 .SRCH => continue,
+                // Alive, and not this user's to read: a setuid program a test started (/usr/bin/top,
+                // /bin/ps). Its own time is left out; its children are still the tree's. The
+                // reading failed whole, and the watchdog ended the test as TreeUnread.
+                .PERM => {},
                 else => return error.RusageUnread,
-            };
-            ticks +|= @as(u128, info.user_time) + info.system_time + info.child_user_time + info.child_system_time;
+            }
             while (true) {
                 const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
                 const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);

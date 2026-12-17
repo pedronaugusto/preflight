@@ -73,8 +73,7 @@ pub const Tier = enum {
     /// macOS and Windows suites in ReleaseSafe in place of Debug (the head's ci run ran Debug on
     /// that commit), the cross job checking every configured target in Debug and ReleaseSmall
     /// and building one per CPU no suite builds, the ReleaseSafe suite on Linux, so ReleaseSafe
-    /// on every host, and the ReleaseFast one, which runs
-    /// each benchmark once as it is built to run, the links in one job per system, the hardened
+    /// on every host, and the ReleaseFast one, the links in one job per system, the hardened
     /// run and the package's own jobs that name it, each job within twenty minutes. A tag needs it green on its commit, and the last nightly run too.
     release,
     /// The heavy legs and the extra runners, nightly: the riscv64 suite on its kernel under QEMU
@@ -998,7 +997,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
         .ci => try ciJobs(a, config, out, .ci),
         .release => {
             try ciJobs(a, config, out, .release);
-            try releaseSuites(a, config, out);
+            try releaseSuites(a, config, out, .release);
             try linkJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
         },
@@ -1013,7 +1012,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // each night they took the runners its runtime checks need (relic's nightly asked
             // for 27 jobs of 19, its links and cross job among them).
             try out.append(a, try lintJob(a, config, .nightly, .release));
-            try releaseSuites(a, config, out);
+            try releaseSuites(a, config, out, .nightly);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
             for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
@@ -1173,18 +1172,22 @@ test "one ci job compiles each option value: the first configuration's, else the
 /// release-tier suite runs in Debug (Linux; macOS's and Windows' run in ReleaseSafe there, in
 /// place of the ci tier's Debug, `suiteMode`), so that a gate at hand on any of them proves its
 /// own system in the mode a package releases in, and the
-/// ReleaseFast suite on Linux. The release tier adds the links too (`linkJobs`), its own. The ReleaseFast suite runs each
-/// benchmark once (`--smoke`, `-Dci-bench-smoke=true`), compiled as it is built to run: the
-/// one optimizing compile of the benchmarks, which outweighed every other object of a target
-/// when the cross jobs compiled it for each (cloak's release run 46115907167: 168 to 267 s a
-/// target, beside 14 to 151 s for its other objects).
-fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+/// ReleaseFast suite on Linux. The release tier adds the links too (`linkJobs`), its own. The
+/// nightly's ReleaseFast suite runs each benchmark once (`--smoke`, `-Dci-bench-smoke=true`),
+/// compiled as it is built to run: the one optimizing compile of the benchmarks, which
+/// outweighed every other object of a target when the cross jobs compiled it for each (cloak's
+/// release run 46115907167: 168 to 267 s a target, beside 14 to 151 s for its other objects).
+/// It is a runtime check of programs no release ships, so it is the nightly's alone, as the
+/// release tier's artifact checks are the release's: relic's release ReleaseFast suite took
+/// 16.8 of its 19 minutes, its benchmarks' compiles (regressions 4 min, rows 3) beside its
+/// 12-minute suite part on four cores.
+fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
     const fast: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke=true{s}", .{ Mode.fast, try buildArgs(a, src.get(config, "build_args")) }),
+        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgs(a, src.get(config, "build_args")) }),
         .setup = true,
     };
     try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0], .fast));
@@ -2351,10 +2354,14 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     try std.testing.expectEqualStrings("preflight-cross-release", cross.step);
     try std.testing.expectEqualStrings("aarch64-linux-gnu x86_64-windows-gnu", cross.targets);
     try std.testing.expect(cross.built == null);
-    // The benchmarks' optimizing compile is the Linux ReleaseFast suite's, which runs each once;
-    // every other suite leaves their smoke run to it.
-    try expectSmokeInLegs(jobs);
-    // The nightly runs the release tier's Linux ReleaseFast suite too, and the smoke run with it.
+    // The benchmarks' smoke run is a runtime check of programs no release ships: the release
+    // tier has none, and its ReleaseFast suite compiles no benchmark.
+    for (jobs) |job| {
+        try std.testing.expect(std.mem.find(u8, job.args, "-Dci-bench-smoke=true") == null);
+        if (job.then) |folded| for (folded) |step| try std.testing.expect(std.mem.find(u8, step.args, "-Dci-bench-smoke=true") == null);
+    }
+    // The nightly's Linux ReleaseFast suite runs each once, as it is built to run; every other
+    // suite leaves their smoke run to it.
     try expectSmokeInLegs(try plan(a, config, .nightly));
     // Its source checks hold the release bar.
     for (jobs) |job| if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(std.mem.find(u8, job.args, "-Dci-release") != null);

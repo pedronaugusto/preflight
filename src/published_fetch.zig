@@ -1,5 +1,7 @@
-//! `<name> <into> [--api BASE]`: the toolchain job takes the toolchain preflight's own run
-//! built for the pinned commit and runner, kept ninety days as the artifact `name`. It asks
+//! `<name> <into> [--api BASE] [--keep]`: the toolchain job takes the toolchain preflight's own
+//! run built for the pinned commit and runner, kept ninety days as the artifact `name`; with
+//! `--keep`, what is published to join a toolchain already in `into` (the Maker preflight's run
+//! compiled on the runner's own kind, `zig-maker-<commit>-<runner>`), which a miss leaves as it was. It asks
 //! GitHub's API for the newest unexpired artifact of that name (GH_TOKEN), downloads its zip,
 //! and unpacks the toolchain's tar it holds (`carry.zig`) into `into`, each program
 //! executable. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
@@ -8,33 +10,45 @@
 const std = @import("std");
 const carry = @import("carry.zig");
 
-const usage = "published-fetch: usage: <name> <into> [--api BASE]";
+const usage = "published-fetch: usage: <name> <into> [--api BASE] [--keep]";
 const repository = "pedronaugusto/preflight";
-/// The archive the toolchain's artifact holds.
+/// The archive an artifact of preflight's run holds: the toolchain's, or a Maker's laid out under
+/// the runner's directory as the toolchain is.
 pub const archive = "toolchain.tar";
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(a);
-    if (args.len != 3 and !(args.len == 5 and std.mem.eql(u8, args[3], "--api"))) fail("{s}\n", .{usage});
+    if (args.len < 3) fail("{s}\n", .{usage});
     const name = args[1];
     const into = args[2];
-    const api = if (args.len == 5) args[4] else "https://api.github.com";
+    var api: []const u8 = "https://api.github.com";
+    var keep = false;
+    var index: usize = 3;
+    while (index < args.len) : (index += 1) {
+        if (std.mem.eql(u8, args[index], "--keep")) {
+            keep = true;
+        } else if (std.mem.eql(u8, args[index], "--api") and index + 1 < args.len) {
+            index += 1;
+            api = args[index];
+        } else fail("{s}\n", .{usage});
+    }
     const output = init.environ_map.get("GITHUB_OUTPUT") orelse fail("published-fetch: the step has no GITHUB_OUTPUT\n", .{});
     const token = init.environ_map.get("GH_TOKEN") orelse fail("published-fetch: GH_TOKEN names no token\n", .{});
-    const found = take(io, a, api, token, name, into) catch |err| blk: {
-        std.debug.print("published-fetch: {s} could not be taken ({t}); building it\n", .{ name, err });
+    const otherwise = if (keep) "; the jobs compile their own" else "; building it";
+    const found = take(io, a, api, token, name, into, otherwise) catch |err| blk: {
+        std.debug.print("published-fetch: {s} could not be taken ({t}){s}\n", .{ name, err, otherwise });
         break :blk false;
     };
-    if (!found) std.Io.Dir.cwd().deleteTree(io, into) catch |err| fail("published-fetch: {s} could not be cleared: {t}\n", .{ into, err });
+    if (!found and !keep) std.Io.Dir.cwd().deleteTree(io, into) catch |err| fail("published-fetch: {s} could not be cleared: {t}\n", .{ into, err });
     try append(io, output, if (found) "found=true\n" else "found=false\n");
 }
 
 const Listing = struct { artifacts: []const struct { id: u64, expired: bool } };
 
 /// Whether the newest unexpired artifact `name` was taken into `into`.
-fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, into: []const u8) !bool {
+fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, into: []const u8, otherwise: []const u8) !bool {
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
     const authorization = try a.print("Bearer {s}", .{token});
@@ -44,7 +58,7 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
     const id = for (listing.artifacts) |artifact| {
         if (!artifact.expired) break artifact.id;
     } else {
-        std.debug.print("published-fetch: no published {s}; building it\n", .{name});
+        std.debug.print("published-fetch: no published {s}{s}\n", .{ name, otherwise });
         return false;
     };
     const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api, repository, id }), authorization);

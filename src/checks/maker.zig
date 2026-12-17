@@ -2,24 +2,26 @@
 //! `zig build` Zig compiles its own build program, the Maker, into its global cache for the
 //! machine it runs on: the system and its version, the CPU's model and its features, as Zig's
 //! cache digest takes them. A Maker compiled on another machine is of no use, and a runner
-//! kind's machines differ (the Linux runners' AMD CPUs are of more than one generation: a
-//! znver3 and an EPYC 9V45 in one run, warp's 49393059125), so each job takes the Maker of its
-//! own machine: the one kept for it, else the run's (the maker job's) when compiled on the same
-//! machine, else one compiled here. The machine is named by Zig's own detection
-//! (`std.zig.system`, which the compiler's own native target comes from), and the Maker travels
-//! as a tar that keeps each file's mode (`archive.zig`).
+//! kind's machines differ (the Linux runners' AMD and Intel CPUs are of six models), so each
+//! job takes the Maker kept for its own machine, else the one its toolchain carries when that
+//! was compiled on the same machine (`carry`: preflight's own run compiles one on each runner
+//! kind and publishes it, and a member's toolchain job takes it; a macOS or ARM runner kind is
+//! nearly always one machine), else compiles one. The machine is named by Zig's own detection (`std.zig.system`,
+//! which the compiler's own native target comes from).
 const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const tar = @import("archive.zig");
 
-/// What `preflight maker` does: `machine` names the machine, `take` puts its Maker in the
-/// directory, `pack` makes the run's artifact of it, `place` moves it into Zig's global cache.
-pub const Action = enum { machine, take, pack, place };
+/// What `preflight maker` does: `machine` names the machine, `carry` compiles its Maker laid out
+/// as the toolchain's programs are, for preflight's run to publish, `take` takes the one the
+/// toolchain carries when compiled on this machine, `compile` compiles one into a directory, `place` moves it into Zig's global
+/// cache.
+pub const Action = enum { machine, carry, take, compile, place };
 
-/// The archive a run's Maker travels as, and the file beside it that names its machine.
-pub const archive = "zig-maker.tar";
-pub const machine_file = "native";
+/// The Maker a toolchain carries beside its programs, laid out as Zig's global cache, and the
+/// file beside it that names the machine it was compiled on (its key, then its name).
+pub const carried = "zig-maker";
+pub const carried_machine = "zig-maker.machine";
 
 /// The machine Zig builds for, as Zig finds it: `key` keys every cache of what Zig builds for
 /// it, `name` says which it is.
@@ -50,58 +52,45 @@ pub fn describe(a: std.mem.Allocator, target: *const std.Target) !Machine {
     };
 }
 
-/// The Maker in `dir`, a directory laid out as Zig's global cache: the run's from `run` (the
-/// maker job's artifact, downloaded there) when it names `self`, else compiled with `zig`.
-/// Says which it was, and for a compiled one the machine the run's was compiled on (null where
-/// the run had none); a compiled Maker is the one a run on main keeps for the machine.
-pub const Taken = union(enum) { run, compiled: ?Machine };
-
-pub fn take(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, dir: []const u8, run: ?[]const u8, self: Machine) !Taken {
-    const runs = if (run) |from| try runMachine(c, from) else null;
-    if (runs) |other| if (std.mem.eql(u8, other.key, self.key)) {
-        try unpack(c, run.?, dir);
-        return .run;
-    };
+/// The Maker compiled for this machine into `programs`, a runner's directory as the toolchain
+/// lays it out (`carried`), its machine named beside it: what preflight's own run compiles on
+/// each runner kind and publishes, once a commit, and a member's toolchain job joins to the
+/// toolchain, so the jobs on a machine like its own take it and compile none. A Maker is native
+/// code for the machine that compiles it, and the toolchain jobs cross-build on Linux, so the
+/// toolchain cannot make one for macOS or ARM itself (warp's ci 50091364381). Every member's
+/// first run with no maker job compiled it in each macOS and ARM job (warp's ci 50079996026:
+/// about 90 s of a macOS Debug shard's 7 minutes, which then ran out).
+pub fn carry(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, programs: []const u8, self: Machine) !void {
+    const cwd = std.Io.Dir.cwd();
+    const dir = try std.Io.Dir.path.join(c.a, &.{ programs, carried });
+    try cwd.deleteTree(c.io, dir);
     try compile(c, env, zig, dir);
-    return .{ .compiled = runs };
+    try cwd.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ programs, carried_machine }), .data = try c.a.print("{s}\n{s}\n", .{ self.key, self.name }) });
 }
 
-/// What the summary's line says the runner is: " for <runner>", nothing where it names none
-/// (a job's setup gives no label, and an empty one would print "for :").
-pub fn labelled(a: std.mem.Allocator, label: ?[]const u8) ![]const u8 {
-    const runner = label orelse return "";
-    return if (runner.len == 0) "" else a.print(" for {s}", .{runner});
-}
+/// What `take` found: the carried Maker, taken; or the machine another was compiled on, null
+/// where the toolchain carries none.
+pub const Taken = union(enum) { taken, other: ?Machine };
 
-/// Why a job compiled its own Maker rather than take the run's, compiled on `other`: the same
-/// CPU model with other features (or another dynamic linker) is another machine to Zig's cache.
-pub fn missed(a: std.mem.Allocator, self: Machine, other: ?Machine) ![]const u8 {
-    const run = other orelse return "the run had none";
-    if (std.mem.eql(u8, run.name, self.name)) return a.print("the run's was compiled on {s} too, with other CPU features", .{run.name});
-    return a.print("the run's was compiled on {s}", .{run.name});
-}
-
-/// The machine the run's Maker names, or null where there is none (no maker job, or its
-/// artifact was not downloaded).
-fn runMachine(c: src.Context, from: []const u8) !?Machine {
-    var run_dir = std.Io.Dir.cwd().openDir(c.io, from, .{}) catch |err| switch (err) {
-        error.FileNotFound => return null,
+/// The Maker `programs` carries (`carry`) into `dir`, each file with its mode, when it was
+/// compiled on `self`'s machine.
+pub fn take(c: src.Context, programs: []const u8, dir: []const u8, self: Machine) !Taken {
+    const cwd = std.Io.Dir.cwd();
+    const named = seam.file(c.io, cwd, try std.Io.Dir.path.join(c.a, &.{ programs, carried_machine }), c.a, .record) catch |err| switch (err) {
+        error.FileNotFound => return .{ .other = null },
         else => return err,
     };
-    defer run_dir.close(c.io);
-    const bytes = seam.file(c.io, run_dir, machine_file, c.a, .record) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
-    const key = lines.next() orelse return error.MakerMachineUnnamed;
-    return .{ .key = key, .name = lines.next() orelse return error.MakerMachineUnnamed };
+    var lines = std.mem.tokenizeAny(u8, named, "\r\n");
+    const other: Machine = .{ .key = lines.next() orelse return error.MakerMachineUnnamed, .name = lines.next() orelse return error.MakerMachineUnnamed };
+    if (!std.mem.eql(u8, other.key, self.key)) return .{ .other = other };
+    _ = try place(c, try std.Io.Dir.path.join(c.a, &.{ programs, carried }), dir);
+    return .taken;
 }
 
 /// A build of nothing in a directory of its own, with `dir` as Zig's global cache: what it
 /// compiles beside its own configuration is the Maker and the compiler's runtime. `zig init`
 /// compiles the Maker too.
-fn compile(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, dir: []const u8) !void {
+pub fn compile(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, dir: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(c.io, dir);
     const global = try cwd.realPathFileAlloc(c.io, dir, c.a);
@@ -137,18 +126,6 @@ fn holdsMaker(c: src.Context, global: []const u8) !bool {
         if (entry.kind == .file and (std.mem.eql(u8, entry.basename, "maker") or std.mem.eql(u8, entry.basename, "maker.exe"))) return true;
     }
     return false;
-}
-
-/// The Maker in `dir` as the run's artifact in `out`: `archive`, each file with its mode, and
-/// `machine_file`, its machine's key and name.
-pub fn pack(c: src.Context, dir: []const u8, out: []const u8, self: Machine) !void {
-    _ = try tar.pack(c, dir, try std.Io.Dir.path.join(c.a, &.{ out, archive }), &.{});
-    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ out, machine_file }), .data = try c.a.print("{s}\n{s}\n", .{ self.key, self.name }) });
-}
-
-/// The run's Maker, `from`'s `archive`, unpacked into `dir` with each file's mode.
-fn unpack(c: src.Context, from: []const u8, dir: []const u8) !void {
-    try tar.unpack(c, try std.Io.Dir.path.join(c.a, &.{ from, archive }), dir);
 }
 
 /// The Maker in `dir` moved into `global`, Zig's global cache, each file with its mode; a file
@@ -208,7 +185,7 @@ test "a machine's key changes with each part of Zig's cache digest it holds, and
     try std.testing.expect(!std.mem.eql(u8, self.key, (try describe(a, &other_version)).key));
 }
 
-test "the run's Maker travels with each file's mode and its machine, and is placed in Zig's global cache beside what is there" {
+test "a Maker compiled for the machine is placed in Zig's global cache beside what is there, each file with its mode" {
     if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -218,40 +195,48 @@ test "the run's Maker travels with each file's mode and its machine, and is plac
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     const c: src.Context = .{ .a = a, .io = io };
-    const at = struct {
-        fn path(r: []const u8, alloc: std.mem.Allocator, sub: []const u8) []const u8 {
-            return std.Io.Dir.path.join(alloc, &.{ r, sub }) catch unreachable;
-        }
-    }.path;
     // A Maker as Zig leaves it: the program, executable, beside its object.
     try tmp.dir.createDirPath(io, "made/o/92b5f5c7");
     try tmp.dir.writeFile(io, .{ .sub_path = "made/o/92b5f5c7/maker", .data = "program" });
     try tmp.dir.setFilePermissions(io, "made/o/92b5f5c7/maker", .fromMode(0o755), .{});
     try tmp.dir.writeFile(io, .{ .sub_path = "made/o/92b5f5c7/maker_zcu.o", .data = "object" });
-    const self: Machine = .{ .key = "0123456789abcdef", .name = "this machine" };
-    try pack(c, at(root, a, "made"), at(root, a, "artifact"), self);
-    // The run's artifact names its machine; a job on another machine does not take it.
-    const named = (try runMachine(c, at(root, a, "artifact"))).?;
-    try std.testing.expectEqualStrings(self.key, named.key);
-    try std.testing.expectEqualStrings(self.name, named.name);
-    // A job that compiles its own says on which machine the run's was compiled.
-    try std.testing.expectEqualStrings("the run's was compiled on this machine", try missed(a, .{ .key = "1", .name = "another machine" }, named));
-    try std.testing.expectEqualStrings("the run's was compiled on this machine too, with other CPU features", try missed(a, .{ .key = "1", .name = "this machine" }, named));
-    try std.testing.expectEqualStrings("the run had none", try missed(a, self, null));
-    // The summary names the runner where the job gives one, and nothing where it gives none.
-    try std.testing.expectEqualStrings(" for windows", try labelled(a, "windows"));
-    try std.testing.expectEqualStrings("", try labelled(a, ""));
-    try std.testing.expectEqualStrings("", try labelled(a, null));
-    try std.testing.expect((try runMachine(c, at(root, a, "nothing"))) == null);
-    // Taken on the same machine: the program keeps its mode, the object its own.
-    try unpack(c, at(root, a, "artifact"), at(root, a, "taken"));
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "taken/o/92b5f5c7/maker", .{})).permissions.toMode() & 0o777);
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o644), (try tmp.dir.statFile(io, "taken/o/92b5f5c7/maker_zcu.o", .{})).permissions.toMode() & 0o777);
+    try tmp.dir.setFilePermissions(io, "made/o/92b5f5c7/maker_zcu.o", .fromMode(0o644), .{});
     // Placed in a global cache that holds the object already: the program joins it, executable.
     try tmp.dir.createDirPath(io, "global/o/92b5f5c7");
     try tmp.dir.writeFile(io, .{ .sub_path = "global/o/92b5f5c7/maker_zcu.o", .data = "object" });
-    try std.testing.expectEqual(@as(usize, 1), try place(c, at(root, a, "taken"), at(root, a, "global")));
+    const global = try std.Io.Dir.path.join(a, &.{ root, "global" });
+    try std.testing.expect(!try holdsMaker(c, global));
+    try std.testing.expectEqual(@as(usize, 1), try place(c, try std.Io.Dir.path.join(a, &.{ root, "made" }), global));
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "global/o/92b5f5c7/maker", .{})).permissions.toMode() & 0o777);
-    try std.testing.expect(try holdsMaker(c, at(root, a, "global")));
-    try std.testing.expect(!try holdsMaker(c, at(root, a, "artifact")));
+    try std.testing.expect(try holdsMaker(c, global));
+    // None kept for the machine and none compiled: nothing to place.
+    try std.testing.expectEqual(@as(usize, 0), try place(c, try std.Io.Dir.path.join(a, &.{ root, "none" }), global));
+}
+
+test "a job takes the Maker its toolchain carries when it was compiled on the job's machine, and says which machine it was compiled on when not" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const c: src.Context = .{ .a = a, .io = io };
+    const programs = try std.Io.Dir.path.join(a, &.{ root, "bin" });
+    const self: Machine = .{ .key = "0123456789abcdef", .name = "aarch64-macos apple_m1" };
+    // A toolchain that carries none.
+    try tmp.dir.createDirPath(io, "bin");
+    try std.testing.expect((try take(c, programs, try std.Io.Dir.path.join(a, &.{ root, "none" }), self)).other == null);
+    // One carried from this machine: the program keeps its mode.
+    try tmp.dir.createDirPath(io, "bin/" ++ carried ++ "/o/92b5f5c7");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/" ++ carried ++ "/o/92b5f5c7/maker", .data = "program" });
+    try tmp.dir.setFilePermissions(io, "bin/" ++ carried ++ "/o/92b5f5c7/maker", .fromMode(0o755), .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/" ++ carried_machine, .data = "0123456789abcdef\naarch64-macos apple_m1\n" });
+    try std.testing.expectEqual(Taken.taken, try take(c, programs, try std.Io.Dir.path.join(a, &.{ root, "taken" }), self));
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "taken/o/92b5f5c7/maker", .{})).permissions.toMode() & 0o777);
+    // Compiled on another machine: nothing taken, and the other machine named.
+    const elsewhere = try take(c, programs, try std.Io.Dir.path.join(a, &.{ root, "elsewhere" }), .{ .key = "fedcba9876543210", .name = "x86_64-linux znver4" });
+    try std.testing.expectEqualStrings("aarch64-macos apple_m1", elsewhere.other.?.name);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "elsewhere", .{}));
 }

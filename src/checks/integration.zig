@@ -2939,20 +2939,23 @@ test "a compile apart of the fuzz runs builds their tests plain and as Zig's --f
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // A property that fails on nearly every input: the fuzz job's first session ends at once,
-    // once it has built.
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+    // once it has built. The test's own directory's name in its source makes its binaries new
+    // to the fixtures' shared cache, which kept a run's before: counted, a run after one that
+    // changed nothing they build found them all there.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print(
+        \\// {s}
         \\const std = @import("std");
-        \\test "fails on most inputs" {
-        \\    try std.testing.fuzz({}, struct {
-        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\test "fails on most inputs" {{
+        \\    try std.testing.fuzz({{}}, struct {{
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {{
         \\            var bytes: [1]u8 = undefined;
         \\            smith.bytes(&bytes);
         \\            if (bytes[0] != 0xaa) return error.SeededBadInput;
-        \\        }
-        \\    }.one, .{});
-        \\}
+        \\        }}
+        \\    }}.one, .{{}});
+        \\}}
         \\
-    });
+    , .{&tmp.sub_path}) });
     try unitStep(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", ".fuzz_step = \"profile-tests\"", ".fuzz_step = \"unit\"");
     const binary = if (builtin.target.os.tag == .windows) "test.exe" else "test";

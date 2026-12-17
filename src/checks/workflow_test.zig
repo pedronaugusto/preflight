@@ -669,9 +669,11 @@ test "the setup restores the package, product, compile and tool caches, and the 
     // fallback restored them under.
     try contains(setup, "        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
     try contains(setup, "        PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}\n");
-    // What Zig builds for itself and the package's compile are each kind of job's own, weekly.
-    try contains(setup, "-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}\n");
-    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-\n");
+    // What Zig builds for itself and the package's compile are each kind of job's own, weekly,
+    // each machine's, falling back to another machine of the runner's kind: a suite builds for
+    // the kind's CPU.
+    try contains(setup, "        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}-${{ steps.maker.outputs.native }}\n        restore-keys: |\n          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-\n");
+    try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}-${{ steps.maker.outputs.native }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-\n");
     try contains(setup, "  compiled-key:\n");
     try contains(setup, "  compiled-hit:\n");
     // The compile cache is bounded before its save (`preflight save --compiled`, caches.zig's
@@ -795,7 +797,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     const put = std.mem.find(u8, setup, "    - name: Put Zig's Maker in its global cache\n") orelse return error.MissingMaker;
     try std.testing.expect(put < (std.mem.find(u8, setup, "    - name: Fetch what the job's build asks for, with retries\n") orelse return error.MissingFetch));
     // Zig's caches are keyed on the same account of the machine, not on the CPU's name.
-    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, setup, "${{ steps.maker.outputs.native }}"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, setup, "${{ steps.maker.outputs.native }}"));
     try std.testing.expect(std.mem.find(u8, setup, "outputs.cpu }}") == null);
 }
 

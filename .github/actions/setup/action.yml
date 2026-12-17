@@ -7,6 +7,9 @@ inputs:
   job-timeout:
     description: The job's limit in minutes, its timeout-minutes, which with its start is the deadline a test run keeps; both are the job's from here, for every step that runs preflight
     required: true
+  saves:
+    description: "'false' where the job saves no cache after its tests, nor uploads anything: its tests keep a minute before its limit for its steps' ends, not three (`PREFLIGHT_SAVES`)"
+    default: 'true'
   build-key:
     description: The kind of job, which scopes the caches; no commas
     default: extras
@@ -107,10 +110,12 @@ runs:
         # one without the other (the release source checks' API docs, warp's 47725080938).
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
+        echo "PREFLIGHT_SAVES=$SAVES" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
+        SAVES: ${{ inputs.saves }}
         REPLAY: ${{ inputs.replay }}
       id: global
     # Zig's Maker for this machine, beside the global cache, and Zig's own account of the machine,
@@ -182,17 +187,22 @@ runs:
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/h
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/z
           ${{ env.ZIG_GLOBAL_CACHE_DIR }}/b
-        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}
+        # The machine last: its own entry first, else its kind's newest from another machine,
+        # whose builds for the kind's CPU (the planner's `-Dcpu`) are this one's too.
+        key: zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ steps.global.outputs.week }}-${{ steps.maker.outputs.native }}
         restore-keys: |
-          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-
-          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-
+          zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-
     # What the package's own build compiled (.zig-cache: its tests, programs and objects),
     # four minutes of strand's macOS Debug job on every run (ci 46527913866). Each kind of
     # job, with its arguments, keeps its own, renewed weekly and falling back to the newest
     # earlier entry of its kind: Zig's cache is addressed by content, so what a run finds
     # only spares it work. The save prunes what no run made in 14 days and saves nothing
-    # past its size (the save action); the machine is in the key, as a host's objects are its
-    # own. It is every directory Zig keeps there by content: the objects (o), the manifests
+    # past its size (the save action). The machine is last in the key: a suite builds for its
+    # runner kind's CPU (`-Dcpu`, the planner's `kindCpu`), so what another machine of the kind
+    # saved is this one's but for its build script's and its tools' native objects, and the
+    # hosted x86_64 runners are of five CPU models or more, of which the cache held one: hull's
+    # ci Linux job, on a znver4, compiled its tests for 3m50 of its 7 minutes (49973723720).
+    # A job that restored another machine's saves its own. It is every directory Zig keeps there by content: the objects (o), the manifests
     # that name them (h), the ZIR (z) and the configurations (c), each manifest's output with it,
     # as a manifest restored without its configuration is a hit on a file that is not there.
     # The scratch directory (tmp) is made, not kept (the step that keeps Zig's caches apart).
@@ -206,9 +216,9 @@ runs:
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/h
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/z
           ${{ env.ZIG_LOCAL_CACHE_DIR }}/c
-        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}
+        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}-${{ steps.maker.outputs.native }}
         restore-keys: |
-          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.maker.outputs.native }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-
+          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-
     # Zig's Maker joins Zig's global cache before the first `zig build`, which then compiles none.
     # Its entries are addressed by content: one already restored is the same file.
     - name: Put Zig's Maker in its global cache

@@ -17,7 +17,7 @@
     {"name": "preflight's own suite on Windows, part 3 of 6", "step": "ci-test", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=3/6"], "tiers": ["nightly"], "setup": false},
     {"name": "preflight's own suite on Windows, part 4 of 6", "step": "ci-test", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=4/6"], "tiers": ["nightly"], "setup": false},
     {"name": "preflight's own suite on Windows, part 5 of 6", "step": "ci-test", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=5/6"], "tiers": ["nightly"], "setup": false, "within": "test (windows-latest, ReleaseSafe)"},
-    {"name": "preflight's own suite on Windows, part 6 of 6", "step": "ci-test", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=6/6"], "tiers": ["nightly"], "setup": false, "within": "SDK link (Windows) x86_64-windows-gnu"},
+    {"name": "preflight's own suite on Windows, part 6 of 6", "step": "ci-test", "directory": ".", "os": ["windows-latest"], "args": ["-Dci-bench-smoke=false", "-Dsuite-part=6/6"], "tiers": ["nightly"], "setup": false},
     {"name": "a project with no configuration", "step": "ci", "directory": "sample/zero", "os": ["ubuntu-latest"], "tiers": ["ci"]},
     {"name": "a project with no configuration on macOS", "step": "ci", "directory": "sample/zero", "os": ["macos-latest"], "tiers": ["nightly"], "within": "test (macos-latest, ReleaseSafe)"},
     {"name": "a project developed with bay", "step": "ci", "directory": "sample/bay", "os": ["ubuntu-latest"], "tiers": ["nightly"], "within": "hardened-fuzz"},

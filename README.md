@@ -758,13 +758,15 @@ these bounds by name.
   on FreeBSD's kernel under KVM, the hardened ThreadSanitizer run and the fuzz campaign (in
   ReleaseSafe), the fuzz job (`fuzz_minutes` of the package's
   properties, where it declares shakedown), the package's own jobs that name the tier, and the
-  Debug suite on Linux with Zig master. With them, every job the release tier runs and the ci
-  tier does not, as the release run would: the source checks at the release bar, the cross job,
+  Debug suite on Linux with Zig master. With them, every suite the release tier runs and the ci
+  tier does not, as the release run would: the source checks at the release bar,
   the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites (the
-  macOS runner's three nightly jobs hold one mode's shards, and ReleaseSafe is what ships), the links, the hardened safety-on run and the
-  package's own jobs that name release and not ci, so that a release run meets nothing for the
-  first time. A package whose nightly cannot hold them is refused by name, as any tier past its
-  share of the runners is.
+  macOS runner's three nightly jobs hold one mode's shards, and ReleaseSafe is what ships), the hardened safety-on run and the
+  package's own jobs that name release and not ci, so that a release run meets no failing test
+  for the first time. Each check lives in one tier: the release tier's artifact checks, the cross
+  job and the links, which run nothing, are its own, run before every release, and the nightly's
+  runners go to its runtime checks. A package whose nightly cannot hold them is refused by name,
+  as any tier past its share of the runners is.
 
 A package whose suite's compile outgrows a test job compiles apart: it sets
 `compile_timeout_minutes` in ci/workflow.json, its measured compile with room, and its release
@@ -1218,9 +1220,11 @@ and before the fetch such a store keeps only the packages the dependency tree na
 Zig builds for itself is the build runner and each target's runtime, which every `zig build`
 compiles first, for the CPU model it runs on (the hosted runners have several, and a runner
 built on one is of no use on another, so the cache is keyed by the model), each kind of job's
-own and renewed weekly. The package's own compile (`.zig-cache`'s `o`, `h` and `z`) is each
-kind of job's with its arguments, weekly, falling back to the newest earlier entry of its
-kind; before its save the job deletes what no run made in 14 days and saves nothing past
+own and renewed weekly, falling back to another model's of the runner's kind. The package's own
+compile (`.zig-cache`'s `o`, `h` and `z`) is each kind of job's with its arguments, weekly and
+the model's, falling back to the newest earlier entry of its kind from any model: every suite
+builds for a CPU each runner of its kind has (`-Dcpu`: x86_64_v3 on the x86_64 runners, the
+baseline on ARM and the Mac), so what one model compiled the next finds; before its save the job deletes what no run made in 14 days and saves nothing past
 2 GiB, named in its summary. These, the held git and the package's external tools are saved
 by runs on main alone, the scheduled nightly and a dispatched release, whose jobs build the
 ci tier's kinds on each system, and every branch restores main's: a `land/` branch's and a
@@ -1232,7 +1236,9 @@ other change renews them. The setup restores each cache, and the job saves it af
 the run's outcome (`.github/actions/save`), where it did not come back whole under its own
 key: a job that ran out of its minutes cold still warms the next run, since Zig's caches are
 addressed by content and what a job ended early had made is whole. The gate ends a job's
-tests three minutes before its limit (`after_tests_s`), which leaves the save its two.
+tests three minutes before its limit (`after_tests_s`), which leaves the save its two, and a ci
+job off the default branch, a landing's or a pull request's, which saves nothing, one minute
+before it (`after_tests_unsaved_s`).
 Each job fetches what its own build asks for: it configures the build with the
 job's arguments (`zig build --list-steps`) and builds nothing, retrying three times
 with backoff, as tool setup does. Zig compiles the build script of every package a

@@ -81,11 +81,13 @@ pub const Tier = enum {
     /// and the hardened fuzz run, both in ReleaseSafe, FreeBSD's suite under KVM,
     /// ThreadSanitizer, the fuzz job, the coverage job, the ARM runners' suites (`suiteMode`) and
     /// each configured target's on its runner, the package's own jobs that name it and Zig
-    /// master, each job within twenty minutes. With them, every job the release tier runs and the
-    /// ci tier does not, as the release run would (the source checks at the release bar, the
-    /// cross job, the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites, the
-    /// links, the hardened run, the package's own jobs that name release and not ci), so that a
-    /// release run meets nothing for the first time.
+    /// master, each job within twenty minutes. With them, every suite the release tier runs and
+    /// the ci tier does not, as the release run would (the source checks at the release bar, the
+    /// ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites, the
+    /// hardened run, the package's own jobs that name release and not ci), so that a release run
+    /// meets no failing test for the first time. The release tier's artifact checks, the cross
+    /// job and the links, are its own: each check lives in one tier, and a release runs them
+    /// before it is cut.
     nightly,
     /// The fuzz job alone, by dispatch: a session fuzzes a package on GitHub's runners and not on
     /// the machine at hand, for as many minutes as the dispatch says.
@@ -447,7 +449,7 @@ const Mode = std.lang.Optimize;
 /// run is the longer, about twice ReleaseSafe's (warp's release run 46777988202: 682 against
 /// 308 s on macOS, 411 against 188 on Windows), which shards divide. The release tier runs
 /// ReleaseSafe, which keeps every safety check, on every host: macOS's and Windows' suites
-/// here, Linux's beside its Debug one (`releaseJobs`), so no mode loses a host, it moves to the
+/// here, Linux's beside its Debug one (`releaseSuites`), so no mode loses a host, it moves to the
 /// tier with the minutes. Elsewhere Linux runs Debug and Windows on aarch64 ReleaseSafe, whose
 /// Debug suite ran out at 16 to 18 minutes (nightly run 46654453850).
 fn suiteMode(host: []const u8, tier: Tier) Mode {
@@ -487,6 +489,7 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
     if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs, legs);
     if (together.macos) try foldLinks(a, &jobs, "macOS");
     if (together.windows) try foldLinks(a, &jobs, "Windows");
+    try kindCpus(a, config, tier, jobs.items);
     if (tier != .fuzz) try compiledApart(a, config, tier, &jobs);
     // Every job builds with the package's Zig, as bay builds it on the machine, or the release
     // it declares: a job naming none would take whatever the workflow fell back to.
@@ -567,12 +570,43 @@ const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "c
 /// proof); only where its build links no framework (`sdk_targets`), as only a Mac has Apple's
 /// SDK, else on the Mac.
 ///
+/// Each suite job's build, and each step folded into it, for its runner kind's CPU (`kindCpu`,
+/// `-Dcpu`), compiled apart or in its own job, in every tier, so what one runner compiled the
+/// next of its kind finds in the caches whatever its model, and a dispatched fuzz run keys its
+/// job as the nightly does. A job of the package's own builds as it says, a target's suite for
+/// the target's CPU, a machine's for the machine's, and a Mac's compiled apart on Linux for the
+/// Mac's target (`compiledApart`).
+fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
+    const apart = tier != .fuzz and try compileMinutes(a, config) != null;
+    const read = src.get(config, "sdk_targets");
+    const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
+        if (std.mem.eql(u8, target, macos_target)) break false;
+    } else true;
+    for (jobs) |*job| {
+        if (job.declared or job.operation != .execute or job.target != null or job.machine != .none) continue;
+        if (!compiledStep(job.step)) continue;
+        if (apart and mac_on_linux and std.mem.eql(u8, job.os, hosts[1])) continue;
+        job.args = try a.print("{s} -Dcpu={s}", .{ job.args, kindCpu(job.os) });
+        if (job.then) |legs| {
+            const built = try a.dupe(Job.Folded, legs);
+            for (built) |*leg| if (compiledStep(leg.step)) {
+                leg.args = try a.print("{s} -Dcpu={s}", .{ leg.args, kindCpu(job.os) });
+            };
+            job.then = built;
+        }
+    }
+}
+
 /// What a compile builds for is a CPU every runner of the job's kind has (`kindCpu`, `-Dcpu`),
 /// not the compile's own: the hosted x86_64 runners are znver3, 4 and 5, graniterapids and
 /// emeraldrapids, and a build for the compile's CPU (Zig's native) holds what another lacks, so
 /// each of the suite's jobs found nothing compiled for its own and compiled again (relic's
 /// Windows shard 2/3 ran past its job, ci 49490306037), and a replay would run what its CPU
-/// cannot. A Mac's compile on Linux names its target, whose CPU is the Mac's baseline.
+/// cannot. A Mac's compile on Linux names its target, whose CPU is the Mac's baseline. A suite
+/// that compiles in its own job builds for its kind's CPU too, so the compile cache one runner
+/// saved serves the next of its kind, whatever its model: native, hull's ci Linux job found
+/// nothing of main's on a znver4 and compiled its tests for 3m50 of its 7 minutes (ci
+/// 49973723720).
 ///
 /// A job takes its compiles by a pattern: the runner they ran on and its compile key
 /// (`compiled`, "compiled-<runner>-<key>-*");
@@ -620,24 +654,15 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         // A machine's suite (`-Dci-vm`) compiles apart once it is sharded, whatever the
         // package's compile minutes; a runner's own, only where the package sets them.
         const on_machine = job.machine != .none;
-        if (minutes == null and (!on_machine or job.shard.len == 0)) continue;
+        const apart = minutes != null or (on_machine and job.shard.len != 0);
         const own_target = job.target != null;
         const on_mac = std.mem.eql(u8, job.os, hosts[1]) and !own_target;
-        // A machine's suite is built for the machine's target, which its job names: a runner
-        // kind's CPU is none of the machine's. A target the job names is its own CPU's.
-        if (own_target) {} else if (on_mac and mac_on_linux) {
+        if (!apart) continue;
+        // A Mac's suite compiled on Linux names the Mac's target, whose CPU is the Mac's
+        // baseline; every other builds for the CPU `kindCpu` gave it (`kindCpus`).
+        if (on_mac and mac_on_linux) {
             job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
             job.target = macos_target;
-        } else if (!on_machine) {
-            job.args = try a.print("{s} -Dcpu={s}", .{ job.args, kindCpu(job.os) });
-            // Each step folded into the job builds for it too, as its compile does.
-            if (job.then) |legs| {
-                const built = try a.dupe(Job.Folded, legs);
-                for (built) |*leg| if (compiledStep(leg.step)) {
-                    leg.args = try a.print("{s} -Dcpu={s}", .{ leg.args, kindCpu(job.os) });
-                };
-                job.then = built;
-            }
         }
         // Where its compiles run, by runner: a key alone is the same on every system for one
         // step and arguments, and a job takes only what its own system's compile made.
@@ -942,25 +967,26 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
         .ci => try ciJobs(a, config, out, .ci),
         .release => {
             try ciJobs(a, config, out, .release);
-            try releaseJobs(a, config, out);
+            try releaseSuites(a, config, out);
+            try linkJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
         },
         .nightly => {
-            // Every job the release tier runs and the ci tier does not runs nightly too, as the
-            // release run would: the source checks at the release bar, the cross job, the
-            // ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast
-            // suites, the links and the safety-on hardened run. A release run then meets nothing
-            // for the first time on a release's head. ReleaseFast runs on Linux: macOS's three
-            // nightly jobs hold one mode's shards, and the one that ships is ReleaseSafe.
+            // Each check lives in one tier. The nightly runs every suite the release tier runs
+            // and the ci tier does not, as the release run would: the source checks at the
+            // release bar, the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and
+            // ReleaseFast suites and the safety-on hardened run. ReleaseFast runs on Linux:
+            // macOS's three nightly jobs hold one mode's shards, and the one that ships is
+            // ReleaseSafe. The release tier's artifact checks, the cross job and the links,
+            // run nothing, and are the release run's alone, before every release: run again
+            // each night they took the runners its runtime checks need (relic's nightly asked
+            // for 27 jobs of 19, its links and cross job among them).
             try out.append(a, try lintJob(a, config, .nightly, .release));
-            try releaseJobs(a, config, out);
+            try releaseSuites(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
             for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
             for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
             for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
-            // After the suites, so the cross job builds objects only for a CPU none of them builds
-            // (`suiteBuilds`): planned before them, it built x86_64's and aarch64's again.
-            try crossJobs(a, config, out, .release);
             try ownTargetJobs(a, config, out);
             try emulatedJobs(a, config, out);
             try freebsdJobs(a, config, out);
@@ -1111,16 +1137,17 @@ test "one ci job compiles each option value: the first configuration's, else the
     };
 }
 
-/// What the release tier adds to the ci tier's: the ReleaseSafe suite on each runner whose
+/// The suites the release tier adds to the ci tier's, which the nightly runs too: the
+/// ReleaseSafe suite on each runner whose
 /// release-tier suite runs in Debug (Linux; macOS's and Windows' run in ReleaseSafe there, in
 /// place of the ci tier's Debug, `suiteMode`), so that a gate at hand on any of them proves its
-/// own system in the mode a package releases in, the
-/// ReleaseFast suite on Linux, and the links. The ReleaseFast suite runs each
+/// own system in the mode a package releases in, and the
+/// ReleaseFast suite on Linux. The release tier adds the links too (`linkJobs`), its own. The ReleaseFast suite runs each
 /// benchmark once (`--smoke`, `-Dci-bench-smoke=true`), compiled as it is built to run: the
 /// one optimizing compile of the benchmarks, which outweighed every other object of a target
 /// when the cross jobs compiled it for each (cloak's release run 46115907167: 168 to 267 s a
 /// target, beside 14 to 151 s for its other objects).
-fn releaseJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
     for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
     const fast: Job = .{
@@ -1130,7 +1157,6 @@ fn releaseJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
         .setup = true,
     };
     try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0], .fast));
-    try linkJobs(a, config, out);
 }
 
 /// The hardened profile's runs, each the suite as the Linux test jobs run it: the safety-on run
@@ -2206,7 +2232,7 @@ test "the ci tier is the source checks, the suite in Debug on every host, the co
     for (jobs) |job| {
         if (std.mem.startsWith(u8, job.name, "test (")) {
             try std.testing.expectEqualStrings("ci-test", job.step);
-            try std.testing.expectEqualStrings("-Doptimize=debug -Dci-lint=false", job.args);
+            try std.testing.expectEqualStrings(try a.print("-Doptimize=debug -Dci-lint=false -Dcpu={s}", .{kindCpu(job.os)}), job.args);
             try std.testing.expect(job.operation == .execute);
         }
         // The targets' objects, SDK links, benchmarks, the hardened runs and the fuzz job are the other tiers'.
@@ -2332,14 +2358,21 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"release_legs\":\"apart\"}");
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
-        "source checks",                                        "Cross compile",
-        "test (ubuntu-latest, ReleaseSafe)",                    "test (ubuntu-latest, ReleaseFast)",
-        "hardened",                                             "coverage",
-        "test (macos-latest, ReleaseSafe)",                     "test (windows-latest, ReleaseSafe)",
-        "test (ubuntu-24.04-arm, Debug)",                       "test (windows-11-arm, ReleaseSafe)",
-        "test (x86_64-linux-musl on ubuntu-latest, Debug)",     "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
-        "test (x86_64-freebsd on its kernel under KVM, Debug)", "hardened-tsan",
-        "hardened-fuzz",                                        "fuzz",
+        "source checks",
+        "test (ubuntu-latest, ReleaseSafe)",
+        "test (ubuntu-latest, ReleaseFast)",
+        "hardened",
+        "coverage",
+        "test (macos-latest, ReleaseSafe)",
+        "test (windows-latest, ReleaseSafe)",
+        "test (ubuntu-24.04-arm, Debug)",
+        "test (windows-11-arm, ReleaseSafe)",
+        "test (x86_64-linux-musl on ubuntu-latest, Debug)",
+        "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
+        "test (x86_64-freebsd on its kernel under KVM, Debug)",
+        "hardened-tsan",
+        "hardened-fuzz",
+        "fuzz",
     });
     // The emulated suite, windows-11-arm's and the fuzz campaign run in ReleaseSafe.
     for (jobs) |job| if (std.mem.eql(u8, job.name, "hardened-fuzz") or std.mem.eql(u8, job.os, arm_hosts[1])) {
@@ -2490,21 +2523,21 @@ test "release_legs and links_in_one_job lay out the legs and links as declared; 
         try std.testing.expectEqual(@as(usize, 1), foldedLegs(one));
         for (one) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) try std.testing.expectEqual(folded, job.then.?.len);
     }
-    // Each target's link a job, unless its system's links are declared to share one.
+    // Each target's link a job in the release tier, its own, unless its system's links are
+    // declared to share one.
     const targets = "\"targets\":[\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\"],\"sdk_targets\":[]";
     for ([_][]const u8{ "", ",\"links_in_one_job\":[\"windows\"]", ",\"links_in_one_job\":[\"macos\",\"windows\"]" }, [_][2]usize{ .{ 2, 2 }, .{ 1, 2 }, .{ 1, 1 } }) |declared, want| {
-        for ([_]Tier{ .release, .nightly }) |tier| {
-            var got: [2]usize = .{ 0, 0 };
-            for (try plan(a, try parseJson(a, try a.print("{{{s}{s}}}", .{ targets, declared })), tier)) |job| if (job.operation == .link) {
-                got[@intFromBool(!std.mem.eql(u8, job.os, hosts[2]))] += 1;
-            };
-            try std.testing.expectEqual(want, got);
-        }
+        var got: [2]usize = .{ 0, 0 };
+        for (try plan(a, try parseJson(a, try a.print("{{{s}{s}}}", .{ targets, declared })), .release)) |job| if (job.operation == .link) {
+            got[@intFromBool(!std.mem.eql(u8, job.os, hosts[2]))] += 1;
+        };
+        try std.testing.expectEqual(want, got);
     }
-    // warp's plan past the nightly's runners is refused, naming both declarations, never folded.
+    // warp's plan with 16 riscv64 shards, past the nightly's runners, is refused, naming both
+    // declarations, never folded.
     const crowded =
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos","x86_64-freebsd","powerpc64-linux-musl"],
-        \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":4,"cross":2}}
+        \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":16,"cross":2}}
     ;
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, crowded), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "`release_legs`, \"pairs\") or a system's links (`links_in_one_job`)") != null);
@@ -2619,7 +2652,7 @@ test "compile_jobs compiles a runner's suite in that many jobs, each with its sh
     try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs.macos: `Safe` is no mode"));
 }
 
-test "warp's macOS links share a job, as it declares; its release runs its Linux legs in pairs and each Windows link a job, and its nightly fits with a riscv64 shard fewer" {
+test "warp's macOS links share a job, as it declares; its release runs its Linux legs in pairs and each Windows link a job, and its nightly, the release's artifact checks gone, fits with its four riscv64 shards" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2641,11 +2674,11 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     // which link with the Windows SDK on the slowest runner the plan holds, stay a job each.
     for (release) |job| if (job.operation == .link) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
     for ([_]Tier{ .ci, .release }) |tier| try std.testing.expect(fits(tier, try plan(a, config, tier)));
-    // Its nightly, its legs in pairs, is past the runners and refused; with three riscv64 shards
-    // it fits.
-    try std.testing.expectError(error.TooManyJobs, plan(a, config, .nightly));
-    const fewer = try std.mem.replaceOwned(u8, a, shape, "\"riscv64\":4", "\"riscv64\":3");
-    try std.testing.expect(fits(.nightly, try plan(a, try parseJson(a, try a.print("{s}}}", .{fewer})), .nightly)));
+    // Its nightly, its legs in pairs, ran 22 jobs of 19 with the release's cross jobs and links,
+    // refused; without them it fits with its four riscv64 shards.
+    const nightly = try plan(a, config, .nightly);
+    try std.testing.expect(fits(.nightly, nightly));
+    for (nightly) |job| try std.testing.expect(job.operation != .link and job.operation != .objects);
 }
 
 test "a machine's sharded suite compiles once, for the machine, and its shards boot and replay it, holding no more runners at once" {
@@ -2695,7 +2728,7 @@ test "a machine's sharded suite compiles once, for the machine, and its shards b
     }
 }
 
-test "the runner kind's CPU is only a suite's compiled apart: what a package releases, its cross objects, links and own steps, keeps the CPU it names" {
+test "the runner kind's CPU is only a suite's: what a package releases, its cross objects, links and own steps, keeps the CPU it names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2734,8 +2767,8 @@ test "the runner kind's CPU is only a suite's compiled apart: what a package rel
             }
         }
         try std.testing.expectEqual(@as(usize, @intFromBool(tier != .ci)), dists);
-        // The cross job, which builds the release targets' objects, runs in the release and nightly tiers.
-        try std.testing.expectEqual(tier != .ci, crosses > 0);
+        // The cross job, which builds the release targets' objects, runs in the release tier alone.
+        try std.testing.expectEqual(tier == .release, crosses > 0);
         try std.testing.expect(floors > 0);
     }
     // Each release target builds as the package names it: its own CPU where it gives one, else
@@ -2749,6 +2782,42 @@ test "the runner kind's CPU is only a suite's compiled apart: what a package rel
             try std.testing.expectEqualStrings("-Dcpu=znver4", option);
         };
         try std.testing.expectEqual(@as(usize, @intFromBool(named)), cpus);
+    }
+}
+
+test "a suite that compiles in its own job builds for its runner kind's CPU too, so a runner of another model finds its kind's compiles in the caches; a target's, a machine's and a job of the package's own keep theirs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // hull's shape: no compile minutes, so every suite compiles in its own job. Its ci Linux job
+    // on a znver4 found nothing of an emeraldrapids run's and compiled for 3m50 (49973723720).
+    const config = try parseJson(a,
+        \\{"targets":["x86_64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-macos"],"sdk_targets":[],"hardened":true,"fuzzed":true,
+        \\"shards":{"windows":2,"riscv64":2},"jobs":[{"name":"sizes","step":"check-sizes","args":["-Dsizes=true"]}]}
+    );
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        var pinned: usize = 0;
+        for (try plan(a, config, tier)) |job| {
+            var parts: std.ArrayList(Job.Folded) = .empty;
+            try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
+            for (job.then orelse &.{}) |leg| try parts.append(a, leg);
+            for (parts.items) |part| {
+                const given = std.mem.count(u8, part.args, "-Dcpu=");
+                const suite = !job.declared and job.operation == .execute and compiledStep(part.step) and job.target == null and job.machine == .none;
+                if (!suite) {
+                    // A target's suite builds for the target's CPU, a machine's for the
+                    // machine's, and the package's own job as it says.
+                    if (job.operation != .compile) try std.testing.expectEqual(@as(usize, 0), given);
+                    continue;
+                }
+                try std.testing.expectEqual(@as(?[]const u8, null), job.compiled);
+                try std.testing.expectEqual(@as(usize, 1), given);
+                try std.testing.expect(std.mem.find(u8, part.args, try a.print(" -Dcpu={s}", .{kindCpu(job.os)})) != null);
+                pinned += 1;
+            }
+        }
+        // The ci tier's three systems' Debug suites, Windows' in two shards, at least.
+        try std.testing.expect(pinned >= 4);
     }
 }
 
@@ -2779,15 +2848,14 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         try std.testing.expect(compiles > 0);
         // Each Windows link its own job, as two in one outran it (release run 49440296505, nightly
         // 49907767939): relic compiles apart, so its legs, which then only run, share one job
-        // (`release_legs`), and its macOS links one job (`links_in_one_job`), as it declares.
-        if (tier != .ci) {
-            var links: usize = 0;
-            for (jobs) |job| if (job.operation == .link) {
-                links += 1;
-                try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
-            };
-            try std.testing.expectEqual(@as(usize, 3), links);
-        }
+        // (`release_legs`), and its macOS links one job (`links_in_one_job`), as it declares. The
+        // links are the release tier's alone.
+        var links: usize = 0;
+        for (jobs) |job| if (job.operation == .link) {
+            links += 1;
+            try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
+        };
+        try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), links);
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
         // Each suite job that runs `ci-test` alone replays its compile's runs, the Mac's too,
@@ -2825,7 +2893,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
     }
 }
 
-test "every job the release tier runs and the ci tier does not runs nightly too, as the release run would" {
+test "every suite the release tier runs and the ci tier does not runs nightly too, as the release run would; its artifact checks, the cross job and the links, are the release tier's alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2833,23 +2901,28 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
     const ci = try plan(a, config, .ci);
     const release = try plan(a, config, .release);
     const nightly = try plan(a, config, .nightly);
+    var artifacts: usize = 0;
     for (release) |job| {
         const in_ci = for (ci) |other| {
             if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args)) break true;
         } else false;
         if (in_ci) continue;
-        // A Linux release leg or a link the nightly folded runs in its folded job.
+        // A Linux release leg the nightly folded runs in its folded job.
         const in_nightly = for (nightly) |other| {
             if (std.mem.eql(u8, other.name, job.name) and std.mem.eql(u8, other.args, job.args) and std.mem.eql(u8, other.step, job.step)) break true;
             if (isLeg(job.name) and std.mem.startsWith(u8, other.name, release_legs_name)) break true;
-            if (job.operation == .link and other.operation == .link and std.mem.eql(u8, other.os, job.os) and std.mem.find(u8, other.targets, job.targets) != null) break true;
         } else false;
-        if (!in_nightly) std.debug.print("the release tier's {s} runs in no nightly job\n", .{job.name});
-        try std.testing.expect(in_nightly);
+        // The release's artifacts, which run nothing, are checked once, before every release.
+        const artifact = job.operation == .link or job.operation == .objects;
+        if (artifact) artifacts += 1;
+        if (in_nightly == artifact) std.debug.print("the release tier's {s} {s} the nightly\n", .{ job.name, if (artifact) "runs in" else "runs in no job of" });
+        try std.testing.expectEqual(!artifact, in_nightly);
     }
-    // The release bar's source checks, the cross job with its built CPU, the links, and the
-    // package's job that names release alone, among them.
-    for ([_][]const u8{ "source checks", "Cross compile", "SDK link (Windows)", "test (ubuntu-latest, ReleaseSafe)", coverage_leg, "report formats" }) |name| {
+    // The cross job and a link of each system.
+    try std.testing.expectEqual(@as(usize, 3), artifacts);
+    // The release bar's source checks, the release suites and the package's job that names
+    // release alone, among them; no cross job and no link.
+    for ([_][]const u8{ "source checks", "test (ubuntu-latest, ReleaseSafe)", coverage_leg, "report formats" }) |name| {
         for (nightly) |job| {
             if (std.mem.eql(u8, job.name, name) or (isLeg(name) and std.mem.startsWith(u8, job.name, release_legs_name))) break;
         } else {
@@ -2857,8 +2930,11 @@ test "every job the release tier runs and the ci tier does not runs nightly too,
             return error.TestExpectedNightlyJob;
         }
     }
-    // A job of the package's own that the ci tier runs stays out of the nightly.
-    for (nightly) |job| try std.testing.expect(!std.mem.eql(u8, job.name, "sizes"));
+    for (nightly) |job| {
+        try std.testing.expect(job.operation != .link and job.operation != .objects);
+        // A job of the package's own that the ci tier runs stays out of the nightly.
+        try std.testing.expect(!std.mem.eql(u8, job.name, "sizes"));
+    }
 }
 
 test "nightly_suites moves a host's ci suite to the nightly tier, whole, and the nightly's caps still refuse it" {
@@ -3280,7 +3356,7 @@ test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is
     // package's own that runs ci-test among them.
     var suites: usize = 0;
     for (try plan(a, quick, .ci)) |job| {
-        const takes = std.mem.endsWith(u8, job.args, "-Dfeature=true -Dref-formats=files");
+        const takes = std.mem.endsWith(u8, job.args, try a.print("-Dfeature=true -Dref-formats=files -Dcpu={s}", .{kindCpu(job.os)}));
         if (std.mem.eql(u8, job.step, "ci-test") and !job.declared) {
             suites += 1;
             try std.testing.expect(takes);
@@ -3723,7 +3799,7 @@ test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where 
     try std.testing.expectEqualStrings(hosts[0], nightly.os);
     try std.testing.expectEqual(@as(usize, 20), nightly.job_timeout);
     try std.testing.expect(nightly.setup);
-    try std.testing.expectEqualStrings("-Dci-lint=false -Dci-bench-smoke=false -Dsuite=released", nightly.args);
+    try std.testing.expectEqualStrings("-Dci-lint=false -Dci-bench-smoke=false -Dsuite=released -Dcpu=x86_64_v3", nightly.args);
     // A dispatched fuzz run is that job alone, the same job.
     const alone = try plan(a, fuzzed, .fuzz);
     try std.testing.expectEqual(@as(usize, 1), alone.len);

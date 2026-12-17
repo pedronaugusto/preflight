@@ -383,6 +383,9 @@ jobs:
           working-directory: ${{ matrix.directory || inputs.working-directory }}
           # The job's limit, as its timeout-minutes: a test running at its deadline ends named.
           job-timeout: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes != '' && 360 || matrix.job_timeout }}
+          # A ci job off the default branch, a landing's or a pull request's, saves no cache and
+          # uploads nothing after its tests, which keep all but a minute of its limit.
+          saves: ${{ (inputs.tier == 'ci' && matrix.operation != 'compile' && matrix.advisory != true && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)) && 'false' || 'true' }}
           build-args: ${{ matrix.args }}
           build-key: ${{ matrix.step }}
           compile-key: ${{ matrix.compile_key }}

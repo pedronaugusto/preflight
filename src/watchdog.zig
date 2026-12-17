@@ -151,14 +151,24 @@ pub fn parseDeadline(text: ?[]const u8) error{InvalidDeadline}!?i64 {
 /// run, and a minute for the steps after it.
 pub const after_tests_s = 180;
 
+/// What a job that saves nothing after its tests does then, before the host's
+/// limit (`PREFLIGHT_SAVES=false`, zig.yml's ci jobs off the default branch:
+/// a landing's and a pull request's, which save no cache): its steps' ends and
+/// the runner's cleanup, 4 s in hull's ci job (49885131233), where a main
+/// job's steps after its save took 15 s at the 99th of 575 and 63 s at most.
+/// The 180 s a save needs cost hull's cold Linux job its tests (ci 49973723720).
+pub const after_tests_unsaved_s = 60;
+
 /// What `jobDeadline` fails with: a job that sets one of its start and limit
-/// and not the other, or either as no whole number.
-pub const JobDeadlineError = error{ IncompleteJobDeadline, InvalidJobStart, InvalidJobTimeout };
+/// and not the other, either as no whole number, or `PREFLIGHT_SAVES` as
+/// neither `true` nor `false`.
+pub const JobDeadlineError = error{ IncompleteJobDeadline, InvalidJobStart, InvalidJobTimeout, InvalidJobSaves };
 
 /// The hosted job's deadline, for `PREFLIGHT_DEADLINE`: when it started,
 /// `PREFLIGHT_STARTED` seconds of the real clock, plus its limit,
-/// `PREFLIGHT_JOB_TIMEOUT` minutes, less `after_tests_s`; null outside a
-/// hosted job, which sets neither.
+/// `PREFLIGHT_JOB_TIMEOUT` minutes, less what it does after its tests:
+/// `after_tests_unsaved_s` where `PREFLIGHT_SAVES` is `false`, else
+/// `after_tests_s`; null outside a hosted job, which sets neither.
 pub fn jobDeadline(env: *const std.process.Environ.Map) JobDeadlineError!?i64 {
     const started = env.get("PREFLIGHT_STARTED");
     const timeout = env.get("PREFLIGHT_JOB_TIMEOUT");
@@ -169,5 +179,7 @@ pub fn jobDeadline(env: *const std.process.Environ.Map) JobDeadlineError!?i64 {
     // Checked: the values are the environment's, and an absurd one is refused, not wrapped.
     const limit = std.math.mul(i64, minutes, 60) catch return error.InvalidJobTimeout;
     const end = std.math.add(i64, start, limit) catch return error.InvalidJobTimeout;
-    return std.math.sub(i64, end, after_tests_s) catch error.InvalidJobStart;
+    const saves = env.get("PREFLIGHT_SAVES") orelse "true";
+    const after: i64 = if (std.mem.eql(u8, saves, "true")) after_tests_s else if (std.mem.eql(u8, saves, "false")) after_tests_unsaved_s else return error.InvalidJobSaves;
+    return std.math.sub(i64, end, after) catch error.InvalidJobStart;
 }

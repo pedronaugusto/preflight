@@ -222,6 +222,14 @@ test "a hosted job's deadline is its start and limit, less what it does after it
     // What follows the tests holds the caches' save (two minutes) and a minute for the rest:
     // a job its deadline ended still warms the next run.
     try std.testing.expectEqual(@as(i64, 180), watchdog.after_tests_s);
+    // A job that saves nothing after its tests keeps a minute for its steps' ends.
+    try env.put("PREFLIGHT_SAVES", "false");
+    try std.testing.expectEqual(@as(?i64, 1700000000 + 20 * 60 - 60), try watchdog.jobDeadline(&env));
+    try env.put("PREFLIGHT_SAVES", "true");
+    try std.testing.expectEqual(@as(?i64, 1700000000 + 20 * 60 - 180), try watchdog.jobDeadline(&env));
+    try env.put("PREFLIGHT_SAVES", "yes");
+    try std.testing.expectError(error.InvalidJobSaves, watchdog.jobDeadline(&env));
+    _ = env.swapRemove("PREFLIGHT_SAVES");
     try env.put("PREFLIGHT_JOB_TIMEOUT", "twenty");
     try std.testing.expectError(error.InvalidJobTimeout, watchdog.jobDeadline(&env));
     // Values past i64's seconds are refused, not wrapped.

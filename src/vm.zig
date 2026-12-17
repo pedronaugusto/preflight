@@ -19,6 +19,28 @@ const Tool = @import("tool.zig").Tool;
 /// bound scales by it.
 pub const slowdown = 10;
 
+/// preflight-vm, the machines' host side, and each machine's first process, as a build takes
+/// them: compiled here, or the ones the hosted runner's toolchain holds in `prebuilt`, the
+/// directory of its checks (the toolchain step builds them for each Linux runner, `runner_name`
+/// and `guestName`). Compiled in each VM job they cost about 46 and 26 s, on the path to
+/// the machine's first boot where the package's own compiles are shorter (aegis's riscv64 and
+/// FreeBSD jobs in nightly 49974099889: 44 and 28 s against its longest test compile's 21).
+pub const Programs = union(enum) {
+    compiled,
+    prebuilt: []const u8,
+};
+
+/// preflight-vm's name in the toolchain.
+pub const runner_name = "preflight-vm";
+
+/// `kind`'s machine's first process's name in the toolchain.
+pub fn guestName(kind: Kind) []const u8 {
+    return switch (kind) {
+        .riscv64_linux => "preflight-vm-init-riscv64-linux",
+        .x86_64_freebsd => "preflight-vm-init-x86_64-freebsd",
+    };
+}
+
 /// Puts a machine in front of each run under `tests` of an artifact built for a
 /// target no runner is: riscv64 Linux's (vm/host.zig), or x86_64 FreeBSD's
 /// (vm/freebsd.zig), which runs under KVM and so is refused by name on a host
@@ -34,7 +56,7 @@ pub const slowdown = 10;
 /// machine's pins: lint configures the nightly tier's builds on every source checks job, and
 /// each fetched kernels, images and a Zig no step of it runs (37 to 81 s of a job that had not
 /// cached them, 7 s of one that had).
-pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath, boots: bool) void {
+pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath, boots: bool) void {
     const holds_git = held.named(package);
     for (packages) |entry| if (refusal(entry, holds_git)) |reason| {
         tests.dependOn(&b.addFail(b.fmt("vm_packages: {s}: {s}", .{ entry, reason })).step);
@@ -46,7 +68,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
     if (runs.get(.riscv64_linux).items.len > 0) {
         if (refusesZig(b, tests, pkg, .riscv64_linux, runs.get(.riscv64_linux).items)) return;
         if (boots) {
-            const machine = riscv64Machine(b, package, pkg, tool, host, packages, holds_git, trees) orelse return;
+            const machine = riscv64Machine(b, package, pkg, tool, programs, host, packages, holds_git, trees) orelse return;
             const zig = guestZig(b, pkg, .riscv64_linux, runs.get(.riscv64_linux).items);
             if (zig == .unavailable) return;
             for (runs.get(.riscv64_linux).items) |run| machine.wrap(b, run, zig.given());
@@ -58,7 +80,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
             return;
         }
         if (refusesZig(b, tests, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items) or !boots) return;
-        const machine = freebsdMachine(b, package, pkg, tool, host, holds_git) orelse return;
+        const machine = freebsdMachine(b, package, pkg, tool, programs, host, holds_git) orelse return;
         const zig = guestZig(b, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items);
         if (zig == .unavailable) return;
         for (runs.get(.x86_64_freebsd).items) |run| machine.wrap(b, run, zig.given());
@@ -256,13 +278,24 @@ pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) ?*std.Build.Modul
 /// The runs each machine takes.
 const Runs = std.EnumArray(Kind, std.ArrayList(*std.Build.Step.Run));
 
-fn runner(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget) ?*std.Build.Step.Compile {
-    return b.addExecutable(.{ .name = "preflight-vm", .root_module = hostModule(b, pkg, host) orelse return null });
+fn runner(b: *std.Build, pkg: *std.Build, programs: Programs, host: std.Build.ResolvedTarget) ?Tool {
+    return switch (programs) {
+        .compiled => .{ .compiled = b.addExecutable(.{ .name = runner_name, .root_module = hostModule(b, pkg, host) orelse return null }) },
+        .prebuilt => |dir| .{ .prebuilt = b.pathJoin(&.{ dir, runner_name }) },
+    };
+}
+
+/// `kind`'s machine's first process: compiled here, or the toolchain's.
+fn firstProcess(b: *std.Build, pkg: *std.Build, programs: Programs, kind: Kind) ?std.Build.LazyPath {
+    return switch (programs) {
+        .compiled => b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, kind) orelse return null }).getEmittedBin(),
+        .prebuilt => |dir| b.graph.cwdRelativePath(b.pathJoin(&.{ dir, guestName(kind) })),
+    };
 }
 
 /// preflight-vm's module, the machines' host side (vm/host.zig), for `target`; null until warp
 /// and hold, its gzip and tar, are fetched.
-fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Module {
+pub fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) ?*std.Build.Module {
     return b.createModule(.{
         .root_source_file = pkg.path("src/vm/host.zig"),
         .target = target,
@@ -281,21 +314,21 @@ fn hostModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget) 
 /// The riscv64 Linux machine: Alpine's kernel and root file system with preflight's
 /// first process, the packages installed on it and the package's held git; null until its
 /// pins are fetched.
-fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, packages: []const []const u8, holds_git: bool, trees: []const std.Build.LazyPath) ?Machine {
+fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, packages: []const []const u8, holds_git: bool, trees: []const std.Build.LazyPath) ?Machine {
     // Fetched on first use: a build that asks for the machine configures again once they land.
     const alpine = pkg.dependencyLazy("alpine_riscv64", .{}) catch return null;
     const rootfs = pkg.dependencyLazy("alpine_riscv64_rootfs", .{}) catch return null;
-    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .riscv64_linux) orelse return null });
-    const vm = runner(b, pkg, host) orelse return null;
-    const boot = b.addRunArtifact(vm);
+    const init = firstProcess(b, pkg, programs, .riscv64_linux) orelse return null;
+    const vm = runner(b, pkg, programs, host) orelse return null;
+    const boot = vm.generate(b);
     boot.addArg("image");
     boot.addDirectoryArg2(alpine.path("."), .{});
     boot.addDirectoryArg2(rootfs.path("."), .{});
-    boot.addArtifactArg2(guest, .{});
+    boot.addFileArg(init);
     const kernel = boot.addOutputFileArg2("Image", .{});
     const base = boot.addOutputFileArg2("initrd.cpio", .{});
     const initrd = if (packages.len == 0) base else installed: {
-        const install = b.addRunArtifact(vm);
+        const install = vm.generate(b);
         install.addArg("install");
         install.addFileArg(kernel);
         install.addFileArg(base);
@@ -306,7 +339,7 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
     };
     const image = if (!holds_git) initrd else with_git: {
         const tree = heldGit(b, package, pkg, tool, .riscv64_linux) orelse return null;
-        const add_git = b.addRunArtifact(vm);
+        const add_git = vm.generate(b);
         add_git.addArg("overlay");
         add_git.addFileArg(initrd);
         add_git.addDirectoryArg2(tree, .{});
@@ -315,7 +348,7 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
     // The package's own trees, each over what came before it: one put later wins a path two share.
     var with_trees = image;
     for (trees, 0..) |tree, i| {
-        const add_tree = b.addRunArtifact(vm);
+        const add_tree = vm.generate(b);
         add_tree.addArg("overlay");
         add_tree.addFileArg(with_trees);
         add_tree.addDirectoryArg2(tree, .{});
@@ -327,16 +360,16 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
 /// The x86_64 FreeBSD machine: FreeBSD's kernel set and runtime image with
 /// preflight's first process (vm/freebsd/guest.zig) and the package's held git; null until
 /// its pins are fetched.
-fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, host: std.Build.ResolvedTarget, holds_git: bool) ?Machine {
+fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, holds_git: bool) ?Machine {
     const kernel_set = pkg.dependencyLazy("freebsd_amd64_kernel", .{}) catch return null;
     const runtime = pkg.dependencyLazy("freebsd_amd64_runtime", .{}) catch return null;
-    const guest = b.addExecutable(.{ .name = "preflight-vm-init", .root_module = guestModule(b, pkg, .x86_64_freebsd) orelse return null });
-    const vm = runner(b, pkg, host) orelse return null;
-    const make = b.addRunArtifact(vm);
+    const init = firstProcess(b, pkg, programs, .x86_64_freebsd) orelse return null;
+    const vm = runner(b, pkg, programs, host) orelse return null;
+    const make = vm.generate(b);
     make.addArg("freebsd-image");
     make.addDirectoryArg2(kernel_set.path("."), .{});
     make.addDirectoryArg2(runtime.path("."), .{});
-    make.addArtifactArg2(guest, .{});
+    make.addFileArg(init);
     const kernel = make.addOutputFileArg2("kernel", .{});
     const root = make.addOutputFileArg2("root.iso", .{});
     if (holds_git) make.addDirectoryArg2(heldGit(b, package, pkg, tool, .x86_64_freebsd) orelse return null, .{});
@@ -344,7 +377,7 @@ fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
 }
 
 const Machine = struct {
-    runner: *std.Build.Step.Compile,
+    runner: Tool,
     /// preflight-vm's command for one run on it.
     command: []const u8,
     kernel: std.Build.LazyPath,
@@ -361,7 +394,10 @@ const Machine = struct {
             arg.* = guestArg(b, arg.*, guest);
         };
         run.argv.clearRetainingCapacity();
-        run.addArtifactArg2(machine.runner, .{});
+        switch (machine.runner) {
+            .compiled => |compile| run.addArtifactArg2(compile, .{}),
+            .prebuilt => |path| run.addFileArg(b.graph.cwdRelativePath(path)),
+        }
         run.addArg(machine.command);
         run.addFileArg(machine.kernel);
         run.addFileArg(machine.image);

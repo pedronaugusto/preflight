@@ -1,5 +1,5 @@
 //! A directory as one tar and back, for what a hosted job hands another through an artifact:
-//! the run's Maker (`maker.zig`) and what a compile apart made (`preflight compiled`). An
+//! what a compile apart made (`preflight compiled`). An
 //! artifact's own archive keeps no file's mode, and a program it held could not be run ("failed
 //! to execve with AccessDenied", warp's 49393059125), so each file travels with its mode and its
 //! time. Files stream through, never held whole: a compile's caches hold test binaries of
@@ -126,4 +126,57 @@ test "a directory travels as a tar with each file's mode and time, less what it 
     try tmp.dir.access(io, "root/global/tmpfile/kept", .{});
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/local/tmp", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/global/tmp", .{}));
+}
+
+test "an archive's bytes, a compile's archive changed or any other, unpack or fail by name, and write nothing outside the directory they unpack into" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    const shake = @import("shakedown");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // An archive as a compile apart packs one, which the property changes.
+    try tmp.dir.createDirPath(io, "made/local/o/1f");
+    try tmp.dir.writeFile(io, .{ .sub_path = "made/local/o/1f/test", .data = "program" });
+    try tmp.dir.setFilePermissions(io, "made/local/o/1f/test", .fromMode(0o755), .{});
+    try tmp.dir.createDirPath(io, "made/global/h");
+    try tmp.dir.writeFile(io, .{ .sub_path = "made/global/h/manifest", .data = "manifest" });
+    const example = try std.Io.Dir.path.join(a, &.{ root, "example.tar" });
+    _ = try pack(.{ .a = a, .io = io }, try std.Io.Dir.path.join(a, &.{ root, "made" }), example, &.{});
+    const Env = struct { root: []const u8, dir: std.Io.Dir, example: []const u8 };
+    const env: Env = .{ .root = root, .dir = tmp.dir, .example = try tmp.dir.readFileAlloc(io, "example.tar", a, .limited(1 << 20)) };
+    try shake.check(std.testing.allocator, env, struct {
+        fn run(e: Env, case: *shake.Case) !void {
+            var case_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer case_arena.deinit();
+            const ca = case_arena.allocator();
+            var out: [8 * 1024]u8 = undefined;
+            const bytes = shake.gen.mutated(case.source, &out, &.{e.example});
+            try e.dir.deleteTree(std.testing.io, "case");
+            try e.dir.createDirPath(std.testing.io, "case");
+            try e.dir.writeFile(std.testing.io, .{ .sub_path = "case/in.tar", .data = bytes });
+            const c: src.Context = .{ .a = ca, .io = std.testing.io };
+            // Unpacked or refused: either way nothing lands beside the archive or above it.
+            unpack(c, try std.Io.Dir.path.join(ca, &.{ e.root, "case", "in.tar" }), try std.Io.Dir.path.join(ca, &.{ e.root, "case", "root" })) catch {};
+            for ([_]struct { dir: []const u8, allowed: []const []const u8 }{
+                .{ .dir = ".", .allowed = &.{ "made", "example.tar", "case" } },
+                .{ .dir = "case", .allowed = &.{ "in.tar", "root" } },
+            }) |level| {
+                var dir = try e.dir.openDir(std.testing.io, level.dir, .{ .iterate = true });
+                defer dir.close(std.testing.io);
+                var entries = dir.iterate();
+                while (try entries.next(std.testing.io)) |entry| {
+                    for (level.allowed) |name| {
+                        if (std.mem.eql(u8, entry.name, name)) break;
+                    } else {
+                        std.debug.print("unpack wrote {s}/{s}, outside the directory it unpacks into\n", .{ level.dir, entry.name });
+                        return error.WroteOutside;
+                    }
+                }
+            }
+        }
+    }.run, .{ .cases = 256 });
 }

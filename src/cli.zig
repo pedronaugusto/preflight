@@ -605,20 +605,14 @@ pub const Machine = struct {
 pub const Maker = struct {
     action: @import("checks/maker.zig").Action,
     dir: []const u8 = "",
-    run: ?[]const u8 = null,
-    out: ?[]const u8 = null,
     into: ?[]const u8 = null,
-    label: ?[]const u8 = null,
     zig_exe: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Zig's Maker for the machine a hosted job runs on: `machine` writes its key and name (GITHUB_OUTPUT's native and machine), `take` puts its Maker in --dir (the run's from --run when compiled on the same machine, else compiled there; GITHUB_OUTPUT's compiled), `pack` writes the run's artifact of it to --out, `place` moves it into Zig's global cache, --into",
+        .about = "Zig's Maker for the machine a hosted job runs on: `machine` writes its key and name (GITHUB_OUTPUT's native and machine), `carry` compiles its Maker into --into, under this runner's directory, for preflight's run to publish, `take` puts the carried one in --dir when compiled on this machine (GITHUB_OUTPUT's taken), `compile` compiles its Maker into --dir, `place` moves it into Zig's global cache, --into",
         .options = .{
-            .action = .{ .positional = true, .value_name = "ACTION", .help = "machine, take, pack or place" },
+            .action = .{ .positional = true, .value_name = "ACTION", .help = "machine, carry, take, compile or place" },
             .dir = .{ .value_name = "DIR", .hint = .directory, .help = "The Maker's directory, laid out as Zig's global cache" },
-            .run = .{ .value_name = "DIR", .hint = .directory, .help = "Where the run's Maker artifact was downloaded, for take" },
-            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where pack writes the run's artifact" },
-            .into = .{ .value_name = "DIR", .hint = .directory, .help = "Zig's global cache, for place" },
-            .label = .{ .value_name = "RUNNER", .help = "The runner the summary names" },
+            .into = .{ .value_name = "DIR", .hint = .directory, .help = "Zig's global cache, for place; where carry lays out the Maker it compiles" },
             .zig_exe = zig_exe,
         },
     };

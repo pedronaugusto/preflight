@@ -75,6 +75,17 @@ runs:
       env:
         RUNNER: ${{ inputs.runner }}
       run: zig build --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
+    # Zig's Maker for the runner's kind, which preflight's own run compiled on it (zig.yml's
+    # `makers`), joins the toolchain under the runner's directory, and the run's jobs on the same
+    # machine take it from there. None published leaves the toolchain as it is; a job then
+    # compiles its own.
+    - name: Take the Maker preflight's run compiled on this runner kind
+      if: hashFiles('.preflight-bin/*/zig-maker.machine') == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}
+      run: zig run .preflight/src/published_fetch.zig -- "$NAME" .preflight-bin --keep
     - name: Keep the toolchain for the next run of this commit and runner
       if: inputs.held == '' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

@@ -728,28 +728,37 @@ fn stdout(c: src.Context, text: []const u8) !void {
 fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
     const maker = checks.maker;
     const self = try maker.machine(c.a, c.io);
-    const outputs = env.get("GITHUB_OUTPUT");
-    const summary = env.get("GITHUB_STEP_SUMMARY");
-    const label = try maker.labelled(c.a, args.label);
-    if (args.action != .machine and args.dir.len == 0) return error.MissingMakerDirectory;
+    if (args.action != .machine and args.action != .carry and args.dir.len == 0) return error.MissingMakerDirectory;
     switch (args.action) {
-        .machine => {
-            const lines = try c.a.print("native={s}\nmachine={s}\n", .{ self.key, self.name });
-            if (outputs) |path| try append(c, path, lines) else try stdout(c, lines);
+        .carry => {
+            const timer: checks.phases.Timer = .begin(c, "maker");
+            // Laid out as the toolchain is, under the runner's directory, which the toolchain
+            // job's published fetch joins to the toolchain it holds.
+            const programs = try std.Io.Dir.path.join(c.a, &.{ args.into orelse return error.MissingMakerInto, @import("toolchain_name.zig").Runner.host.directory() });
+            try maker.carry(c, env, args.zig_exe orelse "zig", programs, self);
+            try stdout(c, try c.a.print("Zig's Maker: carried beside {s}, compiled in {d} s, on {s}\n", .{ programs, @as(u64, @intFromFloat(timer.seconds(c))), self.name }));
         },
         .take => {
-            const timer: checks.phases.Timer = .begin(c, "maker");
-            const taken = try maker.take(c, env, args.zig_exe orelse "zig", args.dir, args.run, self);
-            const seconds: u64 = @intFromFloat(timer.seconds(c));
+            const taken = try maker.take(c, try checks.roots.programs(c), args.dir, self);
             const line = switch (taken) {
-                .run => try c.a.print("- Zig's Maker{s}: the run's, on {s}\n", .{ label, self.name }),
-                .compiled => |other| try c.a.print("- Zig's Maker{s}: compiled in {d} s, on {s}{s}{s}\n", .{ label, seconds, self.name, if (args.run != null) "; " else "", if (args.run != null) try maker.missed(c.a, self, other) else "" }),
+                .taken => try c.a.print("- Zig's Maker: the toolchain's, on {s}\n", .{self.name}),
+                .other => |other| if (other) |compiled_on| try c.a.print("- Zig's Maker: the toolchain's was compiled on {s}, this is {s}\n", .{ compiled_on.name, self.name }) else try c.a.print("- Zig's Maker: the toolchain carries none, on {s}\n", .{self.name}),
             };
-            if (summary) |path| try append(c, path, line);
+            if (env.get("GITHUB_STEP_SUMMARY")) |path| try append(c, path, line);
             try stdout(c, line);
-            if (outputs) |path| try append(c, path, if (taken == .compiled) "compiled=true\n" else "compiled=false\n");
+            if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, if (taken == .taken) "taken=true\n" else "taken=false\n");
         },
-        .pack => try maker.pack(c, args.dir, args.out orelse return error.MissingMakerOut, self),
+        .machine => {
+            const lines = try c.a.print("native={s}\nmachine={s}\n", .{ self.key, self.name });
+            if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, lines) else try stdout(c, lines);
+        },
+        .compile => {
+            const timer: checks.phases.Timer = .begin(c, "maker");
+            try maker.compile(c, env, args.zig_exe orelse "zig", args.dir);
+            const line = try c.a.print("- Zig's Maker: compiled in {d} s, on {s}\n", .{ @as(u64, @intFromFloat(timer.seconds(c))), self.name });
+            if (env.get("GITHUB_STEP_SUMMARY")) |path| try append(c, path, line);
+            try stdout(c, line);
+        },
         .place => {
             const placed = try maker.place(c, args.dir, args.into orelse return error.MissingMakerInto);
             try stdout(c, try c.a.print("Zig's Maker: {d} files into {s}\n", .{ placed, args.into.? }));

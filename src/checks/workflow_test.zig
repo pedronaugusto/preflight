@@ -745,7 +745,25 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // models, and every job waited for the maker matrix, its macOS leg queued for its runner
     // (probe's ci 50044022920: the gate began at 14.2 of 19.7 minutes).
     try std.testing.expectError(error.MissingJob, job(zig, "maker"));
-    try std.testing.expect(std.mem.find(u8, zig, "zig-maker") == null);
+    // The Maker is compiled where it runs: preflight's own run compiles one on each runner kind
+    // its tier runs on and publishes it (the toolchain jobs cross-build on Linux, which can make
+    // none for macOS or ARM: warp's ci 50091364381), and no job needs that one.
+    const makers = try job(zig, "makers");
+    try contains(makers, "    if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('[\"ci\",\"release\",\"nightly\"]'), inputs.tier)\n");
+    try contains(makers, "    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}\n");
+    try contains(makers, "        run: preflight maker carry --into \"$RUNNER_TEMP/zig-maker-carried\"\n");
+    try contains(makers, "          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}\n          path: ${{ runner.temp }}/zig-maker-packed/toolchain.tar\n          retention-days: 90\n");
+    try std.testing.expect(std.mem.find(u8, zig, "needs: [toolchain, makers") == null and std.mem.find(u8, zig, "makers]") == null);
+    // A member's toolchain job joins the published one to the toolchain, before it keeps and
+    // packs it, and leaves the toolchain as it is where none is published.
+    const toolchain_action = try read(a, ".github/actions/toolchain/action.yml");
+    const joined = std.mem.find(u8, toolchain_action, "      run: zig run .preflight/src/published_fetch.zig -- \"$NAME\" .preflight-bin --keep\n") orelse return error.MissingMakerFetch;
+    try contains(toolchain_action, "        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}\n");
+    try contains(toolchain_action, "      if: hashFiles('.preflight-bin/*/zig-maker.machine') == ''\n");
+    try std.testing.expect(joined < (std.mem.find(u8, toolchain_action, "    - name: Keep the toolchain for the next run of this commit and runner\n") orelse return error.MissingKeep));
+    try std.testing.expect(joined < (std.mem.find(u8, toolchain_action, "    - name: Pack the toolchain for the run's jobs\n") orelse return error.MissingPack));
+    // No gate job takes a Maker from its run: the setup has no `maker` input.
+    try std.testing.expect(std.mem.find(u8, zig, "          maker: zig-maker") == null);
     try std.testing.expect(std.mem.find(u8, action, "artifact") == null);
     try contains(try job(zig, "gate"), "    needs: [toolchain, pinned]\n");
     try contains(try job(zig, "compile"), "    needs: [toolchain, pinned]\n");
@@ -922,10 +940,10 @@ test "every job installs Zig in three bounded tries before an action of prefligh
     defer arena.deinit();
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
-    // toolchain, pinned, gate, pages and runners install one each; master the hosted jobs' Zig
-    // and Zig master. The compile and compiled jobs take the gate's steps.
-    try std.testing.expectEqual(7, try zigInstalls(a, workflow));
-    for ([_][]const u8{ "toolchain", "pinned", "gate", "master", "pages", "runners" }) |name| {
+    // toolchain, makers, pinned, gate, pages and runners install one each; master the hosted
+    // jobs' Zig and Zig master. The compile and compiled jobs take the gate's steps.
+    try std.testing.expectEqual(8, try zigInstalls(a, workflow));
+    for ([_][]const u8{ "toolchain", "makers", "pinned", "gate", "master", "pages", "runners" }) |name| {
         const body = try job(workflow, name);
         try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, name, "master")) 2 else 1), try zigInstalls(a, body));
         const installed = std.mem.findLast(u8, body, "        id: zig3\n") orelse return error.MissingZig;
@@ -984,7 +1002,7 @@ test "each job of the gate names its token's permissions, and none writes" {
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
     try contains(workflow, "\npermissions: {}\njobs:\n");
-    for ([_][]const u8{ "tier", "toolchain", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
+    for ([_][]const u8{ "tier", "toolchain", "makers", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
     try std.testing.expectEqual(0, std.mem.count(u8, workflow, "contents: write"));
     // The heavy legs' Zig master is the nightly tier's.
     try contains(try job(workflow, "master"), "if: inputs.tier == 'nightly'");

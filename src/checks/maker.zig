@@ -4,16 +4,17 @@
 //! cache digest takes them. A Maker compiled on another machine is of no use, and a runner
 //! kind's machines differ (the Linux runners' AMD and Intel CPUs are of six models), so each
 //! job takes the Maker kept for its own machine, else the one its toolchain carries when that
-//! was compiled on the same machine (`carry`: a macOS or ARM runner kind is nearly always one
-//! machine), else compiles one. The machine is named by Zig's own detection (`std.zig.system`,
+//! was compiled on the same machine (`carry`: preflight's own run compiles one on each runner
+//! kind and publishes it, and a member's toolchain job takes it; a macOS or ARM runner kind is
+//! nearly always one machine), else compiles one. The machine is named by Zig's own detection (`std.zig.system`,
 //! which the compiler's own native target comes from).
 const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 
-/// What `preflight maker` does: `machine` names the machine, `carry` compiles its Maker beside
-/// preflight's programs for the toolchain to carry, `take` takes the carried one when compiled
-/// on this machine, `compile` compiles one into a directory, `place` moves it into Zig's global
+/// What `preflight maker` does: `machine` names the machine, `carry` compiles its Maker laid out
+/// as the toolchain's programs are, for preflight's run to publish, `take` takes the one the
+/// toolchain carries when compiled on this machine, `compile` compiles one into a directory, `place` moves it into Zig's global
 /// cache.
 pub const Action = enum { machine, carry, take, compile, place };
 
@@ -51,11 +52,14 @@ pub fn describe(a: std.mem.Allocator, target: *const std.Target) !Machine {
     };
 }
 
-/// The Maker compiled for this machine into `programs`, the directory of preflight's programs
-/// (`carried`), its machine named beside it: what the toolchain job carries, built once for a
-/// preflight commit and runner, so the jobs on a machine like its own take it and compile none.
-/// Every member's first run on a preflight with no maker job compiled it in each macOS and ARM
-/// job (warp's ci 50079996026: about 90 s of a macOS Debug shard's 7 minutes, which then ran out).
+/// The Maker compiled for this machine into `programs`, a runner's directory as the toolchain
+/// lays it out (`carried`), its machine named beside it: what preflight's own run compiles on
+/// each runner kind and publishes, once a commit, and a member's toolchain job joins to the
+/// toolchain, so the jobs on a machine like its own take it and compile none. A Maker is native
+/// code for the machine that compiles it, and the toolchain jobs cross-build on Linux, so the
+/// toolchain cannot make one for macOS or ARM itself (warp's ci 50091364381). Every member's
+/// first run with no maker job compiled it in each macOS and ARM job (warp's ci 50079996026:
+/// about 90 s of a macOS Debug shard's 7 minutes, which then ran out).
 pub fn carry(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, programs: []const u8, self: Machine) !void {
     const cwd = std.Io.Dir.cwd();
     const dir = try std.Io.Dir.path.join(c.a, &.{ programs, carried });

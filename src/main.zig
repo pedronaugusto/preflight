@@ -732,7 +732,9 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
     switch (args.action) {
         .carry => {
             const timer: checks.phases.Timer = .begin(c, "maker");
-            const programs = try checks.roots.programs(c);
+            // Laid out as the toolchain is, under the runner's directory, which the toolchain
+            // job's published fetch joins to the toolchain it holds.
+            const programs = try std.Io.Dir.path.join(c.a, &.{ args.into orelse return error.MissingMakerInto, @import("toolchain_name.zig").Runner.host.directory() });
             try maker.carry(c, env, args.zig_exe orelse "zig", programs, self);
             try stdout(c, try c.a.print("Zig's Maker: carried beside {s}, compiled in {d} s, on {s}\n", .{ programs, @as(u64, @intFromFloat(timer.seconds(c))), self.name }));
         },

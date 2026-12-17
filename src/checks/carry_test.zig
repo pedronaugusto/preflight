@@ -125,6 +125,11 @@ pub const Fake = struct {
     /// `answers` served to the toolchain job's program asking for `name`: its outcome, its
     /// GITHUB_OUTPUT and the requests the API saw.
     fn take(gpa: std.mem.Allocator, root: []const u8, answers: []const Answer) !struct { seam.Ran, []const u8, []const []const u8 } {
+        return takeNamed(gpa, root, answers, "toolchain-abc-linux", &.{});
+    }
+
+    /// `take`, for the artifact `name`, with `extra` after the program's own arguments.
+    fn takeNamed(gpa: std.mem.Allocator, root: []const u8, answers: []const Answer, name: []const u8, extra: []const []const u8) !struct { seam.Ran, []const u8, []const []const u8 } {
         const io = std.testing.io;
         const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
         var server = try address.listen(io, .{});
@@ -137,7 +142,8 @@ pub const Fake = struct {
         try env.put("GITHUB_OUTPUT", output);
         try env.put("GH_TOKEN", "t");
         const api = try gpa.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()});
-        const ran = try seam.build(gpa, io, .{ .argv = &.{ try program(gpa, test_options.published_fetch), "toolchain-abc-linux", ".preflight-bin", "--api", api }, .cwd = .{ .path = root }, .environ_map = &env });
+        const argv = try std.mem.concat(gpa, []const u8, &.{ &.{ try program(gpa, test_options.published_fetch), name, ".preflight-bin", "--api", api }, extra });
+        const ran = try seam.build(gpa, io, .{ .argv = argv, .cwd = .{ .path = root }, .environ_map = &env });
         serving.join();
         return .{ ran, try seam.file(io, std.Io.Dir.cwd(), output, gpa, .record), seen.items };
     }
@@ -187,5 +193,51 @@ test "the toolchain job takes preflight's newest unexpired toolchain of the comm
         // Said as what it is, and not as a failure to take one.
         try std.testing.expectEqualStrings("published-fetch: no published toolchain-abc-linux; building it\n", ran.stderr);
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin", .{}));
+    }
+}
+
+test "a toolchain job joins the Maker preflight's run compiled on its runner kind to the toolchain it holds, and a miss leaves the toolchain as it was" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // The toolchain the job holds already.
+    try tmp.dir.createDirPath(io, ".preflight-bin/" ++ runner);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".preflight-bin/" ++ runner ++ "/preflight", .data = "checks", .flags = .{ .permissions = .fromMode(0o755) } });
+    // The published Maker, laid out under the runner's directory as `preflight maker carry` lays it out.
+    try tmp.dir.createDirPath(io, "made/" ++ runner ++ "/zig-maker/o/1f");
+    try tmp.dir.writeFile(io, .{ .sub_path = "made/" ++ runner ++ "/zig-maker/o/1f/maker", .data = "maker", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(io, .{ .sub_path = "made/" ++ runner ++ "/zig-maker.machine", .data = "0123456789abcdef\nthis machine\n" });
+    const carried = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.carry), "pack", "made", "toolchain.tar" }, .cwd = .{ .path = root } });
+    try std.testing.expect(carried.term == .exited and carried.term.exited == 0);
+    var zip: std.Io.Writer.Allocating = .init(a);
+    var writer: hold.zip.Writer = .init(a, &zip.writer, .{});
+    try writer.add(.{ .entry = .{ .name = "toolchain.tar" }, .method = .stored }, try seam.file(io, tmp.dir, "toolchain.tar", a, .program));
+    try writer.finish("");
+    {
+        const ran, const output, _ = try Fake.takeNamed(a, root, &.{
+            .{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":9,\"expired\":false}]}" },
+            .{ .status = "302 Found", .body = "", .location = "/blob/9" },
+            .{ .status = "200 OK", .body = zip.written() },
+        }, "zig-maker-abc-linux", &.{"--keep"});
+        if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+        try std.testing.expectEqualStrings("found=true\n", output);
+        // Joined: the toolchain's program as it was, the Maker beside it, executable.
+        try std.testing.expectEqualStrings("checks", try seam.file(io, tmp.dir, ".preflight-bin/" ++ runner ++ "/preflight", a, .record));
+        try std.testing.expect(try executable(tmp.dir, ".preflight-bin/" ++ runner ++ "/zig-maker/o/1f/maker"));
+        try tmp.dir.access(io, ".preflight-bin/" ++ runner ++ "/zig-maker.machine", .{});
+    }
+    // None published: the toolchain stays, and the jobs compile their own.
+    {
+        const ran, const output, _ = try Fake.takeNamed(a, root, &.{.{ .status = "200 OK", .body = "{\"total_count\":0,\"artifacts\":[]}" }}, "zig-maker-abd-linux", &.{"--keep"});
+        try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+        try std.testing.expectEqualStrings("found=false\n", output);
+        try std.testing.expectEqualStrings("published-fetch: no published zig-maker-abd-linux; the jobs compile their own\n", ran.stderr);
+        try std.testing.expectEqualStrings("checks", try seam.file(io, tmp.dir, ".preflight-bin/" ++ runner ++ "/preflight", a, .record));
     }
 }

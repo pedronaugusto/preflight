@@ -185,6 +185,72 @@ jobs:
           path: ${{ runner.temp }}/toolchain-${{ matrix.runner }}.tar.gz
           retention-days: 90
           overwrite: true
+  # Zig's Maker, compiled where it runs: a Maker is native code for the machine that compiles it,
+  # and the toolchain jobs all run on Linux, so preflight's own run compiles one on each runner
+  # kind its tier runs on and keeps it ninety days, `zig-maker-<commit>-<runner>`, beside the
+  # toolchain it publishes. A member's toolchain job takes it into the toolchain (the toolchain
+  # action), and its jobs on the same machine take it from there (the maker action): a macOS
+  # job took the run's Maker 24 times in 24 on e01dad4, an ARM one 17 in 21. No job waits on
+  # this one, a member's least: where none is published, a job compiles its own.
+  makers:
+    if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('["ci","release","nightly"]'), inputs.tier)
+    needs: toolchain
+    name: Zig's Maker to publish (${{ matrix.runner }})
+    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.ci-runners) }}
+    steps:
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
+        with:
+          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
+          use-cache: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pedronaugusto/preflight
+          ref: ${{ inputs.preflight-ref }}
+          path: .preflight
+      - uses: ./.preflight/.github/actions/prebuilt
+        with:
+          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
+      - name: Compile Zig's Maker on this runner kind
+        shell: bash
+        run: preflight maker carry --into "$RUNNER_TEMP/zig-maker-carried"
+      # Laid out under the runner's directory as the toolchain is, in preflight's tar, which
+      # keeps the Maker's mode.
+      - name: Pack it as the toolchain is packed
+        shell: bash
+        run: zig run .preflight/src/carry.zig -- pack "$RUNNER_TEMP/zig-maker-carried" "$RUNNER_TEMP/zig-maker-packed/toolchain.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/zig-maker-packed/toolchain.tar
+          retention-days: 90
+          overwrite: true
   # What the run checks before its gate, with the Linux toolchain: the pin, and for a
   # dispatched ci run whether only documentation changed. A job apart from the toolchain's,
   # since a matrix job's outputs are whichever leg wrote last.

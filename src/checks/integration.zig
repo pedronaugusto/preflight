@@ -4480,6 +4480,14 @@ test "the bench contract: ReleaseFast under zig-out/bench, and each program run 
     if (!command.succeeded(timed)) std.debug.print("{s}\n", .{timed.stderr});
     try std.testing.expect(command.succeeded(timed));
     try tmp.dir.access(io, if (builtin.target.os.tag == .windows) "zig-out/bench/tick.exe" else "zig-out/bench/tick", .{});
+    // A program's claim of memory reaches its compile: Zig refuses a claim past the build's.
+    const claimed = ".{ .programs = &.{.{ .name = \"tick\", .source = \"bench/tick.zig\", .max_rss = 3 << 30 }}, .imports = &imports_hook, .target = target, .optimize = optimize }";
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", claimed) });
+    const over = try buildFixture(a, tmp.dir, &.{ "bench-build", "--maxrss", "1G" });
+    try std.testing.expect(!command.succeeded(over));
+    if (std.mem.find(u8, over.stderr, "tick") == null or std.mem.find(u8, over.stderr, "declares an upper bound of 3221225472 bytes of memory") == null) std.debug.print("{s}\n", .{over.stderr});
+    try std.testing.expect(std.mem.find(u8, over.stderr, "declares an upper bound of 3221225472 bytes of memory") != null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
     // The tests run the program: one that fails fails them.
     try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data = "pub fn main() !void {\n    return error.Broken;\n}\n" });
     const broken = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });

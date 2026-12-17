@@ -12,7 +12,10 @@ pub const Bench = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
     link_libc: ?bool = null,
-    pub const Program = struct { name: []const u8, source: []const u8, timed: bool = true };
+    /// A program, and the memory its compile claims (`max_rss`, bytes; 0 claims none), which Zig
+    /// holds beside the build's other claimed steps: relic's two 2 GB benchmark compiles,
+    /// unclaimed beside its claimed suite parts, took a 16 GB runner past its memory.
+    pub const Program = struct { name: []const u8, source: []const u8, timed: bool = true, max_rss: u64 = 0 };
     /// What the benchmarks import beside shakedown, made for each mode they are built in. A package
     /// embeds it in its own state and gets that state back with `@fieldParentPtr`, so what the
     /// modules need is held there, never in a container-level variable.
@@ -172,5 +175,5 @@ fn executable(b: *std.Build, package: *std.Build, bench: Bench, program: Bench.P
     metadata.addOption([]const u8, "os", @tagName(b.graph.host.result.os.tag));
     metadata.addOption([]const u8, "zig", b.graph.zig_exe);
     mod.addOptions("preflight_bench_options", metadata);
-    return b.addExecutable(.{ .name = program.name, .root_module = mod });
+    return b.addExecutable(.{ .name = program.name, .root_module = mod, .max_rss = program.max_rss });
 }

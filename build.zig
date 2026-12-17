@@ -62,7 +62,12 @@ pub fn build(b: *std.Build) void {
 }
 
 /// preflight's integration tests in the six fixed parts its nightly jobs run (`-Dsuite-part`):
-/// Windows each part a job, Linux three parts a job (`1-3/6`, `4-6/6`). Balanced once and
+/// Windows each part a job, Linux in four jobs (`1-2/6`, `3/6`, `4/6`, `5-6/6`), each inside a
+/// short job of the sample's so every one ends minutes inside its deadline. Nightly 49962720459
+/// ran parts 1 to 3 in hardened-tsan out of time at 17 minutes, a minute past its last pass: one
+/// test of part 2, the project's compiled glint rules, takes 282 s on Linux and 300 s on
+/// Windows, and moved to part 4, the lightest, with two more moved off the heaviest Windows
+/// jobs (the module shapes from part 5, the SDK declarations from part 6). Balanced once and
 /// written here, not measured again: each test's time on a Windows runner with the tests run
 /// one at a time (nightly runs 49251536059, 49571800587, 49674402989, 49719822960 and
 /// 49762848675), and 1.65 times its time on a Mac for the 37 those never ran, about 2970 s in
@@ -80,7 +85,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place" },
     .{ .part = 2, .name = "structure runner walks every configured source root" },
     .{ .part = 1, .name = "format checks owned sources and ignores extracted dependency packages" },
-    .{ .part = 5, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
+    .{ .part = 2, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
     .{ .part = 5, .name = "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it" },
     .{ .part = 4, .name = "lint names once a selected file no module of the build compiles, where it imports a module" },
     .{ .part = 4, .name = "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" },
@@ -103,7 +108,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" },
     .{ .part = 4, .name = "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" },
     .{ .part = 5, .name = "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" },
-    .{ .part = 2, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
+    .{ .part = 4, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
     .{ .part = 5, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 2, .name = "an extra check that runs a step the lint sits under is refused by name before it runs" },
     .{ .part = 6, .name = "an extra check beside the lint runs and passes" },
@@ -172,7 +177,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 6, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
-    .{ .part = 6, .name = "owner cross objects retain SDK declarations and validate every artifact" },
+    .{ .part = 3, .name = "owner cross objects retain SDK declarations and validate every artifact" },
     .{ .part = 6, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
     .{ .part = 4, .name = "owner caller regeneration replaces stale pin without a consumer planner" },
     .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework" },
@@ -266,7 +271,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const fixtures = b.option(bool, "fixtures", "Run the integration tests, which build fixture packages, and warm their fixtures first; false leaves both out (the release tier's run)") orelse true;
     // One fixed part of them (`suite_parts`), as a nightly job runs it: the suite compiled with
     // that part's names, and the units in a binary of their own beside the first part.
-    const part = b.option(Part, "suite-part", "Run fixed parts of the integration tests, one of six (1/6 to 6/6, the Windows nightly jobs') or half of them (1-3/6, 4-6/6, Linux's), and the units with the first");
+    const part = b.option(Part, "suite-part", "Run fixed parts of the integration tests, one of six (1/6 to 6/6), the first or last two (1-2/6, 5-6/6), or half of them (1-3/6, 4-6/6), and the units with the first");
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = if (part) |given| partNames(b, given) else test_filters });
     tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures));
     const units: ?*std.Build.Step.Compile = if (part) |given| (if (given.holds(1)) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null) else null;
@@ -478,7 +483,7 @@ pub fn dev(b: *std.Build, _: type) void {
     if (held_checks == null) verify.dependOn(&executable.step);
 }
 
-/// Parts of `suite_parts` (`-Dsuite-part`): one, or the first or last three. Any other value is
+/// Parts of `suite_parts` (`-Dsuite-part`): one, the first or last two, or the first or last three. Any other value is
 /// no value of the option's, so Zig refuses the build before it runs a step: a step that failed
 /// by name left the rest of the suite to run whole first.
 const Part = enum {
@@ -488,12 +493,16 @@ const Part = enum {
     @"4/6",
     @"5/6",
     @"6/6",
+    @"1-2/6",
+    @"5-6/6",
     @"1-3/6",
     @"4-6/6",
 
     /// Whether these parts hold part `index` (from 1).
     fn holds(part: Part, index: u8) bool {
         return switch (part) {
+            .@"1-2/6" => index <= 2,
+            .@"5-6/6" => index >= 5,
             .@"1-3/6" => index <= 3,
             .@"4-6/6" => index >= 4,
             else => @as(u8, @backingInt(part)) + 1 == index,

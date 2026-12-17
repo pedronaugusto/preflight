@@ -2510,8 +2510,10 @@ fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helpe
     try env.put("BUILD_ARGS", if (part) |share| try a.print("-Dci-lint=false -Dci-compile-only=true -Dci-compile-part={s}", .{share}) else "-Dci-lint=false -Dci-compile-only=true");
     try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = dir }, .environ_map = &env });
-    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
-    try std.testing.expect(command.succeeded(compiled));
+    if (!command.succeeded(compiled)) {
+        std.log.err("the compile job of share {s} failed:\n{s}\n{s}", .{ part orelse "whole", compiled.stdout, compiled.stderr });
+        return error.TestCompileFailed;
+    }
     var names: std.ArrayList([]const u8) = .empty;
     var helpers: usize = 0;
     var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
@@ -2894,7 +2896,11 @@ fn testBinaries(a: std.mem.Allocator, path: []const u8, name: []const u8) !usize
     var listed = dir.iterate();
     while (try listed.next(io)) |entry| {
         if (entry.kind != .directory) continue;
-        dir.access(io, try std.Io.Dir.path.join(a, &.{ entry.name, name }), .{}) catch continue;
+        // A cache entry without the binary holds another of the build's outputs.
+        dir.access(io, try std.Io.Dir.path.join(a, &.{ entry.name, name }), .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
         count += 1;
     }
     return count;

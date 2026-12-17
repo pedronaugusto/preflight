@@ -914,6 +914,18 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
   nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
+- `release_legs`: how the Linux release legs (the ReleaseSafe and ReleaseFast suites, the
+  hardened run, and the nightly's coverage) take jobs: `"apart"`, each its own (the default);
+  `"pairs"`, ReleaseSafe with hardened and ReleaseFast with coverage; `"one"`, every leg in one
+  job, for legs that take minutes together (preflight's sample's take 4) or a package that
+  compiles apart, whose legs' job only runs them. Four legs compiling in one job ran out of a
+  nightly's twenty minutes cold.
+- `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
+  `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
+  takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
+- The plan folds nothing to fit the runners: each leg and each link is the job the release tier
+  runs and measures, unless one of the two keys above says otherwise, and a tier past its
+  share of the runners is refused by name, naming them.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.

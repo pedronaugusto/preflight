@@ -20,10 +20,11 @@ pub const workflow = written ++ planned;
 
 /// The options a package writes in `ci/workflow.json`.
 const written = [_][]const u8{
-    "jobs",      "targets",                 "build_args",     "shards",
-    "hardened",  "compile_step",            "setup_step",     "before_tests_step",
-    "git",       "fuzz_minutes",            "configurations", "suite_args",
-    "toolchain", "compile_timeout_minutes", "nightly_suites",
+    "jobs",             "targets",                 "build_args",     "shards",
+    "hardened",         "compile_step",            "setup_step",     "before_tests_step",
+    "git",              "fuzz_minutes",            "configurations", "suite_args",
+    "toolchain",        "compile_timeout_minutes", "nightly_suites", "release_legs",
+    "links_in_one_job",
 };
 
 /// Added as the planner reads the file, never written in it.

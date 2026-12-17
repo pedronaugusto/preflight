@@ -185,71 +185,6 @@ jobs:
           path: ${{ runner.temp }}/toolchain-${{ matrix.runner }}.tar.gz
           retention-days: 90
           overwrite: true
-  # Before its first `zig build` Zig compiles its own build program, its Maker, into its global
-  # cache, for the machine it runs on: its system and that system's version, its CPU and the
-  # CPU's features, which Zig's cache digest takes. A job whose restored cache holds none for
-  # its machine compiles it: warp's macOS fetch took 153 s compiling it (49318216413: its cache
-  # came from macOS 26.7.2, the job ran on 26.7.3), each of a run's jobs at once, inside its limit. So
-  # each kind of runner a tier's jobs run on compiles it once, on a runner of that kind, beside
-  # the toolchain's job, and every job on a machine of the same CPU and system version takes it
-  # before its first `zig build` (the maker action). A runner kind's machines differ (the Linux
-  # runners' AMD CPUs are of more than one generation), so a job finds its machine's Maker kept
-  # from run to run by the machine first, and one that finds none compiles it once, apart, and on
-  # main keeps it for the next run's jobs on that machine.
-  maker:
-    if: contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
-    # preflight names the machine and moves its Maker: the checks the toolchain job built.
-    needs: toolchain
-    name: Zig's Maker (${{ matrix.runner }})
-    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
-    permissions:
-      contents: read
-    timeout-minutes: 15
-    strategy:
-      matrix:
-        runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.tier == 'fuzz' && inputs.fuzz-runners || inputs.ci-runners) }}
-    steps:
-      # The runner's jobs' Zig, the verified release `<runner>-zig-<version>` names, as the
-      # toolchain action builds with: no other, so a name that names none installs nothing.
-      - name: Install Zig (attempt 1/3)
-        id: zig1
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
-          use-cache: false
-      - name: Install Zig (attempt 2/3)
-        id: zig2
-        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
-          use-cache: false
-      - name: Install Zig (attempt 3/3)
-        id: zig3
-        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        timeout-minutes: 2
-        with:
-          version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
-          use-cache: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: pedronaugusto/preflight
-          ref: ${{ inputs.preflight-ref }}
-          path: .preflight
-      - uses: ./.preflight/.github/actions/prebuilt
-        with:
-          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
-      - uses: ./.preflight/.github/actions/maker
-        with:
-          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}
-          toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
-          publish: zig-maker-${{ matrix.runner }}
-          label: ${{ matrix.runner }}
   # What the run checks before its gate, with the Linux toolchain: the pin, and for a
   # dispatched ci run whether only documentation changed. A job apart from the toolchain's,
   # since a matrix job's outputs are whichever leg wrote last.
@@ -313,7 +248,7 @@ jobs:
           PREFLIGHT_TIER: ${{ inputs.tier }}
         run: preflight skip
   gate:
-    needs: [toolchain, maker, pinned]
+    needs: [toolchain, pinned]
     if: needs.pinned.outputs.docs-only != 'true' && contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -391,8 +326,6 @@ jobs:
           zig-version: ${{ matrix.zig }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
-          # And the Maker its kind of runner compiled (the maker job).
-          maker: zig-maker-${{ matrix.toolchain }}
           # A suite compiled apart: Zig's caches at one path for the compile and its jobs, as
           # Zig's cache digest names each input by path and a macOS test binary the objects that
           # hold its debug information. A runner of a kind has the same temporary directory;
@@ -645,7 +578,7 @@ jobs:
   # jobs, which take what it made and run. Jobs of their own, as a job of one matrix
   # cannot wait for another of it; their steps are the gate's.
   compile:
-    needs: [toolchain, maker, pinned]
+    needs: [toolchain, pinned]
     if: needs.pinned.outputs.docs-only != 'true' && (inputs.tier == 'ci' && inputs.ci-compile-matrix != '' || inputs.tier == 'release' && inputs.release-compile-matrix != '' || inputs.tier == 'nightly' && inputs.nightly-compile-matrix != '')
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -657,7 +590,7 @@ jobs:
       matrix: ${{ fromJSON(inputs.tier == 'ci' && inputs.ci-compile-matrix || inputs.tier == 'release' && inputs.release-compile-matrix || inputs.nightly-compile-matrix) }}
     steps: *gate-steps
   compiled:
-    needs: [toolchain, maker, pinned, compile]
+    needs: [toolchain, pinned, compile]
     if: needs.compile.result == 'success'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

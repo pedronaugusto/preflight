@@ -103,7 +103,7 @@ test "a run stops before it builds when the package pins another preflight than 
     const linux = std.mem.find(u8, body, "toolchain: toolchain-${{ inputs.preflight-ref }}-linux") orelse return error.TestExpectedToolchain;
     const check = std.mem.find(u8, body, "preflight pin --ref ${{ inputs.preflight-ref }}\n") orelse return error.TestExpectedPinCheck;
     try std.testing.expect(linux < check);
-    try contains(try job(workflow, "gate"), "needs: [toolchain, maker, pinned]");
+    try contains(try job(workflow, "gate"), "needs: [toolchain, pinned]");
 }
 
 test "the Zig master leg has bay on the path before its setup fetches through it" {
@@ -734,60 +734,43 @@ test "the tools are keyed by the package's ci directory alone, and no earlier se
     try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
 }
 
-test "every job takes Zig's Maker for its own machine before its first zig build: kept by the machine, else the run's when compiled on the same machine, else compiled once and kept" {
+test "every job takes Zig's Maker for its own machine before its first zig build: kept by the machine, else compiled in the job and kept on main; no job waits on another for it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const zig = try read(a, ".github/workflows/zig.yml");
     const setup = try read(a, ".github/actions/setup/action.yml");
-    const maker = try job(zig, "maker");
-    // One job per runner the toolchain is taken for, on that runner's own kind of host.
-    try contains(maker, "        runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.tier == 'fuzz' && inputs.fuzz-runners || inputs.ci-runners) }}\n");
-    const runs_on = "    runs-on: ${{ ";
-    const at = (std.mem.find(u8, maker, runs_on) orelse return error.MissingRunsOn) + runs_on.len;
-    const hosts = maker[at..std.mem.findScalarPos(u8, maker, at, '\n').?];
-    for (matrix.toolchain_names, 0..) |runner, index| {
-        // Linux is every other name's host; each other is matched before a name it begins.
-        const matched = if (index == 0) try a.print("|| '{s}' }}}}", .{runner.host}) else try a.print("startsWith(matrix.runner, '{t}') && '{s}'", .{ runner.name, runner.host });
-        const place = std.mem.find(u8, hosts, matched) orelse return error.UnmatchedRunner;
-        for (matrix.toolchain_names[1..]) |other| if (other.name != runner.name and std.mem.startsWith(u8, @tagName(runner.name), @tagName(other.name))) {
-            try std.testing.expect(place < std.mem.find(u8, hosts, try a.print("startsWith(matrix.runner, '{t}')", .{other.name})).?);
-        };
-    }
-    // The maker job and every job's setup take the Maker one way, the maker action, whose every
-    // step is preflight's (`preflight maker`, checks/maker.zig): the maker job runs the checks
-    // its runner's toolchain job built.
     const action = try read(a, ".github/actions/maker/action.yml");
-    const toolchain = "toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}";
-    try contains(maker, "    needs: toolchain\n");
-    try contains(maker, "      - uses: ./.preflight/.github/actions/prebuilt\n        with:\n          toolchain: " ++ toolchain ++ "\n");
-    try contains(maker, "      - uses: ./.preflight/.github/actions/maker\n        with:\n          zig-version: ${{ endsWith(matrix.runner, '-zig-0.17.0') && '0.17.0' || endsWith(matrix.runner, '-zig-0.17.1') && '0.17.1' }}\n          toolchain: " ++ toolchain ++ "\n          publish: zig-maker-${{ matrix.runner }}\n");
-    try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      if: inputs.replay != 'true'\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        artifact: ${{ inputs.maker }}\n        toolchain: ${{ inputs.toolchain }}\n");
+    // No maker job: a Maker compiled on one machine is of no use on another of the run's CPU
+    // models, and every job waited for the maker matrix, its macOS leg queued for its runner
+    // (probe's ci 50044022920: the gate began at 14.2 of 19.7 minutes).
+    try std.testing.expectError(error.MissingJob, job(zig, "maker"));
+    try std.testing.expect(std.mem.find(u8, zig, "zig-maker") == null);
+    try std.testing.expect(std.mem.find(u8, action, "artifact") == null);
+    try contains(try job(zig, "gate"), "    needs: [toolchain, pinned]\n");
+    try contains(try job(zig, "compile"), "    needs: [toolchain, pinned]\n");
+    try contains(try job(zig, "compiled"), "    needs: [toolchain, pinned, compile]\n");
+    // Every job's setup takes the Maker one way, the maker action, whose every step is
+    // preflight's (`preflight maker`, checks/maker.zig).
+    try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      if: inputs.replay != 'true'\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        toolchain: ${{ inputs.toolchain }}\n");
     try contains(action, "          preflight maker machine\n");
-    try contains(action, "      run: preflight maker take --dir \"$RUNNER_TEMP/zig-maker\" --run \"$RUNNER_TEMP/zig-maker-run\" --label \"$LABEL\"\n");
-    try contains(action, "      run: preflight maker pack --dir \"$RUNNER_TEMP/zig-maker\" --out \"$RUNNER_TEMP/zig-maker-out\"\n");
-    try contains(action, "        name: ${{ inputs.publish }}\n        path: ${{ runner.temp }}/zig-maker-out\n");
+    try contains(action, "      run: preflight maker compile --dir \"$RUNNER_TEMP/zig-maker\"\n");
     try contains(setup, "      run: preflight maker place --dir \"$RUNNER_TEMP/zig-maker\" --into \"$ZIG_GLOBAL_CACHE_DIR\"\n");
     // No shell names the machine or moves the Maker: Zig's account of the machine written into
     // a Git Bash pipe on Windows failed (WriteFailed), and an artifact's own archive keeps no
     // mode (warp's 49393059125).
     for ([_][]const u8{ "zig targets", "cksum", "awk ", "tar -", "cp -R", "chmod" }) |shell| try std.testing.expect(std.mem.find(u8, action, shell) == null);
     for ([_][]const u8{ zig, setup }) |text| try std.testing.expect(std.mem.find(u8, text, "zig targets") == null);
-    // The machine's own Maker first, kept by Zig's account of the machine; then the run's, only
-    // when compiled on the same machine (a runner kind's CPUs differ); else compiled once and
-    // kept on main.
+    // The machine's own Maker first, kept by Zig's account of the machine; else compiled in the
+    // job, and kept on main for the next run's jobs on that machine.
     const key = "        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}\n";
     const restored = std.mem.find(u8, action, "      uses: actions/cache/restore@") orelse return error.MissingRestore;
-    const taken = std.mem.find(u8, action, "    - name: Take the run's Maker when compiled on this machine, else compile it\n") orelse return error.MissingTake;
+    const compiled = std.mem.find(u8, action, "    - name: Compile Zig's Maker for this machine\n") orelse return error.MissingCompile;
     const kept = std.mem.find(u8, action, "      uses: actions/cache/save@") orelse return error.MissingSave;
-    try std.testing.expect(restored < taken and taken < kept);
+    try std.testing.expect(restored < compiled and compiled < kept);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, action, key));
-    try contains(action, "      if: always() && " ++ on_main ++ " && steps.take.outputs.compiled == 'true'\n");
-    // Every job that sets up from the gate's steps waits for the maker job and names its runner's.
-    try contains(try job(zig, "gate"), "    needs: [toolchain, maker, pinned]\n");
-    try contains(try job(zig, "compile"), "    needs: [toolchain, maker, pinned]\n");
-    try contains(try job(zig, "compiled"), "    needs: [toolchain, maker, pinned, compile]\n");
-    try contains(zig, "          maker: zig-maker-${{ matrix.toolchain }}\n");
+    try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true'\n      shell: bash\n      run: preflight maker compile");
+    try contains(action, "      if: always() && " ++ on_main ++ " && steps.compile.outcome == 'success'\n");
     // The Maker is found before the caches it keys and placed in Zig's global cache before the
     // fetch, the first `zig build`.
     const found = std.mem.find(u8, setup, "    - uses: ./.preflight/.github/actions/maker\n").?;
@@ -805,8 +788,8 @@ test "a suite job that replays its compile's runs starts no Zig build: no Maker,
     const a = arena.allocator();
     const setup = try read(a, ".github/actions/setup/action.yml");
     const zig = try read(a, ".github/workflows/zig.yml");
-    // relic's Windows shard 2/3 (ci 49490306037): `preflight maker take` compiled Zig's Maker
-    // for 107 s on a CPU the run's Maker was not built for, and the build met its watchdog.
+    // relic's Windows shard 2/3 (ci 49490306037): the maker action compiled Zig's Maker for
+    // 107 s on a CPU the run's Maker was not built for, and the build met its watchdog.
     for ([_][]const u8{
         "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n",
         "    - name: Put Zig's Maker in its global cache\n",
@@ -871,7 +854,7 @@ test "every job takes the toolchain as its tar through the prebuilt action, Zig 
     try std.testing.expect(std.mem.find(u8, zig, "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n        with:\n          name: toolchain-") == null);
     try std.testing.expect(std.mem.find(u8, zig, ".preflight-bin/linux/") == null);
     // Each job that takes it has Zig, and preflight's program, before it.
-    for ([_][]const u8{ "maker", "pinned", "master", "pages", "runners" }) |name| {
+    for ([_][]const u8{ "pinned", "master", "pages", "runners" }) |name| {
         const body = try job(zig, name);
         const at = std.mem.find(u8, body, "      - uses: ./.preflight/.github/actions/prebuilt\n") orelse {
             std.debug.print("{s} takes no toolchain through the prebuilt action\n", .{name});
@@ -934,10 +917,10 @@ test "every job installs Zig in three bounded tries before an action of prefligh
     defer arena.deinit();
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
-    // toolchain, maker, pinned, gate, pages and runners install one each; master the hosted
-    // jobs' Zig and Zig master. The compile and compiled jobs take the gate's steps.
-    try std.testing.expectEqual(8, try zigInstalls(a, workflow));
-    for ([_][]const u8{ "toolchain", "maker", "pinned", "gate", "master", "pages", "runners" }) |name| {
+    // toolchain, pinned, gate, pages and runners install one each; master the hosted jobs' Zig
+    // and Zig master. The compile and compiled jobs take the gate's steps.
+    try std.testing.expectEqual(7, try zigInstalls(a, workflow));
+    for ([_][]const u8{ "toolchain", "pinned", "gate", "master", "pages", "runners" }) |name| {
         const body = try job(workflow, name);
         try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, name, "master")) 2 else 1), try zigInstalls(a, body));
         const installed = std.mem.findLast(u8, body, "        id: zig3\n") orelse return error.MissingZig;
@@ -996,7 +979,7 @@ test "each job of the gate names its token's permissions, and none writes" {
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
     try contains(workflow, "\npermissions: {}\njobs:\n");
-    for ([_][]const u8{ "tier", "toolchain", "maker", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
+    for ([_][]const u8{ "tier", "toolchain", "pinned", "gate", "master", "proof", "runners" }) |name| try contains(try job(workflow, name), "\n    permissions:");
     try std.testing.expectEqual(0, std.mem.count(u8, workflow, "contents: write"));
     // The heavy legs' Zig master is the nightly tier's.
     try contains(try job(workflow, "master"), "if: inputs.tier == 'nightly'");

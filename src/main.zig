@@ -728,28 +728,19 @@ fn stdout(c: src.Context, text: []const u8) !void {
 fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
     const maker = checks.maker;
     const self = try maker.machine(c.a, c.io);
-    const outputs = env.get("GITHUB_OUTPUT");
-    const summary = env.get("GITHUB_STEP_SUMMARY");
-    const label = try maker.labelled(c.a, args.label);
     if (args.action != .machine and args.dir.len == 0) return error.MissingMakerDirectory;
     switch (args.action) {
         .machine => {
             const lines = try c.a.print("native={s}\nmachine={s}\n", .{ self.key, self.name });
-            if (outputs) |path| try append(c, path, lines) else try stdout(c, lines);
+            if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, lines) else try stdout(c, lines);
         },
-        .take => {
+        .compile => {
             const timer: checks.phases.Timer = .begin(c, "maker");
-            const taken = try maker.take(c, env, args.zig_exe orelse "zig", args.dir, args.run, self);
-            const seconds: u64 = @intFromFloat(timer.seconds(c));
-            const line = switch (taken) {
-                .run => try c.a.print("- Zig's Maker{s}: the run's, on {s}\n", .{ label, self.name }),
-                .compiled => |other| try c.a.print("- Zig's Maker{s}: compiled in {d} s, on {s}{s}{s}\n", .{ label, seconds, self.name, if (args.run != null) "; " else "", if (args.run != null) try maker.missed(c.a, self, other) else "" }),
-            };
-            if (summary) |path| try append(c, path, line);
+            try maker.compile(c, env, args.zig_exe orelse "zig", args.dir);
+            const line = try c.a.print("- Zig's Maker: compiled in {d} s, on {s}\n", .{ @as(u64, @intFromFloat(timer.seconds(c))), self.name });
+            if (env.get("GITHUB_STEP_SUMMARY")) |path| try append(c, path, line);
             try stdout(c, line);
-            if (outputs) |path| try append(c, path, if (taken == .compiled) "compiled=true\n" else "compiled=false\n");
         },
-        .pack => try maker.pack(c, args.dir, args.out orelse return error.MissingMakerOut, self),
         .place => {
             const placed = try maker.place(c, args.dir, args.into orelse return error.MissingMakerInto);
             try stdout(c, try c.a.print("Zig's Maker: {d} files into {s}\n", .{ placed, args.into.? }));

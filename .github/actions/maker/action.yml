@@ -1,20 +1,11 @@
 name: Zig's Maker
-description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else the run's maker artifact when compiled on the same machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
+description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
 inputs:
   zig-version:
     description: The job's Zig, which keys the Maker's cache; master compiles its Maker at the job's first build, as every master build is another Zig
     required: true
   toolchain:
     description: The prebuilt checks on the path; empty runs preflight from its source with the job's Zig, as the Zig master leg does
-    default: ''
-  artifact:
-    description: The run's maker artifact for this kind of runner (the maker job's), taken when it was compiled on this machine; empty takes none
-    default: ''
-  publish:
-    description: The name to upload the Maker as, for the run's jobs on this kind of runner (the maker job); empty uploads nothing
-    default: ''
-  label:
-    description: The runner the summary names
     default: ''
 outputs:
   native:
@@ -46,32 +37,19 @@ runs:
       with:
         path: ${{ runner.temp }}/zig-maker
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && inputs.artifact != ''
-      with:
-        name: ${{ inputs.artifact }}
-        path: ${{ runner.temp }}/zig-maker-run
-    - name: Take the run's Maker when compiled on this machine, else compile it
-      id: take
+    # No job waits on another for its Maker. A run's jobs land on machines of several CPU models
+    # (six x86_64 ones in the family's runs on e01dad4), and a Maker compiled on one is of no use
+    # on another: one compiled apart for the run served 20 of 149 x86_64 Linux jobs, while every
+    # job waited for it and the macOS one queued for its runner (probe's ci 50044022920: the gate
+    # began at 14.2 of 19.7 minutes). A job that finds none kept compiles its own (about 80 s).
+    - name: Compile Zig's Maker for this machine
+      id: compile
       if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      env:
-        LABEL: ${{ inputs.label }}
-      run: preflight maker take --dir "$RUNNER_TEMP/zig-maker" --run "$RUNNER_TEMP/zig-maker-run" --label "$LABEL"
+      run: preflight maker compile --dir "$RUNNER_TEMP/zig-maker"
     - name: Keep Zig's Maker for this machine
-      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.take.outputs.compiled == 'true'
+      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.compile.outcome == 'success'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/zig-maker
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
-    - name: Pack Zig's Maker with its machine
-      if: inputs.publish != '' && inputs.zig-version != 'master'
-      shell: bash
-      run: preflight maker pack --dir "$RUNNER_TEMP/zig-maker" --out "$RUNNER_TEMP/zig-maker-out"
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      if: inputs.publish != '' && inputs.zig-version != 'master'
-      with:
-        name: ${{ inputs.publish }}
-        path: ${{ runner.temp }}/zig-maker-out
-        retention-days: 1
-        overwrite: true

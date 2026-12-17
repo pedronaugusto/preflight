@@ -22,9 +22,6 @@ inputs:
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
-  maker:
-    description: The run's maker artifact for this kind of runner (the maker job's), taken when it was compiled on this machine and no cache kept one for it; empty compiles it here on a miss
-    default: ''
   cache-root:
     description: Where Zig's caches are (global/ and local/) for a suite compiled apart, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; empty keeps them in the runner's temporary directory
     default: ''
@@ -122,7 +119,6 @@ runs:
       if: inputs.replay != 'true'
       with:
         zig-version: ${{ inputs.zig-version }}
-        artifact: ${{ inputs.maker }}
         toolchain: ${{ inputs.toolchain }}
     # A job whose suite compiles apart takes what its compiles made: one artifact a step it
     # runs, each a tar named as the artifact, all found by the job's pattern.

@@ -436,7 +436,10 @@ const Steps = struct {
         if (policy == .family) releaseModes(b, config);
         record.counts(b, package, config.tests, executable, counted);
         // Last, so that every run the gate added is in front of the machine too.
-        if (steps.vm) vm.add(b, config.tests, package, pkg, executable, host, config.vm_packages, config.vm_trees, steps.bound);
+        // preflight-vm and the machines' first processes beside the prebuilt checks, which the
+        // toolchain builds for each Linux runner, the hosts that boot the machines.
+        const vm_programs: vm.Programs = if (steps.checks) |checks| (if (host.result.os.tag == .linux) .{ .prebuilt = std.Io.Dir.path.dirname(checks) orelse "." } else .compiled) else .compiled;
+        if (steps.vm) vm.add(b, config.tests, package, pkg, executable, vm_programs, host, config.vm_packages, config.vm_trees, steps.bound);
         // `ci-test`, the hosted test jobs' step, is the tests as every walk above left them;
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.

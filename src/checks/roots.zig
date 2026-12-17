@@ -26,8 +26,11 @@ pub const Roots = struct {
     /// The caches' root, which the compile carries and a replay unpacks.
     cache: []const u8,
     package: []const u8,
-    /// This preflight's own program, which a build holds its sources to its rules with
-    /// (`-Dci-checks`): each job has one built for its machine.
+    /// The directory of this preflight's own programs (`programs`): the checks a build holds its
+    /// sources to its rules with (`-Dci-checks`) and, in a hosted job, the toolchain beside them,
+    /// preflight-vm and each test machine's first process among it (`vm.Programs`), which a
+    /// machine's booted run names. Each job has them built for its machine; a package in a
+    /// directory of its repository has them outside its checkout, in no other place.
     preflight: []const u8,
     /// Null where the job has none: only a run that names it needs it.
     zig: ?[]const u8 = null,
@@ -237,6 +240,21 @@ test "the counts of a package built in another cache are placed in the caches, a
     try std.testing.expectEqual(@as(usize, 0), packages.count());
 }
 
+test "a program beside preflight's own, in the toolchain's directory, is placed there when the package is a directory of its repository" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var packages: std.array_hash_map.String(void) = .empty;
+    // The toolchain at the repository's root, the package in a directory of it: preflight-vm,
+    // which a booted run names first, is in no place but preflight's.
+    const compile: Roots = .{ .cache = "/opt/caches", .package = "/w/repo/packages/relic", .preflight = "/w/repo/.preflight-bin/linux" };
+    const named = try compile.name(std.testing.io, a, "/w/repo/.preflight-bin/linux/preflight-vm", .text, &packages);
+    try std.testing.expectEqualStrings(comptime mark(.preflight) ++ "/preflight-vm", named);
+    const job: Roots = .{ .cache = "/job/caches", .package = "/job/repo/packages/relic", .preflight = "/job/repo/.preflight-bin/linux" };
+    try std.testing.expectEqualStrings("/job/repo/.preflight-bin/linux/preflight-vm", try job.fill(a, named));
+    try std.testing.expectEqual(@as(usize, 0), packages.count());
+}
+
 /// Whether `byte` goes on with a file's name, so that `/a/relic` does not hold `/a/relic-2`.
 fn pathByte(byte: u8) bool {
     return std.ascii.isAlphanumeric(byte) or byte >= 0x80 or std.mem.findScalar(u8, "._-+@~", byte) != null;
@@ -329,10 +347,16 @@ pub fn here(c: src.Context, environ: *const std.process.Environ.Map, dir: []cons
     return .{
         .cache = cacheOf(dir),
         .package = try c.directory().realPathFileAlloc(c.io, ".", c.a),
-        .preflight = try std.process.executablePathAlloc(c.io, c.a),
+        .preflight = try programs(c),
         .zig = zig,
         .zig_lib = if (zig) |program| try path.join(c.a, &.{ path.dirname(program).?, "lib" }) else null,
     };
+}
+
+/// The directory this preflight's program runs from, which holds the toolchain it came with.
+pub fn programs(c: src.Context) ![]const u8 {
+    const program = try std.process.executablePathAlloc(c.io, c.a);
+    return path.dirname(program) orelse program;
 }
 
 /// The caches' root, of `dir` in it: `<caches>/preflight-runs/<kind>`.

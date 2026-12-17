@@ -2801,6 +2801,87 @@ test "a compile for a machine's target records its run on the runner that boots 
     try std.testing.expectEqual(std.elf.EM.RISCV, elf.machine);
 }
 
+test "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The host side built ahead, as the toolchain job builds preflight-vm beside the checks
+    // (`vm.Programs.prebuilt`): a program the build names by its path and compiles nothing of,
+    // in the directory preflight runs from, outside the package's checkout as it is for a
+    // package in a directory of its repository.
+    var held = std.testing.tmpDir(.{});
+    defer held.cleanup();
+    try held.dir.writeFile(io, .{ .sub_path = "machine.zig", .data = machine_helper });
+    const held_root = try held.dir.realPathFileAlloc(io, ".", a);
+    const host_side = try std.Io.Dir.path.join(a, &.{ held_root, "sample-vm" });
+    const built = try seam.build(a, io, .{ .argv = &.{ "zig", "build-exe", "machine.zig", try a.print("-femit-bin={s}", .{host_side}) }, .cwd = .{ .dir = held.dir } });
+    if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(command.succeeded(built));
+    // A run as `vm.zig`'s Machine.wrap makes one with a prebuilt host side: its path first, as a
+    // file the run reads, its command and the image a run of it makes, then the tests.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n", try a.print(
+        \\    const machine_tool = b.graph.cwdRelativePath("{s}");
+        \\    const make_image = b.addSystemCommand(&.{{"{s}"}});
+        \\    make_image.addFileInput(machine_tool);
+        \\    make_image.addArg("image");
+        \\    const image = make_image.addOutputFileArg("image");
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const booted = std.Build.Step.Run.create(b, "run sample-vm");
+        \\    booted.addFileArg(machine_tool);
+        \\    booted.addArg("run");
+        \\    booted.addFileArg(image);
+        \\    booted.addArtifactArg(tests);
+        \\    step.dependOn(&booted.step);
+        \\
+    , .{ host_side, host_side }));
+    try std.Io.Dir.cwd().copyFile(@import("test_options").preflight, held.dir, "preflight", io, .{});
+    const program = try std.Io.Dir.path.join(a, &.{ held_root, "preflight" });
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "ci-test");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+    try env.put("PREFLIGHT_RECORD", "true");
+    try env.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true -Dtarget=riscv64-linux-musl");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    try std.testing.expect(command.succeeded(compiled));
+    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    defer runs.close(io);
+    var it = runs.iterate();
+    var booted: ?[]const []const u8 = null;
+    while (try it.next(io)) |entry| {
+        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }));
+        const start = for (argv, 0..) |arg, index| {
+            if (std.mem.eql(u8, arg, "--")) break index + 1;
+        } else continue;
+        if (std.mem.find(u8, argv[start], "sample-vm") != null) {
+            try std.testing.expectEqualStrings("run", argv[start + 1]);
+            booted = argv[start..];
+        }
+    }
+    const recorded = booted orelse return error.TestExpectedBootedRun;
+    // The prebuilt host side itself, written from preflight's place, which each suite's job
+    // fills with the directory its own preflight runs from: nothing compiled for it, and it runs.
+    try std.testing.expectEqualStrings("\x00preflight\x00/sample-vm", recorded[0]);
+    const filled = try std.mem.replaceOwned(u8, a, recorded[0], "\x00preflight\x00", held_root);
+    try std.testing.expectEqualStrings(host_side, filled);
+    const said = try seam.build(a, io, .{ .argv = &.{ filled, "cpu" } });
+    try std.testing.expect(command.succeeded(said));
+    try std.testing.expectEqualStrings("image", try seam.file(io, std.Io.Dir.cwd(), recorded[2], a, .record));
+    const elf = try seam.header(std.elf.Elf64.Ehdr, io, std.Io.Dir.cwd(), recorded[3]) orelse return error.TestExpectedProgram;
+    try std.testing.expectEqual(std.elf.EM.RISCV, elf.machine);
+}
+
 test "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

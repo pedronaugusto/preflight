@@ -27,7 +27,7 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
     var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
     const runs = std.Io.Dir.path.dirname(out) orelse return error.InvalidRecordPath;
     const cache = roots.cacheOf(runs);
-    var places: roots.Roots = .{ .cache = if (cache.len == 0) cache else try std.Io.Dir.path.resolveAlloc(c.a, &.{cache}), .package = "", .preflight = try std.process.executablePathAlloc(c.io, c.a) };
+    var places: roots.Roots = .{ .cache = if (cache.len == 0) cache else try std.Io.Dir.path.resolveAlloc(c.a, &.{cache}), .package = "", .preflight = try roots.programs(c) };
     var packages: std.ArrayList([]const u8) = .empty;
     for (given) |token| {
         // The Maker gives a package's root as `<root>/.`, and bay's development build has the

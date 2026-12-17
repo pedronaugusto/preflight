@@ -320,15 +320,21 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);
+    // The jobs the lint holds the build to are the ones generate and plan make: the
+    // configuration as they complete it (`sdkTargets`). Read raw, it planned the macOS links a
+    // package's build never makes on the Mac's runners, and visor's ci, with a macOS job of its
+    // own, was refused past its two macOS runners where generate fitted it.
+    var workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
+    try sdkTargets(c, &workflow, ".");
     if (args.half != .types) {
         // A configure for each set of options the hosted jobs pass: relic's cold source checks
         // spent 81 s here unnamed (run 49436967923).
         timer = .begin(c.*, "the hosted jobs' configured builds");
-        try hostedRefusals(c, snapshot, args.build_option);
+        try hostedRefusals(c, snapshot, args.build_option, workflow);
         timer.end(c.*, log);
     }
     timer = .begin(c.*, "the sources");
-    const steps = try testSteps(c, config, args.test_step);
+    const steps = try testSteps(c, config, args.test_step, workflow);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
     var root_values: std.ArrayList(src.Value) = .empty;
     const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(c, a, snapshot, compiled_roots.step) });
@@ -450,8 +456,7 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// ladar's ci-fuzz was refused on its hosted run for properties not written with shakedown,
 /// which no check on the machine had asked). A refusal the configuring machine decides counts
 /// only for a job that runs on a machine of this one's system.
-fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8) !void {
-    const workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
+fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: src.Value) !void {
     var refusing: Refusing = .{ .c = c, .base = base };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
     // Each option the build does not declare, reported at the first job that passes it.
@@ -573,11 +578,10 @@ const Refusing = struct {
 /// holds the tests step; those the build names (the steps the fuzzer and the hardened profile
 /// run); the steps of the package's own build that its full and nightly tiers' jobs run; and
 /// the steps the lint's `extra_checks` run.
-fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8) ![]const []const u8 {
+fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: src.Value) ![]const []const u8 {
     var steps: std.array_hash_map.String(void) = .empty;
     try steps.put(c.a, "ci", {});
     for (named) |name| try steps.put(c.a, name, {});
-    const workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
     for ([_]checks.matrix.Tier{ .release, .nightly }) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
         // A job in a directory of its own runs another build's steps.
         if (job.directory.len == 0) try steps.put(c.a, job.step, {});

@@ -481,7 +481,9 @@ pub fn refusals(a: std.mem.Allocator, snapshot: Snapshot, step_name: []const u8)
             const flag = words.items[at - 1] orelse continue;
             const value = words.items[at] orelse continue;
             if (std.mem.eql(u8, flag, "--step")) built = value;
-            if (std.mem.eql(u8, flag, "--build-arg")) try options.append(a, value);
+            // An option configures the build; a flag of the build runner's (a compile apart's
+            // `-j64`, `compiling.jobs`) runs it and declares nothing, so no configure takes it.
+            if (std.mem.eql(u8, flag, "--build-arg") and std.mem.startsWith(u8, value, "-D")) try options.append(a, value);
         }
         if (built) |name| try nested.append(a, .{ .step = name, .options = try options.toOwnedSlice(a) });
     }

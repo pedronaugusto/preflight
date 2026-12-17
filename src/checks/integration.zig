@@ -1496,6 +1496,29 @@ test "a package whose suites compile apart lints on a machine of another archite
     try std.testing.expect(command.succeeded(result));
 }
 
+test "the lint holds the build to the jobs generate plans: a macOS job of the package's own in ci fits beside its macOS suite, its links on Linux where its build links no framework" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // visor's shape: no sdk_targets, which generate reads from the build, and a job of its own on
+    // macOS in ci. Planned from the file as written, its macOS links stayed on the Mac's runners
+    // and its ci was refused past its two, where generate fitted it.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data =
+        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"], "release_legs": "one",
+        \\ "jobs": [{"name": "conformance", "step": "ci", "os": ["ubuntu-latest", "macos-latest"], "tiers": ["ci", "nightly"], "args": ["-Dci-lint=false"]}]}
+        \\
+    });
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    if (!command.succeeded(result)) {
+        std.log.err("the lint refused what generate fits:\n{s}", .{result.stderr});
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expect(std.mem.find(u8, result.stderr, "TooManyJobs") == null);
+}
+
 test "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -5358,6 +5381,9 @@ test "the step a package names for ThreadSanitizer runs its tests under prefligh
 /// naming every root file of `src/`.
 fn rootsFixture(a: std.mem.Allocator, dir: std.Io.Dir, build: []const u8, files: []const [2][]const u8) !void {
     try fixture(a, dir);
+    // Its build fuzzes and measures nothing: a package that depends on shakedown has a fuzz job,
+    // which the lint holds the build to as generate plans it, and these write no properties.
+    try withoutShakedown(a, dir);
     // The build compiles no consumer: the sample's consumer program is no file of it.
     try dir.deleteFile(std.testing.io, "ci/consumer.zig");
     try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = build });

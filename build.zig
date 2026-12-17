@@ -215,6 +215,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
     .{ .part = 6, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
+    .{ .part = 6, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" },
     .{ .part = 6, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 4, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },
     .{ .part = 5, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
@@ -607,6 +608,23 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
             return false;
         };
         step.dependOn(&b.addInstallArtifact(bay.artifact("bay"), .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } }, .pdb_dir = .disabled }).step);
+        // A Linux runner boots the test machines (`-Dci-vm`): preflight-vm and each machine's
+        // first process sit beside the checks, which a package's build takes in place of
+        // compiling them (src/vm.zig `Programs`).
+        if (runner.query.os_tag == .linux) {
+            const host = b.addExecutable(.{ .name = vm.runner_name, .root_module = vm.hostModule(b, b, target) orelse {
+                pending(b);
+                return false;
+            } });
+            step.dependOn(&b.addInstallArtifact(host, .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } } }).step);
+            for ([_]vm.Kind{ .riscv64_linux, .x86_64_freebsd }) |kind| {
+                const first = b.addExecutable(.{ .name = vm.guestName(kind), .root_module = vm.guestModule(b, b, kind) orelse {
+                    pending(b);
+                    return false;
+                } });
+                step.dependOn(&b.addInstallArtifact(first, .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } } }).step);
+            }
+        }
     }
     return true;
 }

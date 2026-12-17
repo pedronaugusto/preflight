@@ -33,6 +33,9 @@ inputs:
     default: ''
   compiled:
     description: The pattern of the artifacts a suite compiled apart takes (compiled-<runner>-<key>-*), each compile's archive unpacked into cache-root in place of the caches restored here
+  compiled-count:
+    description: The archives the pattern finds when each of the job's compiles made its own (the planner's `compiles`); fewer fails the job, naming the compile that failed, and leaves the run's other suites to run
+    default: ''
     default: ''
   replay:
     description: "'true' for a suite job compiled apart that replays its compile's runs, its setup step's and its tests' (the planner's `replay`), with no Zig Maker, fetch, configure or build"
@@ -141,9 +144,10 @@ runs:
     - name: Unpack what the compiles made
       if: inputs.compiled != ''
       shell: bash
-      run: preflight compiled unpack --from "$RUNNER_TEMP/compiled" --root "$CACHE_ROOT"
+      run: preflight compiled unpack --from "$RUNNER_TEMP/compiled" --root "$CACHE_ROOT" ${COUNT:+--count "$COUNT"}
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
+        COUNT: ${{ inputs.compiled-count }}
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which
     # a save only on success never did (a member's first run under a new pin is cold, and one

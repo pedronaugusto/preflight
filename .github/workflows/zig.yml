@@ -403,6 +403,8 @@ jobs:
           cache-root: ${{ matrix.compiled && (runner.os == 'Windows' && format('{0}\preflight-zig', runner.temp) || '/tmp/preflight-zig') || '' }}
           # The suite's jobs take what its compiles made.
           compiled: ${{ matrix.operation != 'compile' && matrix.compiled || '' }}
+          # As many as its own compiles: one that failed fails this job by name, no other.
+          compiled-count: ${{ matrix.operation != 'compile' && matrix.compiles || '' }}
           # And replay the runs they recorded (`replay`), with no Maker, configure or build.
           replay: ${{ matrix.replay == true }}
       # riscv64 Linux runs on its own kernel under QEMU's system emulation, x86_64 FreeBSD on its
@@ -556,8 +558,10 @@ jobs:
           compiled-hit: ${{ steps.setup.outputs.compiled-hit }}
           tools-key: ${{ steps.setup.outputs.tools-key }}
           tools-hit: ${{ steps.setup.outputs.tools-hit }}
+      # The campaign's report and its tapes: a compile of the campaign's builds fuzzes nothing
+      # and has none (relic's nightly 50059428287 failed its compile on this upload).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.step == 'hardened-fuzz'
+        if: always() && matrix.step == 'hardened-fuzz' && matrix.operation != 'compile'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
@@ -661,7 +665,10 @@ jobs:
     steps: *gate-steps
   compiled:
     needs: [toolchain, maker, pinned, compile]
-    if: needs.compile.result == 'success'
+    # Whatever a compile's outcome: each suite job takes its own compiles (`compiles`), and one
+    # whose compile failed fails by name, where every suite job of relic's nightly 50059428287
+    # was skipped for one compile's red. The proof still needs every compile green.
+    if: always() && contains(fromJSON('["success","failure"]'), needs.compile.result)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     permissions:

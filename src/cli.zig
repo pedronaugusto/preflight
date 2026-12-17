@@ -629,13 +629,15 @@ pub const Compiled = struct {
     root: []const u8 = "",
     out: ?[]const u8 = null,
     from: ?[]const u8 = null,
+    count: ?usize = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "What a compile apart made, for its suite's jobs: `pack` writes Zig's caches under --root (global/ and local/, less their scratch directories) as the tar --out, each file with its mode and time; `unpack` unpacks every tar in --from into --root, refusing a directory that holds none, and removes it",
+        .about = "What a compile apart made, for its suite's jobs: `pack` writes Zig's caches under --root (global/ and local/, less their scratch directories) as the tar --out, each file with its mode and time; `unpack` unpacks every tar in --from into --root, refusing a directory that holds none, or fewer than --count, and removes it",
         .options = .{
             .action = .{ .positional = true, .value_name = "ACTION", .help = "pack or unpack" },
             .root = .{ .value_name = "DIR", .hint = .directory, .help = "Where Zig's caches are for a suite compiled apart (PREFLIGHT_CACHE_ROOT)" },
             .out = .{ .value_name = "FILE", .hint = .file, .help = "The tar pack writes" },
             .from = .{ .value_name = "DIR", .hint = .directory, .help = "Where the compiles' artifacts were downloaded, for unpack" },
+            .count = .{ .value_name = "N", .help = "The compiles' archives the job takes (the planner's `compiles`), for unpack: fewer means a compile of its suite failed, and the job fails naming it" },
         },
     };
 };

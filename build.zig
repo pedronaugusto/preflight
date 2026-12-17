@@ -134,6 +134,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
     .{ .part = 1, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
     .{ .part = 2, .name = "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" },
+    .{ .part = 5, .name = "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" },
     .{ .part = 3, .name = "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },

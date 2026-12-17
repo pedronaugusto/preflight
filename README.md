@@ -830,7 +830,16 @@ the setup step's too, and the suite's jobs take every share's caches. relic's tw
 suite parts for the Mac peak at 7.4 GB each: both beside its programs are past a 16 GB runner,
 and one after the other about 21 minutes. Each compile job's log prints every binary's time and
 peak memory (`--summary all`), which is what the count is chosen from. The count is fixed, and
-a tier its jobs do not fit is refused by name.
+a tier its jobs do not fit is refused by name. Every suite compiled apart takes its count the
+same way: a leg of the Linux legs' job by `linux` and the leg's mode, a machine's suite by its
+machine, `riscv64` or `freebsd` (relic's `{"linux": {"ReleaseFast": 2}, "riscv64":
+{"ReleaseSafe": 2}}`, whose two compiled for 16 of their 19 minutes).
+
+Each suite job compiled apart takes its own compiles and no other's: its matrix entry holds how
+many (`compiles`), and its unpack refuses fewer, naming the compile that made none. A compile
+that fails fails its own suites, and the run's other suites take theirs and run; the run's proof
+still needs every compile. Every suite job of relic's nightly 50059428287 was skipped for one
+compile's red, as each waited on every compile.
 
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.

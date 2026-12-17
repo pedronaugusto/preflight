@@ -825,9 +825,15 @@ fn compiledCommand(c: src.Context, args: @FieldType(Command, "compiled")) !void 
             }
             dir.close(c.io);
             if (names.items.len == 0) {
-                c.report("{s}: no compile's archive was downloaded there; the job's pattern matched none\n", .{from});
+                c.report("{s}: no compile's archive was downloaded there; the job's pattern matched none: its compile failed, or made nothing\n", .{from});
                 return error.NoCompiledArchive;
             }
+            // A compile of the job's own suite that failed made no archive; the run's other
+            // suites take theirs and run (the planner's `compiles`).
+            if (args.count) |count| if (names.items.len < count) {
+                c.report("{s}: {d} of the {d} compiles' archives this job takes were made: a compile of its suite failed, so its suite cannot run here\n", .{ from, names.items.len, count });
+                return error.MissingCompiledArchive;
+            };
             for (names.items) |name| try checks.archive.unpack(c, try std.Io.Dir.path.join(c.a, &.{ from, name }), args.root);
             try cwd.deleteTree(c.io, from);
             try stdout(c, try c.a.print("{d} compiles' caches unpacked into {s}\n", .{ names.items.len, args.root }));

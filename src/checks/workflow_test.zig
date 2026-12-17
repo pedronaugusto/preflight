@@ -177,7 +177,10 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
         const after = for (left_out.items) |id| {
             if (std.mem.find(u8, step, try a.print("steps.{s}.", .{id})) != null) break true;
         } else false;
-        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.machine !=") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, step, "matrix.advisory != true") != null) {
+        // A declared job never runs a step whose condition leaves it out; the setup's inputs
+        // that name it (`saves`) are no condition.
+        const condition = if (std.mem.find(u8, step, "\n        if: ")) |at| step[at .. std.mem.findScalarPos(u8, step, at + 1, '\n') orelse step.len] else "";
+        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.machine !=") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, condition, "matrix.advisory != true") != null) {
             if (std.mem.find(u8, step, "\n        id: ")) |at| try left_out.append(a, step[at + 13 .. std.mem.findScalarPos(u8, step, at + 13, '\n') orelse step.len]);
             continue;
         }
@@ -558,6 +561,20 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     try std.testing.expect(restore < run and run < save);
     try contains(gate, try a.print("path: {s}cache/f\n", .{store}));
     try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'\n");
+    // Every step that keeps what a fuzz run made skips the compile of its builds, which fuzzes
+    // nothing: an upload of the campaign's report there found no files and failed relic's
+    // hardened-fuzz compile (nightly 50059428287), and the suites that took its caches with it.
+    var conditions = std.mem.splitSequence(u8, gate, "\n        if: ");
+    _ = conditions.next();
+    var fuzz_steps: usize = 0;
+    while (conditions.next()) |rest| {
+        const condition = rest[0 .. std.mem.findScalar(u8, rest, '\n') orelse rest.len];
+        if (std.mem.find(u8, condition, "matrix.step == 'hardened-fuzz'") == null and std.mem.find(u8, condition, "matrix.step == 'ci-fuzz'") == null) continue;
+        fuzz_steps += 1;
+        if (std.mem.find(u8, condition, "matrix.operation != 'compile'") == null) std.debug.print("a fuzz run's step that a compile takes too: {s}\n", .{condition});
+        try std.testing.expect(std.mem.find(u8, condition, "matrix.operation != 'compile'") != null);
+    }
+    try std.testing.expect(fuzz_steps >= 4);
     // Findings, their tapes among them, and the corpora, an input that crashed the fuzzer too.
     try contains(gate, try a.print("            {s}findings\n            {s}cache/f\n", .{ store, store }));
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the
@@ -789,6 +806,9 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try contains(try job(zig, "gate"), "    needs: [toolchain, maker, pinned]\n");
     try contains(try job(zig, "compile"), "    needs: [toolchain, maker, pinned]\n");
     try contains(try job(zig, "compiled"), "    needs: [toolchain, maker, pinned, compile]\n");
+    // A failed compile fails its own suites (their unpack's count), not every suite of the run:
+    // relic's nightly 50059428287 skipped every suite job for its hardened-fuzz compile's red.
+    try contains(try job(zig, "compiled"), "    if: always() && contains(fromJSON('[\"success\",\"failure\"]'), needs.compile.result)\n");
     try contains(zig, "          maker: zig-maker-${{ matrix.toolchain }}\n");
     // The Maker is found before the caches it keys and placed in Zig's global cache before the
     // fetch, the first `zig build`.
@@ -857,7 +877,9 @@ test "the shared workflow and its actions hand every decision to preflight or a 
     // The check finds one: the shell the setup ran before.
     try std.testing.expectEqualStrings("cksum", (try shellTool("      run: |\n        # the build arguments\n        echo \"args=$(printf %s \"$BUILD_ARGS\" | cksum | cut -d' ' -f1)\"\n")).?);
     try contains(zig[pack..pack_end], "        run: preflight compiled pack --root \"$PREFLIGHT_CACHE_ROOT\" --out \"$RUNNER_TEMP/${{ matrix.compiled }}.tar\"\n");
-    try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$CACHE_ROOT\"\n");
+    try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$CACHE_ROOT\" ${COUNT:+--count \"$COUNT\"}\n");
+    try contains(try read(a, ".github/actions/setup/action.yml"), "        COUNT: ${{ inputs.compiled-count }}\n");
+    try contains(zig, "          compiled-count: ${{ matrix.operation != 'compile' && matrix.compiles || '' }}\n");
 }
 
 test "every job takes the toolchain as its tar through the prebuilt action, Zig and preflight's program there before it, and runs the checks from the path" {

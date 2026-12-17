@@ -158,6 +158,12 @@ pub const Job = struct {
     /// its compiles by, "compiled-<runner>-<key>-*", and only runs. Null, and absent from the matrix, for
     /// the rest.
     compiled: ?[]const u8 = null,
+    /// The compile archives a suite job compiled apart takes by its pattern (`compiled`), its
+    /// own compiles' and no other's: its unpack refuses fewer (`preflight compiled unpack
+    /// --count`), so a compile that failed fails its own suites by name, and every other suite
+    /// of the run takes its own compiles and runs. One failed compile skipped every suite job of
+    /// relic's nightly 50059428287. Null, and absent from the matrix, for the rest.
+    compiles: ?usize = null,
     /// A suite job compiled apart that replays its compile's recorded runs, its setup step's and
     /// its tests', with no Zig build, Maker, fetch or configure (`compiledApart`,
     /// `checks/replay.zig`). Null, and absent from the matrix, for a job that builds its step.
@@ -391,6 +397,8 @@ fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
     var plain = job;
     plain.cache_key = "";
     plain.compile_key = null;
+    // How many compiles a suite takes changes what it waits for, not what it builds.
+    plain.compiles = null;
     const text = try src.writeJson(a, plain, job_json);
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &hash, .{});
@@ -671,13 +679,20 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         job.compiled = try a.print("{s}-*", .{pattern});
         if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first and !own_target) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
-        // A suite that compiles in several jobs (`compile_jobs`) is a part of each.
-        const pieces = try compileJobsOf(a, config, job.*);
-        for (0..pieces) |piece| {
-            const share = if (pieces == 1) "" else try a.print(" {s}={d}/{d}", .{ compile_part_flag, piece + 1, pieces });
-            try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = try a.print("{s}{s}", .{ job.args, share }) });
+        // Each suite the job runs, its own and each leg folded into it, that compiles in several
+        // jobs (`compile_jobs`, by its runner's key and its mode) is a part of each.
+        var whole: std.ArrayList(Job.Folded) = .empty;
+        try whole.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
+        for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try whole.append(a, leg);
+        var shared = false;
+        for (whole.items) |suite| {
+            const pieces = try compileJobsOf(a, config, job.*, suite);
+            shared = shared or pieces > 1;
+            for (0..pieces) |piece| {
+                const share = if (pieces == 1) "" else try a.print(" {s}={d}/{d}", .{ compile_part_flag, piece + 1, pieces });
+                try parts.append(a, .{ .directory = suite.directory, .step = suite.step, .args = try a.print("{s}{s}", .{ suite.args, share }) });
+            }
         }
-        for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try parts.append(a, leg);
         var number: usize = 0;
         for (parts.items) |part| {
             const args = try a.print("{s} {s}=true", .{ part.args, compile_only_flag });
@@ -691,7 +706,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
             number += 1;
             var compile = single(tier, .{
                 .os = compiled_on,
-                .name = if (pieces == 1) try compileName(a, job.*, part, number, parts.items.len) else try a.print("{s} {d}/{d}", .{ try compileName(a, job.*, part, 1, 1), number, pieces }),
+                .name = if (shared and whole.items.len == 1) try a.print("{s} {d}/{d}", .{ try compileName(a, job.*, part, 1, 1), number, parts.items.len }) else try compileName(a, job.*, part, number, parts.items.len),
                 .step = part.step,
                 .args = args,
                 .directory = part.directory,
@@ -711,6 +726,13 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         }
     }
     if (minutes != null) try noneCompilesInJob(a, jobs.items);
+    for (jobs.items) |*job| if (job.compiled) |pattern| {
+        var count: usize = 0;
+        for (compiles.items) |compile| if (std.mem.startsWith(u8, compile.compiled.?, pattern[0 .. pattern.len - 1])) {
+            count += 1;
+        };
+        job.compiles = count;
+    };
     try jobs.appendSlice(a, compiles.items);
 }
 
@@ -734,17 +756,26 @@ fn kindCpu(os: []const u8) []const u8 {
     return if (std.mem.eql(u8, os, hosts[0]) or std.mem.eql(u8, os, hosts[2])) "x86_64_v3" else "baseline";
 }
 
-/// The compile jobs a suite job's suite compiles in (`compile_jobs`, by its host and mode, as
-/// `shards`): its binaries dealt among them (`compiling.deal`), as one job's memory or minutes
-/// cannot hold them all. relic's two ReleaseSafe suite parts for the Mac peak at 7.4 GB each:
-/// both beside its programs are past a 16 GB runner, and one after the other about 21 minutes.
-fn compileJobsOf(a: std.mem.Allocator, config: src.Value, job: Job) !usize {
-    if (!std.mem.eql(u8, job.step, "ci-test") or job.then != null or job.machine != .none) return 1;
-    const host = for (every_host, host_names ++ arm_host_names) |os, name| {
-        if (std.mem.eql(u8, os, job.os)) break name;
-    } else return 1;
+/// The compile jobs a suite compiles in (`compile_jobs`, by its runner's key and its mode, as
+/// `shards`; a machine's suite by the machine's, `riscv64` or `freebsd`; a leg of the Linux legs'
+/// job by Linux's and the leg's mode): its binaries dealt among them (`compiling.deal`), as one
+/// job's memory or minutes cannot hold them all. relic's two ReleaseSafe suite parts for the Mac
+/// peak at 7.4 GB each: both beside its programs are past a 16 GB runner, and one after the
+/// other about 21 minutes; its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of
+/// their 19 minutes (nightly 50059428287).
+fn compileJobsOf(a: std.mem.Allocator, config: src.Value, job: Job, suite: Job.Folded) !usize {
+    // The compile job deals the binaries of `ci-test` (build.zig's `testsOnly`): the runner's
+    // suite, a leg of the Linux legs' job that runs it, a machine's suite.
+    if (!std.mem.eql(u8, suite.step, "ci-test")) return 1;
+    const host = switch (job.machine) {
+        .riscv64 => emulated_host_name,
+        .freebsd => freebsd_host_name,
+        .none => for (every_host, host_names ++ arm_host_names) |os, name| {
+            if (std.mem.eql(u8, os, job.os)) break name;
+        } else return 1,
+    };
     var mode: Mode = .debug;
-    var words = std.mem.tokenizeScalar(u8, job.args, ' ');
+    var words = std.mem.tokenizeScalar(u8, suite.args, ' ');
     while (words.next()) |word| if (std.mem.startsWith(u8, word, "-Doptimize=")) {
         mode = std.meta.stringToEnum(Mode, word["-Doptimize=".len..]) orelse mode;
     };
@@ -1978,10 +2009,10 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
             return error.InvalidShardCount;
         }
         for (compile_jobs.object) |member| {
-            for (host_names ++ arm_host_names) |known| {
+            for (host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name }) |known| {
                 if (std.mem.eql(u8, known, member.key)) break;
             } else {
-                problem = try a.print("compile_jobs: `{s}` is no runner's host: linux, macos, windows, linux_arm or windows_arm", .{member.key});
+                problem = try a.print("compile_jobs: `{s}` is no runner's host nor machine: linux, macos, windows, linux_arm, windows_arm, riscv64 or freebsd", .{member.key});
                 return error.InvalidShardCount;
             }
             for (std.enums.values(Mode)) |mode| _ = try countOf(a, config, "compile_jobs", member.key, mode);
@@ -2646,10 +2677,90 @@ test "compile_jobs compiles a runner's suite in that many jobs, each with its sh
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "16")), .nightly));
     try std.testing.expect(std.mem.startsWith(u8, problem, "the nightly tier asks for "));
     // A host that runs no suite, or a mode that is none, is refused by name.
-    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"riscv64\":2}}"), .nightly));
-    try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs: `riscv64` is no runner's host"));
+    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"tsan\":2}}"), .nightly));
+    try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs: `tsan` is no runner's host nor machine"));
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"macos\":{\"Safe\":2}}}"), .nightly));
     try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs.macos: `Safe` is no mode"));
+}
+
+test "each suite job compiled apart takes its own compiles and no other's, so a compile that fails fails its own suites alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's nightly 50059428287: its hardened-fuzz compile failed, and every suite job of the
+    // run was skipped, each waiting on every compile.
+    const config = try parseJson(a,
+        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","hardened":true,"fuzzed":true,
+        \\"shards":{"macos":2,"windows":2,"riscv64":2},"compile_jobs":{"macos":{"ReleaseSafe":2}}}
+    );
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const jobs = try plan(a, config, tier);
+        for (jobs) |*failed| {
+            if (failed.operation != .compile) continue;
+            // Were this compile to fail, the suites short of an archive are those that take it,
+            // and every other suite job finds all of its own.
+            for (jobs) |job| {
+                if (job.operation == .compile or job.compiled == null) continue;
+                const prefix = job.compiled.?[0 .. job.compiled.?.len - 1];
+                var found: usize = 0;
+                for (jobs) |*compile| if (compile.operation == .compile and compile != failed and std.mem.startsWith(u8, compile.compiled.?, prefix)) {
+                    found += 1;
+                };
+                const takes_it = std.mem.startsWith(u8, failed.compiled.?, prefix);
+                try std.testing.expectEqual(job.compiles.? - @intFromBool(takes_it), found);
+                try std.testing.expect(job.compiles.? >= 1);
+            }
+        }
+        // Written into the matrix, for the job's unpack.
+        try std.testing.expect(std.mem.find(u8, try include(a, jobs), "\"compiles\":") != null);
+    }
+}
+
+test "compile_jobs splits a leg of the Linux legs' job by Linux's key and the leg's mode, and a machine's suite by the machine's, as it does a runner's suite" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's form: its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19
+    // minutes (nightly 50059428287), the Mac's two ReleaseSafe parts past one runner's memory.
+    const config = try parseJson(a,
+        \\{"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","hardened":true,"shards":{"macos":2,"riscv64":2},
+        \\"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2},"riscv64":{"ReleaseSafe":2}}}
+    );
+    const nightly = try plan(a, config, .nightly);
+    var fast: usize = 0;
+    var safe_leg: usize = 0;
+    var riscv64: usize = 0;
+    for (nightly) |job| {
+        if (job.operation != .compile) continue;
+        const share = std.mem.find(u8, job.args, compile_part_flag) != null;
+        if (std.mem.startsWith(u8, job.name, "compile " ++ release_legs_name)) {
+            if (std.mem.find(u8, job.args, "-Doptimize=fast") != null) {
+                fast += 1;
+                try std.testing.expect(std.mem.find(u8, job.args, try a.print("{s}={d}/2 ", .{ compile_part_flag, fast })) != null);
+            } else {
+                // The legs it names no count for compile in one job each.
+                try std.testing.expect(!share);
+                if (std.mem.find(u8, job.args, "-Doptimize=safe") != null and std.mem.eql(u8, job.step, "ci-test")) safe_leg += 1;
+            }
+        }
+        if (job.machine == .riscv64) {
+            riscv64 += 1;
+            try std.testing.expect(std.mem.find(u8, job.args, try a.print("{s}={d}/2 ", .{ compile_part_flag, riscv64 })) != null);
+            try std.testing.expectEqualStrings(try a.print("compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) {d}/2", .{riscv64}), job.name);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), fast);
+    try std.testing.expectEqual(@as(usize, 1), safe_leg);
+    try std.testing.expectEqual(@as(usize, 2), riscv64);
+    // The legs' job and each riscv64 shard take every compile of theirs, both shares.
+    for (nightly) |job| if (job.operation == .execute and job.compiled != null and (job.machine == .riscv64 or std.mem.startsWith(u8, job.name, release_legs_name))) {
+        var taken: usize = 0;
+        for (nightly) |compile| if (compile.operation == .compile and std.mem.startsWith(u8, compile.compiled.?, job.compiled.?[0 .. job.compiled.?.len - 1])) {
+            taken += 1;
+        };
+        try std.testing.expectEqual(job.compiles.?, taken);
+        try std.testing.expect(taken >= 2);
+    };
 }
 
 test "warp's macOS links share a job, as it declares; its release runs its Linux legs in pairs and each Windows link a job, and its nightly, the release's artifact checks gone, fits with its four riscv64 shards" {
@@ -3171,14 +3282,20 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
     // warp's nine targets, powerpc64-linux-musl built to objects: dealt by their count of
     // builds, its job took four more targets and outran its minutes (47731935188).
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\"]";
-    for ([_]Tier{ .release, .nightly }) |tier| {
+    // The cross job is the release tier's alone: the nightly has none, sharded or not.
+    for ([_][]const u8{ "", ",\"shards\":{\"cross\":2}" }) |more| {
+        for (try plan(a, try parseJson(a, try std.mem.concat(a, u8, &.{ "{\"targets\":", triples, more, "}" })), .nightly)) |job| {
+            try std.testing.expect(job.operation != .objects);
+        }
+    }
+    for ([_]Tier{.release}) |tier| {
         // The tier's one job, unsharded.
         const one = try plan(a, try parseJson(a, "{\"targets\":" ++ triples ++ "}"), tier);
         const whole = for (one) |job| {
             if (job.operation == .objects) break job;
         } else return error.TestExpectedCrossJob;
         try std.testing.expectEqualStrings("Cross compile", whole.name);
-        // Objects only for the CPU no suite builds, the nightly's as the release's.
+        // Objects only for the CPU no suite builds.
         try std.testing.expectEqualStrings("powerpc64-linux-musl", whole.built.?);
         const jobs = try plan(a, try parseJson(a, "{\"targets\":" ++ triples ++ ",\"shards\":{\"cross\":2}}"), tier);
         var names: std.ArrayList([]const u8) = .empty;
@@ -3495,11 +3612,14 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqualStrings("jobs: x: `within` names `test (macos-latest, ReleaseSafe)`, which is no job of the nightly tier on windows-latest", problem);
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"shards\":2,\"within\":\"hardened\"}]}"), .nightly));
     try std.testing.expectEqualStrings("jobs: x: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", problem);
-    // The cross job takes one as any other does.
-    const cross = for (try plan(a, try parseJson(a, "{\"targets\":[\"riscv64-linux-musl\"],\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"within\":\"Cross compile\"}]}"), .nightly)) |job| {
+    // The cross job takes one as any other does, in the release tier, its only one; the nightly
+    // has none to take it.
+    const cross = for (try plan(a, try parseJson(a, "{\"targets\":[\"riscv64-linux-musl\"],\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"release\"],\"within\":\"Cross compile\"}]}"), .release)) |job| {
         if (std.mem.eql(u8, job.name, "Cross compile")) break job;
     } else return error.TestExpectedCrossJob;
     try std.testing.expectEqual(@as(usize, 1), cross.then.?.len);
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"targets\":[\"riscv64-linux-musl\"],\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"within\":\"Cross compile\"}]}"), .nightly));
+    try std.testing.expectEqualStrings("jobs: x: `within` names `Cross compile`, which is no job of the nightly tier on ubuntu-latest", problem);
 }
 
 test "a package's own jobs join the tiers they name, on the hosts they name, with the gate's setup" {

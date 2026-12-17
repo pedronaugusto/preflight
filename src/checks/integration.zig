@@ -2990,6 +2990,84 @@ test "a compile apart of the fuzz runs builds their tests plain and as Zig's --f
     try std.testing.expectEqual(made, try testBinaries(a, store, binary));
 }
 
+test "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print(
+        \\// {s}
+        \\const std = @import("std");
+        \\test "fails on most inputs" {{
+        \\    try std.testing.fuzz({{}}, struct {{
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {{
+        \\            var bytes: [1]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\            if (bytes[0] != 0xaa) return error.SeededBadInput;
+        \\        }}
+        \\    }}.one, .{{}});
+        \\}}
+        \\
+    , .{&tmp.sub_path}) });
+    try unitStep(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".fuzz_step = \"profile-tests\"", ".fuzz_step = \"unit\"");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const binary = if (builtin.target.os.tag == .windows) "test.exe" else "test";
+    // The caches' root, as a hosted compile and its jobs hold it.
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+    const local = try std.Io.Dir.path.join(a, &.{ cache_root, "local" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "PREFLIGHT_RECORD", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "hardened-fuzz");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+    try env.put("ZIG_LOCAL_CACHE_DIR", local);
+    // The compile job: the campaign's builds, plain and as Zig's --fuzz rebuilds them, compiled
+    // and none of it run. It fuzzes nothing, so it leaves no report (`v`): an upload of one
+    // there found no files and failed relic's compile (nightly 50059428287).
+    var compile = try env.clone(a);
+    try compile.put("BUILD_ARGS", "-Doptimize=safe -Dci-lint=false -Dci-compile-only=true");
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    try std.testing.expect(command.succeeded(compiled));
+    try std.testing.expect(std.mem.find(u8, compiled.stderr, "SeededBadInput") == null);
+    try std.testing.expectError(error.FileNotFound, carried.dir.access(io, "local/v", .{}));
+    // Carried as a hosted run carries it: packed, and unpacked into a root that held nothing.
+    var moved = std.testing.tmpDir(.{});
+    defer moved.cleanup();
+    const archive_dir = try moved.dir.realPathFileAlloc(io, ".", a);
+    const archive = try std.Io.Dir.path.join(a, &.{ archive_dir, "compiled-fuzz-1.tar" });
+    const packed_root = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "pack", "--root", cache_root, "--out", archive } });
+    if (!command.succeeded(packed_root)) std.debug.print("{s}\n", .{packed_root.stderr});
+    try std.testing.expect(command.succeeded(packed_root));
+    try carried.dir.deleteTree(io, "local");
+    const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
+    if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
+    try std.testing.expect(command.succeeded(unpacked));
+    // Zig's scratch directory, which no archive carries: the setup makes it in each job.
+    try carried.dir.createDirPath(io, "local/tmp");
+    const carried_binaries = try testBinaries(a, local, binary);
+    try std.testing.expect(carried_binaries >= 2);
+    // The campaign's job, on the caches it took: it fuzzes, finds the input, compiles no test,
+    // and leaves the report its job uploads.
+    var campaign_env = try env.clone(a);
+    try campaign_env.put("BUILD_ARGS", "-Doptimize=safe -Dci-lint=false");
+    const fuzzed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &campaign_env });
+    const said = try std.mem.concat(a, u8, &.{ fuzzed.stdout, fuzzed.stderr });
+    if (std.mem.find(u8, said, "SeededBadInput") == null) std.debug.print("{s}\n", .{said});
+    try std.testing.expect(std.mem.find(u8, said, "SeededBadInput") != null);
+    try std.testing.expectEqual(carried_binaries, try testBinaries(a, local, binary));
+    try carried.dir.access(io, "local/v", .{});
+}
+
 test "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

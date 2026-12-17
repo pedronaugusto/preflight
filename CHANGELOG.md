@@ -85,6 +85,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A hardened-fuzz compile job no longer fails after its compile: it uploaded the campaign's report (`v` in the local cache) as the campaign's job does, found none, as the compile fuzzes nothing, and failed (relic's nightly 50059428287).
+- One compile that fails fails its own suites alone: each suite job compiled apart takes its own compiles' archives (`compiles` in its matrix entry) and its unpack refuses fewer (`preflight compiled unpack --count`), naming the compile, where every suite job of relic's nightly 50059428287 was skipped for its hardened-fuzz compile. The proof still needs every compile.
+- `compile_jobs` splits every suite compiled apart: a leg of the Linux legs' job by `linux` and the leg's mode, a machine's suite by `riscv64` or `freebsd`, as a runner's suite; it gave those one job each, where relic's Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19 minutes.
 - The fuzz job's sessions build with the options its build was given, as the hardened campaign's do: they took `-Dci-fuzzing` alone, so a package's `build_args` and the plan's `-Dcpu` never reached them.
 - The lint holds the build to the jobs `generate` and `plan` make: it completes ci/workflow.json as they do (`sdk_targets` and `fuzzed`, read from the build) before it plans the tiers, where it planned the file as written. visor, whose build links no framework and which runs a macOS job of its own in ci, was refused past its two macOS runners by the lint alone, its macOS links kept on the Mac's runners; generate fitted it.
 - The lint configures a build a run builds again (the fuzz job's) with its options alone: a compile apart's `-j64`, which the run hands the build runner, is no option, and the lint's configure refused it.

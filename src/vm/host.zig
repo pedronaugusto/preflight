@@ -277,23 +277,9 @@ fn describe(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.
     for (argv[1..]) |arg| try appendEntry(gpa, &guest_argv, arg);
     try run_dir.writeFile(io, .{ .sub_path = "argv", .data = guest_argv.items });
 
-    // The directories the program can name: where it runs, where it is, and where
-    // any of its arguments points. Each is bound at the path the program has for
-    // it, from the host's resolved path.
     var binds: std.ArrayList(u8) = .empty;
     var bound: std.array_hash_map.String(void) = .empty;
-    try addBind(io, gpa, &binds, &bound, here);
-    try addBind(io, gpa, &binds, &bound, std.Io.Dir.path.dirname(program) orelse "/");
-    for (argv[1..]) |arg| {
-        const value = if (std.mem.startsWith(u8, arg, "--")) if (std.mem.findScalar(u8, arg, '=')) |eq| arg[eq + 1 ..] else continue else arg;
-        if (!std.Io.Dir.path.isAbsolute(value)) continue;
-        const stat = cwd.statFile(io, value, .{}) catch |err| switch (err) {
-            // An argument naming nothing this user reaches on the host has no directory to bind.
-            error.FileNotFound, error.NotDir, error.AccessDenied, error.SymLinkLoop, error.NameTooLong, error.BadPathName => continue,
-            else => |e| return e,
-        };
-        try addBind(io, gpa, &binds, &bound, if (stat.kind == .directory) value else std.Io.Dir.path.dirname(value) orelse "/");
-    }
+    for (try bindPlaces(io, gpa, here, program, argv[1..])) |place| try addBind(io, gpa, &binds, &bound, place);
     try run_dir.writeFile(io, .{ .sub_path = "binds", .data = binds.items });
     // Test files go where `std.testing.tmpDir` makes them, and in the tmp of the cache the
     // build names to the tests: on the machine's own file system.
@@ -406,6 +392,39 @@ fn describeEnding(line: []u8, ending: Ending, run_path: []const u8) ![]const u8 
         .exited => |code| std.mem.print(line, "preflight-vm: the program exited {d}; the machine's run is kept in {s}\n", .{ code, run_path }),
         .signal => |sig| std.mem.print(line, "preflight-vm: the program ended by signal {d}; the machine's run is kept in {s}\n", .{ sig, run_path }),
     };
+}
+
+test "a path a run's arguments name that the host has no entry at yet is made in the host's nearest directory, bound before the binds beneath it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A replay's caches, as cloak nightly 49950597936's: the tests' cache inside them, and
+    // the run's records beside it, which the run makes.
+    try tmp.dir.createDirPath(io, "caches/local");
+    try tmp.dir.createDirPath(io, "package/zig-out/bin");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const caches = try Io.Dir.path.join(a, &.{ base, "caches" });
+    const local = try Io.Dir.path.join(a, &.{ caches, "local" });
+    const package = try Io.Dir.path.join(a, &.{ base, "package" });
+    const bin = try Io.Dir.path.join(a, &.{ package, "zig-out", "bin" });
+    const places = try bindPlaces(io, a, package, try Io.Dir.path.join(a, &.{ bin, "test" }), &.{
+        try a.print("--cache-dir={s}", .{local}),
+        try a.print("--preflight-records={s}/preflight-counts", .{caches}),
+        // A file not made yet, two directories below the nearest the host has.
+        try Io.Dir.path.join(a, &.{ caches, "made", "later", "out.json" }),
+        // Nothing of it on the host but the root, which is never bound for it.
+        "/preflight-no-such-directory/records",
+        "--seed=0x2c3632ad",
+    });
+    const want = [_][]const u8{ caches, local, package, bin };
+    try std.testing.expectEqual(want.len, places.len);
+    for (want, places) |w, p| try std.testing.expectEqualStrings(w, p);
+    // A file the host has binds the directory holding it, as before.
+    try tmp.dir.writeFile(io, .{ .sub_path = "caches/local/given", .data = "" });
+    try std.testing.expectEqualStrings(local, (try placeOf(io, try Io.Dir.path.join(a, &.{ local, "given" }))).?);
 }
 
 test "a machine's run that did not pass is named and kept; one that passed is not described" {
@@ -588,6 +607,55 @@ fn leftOut(path: []const u8, leave: []const []const u8) bool {
 fn appendEntry(gpa: std.mem.Allocator, list: *std.ArrayList(u8), entry: []const u8) !void {
     try list.appendSlice(gpa, entry);
     try list.append(gpa, 0);
+}
+
+/// The directories the program can name, each to be bound at the path the program has for
+/// it: where it runs (`here`), where it is (`program`), and where each absolute path among
+/// its arguments (`args`, a `--name=` option's value too) points. A path the host has no
+/// entry at yet is one the program makes, so its nearest directory the host has is bound,
+/// and the program makes it there as it would on the host. Left unbound, the machine had no
+/// such directory: the run's records under a replay's caches (`--preflight-records`) were
+/// made in a directory the machine itself made, as root, for a bind beneath it, and the
+/// tests' process ended on AccessDenied (cloak nightly 49950597936). The host's root is never
+/// bound for one: the machine's root stays its own. Ancestors come first, as a bind made
+/// over one made before it would hide it.
+fn bindPlaces(io: Io, gpa: std.mem.Allocator, here: []const u8, program: []const u8, args: []const []const u8) ![]const []const u8 {
+    var places: std.array_hash_map.String(void) = .empty;
+    try places.put(gpa, here, {});
+    try places.put(gpa, std.Io.Dir.path.dirname(program) orelse "/", {});
+    for (args) |arg| {
+        const value = if (std.mem.startsWith(u8, arg, "--")) if (std.mem.findScalar(u8, arg, '=')) |eq| arg[eq + 1 ..] else continue else arg;
+        if (!std.Io.Dir.path.isAbsolute(value)) continue;
+        if (try placeOf(io, value)) |place| try places.put(gpa, place, {});
+    }
+    const sorted = try gpa.dupe([]const u8, places.keys());
+    std.mem.sort([]const u8, sorted, {}, struct {
+        fn less(_: void, left: []const u8, right: []const u8) bool {
+            return std.mem.lessThan(u8, left, right);
+        }
+    }.less);
+    return sorted;
+}
+
+/// The directory to bind for the absolute path `value`: itself when it is a directory, the
+/// one holding it when it is another file, and its nearest directory the host has when the
+/// host has nothing at it yet, unless that is the root; null for none, as when the host
+/// refuses this user.
+fn placeOf(io: Io, value: []const u8) !?[]const u8 {
+    var at = value;
+    while (true) {
+        const stat = Io.Dir.cwd().statFile(io, at, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                at = std.Io.Dir.path.dirname(at) orelse return null;
+                continue;
+            },
+            // An argument naming nothing this user reaches on the host has no directory to bind.
+            error.NotDir, error.AccessDenied, error.SymLinkLoop, error.NameTooLong, error.BadPathName => return null,
+            else => |e| return e,
+        };
+        if (at.len < value.len) return if (std.mem.eql(u8, at, "/")) null else at;
+        return if (stat.kind == .directory) value else std.Io.Dir.path.dirname(value) orelse "/";
+    }
 }
 
 /// Binds `path` once: the machine's path, then the host's resolved one.

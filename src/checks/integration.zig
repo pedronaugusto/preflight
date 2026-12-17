@@ -2813,6 +2813,82 @@ test "a hosted job's campaign finds the fuzz test of the tests' run its step nam
     try std.testing.expect(std.mem.find(u8, result.stderr, "no fuzz tests found") == null);
 }
 
+/// How many test binaries named `name` the cache at `path` holds (`o/<digest>/<name>`).
+fn testBinaries(a: std.mem.Allocator, path: []const u8, name: []const u8) !usize {
+    const io = std.testing.io;
+    var dir = std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ path, "o" }), .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return 0,
+        else => return err,
+    };
+    defer dir.close(io);
+    var count: usize = 0;
+    var listed = dir.iterate();
+    while (try listed.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        dir.access(io, try std.Io.Dir.path.join(a, &.{ entry.name, name }), .{}) catch continue;
+        count += 1;
+    }
+    return count;
+}
+
+test "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A property that fails on nearly every input: the fuzz job's first session ends at once,
+    // once it has built.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "fails on most inputs" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [1]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\            if (bytes[0] != 0xaa) return error.SeededBadInput;
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    try unitStep(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".fuzz_step = \"profile-tests\"", ".fuzz_step = \"unit\"");
+    const binary = if (builtin.target.os.tag == .windows) "test.exe" else "test";
+    // hardened-fuzz's campaign, on the build's cache: its compile builds both, and runs nothing.
+    const cache = try fixtureCache(a);
+    const before = try testBinaries(a, cache, binary);
+    const compiled = try buildFixture(a, tmp.dir, &.{ "hardened-fuzz", "-Dci-compile-only=true" });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n", .{compiled.stderr});
+    try std.testing.expect(command.succeeded(compiled));
+    try std.testing.expect(std.mem.find(u8, compiled.stderr, "FUZZING REPORT") == null);
+    const built = try testBinaries(a, cache, binary);
+    try std.testing.expect(built >= before + 2);
+    const fuzzed = try buildFixture(a, tmp.dir, &.{"hardened-fuzz"});
+    // The campaign finds the bad input, as it fuzzed: what matters here is what it compiled.
+    if (std.mem.find(u8, fuzzed.stderr, "SeededBadInput") == null) std.debug.print("{s}\n", .{fuzzed.stderr});
+    try std.testing.expect(std.mem.find(u8, fuzzed.stderr, "SeededBadInput") != null);
+    try std.testing.expectEqual(built, try testBinaries(a, cache, binary));
+    // The fuzz job's sessions, on their store's cache.
+    var env = try std.testing.environ.createMap(a);
+    try env.put("ZIG_LOCAL_CACHE_DIR", cache);
+    try env.put("PREFLIGHT_FUZZ_MINUTES", "1");
+    const name = std.Io.Dir.path.basename(try tmp.dir.realPathFileAlloc(io, ".", a));
+    const store = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), ".zig-cache/preflight-fuzz", name, "cache" });
+    const session_compile = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-fuzz", "-Dci-compile-only=true" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(session_compile)) std.debug.print("{s}\n", .{session_compile.stderr});
+    try std.testing.expect(command.succeeded(session_compile));
+    const made = try testBinaries(a, store, binary);
+    try std.testing.expect(made >= 2);
+    const job = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (std.mem.find(u8, job.stderr, "ci-fuzz: 1 finding(s) in session 1; ") == null) std.debug.print("{s}\n", .{job.stderr});
+    try std.testing.expect(std.mem.find(u8, job.stderr, "ci-fuzz: 1 finding(s) in session 1; ") != null);
+    try std.testing.expectEqual(made, try testBinaries(a, store, binary));
+}
+
 test "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

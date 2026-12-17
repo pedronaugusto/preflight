@@ -535,8 +535,11 @@ pub const macos_target = "aarch64-macos";
 /// The steps a suite job runs that build the package's tests and run them: those a compile apart
 /// serves (`compiledApart`), where `-Dci-compile-only` compiles and runs nothing (build.zig's
 /// `testsOnly`; hardened, hardened-tsan and ci-coverage run `ci-test` in a build of their own,
-/// which takes the option as every other).
-const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage" };
+/// which takes the option as every other). The fuzz campaigns' builds compile both ways Zig's
+/// `--fuzz` builds a test, plain and instrumented, and fuzz nothing (`hardened.fuzzCompiles`,
+/// `budget.compile`): relic's hardened-fuzz compiled its ReleaseSafe suite for the whole of its
+/// job, and its deadline came before the fuzzer ran an input (nightly 49907767939).
+const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage", "hardened-fuzz", "ci-fuzz" };
 
 /// A tier's suites, each compiled in a job of its own and run in jobs that compile nothing. A
 /// suite's compile is the most it asks of a runner: relic's whole suite in ReleaseSafe is one
@@ -587,8 +590,16 @@ const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "c
 /// `ci-test` and a package that builds a step before its tests (`before_tests_step`) build as
 /// before.
 ///
+/// A suite a runner executes on an ABI not its own (`ownTargetJobs`, `-Dtarget`) compiles apart
+/// as the runner's own does, on its own runner: its target names its CPU, the target's baseline,
+/// and it replays nothing, its runs built as before.
+///
+/// A package that compiles apart compiles every suite job's build apart, and a plan where one
+/// would still compile in its own job is refused by name: its compile would take the job's
+/// minutes from its tests. The package's own jobs (`jobs`) are its to size.
+///
 /// A machine's suite (`-Dci-vm`: riscv64 Linux under QEMU, x86_64 FreeBSD under KVM) compiles
-/// apart whenever it is sharded, minutes or not: each shard compiled the whole suite for the
+/// apart whenever it is sharded, or its package compiles apart, minutes or not: each shard compiled the whole suite for the
 /// machine again before its first boot (uplink's riscv64 nightly, 418 s of 595 before it, in
 /// each of its 4 shards, job 152499485395). Its compile, on the Linux runner its shards run
 /// on, makes the machine's kernel and image too, set up as they are (`machine`), and each shard
@@ -604,16 +615,17 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
     const builds_first = src.get(config, "before_tests_step") == .string;
     var compiles: std.ArrayList(Job) = .empty;
     for (jobs.items) |*job| {
-        if (job.declared or job.operation != .execute or job.target != null) continue;
+        if (job.declared or job.operation != .execute) continue;
         if (!compiledStep(job.step)) continue;
         // A machine's suite (`-Dci-vm`) compiles apart once it is sharded, whatever the
         // package's compile minutes; a runner's own, only where the package sets them.
         const on_machine = job.machine != .none;
-        if (if (on_machine) job.shard.len == 0 else minutes == null) continue;
-        const on_mac = std.mem.eql(u8, job.os, hosts[1]);
+        if (minutes == null and (!on_machine or job.shard.len == 0)) continue;
+        const own_target = job.target != null;
+        const on_mac = std.mem.eql(u8, job.os, hosts[1]) and !own_target;
         // A machine's suite is built for the machine's target, which its job names: a runner
-        // kind's CPU is none of the machine's.
-        if (on_mac and mac_on_linux) {
+        // kind's CPU is none of the machine's. A target the job names is its own CPU's.
+        if (own_target) {} else if (on_mac and mac_on_linux) {
             job.args = try a.print("{s} -Dtarget={s}", .{ job.args, macos_target });
             job.target = macos_target;
         } else if (!on_machine) {
@@ -632,7 +644,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         const compiled_on = if (on_mac and mac_on_linux) hosts[0] else job.os;
         const pattern = try a.print("compiled-{s}-{s}", .{ compiled_on, try compileKey(a, job.*) });
         job.compiled = try a.print("{s}-*", .{pattern});
-        if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first) job.replay = true;
+        if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first and !own_target) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
         try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
         for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try parts.append(a, leg);
@@ -668,7 +680,22 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
             try compiles.append(a, compile);
         }
     }
+    if (minutes != null) try noneCompilesInJob(a, jobs.items);
     try jobs.appendSlice(a, compiles.items);
+}
+
+/// Refuses, by name, a job of a package that compiles apart that would still compile its suite
+/// in its own minutes: one that builds a suite's step, or holds one (`then`), and takes no
+/// compile's caches. The package's own jobs are its to size.
+fn noneCompilesInJob(a: std.mem.Allocator, jobs: []const Job) !void {
+    for (jobs) |job| {
+        if (job.declared or job.operation != .execute or job.compiled != null) continue;
+        const step = if (compiledStep(job.step)) job.step else for (job.then orelse &.{}) |leg| {
+            if (compiledStep(leg.step)) break leg.step;
+        } else continue;
+        problem = try a.print("{s}: the job would compile its suite ({s}) in its own minutes, where the package compiles apart (`compile_timeout_minutes`): each job that runs the suite takes its build from a compile job", .{ job.name, step });
+        return error.CompiledInJob;
+    }
 }
 
 /// The CPU every hosted runner of `os`'s kind has: AVX2's x86_64_v3 on the x86_64 runners (the
@@ -938,6 +965,19 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     // The compile of each option value (`options`) runs in one job, beside its own work: the
     // first configuration's compile, else the Linux suite's first job. Its builds compile from
     // that job's cache, and no job is added for them, as none is for a package's new option.
+    // A package that compiles apart has a job of its own for them (`ci-options`): the Linux
+    // suite's first job is then its compile job, whose minutes are the suite's compile's
+    // (relic's ci job 153945113842 compiled two values, 4 minutes each at -j1, and ran out at 7).
+    if (try compileMinutes(a, config) != null) {
+        try out.append(a, single(tier, .{
+            .os = hosts[0],
+            .name = "options",
+            .step = "ci-options",
+            .args = "-Dci-lint=false -Dci-bench-smoke=false",
+            .setup = true,
+        }));
+        return;
+    }
     const chosen = if (out.items.len > first_configuration) &out.items[first_configuration] else for (out.items) |*job| {
         if (std.mem.startsWith(u8, job.name, "test (" ++ hosts[0] ++ ",")) break job;
     } else return error.NoSuiteJob;
@@ -2424,6 +2464,70 @@ test "release_legs and links_in_one_job lay out the legs and links as declared; 
     }
 }
 
+test "a package that compiles apart takes every suite job's build from a compile job, its fuzz runs, its machines' and its targets' suites too, compiles its options in a job of their own, and a job left compiling its suite is refused by name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,
+        \\"release_legs":"one","shards":{"macos":1,"windows":1}}
+    );
+    // relic's nightly 49907767939: hardened-fuzz compiled its ReleaseSafe suite in its own job and
+    // ran out before its first input; the fuzz job, the machines' suites in one job and the musl
+    // suite compiled in theirs.
+    const nightly = try plan(a, config, .nightly);
+    var seen: std.ArrayList([]const u8) = .empty;
+    for (nightly) |job| {
+        if (job.declared or job.operation != .execute or !compiledStep(job.step)) continue;
+        if (job.compiled == null) std.debug.print("compiles in its job: {s}\n", .{job.name});
+        try std.testing.expect(job.compiled != null);
+        try seen.append(a, job.name);
+    }
+    for ([_][]const u8{ "hardened-fuzz", "fuzz", "hardened-tsan", "test (x86_64-linux-musl on ubuntu-latest, Debug)" }) |name| {
+        for (seen.items) |job| {
+            if (std.mem.eql(u8, job, name)) break;
+        } else return error.TestExpectedCompiledApart;
+    }
+    var machines: usize = 0;
+    for (nightly) |job| {
+        if (job.machine != .none and job.operation == .execute) {
+            machines += 1;
+            try std.testing.expect(job.compiled != null);
+            try std.testing.expectEqual(@as(usize, 0), job.shard.len);
+        }
+        // The fuzz runs' compiles build their campaigns' builds, compiling only; the musl
+        // suite's builds for its target's CPU, on its own runner, and replays nothing.
+        if (job.operation == .compile and (std.mem.eql(u8, job.step, "hardened-fuzz") or std.mem.eql(u8, job.step, "ci-fuzz"))) {
+            try std.testing.expect(std.mem.endsWith(u8, job.args, compile_only_flag ++ "=true"));
+            try std.testing.expectEqualStrings(hosts[0], job.os);
+        }
+        if (std.mem.eql(u8, job.name, "test (x86_64-linux-musl on ubuntu-latest, Debug)")) {
+            try std.testing.expect(std.mem.find(u8, job.args, "-Dcpu=") == null);
+            try std.testing.expect(job.replay == null);
+        }
+    }
+    try std.testing.expect(machines >= 1);
+    // The ci tier's options compile in a job of their own, never the Linux suite's compile.
+    const ci = try plan(a, config, .ci);
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(ci, "options"));
+    for (ci) |job| {
+        try std.testing.expect(std.mem.find(u8, job.args, options_flag) == null);
+        if (std.mem.eql(u8, job.name, "options")) try std.testing.expectEqualStrings("ci-options", job.step);
+    }
+    // A package that compiles in its jobs keeps its options in the Linux suite's first job.
+    var placed: usize = 0;
+    for (try plan(a, try parseJson(a, "{\"sdk_targets\":[]}"), .ci)) |job| {
+        if (std.mem.find(u8, job.args, options_flag) != null) placed += 1;
+        try std.testing.expect(!std.mem.eql(u8, job.name, "options"));
+    }
+    try std.testing.expectEqual(@as(usize, 1), placed);
+    // A job left compiling its suite, as one holding a suite's step after its own, is refused
+    // by its name.
+    const left: []const Job = &.{.{ .os = hosts[0], .name = "source checks", .step = "lint", .args = "", .then = &.{.{ .directory = "", .step = "hardened-fuzz", .args = "" }} }};
+    try std.testing.expectError(error.CompiledInJob, noneCompilesInJob(a, left));
+    try std.testing.expect(std.mem.startsWith(u8, problem, "source checks: the job would compile its suite (hardened-fuzz) in its own minutes"));
+}
+
 test "warp's macOS links share a job, as it declares; its release runs each Linux leg and each Windows link a job, and its nightly fits with its legs in pairs and a riscv64 shard fewer" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2523,8 +2627,8 @@ test "the runner kind's CPU is only a suite's compiled apart: what a package rel
             for (parts.items) |part| {
                 const given = std.mem.count(u8, part.args, "-Dcpu=");
                 // Only a suite compiled apart on its own system, never a cross object, a link,
-                // a target's job or a step of the package's own.
-                const suite = job.operation != .objects and job.operation != .link and compiledStep(part.step) and job.compiled != null and job.target == null;
+                // a target's or a machine's job or a step of the package's own.
+                const suite = job.operation != .objects and job.operation != .link and compiledStep(part.step) and job.compiled != null and job.target == null and job.machine == .none;
                 if (std.mem.eql(u8, part.step, "dist")) dists += 1;
                 if (!suite) {
                     // None, or the one the package names for its target (its own target's suite).
@@ -2561,10 +2665,12 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
     const a = arena.allocator();
     // relic's ci/workflow.json (32d26677) but its held git, with its compile's minutes: its
     // ReleaseSafe suite is one LLVM module of about 15 minutes hosted (release run 47720115330).
+    // Two Windows shards, not its three: its ci's options compile in a job of their own, as its
+    // Linux suite's first job is its compile (ci job 153945113842), and take the eighth runner.
     const config = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","links_in_one_job":["macos"],
-        \\"shards":{"linux":1,"macos":2,"windows":3,"linux_arm":1,"windows_arm":1,"tsan":1},
+        \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1},
         \\"suite_args":{"ci":["-Dref-formats=files","-Dsuite=quick"]},
         \\"jobs":[{"name":"Objects past 4 GiB (Linux)","step":"test","args":["-Doptimize=safe","-Dci-lint=false","-Dlarge-objects=true","-Dtest-filter=GiB"],"tiers":["nightly"],"timeout":20}]}
     );
@@ -2596,7 +2702,9 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         // its watchdog), and each compile serving one records them; the Linux legs' job builds.
         var replays: usize = 0;
         for (jobs) |job| if (job.compiled != null and job.operation != .compile) {
-            const alone = std.mem.eql(u8, job.step, "ci-test") and job.then == null;
+            // A suite on a target the runner runs on an ABI not its own builds as before.
+            const own_target = job.target != null and !std.mem.eql(u8, job.os, hosts[1]);
+            const alone = std.mem.eql(u8, job.step, "ci-test") and job.then == null and !own_target;
             try std.testing.expectEqual(@as(?bool, if (alone) true else null), job.replay);
             if (alone) replays += 1;
             const compile = for (jobs) |other| {
@@ -2605,15 +2713,15 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
             if (alone) try std.testing.expectEqual(@as(?bool, true), compile.records);
         };
         // Every compile on its own system builds for its runner kind's CPU, the Mac's on Linux
-        // for the Mac's target.
+        // for the Mac's target, a machine's for the machine's.
         for (jobs) |job| if (job.operation == .compile) {
-            const cpu = if (job.target != null) "" else try a.print(" -Dcpu={s}", .{kindCpu(job.os)});
+            const cpu = if (job.target != null or job.machine != .none) "" else try a.print(" -Dcpu={s}", .{kindCpu(job.os)});
             if (cpu.len != 0) try std.testing.expect(std.mem.find(u8, job.args, cpu) != null);
             if (job.target != null) try std.testing.expect(std.mem.find(u8, job.args, " -Dcpu=") == null);
         };
-        // The ci tier: Windows' three Debug shards, the Mac's two and Linux's one, every one
+        // The ci tier: Windows' two Debug shards, the Mac's two and Linux's one, every one
         // replaying, within the tier's eight jobs.
-        if (tier == .ci) try std.testing.expectEqual(@as(usize, 6), replays);
+        if (tier == .ci) try std.testing.expectEqual(@as(usize, 5), replays);
         try std.testing.expect(std.mem.find(u8, try include(a, jobs), "\"replay\":true") != null);
     }
     // A package that builds a step before its tests replays none.

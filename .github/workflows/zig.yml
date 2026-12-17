@@ -471,14 +471,16 @@ jobs:
           PREFLIGHT_SETUP_STEP: ${{ matrix.prepare }}
         run: preflight prepare
       # The fuzz job's corpora, from the last run that saved them: each run starts where the
-      # last one left the fuzzer, and saves what it adds.
+      # last one left the fuzzer, and saves what it adds. Its store is under the caches a
+      # compile apart carries (PREFLIGHT_CACHE_ROOT), where its compile built the sessions'
+      # builds, else the package's .zig-cache. Its compile fuzzes nothing.
       - name: Restore the fuzz corpora
-        if: matrix.step == 'ci-fuzz' && steps.setup.outcome == 'success'
+        if: matrix.step == 'ci-fuzz' && matrix.operation != 'compile' && steps.setup.outcome == 'success'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
-          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/cache/f
+          path: ${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/cache/f
           key: preflight-fuzz-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             preflight-fuzz-${{ runner.os }}-
@@ -562,24 +564,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save the fuzz corpora
-        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.step == 'ci-fuzz'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
-          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/cache/f
+          path: ${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/cache/f
           key: preflight-fuzz-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       # What the fuzz job found, each finding's tape and the shrunk one, and the corpora,
       # an input that crashed the fuzzer among them (f/crash).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.step == 'ci-fuzz'
+        if: always() && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           name: fuzz-findings-${{ inputs.tier }}-${{ github.run_attempt }}
           path: |
-            ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/findings
-            ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/cache/f
+            ${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/findings
+            ${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/cache/f
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30

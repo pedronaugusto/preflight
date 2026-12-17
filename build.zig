@@ -127,6 +127,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 3, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
     .{ .part = 1, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
+    .{ .part = 2, .name = "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },
     .{ .part = 3, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker" },

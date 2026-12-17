@@ -219,6 +219,9 @@ pub fn addCheck(b: *std.Build, package: *std.Build, name: []const u8, source: []
     return executable;
 }
 
+/// The planned options job's step (`optionsCompile`).
+pub const options_step = "ci-options";
+
 /// The option naming the preflight the hosted runner holds, built from this commit (`-Dci-checks`).
 pub const prebuilt_checks = "ci-checks";
 /// The option naming the bay the hosted runner holds beside it (`-Dci-bay`).
@@ -393,12 +396,12 @@ const Steps = struct {
         parts.split(b, config.tests, processes, config.unsharded);
         const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
-        if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots);
+        if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);
         coverage.add(b, package, if (steps.profile_options.coverage) roots else null, executable);
         apidocs.add(b, package, executable);
-        fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable);
+        fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable, steps.compile_only);
         held.add(b, package, pkg, executable);
-        hardened.add(b, package, config.tests, config.hardened, steps.profile_options, executable);
+        hardened.add(b, package, config.tests, config.hardened, steps.profile_options, executable, steps.compile_only);
         // `check` compiles, running nothing: here, all `ci-check` does (the tests, the programs
         // they run, an example among them, the installed artifacts, the public modules and the
         // benchmarks in Debug), so a broken benchmark fails it and not only a smoke run of
@@ -590,6 +593,15 @@ const Steps = struct {
         run.has_side_effects = true;
         check.dependOn(&run.step);
         if (steps.options) steps.tests_only.dependOn(&run.step);
+        // The planned options job of a package that compiles apart (`ci-options`): the compile
+        // of each value alone, in a job of its own, where the compile job of its Linux suite
+        // held it beside the suite's compile in a ci job's minutes (relic's ci job 153945113842:
+        // 4 minutes a value, out of time 7 minutes in).
+        const alone = executable.run(b);
+        alone.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe, "--planned" });
+        alone.setCwd(package.path("."));
+        alone.has_side_effects = true;
+        configure.claim(b, options_step, "The planned options job: compile each value of the package's options that no configuration gives it, and nothing else").dependOn(&alone.step);
     }
 
     fn extraChecks(b: *std.Build, package: *std.Build, config: Config, executable: Tool, lint: *std.Build.Step) *std.Build.Step.Run {
@@ -732,9 +744,16 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     dependOnCompiles(b, step, config.tests, &reached);
     compiling.order(b, step, config.compiles);
-    const given = config.hardened orelse return;
-    const own = b.top_level_steps.get(given.tsan_step) orelse return;
-    if (&own.step != config.tests) compilesAlone(b, &own.step);
+    // The package's own ThreadSanitizer and fuzz steps, and the property tests the fuzz job
+    // fuzzes, where they are not the tests: what a fuzz job's compile apart builds again
+    // (`fuzz.zig`, `hardened.fuzzCompiles`).
+    const given: Hardened = config.hardened orelse .{ .fuzz_step = null };
+    var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, fuzz.properties_step }) |chosen| {
+        const own = b.top_level_steps.get(chosen orelse continue) orelse continue;
+        if (&own.step == config.tests or (done.getOrPut(b.allocator, &own.step) catch @panic("OOM")).found_existing) continue;
+        compilesAlone(b, &own.step);
+    }
 }
 
 /// Every step under `step`, at any depth.
@@ -792,7 +811,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, dealt.option, recording.option, recording.setup_option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

@@ -547,14 +547,17 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     try contains(gate, "PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}");
     // The jobs of the package's own folded into a job reach its gate as JSON, empty for none.
     try contains(gate, "PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}");
-    const store = "${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-fuzz/*/";
+    // The store is under the caches a compile apart carries, where its compile built the
+    // sessions' builds, else the package's .zig-cache; the compile fuzzes nothing.
+    const store = "${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/";
+    try contains(gate, "      - name: Restore the fuzz corpora\n        if: matrix.step == 'ci-fuzz' && matrix.operation != 'compile' && ");
     // The corpora come back before the gate and are saved after it, whatever it found.
     const restore = std.mem.find(u8, gate, "uses: actions/cache/restore@").?;
     const run = std.mem.find(u8, gate, "run: preflight run").?;
     const save = std.mem.find(u8, gate, "uses: actions/cache/save@").?;
     try std.testing.expect(restore < run and run < save);
     try contains(gate, try a.print("path: {s}cache/f\n", .{store}));
-    try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz'\n");
+    try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'\n");
     // Findings, their tapes among them, and the corpora, an input that crashed the fuzzer too.
     try contains(gate, try a.print("            {s}findings\n            {s}cache/f\n", .{ store, store }));
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the

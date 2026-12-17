@@ -23,6 +23,10 @@ pub const Options = struct {
     fuzzing: bool = false,
     /// `-Dci-coverage`: this build is the coverage job's, which `ci-coverage` asks for by name.
     coverage: bool = false,
+    /// `-Dci-fuzz-instrumented`: a fuzzing build's tests as `--fuzz` rebuilds them, each test's
+    /// root module instrumented for the fuzzer (`fuzz`), which a compile apart builds beside the
+    /// plain ones (`fuzzCompiles`) so that the campaign's rebuild finds them compiled.
+    fuzz_instrumented: bool = false,
 
     /// Whether this build is one run again for a hardened, ThreadSanitizer, fuzzing or coverage
     /// run of the tests (`again`): it runs the tests alone, whatever step it is asked for. The
@@ -40,11 +44,17 @@ pub fn declare(b: *std.Build) Options {
         .tsan = b.option(bool, "ci-tsan", "Execute native x86_64 or aarch64 Linux or macOS tests with ThreadSanitizer") orelse false,
         .fuzzing = b.option(bool, "ci-fuzzing", "A fuzzing session's build, as the fuzz, ci-fuzz and hardened-fuzz steps ask for it: the tests the fuzz step runs are built with LLVM, whose coverage Zig's fuzzer reads") orelse false,
         .coverage = b.option(bool, "ci-coverage", "The coverage job's build, as ci-coverage asks for it: the package's modules compiled from its sources instrumented with counters, each run dumping the ones it set") orelse false,
+        .fuzz_instrumented = b.option(bool, instrumented_option, "A fuzzing build's tests as Zig's --fuzz rebuilds them, each test's root module instrumented for the fuzzer: what a compile apart of a fuzz job compiles beside the plain build; not a package's to set") orelse false,
     };
 }
 
-/// `tool` is preflight's program, which judges the fuzz campaign.
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: ?Profile, options: Options, tool: Tool) void {
+/// The option of a fuzzing build that builds its tests as `--fuzz` rebuilds them (`Options.fuzz_instrumented`).
+pub const instrumented_option = "ci-fuzz-instrumented";
+
+/// `tool` is preflight's program, which judges the fuzz campaign. `compile_only`: the build is a
+/// compile apart's (`-Dci-compile-only`), whose hardened-fuzz compiles the campaign's tests and
+/// runs nothing (`fuzzCompiles`).
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: ?Profile, options: Options, tool: Tool, compile_only: bool) void {
     const given = profile orelse {
         if (options.active or options.tsan) tests.dependOn(&b.addFail("hardened: this configuration runs no native tests (Config.hardened is null)").step);
         return;
@@ -99,6 +109,9 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
         fuzz_step.dependOn(&b.addFail("hardened-fuzz: needs a positive campaign limit").step);
     } else if (b.graph.host.result.os.tag == .windows or @bitSizeOf(usize) != 64) {
         fuzz_step.dependOn(configure.hostRefusal(b, "hardened-fuzz: needs native 64-bit non-Windows Zig fuzzer support"));
+    } else if (compile_only) {
+        const build: []const []const u8 = &.{ testsAlone(b, tests, given.fuzz_step.?), "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false" };
+        fuzz_step.dependOn(fuzzCompiles(b, package, build, std.Build.LazyPath.cache_root));
     } else fuzz_step.dependOn(&fuzz.step);
     const tsan = again(b, package, &.{ testsAlone(b, tests, given.tsan_step), "-Dci-hardened=true", "-Dci-tsan=true", "-Dci-lint=false", "-Dci-bench-smoke=false" });
     forward(b, tsan);
@@ -116,6 +129,31 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
 pub fn testsAlone(b: *std.Build, tests: *std.Build.Step, name: []const u8) []const u8 {
     const named = b.top_level_steps.get(name) orelse return name;
     return if (&named.step == tests) "ci-test" else name;
+}
+
+/// A compile apart of a fuzz campaign (`-Dci-compile-only`): the campaign's build (`build`, its
+/// step and options, the same as the campaign gives it but `--fuzz`) run again twice on the
+/// campaign's cache (`cache`), compiling only, as this build: plain, as the build `--fuzz` first
+/// makes and runs, and instrumented (`instrumented_option`), as it then rebuilds each fuzzed
+/// test, `-ffuzz` the root module's flag, which Zig's compile reads as the one `--fuzz` adds.
+/// The campaign's job then finds both compiled. One after the other: two compiles of one suite
+/// at once doubled the most it holds. Its last step.
+pub fn fuzzCompiles(b: *std.Build, package: *std.Build, build: []const []const u8, cache: std.Build.LazyPath) *std.Build.Step {
+    var previous: ?*std.Build.Step = null;
+    for ([_][]const []const u8{ &.{}, &.{b.fmt("-D{s}=true", .{instrumented_option})} }) |extra| {
+        const run = b.addSystemCommand(configure.rerun(b, package));
+        run.addArgs(build);
+        run.addArgs(extra);
+        forward(b, run);
+        // Each binary's time and peak memory in the job's log, as a compile job's own.
+        run.addArgs(&.{ "--summary", "all", "--cache-dir" });
+        run.addDirectoryArg2(cache, .{});
+        run.setCwd(package.path("."));
+        run.has_side_effects = true;
+        if (previous) |before| run.step.dependOn(before);
+        previous = &run.step;
+    }
+    return previous.?;
 }
 
 /// How many times a test's bound grows under ThreadSanitizer, which runs code
@@ -181,10 +219,11 @@ fn apply(b: *std.Build, step: *std.Build.Step, options: Options, seen: *std.Auto
 /// self-hosted x86_64 backend lists none: the fuzzer stops on an empty coverage file
 /// (uplink's run 43494285972). A fuzzing build that `--fuzz` rebuilds keeps the backend.
 /// `roots` are the tests' step and the step fuzzed, last, whose test binaries run once each
-/// (`oneRunEach`).
-pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step) void {
+/// (`oneRunEach`). `instrumented`: each test's root module is built as `--fuzz` rebuilds it
+/// (`Options.fuzz_instrumented`), a compile apart's alone, as such a test fails run plainly.
+pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step, instrumented: bool) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    for (roots) |step| llvm(b, step, &seen);
+    for (roots) |step| llvm(b, step, &seen, instrumented);
     oneRunEach(b, roots[roots.len - 1]);
 }
 
@@ -213,33 +252,46 @@ fn countRuns(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanag
     for (step.dependencies.items) |dep| countRuns(b, dep, seen, runs);
 }
 
-fn llvm(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+fn llvm(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), instrumented: bool) void {
     const entry = seen.getOrPut(b.allocator, step) catch @panic("OOM");
     if (entry.found_existing) return;
     if (step.cast(std.Build.Step.Compile)) |artifact| if (artifact.kind.isTest()) {
         artifact.use_llvm = true;
+        if (instrumented) artifact.root_module.fuzz = true;
     };
-    for (step.dependencies.items) |dep| llvm(b, dep, seen);
+    for (step.dependencies.items) |dep| llvm(b, dep, seen, instrumented);
 }
 
 pub fn forward(b: *std.Build, run: *std.Build.Step.Run) void {
+    for (forwarded(b) orelse {
+        run.step.dependOn(&b.addFail("hardened: unsupported non-CLI configuration option").step);
+        return;
+    }) |arg| run.addArg(arg);
+}
+
+/// What a build run again for the profile's runs is given of this one's (`forward`): each option
+/// as it was given but the profile's own, which each run sets as it needs, and a compile apart's
+/// jobs. Null where an option is no command line's.
+pub fn forwarded(b: *std.Build) ?[]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
     for (b.user_input_options.keys(), b.user_input_options.values()) |name, value| {
         var control = false;
-        for ([_][]const u8{ "ci-hardened", "ci-tsan", "ci-fuzzing", "ci-coverage", "ci-lint", "ci-bench-smoke" }) |key| if (std.mem.eql(u8, name, key)) {
+        for ([_][]const u8{ "ci-hardened", "ci-tsan", "ci-fuzzing", "ci-coverage", "ci-lint", "ci-bench-smoke", instrumented_option }) |key| if (std.mem.eql(u8, name, key)) {
             control = true;
         };
         if (control) continue;
         switch (value) {
-            .flag => run.addArg(b.fmt("-D{s}", .{name})),
-            .scalar => |text| run.addArg(b.fmt("-D{s}={s}", .{ name, text })),
-            .list => |list| for (list.items) |text| run.addArg(b.fmt("-D{s}={s}", .{ name, text })),
-            else => run.step.dependOn(&b.addFail("hardened: unsupported non-CLI configuration option").step),
+            .flag => out.append(b.allocator, b.fmt("-D{s}", .{name})) catch @panic("OOM"),
+            .scalar => |text| out.append(b.allocator, b.fmt("-D{s}={s}", .{ name, text })) catch @panic("OOM"),
+            .list => |list| for (list.items) |text| out.append(b.allocator, b.fmt("-D{s}={s}", .{ name, text })) catch @panic("OOM"),
+            else => return null,
         }
     }
     // The build run again compiles apart as this one does, in the same order, and needs its jobs.
     if (b.user_input_options.get("ci-compile-only")) |value| if (value == .scalar) {
-        if (compiling.jobsFor(b.fmt("-Dci-compile-only={s}", .{value.scalar}))) |jobs| run.addArg(jobs);
+        if (compiling.jobsFor(b.fmt("-Dci-compile-only={s}", .{value.scalar}))) |jobs| out.append(b.allocator, jobs) catch @panic("OOM");
     };
+    return out.items;
 }
 
 /// Whether a test that `step` builds is built with ThreadSanitizer, whoever

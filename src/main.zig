@@ -59,8 +59,10 @@ pub fn main(init: std.process.Init) !void {
         .fuzz_budget => |args| {
             c.environ_map = init.environ_map;
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+            const store = try checks.budget.storeFor(c.a, init.environ_map, args.store);
+            if (args.compile_only) return checks.budget.compile(&c, store, args.fuzzer);
             const minutes = try checks.budget.minutes(&c, args.minutes, try c.options("ci/workflow.json"));
-            try checks.budget.run(&c, checks.budget.Span.literal("1m").saturatingMul(minutes), args.store, args.fuzzer);
+            try checks.budget.run(&c, checks.budget.Span.literal("1m").saturatingMul(minutes), store, args.fuzzer);
         },
         .coverage => |args| try coverageCommand(&c, init, args),
         .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.out, args.root),

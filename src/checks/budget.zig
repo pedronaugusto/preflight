@@ -167,6 +167,66 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
     c.report("ci-fuzz: {f}, {d} session(s), {d} runs asked: no finding\n", .{ whole, sessions, asked });
 }
 
+/// A compile apart of the fuzz job (`fuzz-budget --compile-only`): the build each session makes,
+/// as shakedown-fuzz runs it from `fuzzer` (its `--package`, `--bay` or `--zig`, `--step` and
+/// each `--build-arg`), on the session's cache under the store (`<store>/<package>/cache`),
+/// compiling only (`-Dci-compile-only`, a `--build-arg` of the fuzzer's here), twice: plain,
+/// as `--fuzz` first builds the tests and runs them, and instrumented, as it then rebuilds each
+/// fuzzed one (`-Dci-fuzz-instrumented`). The fuzz job's sessions then find both compiled.
+pub fn compile(c: *src.Context, store: []const u8, fuzzer: []const []const u8) !void {
+    const builds = try sessionCompiles(c.a, c.io, store, fuzzer);
+    for (builds) |build| {
+        // Each binary's time and peak memory in the job's log, as a compile job's own.
+        const argv = try std.mem.concat(c.a, []const u8, &.{ build.argv, &.{ "--summary", "all" } });
+        if (!try c.runChild(.{ .name = "fuzz compile", .argv = argv, .cwd = .{ .path = build.cwd } })) return c.fail("ci-fuzz: the compile apart of the fuzz job's build failed", .{});
+    }
+}
+
+pub const SessionCompile = struct { argv: []const []const u8, cwd: []const u8 };
+
+/// The two compiles of `compile`, from `fuzzer`'s arguments: what each session's build is given
+/// but `--fuzz`.
+pub fn sessionCompiles(a: std.mem.Allocator, io: std.Io, store: []const u8, fuzzer: []const []const u8) ![2]SessionCompile {
+    var package: []const u8 = ".";
+    var command: []const []const u8 = &.{};
+    var step: ?[]const u8 = null;
+    var build_args: std.ArrayList([]const u8) = .empty;
+    var i: usize = 1;
+    while (i + 1 < fuzzer.len) : (i += 2) {
+        const flag = fuzzer[i];
+        const value = fuzzer[i + 1];
+        if (std.mem.eql(u8, flag, "--package")) package = value else if (std.mem.eql(u8, flag, "--bay")) {
+            command = try a.dupe([]const u8, &.{ value, "dev" });
+        } else if (std.mem.eql(u8, flag, "--zig")) {
+            command = try a.dupe([]const u8, &.{ value, "build" });
+        } else if (std.mem.eql(u8, flag, "--step")) step = value else if (std.mem.eql(u8, flag, "--build-arg")) {
+            try build_args.append(a, value);
+        } else return error.UnknownFuzzerArgument;
+    }
+    if (i != fuzzer.len or command.len == 0 or step == null) return error.UnknownFuzzerArgument;
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, package, a);
+    // As shakedown-fuzz names its store's package: the directory's own name.
+    const cache = try std.Io.Dir.path.join(a, &.{ store, std.Io.Dir.path.basename(root), "cache" });
+    var out: [2]SessionCompile = undefined;
+    for (&out, [_][]const []const u8{ &.{}, &.{"-Dci-fuzz-instrumented=true"} }) |*build, extra| {
+        build.* = .{ .cwd = root, .argv = try std.mem.concat(a, []const u8, &.{ command, &.{ step.?, "--cache-dir", cache }, build_args.items, extra }) };
+    }
+    return out;
+}
+
+/// The store the fuzz job keeps when it is given none: under the caches a compile apart carries
+/// to it (`PREFLIGHT_CACHE_ROOT`), where its compile made the sessions' builds, else the package's
+/// `.zig-cache`. `given` is `--store`'s value, `default_store` when not given.
+pub fn storeFor(a: std.mem.Allocator, environ: *const std.process.Environ.Map, given: []const u8) ![]const u8 {
+    if (!std.mem.eql(u8, given, default_store)) return given;
+    const root = environ.get("PREFLIGHT_CACHE_ROOT") orelse return given;
+    if (root.len == 0) return given;
+    return std.Io.Dir.path.join(a, &.{ root, "preflight-fuzz" });
+}
+
+/// The store `--store` names by default.
+pub const default_store = ".zig-cache/preflight-fuzz";
+
 /// Deletes `<package>/findings` under the store `root`, for each package the store holds.
 fn clearEarlier(c: *src.Context, root: []const u8) !void {
     var dir = try std.Io.Dir.cwd().openDir(c.io, root, .{ .iterate = true });
@@ -381,4 +441,28 @@ test "a failed session prints every finding the store holds; a new run clears th
     try std.testing.expect((try crashed(&c, root)) == null);
     // The corpora stay.
     try std.testing.expectEqualStrings("kept", try tmp.dir.readFileAlloc(c.io, "store/uplink/cache/f/corpus", a, .limited(16)));
+}
+
+test "a compile apart of the fuzz job builds each session's build twice, plain and instrumented, compiling only, on the session's cache under the store" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const here = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
+    const builds = try sessionCompiles(a, io, "/c/preflight-fuzz", &.{ "/s/shakedown-fuzz", "--package", ".", "--bay", "/b/bay", "--step", "ci-properties", "--build-arg", "-Dci-fuzzing=true", "--build-arg", "-Dci-compile-only=true" });
+    const cache = try std.Io.Dir.path.join(a, &.{ "/c/preflight-fuzz", std.Io.Dir.path.basename(here), "cache" });
+    for (builds, [_][]const []const u8{ &.{}, &.{"-Dci-fuzz-instrumented=true"} }) |build, extra| {
+        try std.testing.expectEqualStrings(here, build.cwd);
+        const want = try std.mem.concat(a, []const u8, &.{ &.{ "/b/bay", "dev", "ci-properties", "--cache-dir", cache, "-Dci-fuzzing=true", "-Dci-compile-only=true" }, extra });
+        try std.testing.expectEqual(want.len, build.argv.len);
+        for (want, build.argv) |w, got| try std.testing.expectEqualStrings(w, got);
+    }
+    try std.testing.expectError(error.UnknownFuzzerArgument, sessionCompiles(a, io, "/c", &.{ "/s/shakedown-fuzz", "--zig", "/z/zig" }));
+    try std.testing.expectError(error.UnknownFuzzerArgument, sessionCompiles(a, io, "/c", &.{ "/s/shakedown-fuzz", "--zig", "/z/zig", "--step", "t", "--limit", "1K" }));
+    // The store: the one given, else under the carried caches, else the package's.
+    var environ: std.process.Environ.Map = .init(a);
+    try std.testing.expectEqualStrings(default_store, try storeFor(a, &environ, default_store));
+    try environ.put("PREFLIGHT_CACHE_ROOT", "/tmp/preflight-zig");
+    try std.testing.expectEqualStrings(try std.Io.Dir.path.join(a, &.{ "/tmp/preflight-zig", "preflight-fuzz" }), try storeFor(a, &environ, default_store));
+    try std.testing.expectEqualStrings("/s", try storeFor(a, &environ, "/s"));
 }

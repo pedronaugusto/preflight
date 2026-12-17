@@ -806,7 +806,18 @@ change: hand it to the run instead, as `--preflight-env=NAME=` does.
 A test machine's suite (`shards.riscv64`, `shards.freebsd`) compiles apart once it is sharded,
 whether or not the package sets `compile_timeout_minutes`: its compile makes the machine's kernel
 and image, the package's held git in it, and each shard boots them and replays its tests. In one
-job it compiles where it runs.
+job it compiles where it runs, unless its package compiles apart.
+
+A package that compiles apart compiles every job that runs its suite apart: its test shards,
+its machines' suites, the suites on a target its runner runs on an ABI not its own (on their
+own runner, for the target's CPU, building rather than replaying), ThreadSanitizer, coverage
+and both fuzz runs. relic's hardened-fuzz compiled its ReleaseSafe suite for its whole job, and
+the fuzzer never ran an input. A fuzz run's compile builds its campaign's tests the two ways
+Zig's `--fuzz` builds them, plain and instrumented for the fuzzer (`-Dci-fuzz-instrumented`), and
+fuzzes nothing, so the campaign compiles no test; the fuzz job's store is then under the caches
+it is handed. A plan where a job would still compile its suite in its own minutes is refused by
+name. Its ci options compile (each value of its options that no configuration gives) runs in a
+job of its own, `options`, as its Linux suite's first job is its compile.
 
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.

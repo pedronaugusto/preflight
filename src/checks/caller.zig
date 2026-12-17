@@ -316,7 +316,8 @@ fn attributesFor(c: *src.Context, found: Caller) ![]const u8 {
 /// `generate` makes now for its pins and configuration. A caller generated from another
 /// directory for this one (`generate -- --working-directory`, preflight's sample) is that
 /// directory's lint's to check, where the configuration it names is read. Outside a work
-/// tree no caller is committed, and none is checked.
+/// tree no caller is committed, and none is checked. In one, every workflow and action is read
+/// as the gate reads it (`pinnedActions`), so a file GitHub cannot load fails here first.
 pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
     const inside = git(c, &.{ "rev-parse", "--is-inside-work-tree" }) catch |err| switch (err) {
         // No git to ask: nothing committed to compare.
@@ -324,6 +325,13 @@ pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
         else => return err,
     };
     if (!inside.ok) return;
+    // Every workflow and action of the repository, read as the gate reads them: a file GitHub
+    // cannot load (a key given twice) fails every job of a run at load, and only the gate read
+    // them, on GitHub (preflight a6b784b's setup action, its ci 50159536078).
+    pinnedActions(c, try must(c, &.{ "rev-parse", "--show-toplevel" })) catch |err| switch (err) {
+        error.CallerRefused => {},
+        else => return err,
+    };
     const found = (findCaller(c, null) catch |err| switch (err) {
         // Reported where it failed.
         error.CallerRefused => return,

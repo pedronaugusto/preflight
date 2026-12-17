@@ -20,6 +20,8 @@ pub fn uses(a: std.mem.Allocator, text: []const u8, problem: *Problem) Error![]c
     var diagnostics: strand.core.Diagnostics = .{};
     const document = strand.yaml.parseLeaky(Value, a, text, .{ .diagnostics = &diagnostics }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        // GitHub refuses the whole file at load, every job of the run with it, before a step.
+        error.DuplicateField => return fail(problem, diagnostics.line orelse 1, "a key is given twice in one mapping, which GitHub refuses as it loads the file"),
         else => return fail(problem, diagnostics.line orelse 1, "the YAML does not parse"),
     };
     var found: Found = .{ .a = a, .text = text, .problem = problem };
@@ -166,4 +168,16 @@ test "a workflow YAML refuses, and a uses naming no string, are errors at their 
     try expectUnreadable("steps: [{uses: o/r@v1}\n", "does not parse");
     try expectUnreadable("steps:\n  - uses:\n    with: {}\n", "names no action");
     try expectUnreadable("steps:\n  - uses: {o: r}\n", "names no action");
+}
+
+test "a key given twice in one mapping refuses, as GitHub refuses the file, at the second one's line" {
+    // preflight a6b784b's setup action gave `compiled-count` two `default:` lines; every job of
+    // its ci 50159536078 failed to load the action, and no local check read the file so.
+    const text = "inputs:\n  compiled-count:\n    description: The archives\n    default: ''\n    default: ''\n  replay:\n    default: ''\n";
+    try expectUnreadable(text, "a key is given twice");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var problem: Problem = .{ .line = 0, .what = "" };
+    try std.testing.expectError(error.Unreadable, uses(arena.allocator(), text, &problem));
+    try std.testing.expectEqual(@as(usize, 5), problem.line);
 }

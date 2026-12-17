@@ -33,7 +33,6 @@ inputs:
   compiled-count:
     description: The archives the pattern finds when each of the job's compiles made its own (the planner's `compiles`); fewer fails the job, naming the compile that failed, and leaves the run's other suites to run
     default: ''
-    default: ''
   replay:
     description: "'true' for a suite job compiled apart that replays its compile's runs, its setup step's and its tests' (the planner's `replay`), with no Zig Maker, fetch, configure or build"
     default: ''

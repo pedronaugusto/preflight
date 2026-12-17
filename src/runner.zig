@@ -422,6 +422,12 @@ const Watchdog = struct {
         var reading: Progress = .{ .name = watchdog.name, .started = .now(io, .awake) };
         const ending = bound.watch(io, &watchdog.done, wait, &reading);
         if (ending == .done) return;
+        // Its readings ended with the supervisor: the run is over, and the tree ends with this
+        // process once the line is out, as the lifeline's end ends it, not this process alone.
+        const orphaned = switch (ending) {
+            .unread => |err| Supervisor.gone(err),
+            else => false,
+        };
         // Not through the stderr lock: a test stalled in a crash handler
         // that hangs holds it, and the watchdog must still say what ran
         // out and end the process.
@@ -443,7 +449,8 @@ const Watchdog = struct {
         progress.line(io, "{s}", .{std.mem.trim(u8, text.buffered(), "\n")});
         var stderr = diagnosticsFile().writerStreaming(io, &.{});
         // The process ends next either way: a line lost on stderr has nowhere else to go.
-        stderr.interface.writeAll(text.buffered()) catch std.process.exit(1);
+        stderr.interface.writeAll(text.buffered()) catch if (orphaned) Supervisor.lost() else std.process.exit(1);
+        if (orphaned) Supervisor.lost();
         std.process.exit(1);
     }
 
@@ -1043,11 +1050,24 @@ const Supervisor = struct {
             // A read that failed leaves the supervisor unheard: ended on as if it were gone.
             else => |e| report("preflight test runner: the lifeline failed ({t}): ending the tests as their supervisor would\n", .{e}),
         }
-        // The supervisor is gone and cannot end the tree: this process leads
-        // its group, and ends with every process in it. On Windows the job
-        // did when the supervisor's handle to it closed.
+        lost();
+    }
+
+    /// In the tests' process, the supervisor gone, which alone ended the tree after it: this
+    /// process leads its group, and ends with every process in it. On Windows the job did when
+    /// the supervisor's handle to it closed. Whichever thread hears of it first ends them all:
+    /// the lifeline's, or the watchdog's, whose readings end with the supervisor too. The
+    /// watchdog that heard first ended this process alone, and a test's children ran on after
+    /// the build had killed the run (the gate of preflight ae13677, under load).
+    fn lost() noreturn {
         if (builtin.target.os.tag != .windows) _ = std.posix.system.kill(0, .KILL);
         std.process.exit(1);
+    }
+
+    /// Whether a reading's error is the supervisor's end: the answers' pipe ended, or the
+    /// questions' found no reader.
+    fn gone(err: anyerror) bool {
+        return err == error.EndOfStream or err == error.BrokenPipe;
     }
 
     /// In the tests' process: waits until the build has read all this process has written, as it

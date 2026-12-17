@@ -673,12 +673,27 @@ fn processVariables(gpa: std.mem.Allocator, env: *const std.process.Environ.Map)
 }
 
 /// Sets `name` in this process's environment, or takes it out where `value` is null: Windows',
-/// which the tests' environment is there.
+/// which the tests' environment is there. Where the tests link libc, its runtime keeps a copy of
+/// that environment, made as the process started, which its `getenv` reads: the copy is changed
+/// too (`_wputenv_s`, an empty value taking a name out), as Windows' own block alone left every
+/// control in it (a test's build ran its shard's share, nightly 49954073982).
 fn setProcessVariable(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
     const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err });
     const wide_value: ?[*:0]const u16 = if (value) |text| (std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err })).ptr else null;
     if (SetEnvironmentVariableW(wide, wide_value) == .FALSE) std.debug.panic("preflight test runner: {s} is not set in the tests' environment as the run asks", .{name});
+    if (builtin.link_libc) {
+        const empty = [_:0]u16{};
+        if (crt.setVariable(wide, wide_value orelse &empty) != 0) std.debug.panic("preflight test runner: {s} is not set in the C runtime's environment as the run asks", .{name});
+    }
 }
+
+/// The C runtime's copy of the environment on Windows, for tests that link libc.
+const crt = struct {
+    extern "c" fn _wputenv_s(name: [*:0]const u16, value: [*:0]const u16) c_int;
+    fn setVariable(name: [*:0]const u16, value: [*:0]const u16) c_int {
+        return _wputenv_s(name, value);
+    }
+};
 
 /// `--preflight-env=NAME=PATH`: a path of the run's, which the tests read from their
 /// environment as NAME. A package's build adds it to its tests' run with the path the build

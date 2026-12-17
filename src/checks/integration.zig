@@ -3157,6 +3157,7 @@ test "a test's environment holds none of preflight's controls, so a build it sta
         \\    defer env.deinit();
         \\    if (env.get("PREFLIGHT_SHARD") != null) return error.ShardInherited;
         \\    if (std.c.getenv("PREFLIGHT_SHARD") != null) return error.ShardInheritedByLibc;
+        \\    if (std.c.getenv("PREFLIGHT_ANY_CONTROL") != null) return error.ControlInheritedByLibc;
         \\    if (std.c.getenv("PATH") == null) return error.PathLost;
         \\}
         \\
@@ -3164,6 +3165,8 @@ test "a test's environment holds none of preflight's controls, so a build it sta
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_SHARD", "1/1");
+    // Every control, not the shard alone: Windows' C runtime kept them all (nightly 49954073982).
+    try env.put("PREFLIGHT_ANY_CONTROL", "1");
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));

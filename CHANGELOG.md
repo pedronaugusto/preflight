@@ -85,6 +85,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The toolchain job's fetch compiles Zig's Maker first, from a build that asks for nothing, bounded by the job alone, and its tries then bound only the fetch: cold, the Maker is most of a first `zig build` (74 to 107 s on a hosted Windows runner), each try outlasted its 100 s limit compiling it and kept nothing, and warp's ci 50080053531 failed on its Windows toolchain job's "no answer in 100 s", twice.
 - The fuzz job's sessions build with the options its build was given, as the hardened campaign's do: they took `-Dci-fuzzing` alone, so a package's `build_args` and the plan's `-Dcpu` never reached them.
 - The lint holds the build to the jobs `generate` and `plan` make: it completes ci/workflow.json as they do (`sdk_targets` and `fuzzed`, read from the build) before it plans the tiers, where it planned the file as written. visor, whose build links no framework and which runs a macOS job of its own in ci, was refused past its two macOS runners by the lint alone, its macOS links kept on the Mac's runners; generate fitted it.
 - The lint configures a build a run builds again (the fuzz job's) with its options alone: a compile apart's `-j64`, which the run hands the build runner, is no option, and the lint's configure refused it.

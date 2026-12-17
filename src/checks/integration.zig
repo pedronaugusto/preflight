@@ -3451,6 +3451,10 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // 0.8.0's release run, "expected 15, found 13" (run 46459979916). Windows has no descriptors
     // to count so. What the runner holds of its supervisor is closed on exec: a child a test starts
     // holds none of it, as conduit's spawn tests and any test of a child's descriptors take it.
+    // The bound is 1 s and the counting 5 s, so the watchdog reads forty times, every 125 ms: a
+    // tree is stalled under 50 ms of CPU time in a whole bound (`watchdog.progress_floor`), and a
+    // 300 ms bound asked the counting loop for a sixth of a core in every 300 ms, which a Mac at a
+    // load average of 11 once did not give it, the test then ended as stalled.
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -3459,7 +3463,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(1), .reason = \"the watchdog under test\" } }");
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\fn open() usize {
@@ -3472,7 +3476,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
         \\test "counts its descriptors while the watchdog reads forty times" {
         \\    const before = open();
         \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
-        \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 1500 * std.time.ns_per_ms) {
+        \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 5000 * std.time.ns_per_ms) {
         \\        try std.testing.expectEqual(before, open());
         \\    }
         \\}

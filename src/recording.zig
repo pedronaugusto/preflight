@@ -61,7 +61,12 @@ pub const setup_option = "ci-recorded-setup";
 /// steps that group others and through runs. A run a compile waits for (a generator) runs in the
 /// compile job, as the compile does. `machine` is where the runs replay: null takes the target
 /// of the test binaries they run, which is returned, for the setup step's runs.
-pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget) ?std.Build.ResolvedTarget {
+/// A compile job's share of its suite's compiles (`compiling.deal`): it records the runs of its
+/// own binaries alone, each under its order among them all, so the jobs' records together are
+/// the suite's.
+pub const Kept = @import("compiling.zig").Share;
+
+pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget, kept: ?Kept) ?std.Build.ResolvedTarget {
     var walk: Walk = .{ .b = b, .package = package, .step = step, .tool = tool, .dir = dir, .machine = machine };
     for (roots) |root| switch (root.tag) {
         .top_level, .run => walk.visit(root),
@@ -82,7 +87,10 @@ pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []c
         }) else target;
         break;
     };
-    for (walk.runs.items, 0..) |run, order| walk.record(run, order);
+    for (walk.runs.items, 0..) |run, order| {
+        if (kept) |share| if (!share.records(if (run.producer) |producer| &producer.step else null)) continue;
+        walk.record(run, order);
+    }
     return walk.machine;
 }
 

@@ -2493,6 +2493,75 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
     try std.testing.expect(whole);
 }
 
+/// The record files a compile job of the ordered fixture writes, its share `part` (`i/n`, or
+/// null for the whole suite), by name, and how many of them run a program named `helper`.
+fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helper: []const u8) !struct { names: []const []const u8, helpers: usize } {
+    const io = std.testing.io;
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "ci-test");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", try carried.dir.realPathFileAlloc(io, ".", a));
+    try env.put("PREFLIGHT_RECORD", "true");
+    try env.put("BUILD_ARGS", if (part) |share| try a.print("-Dci-lint=false -Dci-compile-only=true -Dci-compile-part={s}", .{share}) else "-Dci-lint=false -Dci-compile-only=true");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = dir }, .environ_map = &env });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    try std.testing.expect(command.succeeded(compiled));
+    var names: std.ArrayList([]const u8) = .empty;
+    var helpers: usize = 0;
+    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    defer runs.close(io);
+    var listing = runs.iterate();
+    while (try listing.next(io)) |entry| {
+        try names.append(a, try a.dupe(u8, entry.name));
+        // The program is the run's first argument that names it, after the bound that wraps it.
+        for (try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }))) |arg| {
+            if (std.mem.eql(u8, std.Io.Dir.path.basename(arg), helper)) {
+                helpers += 1;
+                break;
+            }
+        }
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, left: []const u8, right: []const u8) bool {
+            return std.mem.order(u8, left, right) == .lt;
+        }
+    }.less);
+    return .{ .names = names.items, .helpers = helpers };
+}
+
+test "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Two suite binaries, as relic's two ReleaseSafe parts: one to each job.
+    try orderedFixture(a, tmp.dir, ".{ .first = &.{ tests, helpers[0] }, .then = &.{ helpers[3], helpers[1] } }");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    const whole = try recordedShare(a, tmp.dir, null, "helper-0");
+    const first = try recordedShare(a, tmp.dir, "1/2", "helper-0");
+    const second = try recordedShare(a, tmp.dir, "2/2", "helper-0");
+    try std.testing.expect(first.names.len != 0 and second.names.len != 0);
+    try std.testing.expectEqual(whole.names.len, first.names.len + second.names.len);
+    for (whole.names) |name| {
+        var held: usize = 0;
+        for ([_][]const []const u8{ first.names, second.names }) |share| for (share) |other| {
+            held += @intFromBool(std.mem.eql(u8, name, other));
+        };
+        try std.testing.expectEqual(@as(usize, 1), held);
+    }
+    // The second suite binary, helper-0, is the second job's: its run is recorded there alone.
+    try std.testing.expectEqual(@as(usize, 1), whole.helpers);
+    try std.testing.expectEqual(@as(usize, 0), first.helpers);
+    try std.testing.expectEqual(@as(usize, 1), second.helpers);
+}
+
 test "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

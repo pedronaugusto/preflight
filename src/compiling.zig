@@ -82,6 +82,49 @@ fn place(a: std.mem.Allocator, needs: []const []const usize, placed: []bool, res
     try rest.append(a, index);
 }
 
+/// Leaves `step` (a compile job's `ci-test`) depending on its share, the `index`th of `count`
+/// (from 0), of the compiles it depends on, and on none of the others': the suite's (`first`)
+/// dealt one to a job, then `then`'s, then the rest, in turn, each job's next. A compile another
+/// job is dealt that one of this job's needs is built here too. Relic's two ReleaseSafe suite
+/// parts for the Mac peaked at 7.4 GB each, more with the cores LLVM had: both in one job and
+/// the programs beside them are past a 16 GB runner, and one after the other past its minutes.
+/// Which job each compile is dealt to, for the runs each records (`recording.Kept`).
+pub fn deal(b: *std.Build, step: *std.Build.Step, named: Compiles, index: usize, count: usize) Share {
+    var dealing: std.array_hash_map.Auto(*std.Build.Step, void) = .empty;
+    for ([_][]const *std.Build.Step.Compile{ named.first, named.then }) |list| for (list) |compile| {
+        for (step.dependencies.items) |dependency| if (dependency == &compile.step) {
+            dealing.put(b.allocator, dependency, {}) catch @panic("OOM");
+        };
+    };
+    for (step.dependencies.items) |dependency| if (dependency.cast(std.Build.Step.Compile) != null) {
+        dealing.put(b.allocator, dependency, {}) catch @panic("OOM");
+    };
+    var owner: std.AutoHashMapUnmanaged(*std.Build.Step, usize) = .empty;
+    for (dealing.keys(), 0..) |compile, nth| owner.put(b.allocator, compile, nth % count) catch @panic("OOM");
+    var kept: std.ArrayList(*std.Build.Step) = .empty;
+    for (step.dependencies.items) |dependency| {
+        if (owner.get(dependency)) |job| if (job != index) continue;
+        kept.append(b.allocator, dependency) catch @panic("OOM");
+    }
+    step.dependencies.clearRetainingCapacity();
+    step.dependencies.appendSlice(b.allocator, kept.items) catch @panic("OOM");
+    return .{ .index = index, .owner = owner };
+}
+
+/// A compile job's share of its suite's compiles (`deal`): its own index, from 0, and the job
+/// each compile was dealt to.
+pub const Share = struct {
+    index: usize,
+    owner: std.AutoHashMapUnmanaged(*std.Build.Step, usize),
+
+    /// Whether the job records `run` of a test: one of a binary dealt to it, or, the first job,
+    /// one of a binary dealt to none.
+    pub fn records(kept: Share, producer: ?*std.Build.Step) bool {
+        const job = if (producer) |step| kept.owner.get(step) orelse 0 else 0;
+        return job == kept.index;
+    }
+};
+
 /// Orders the compiles `step` depends on as `named` says (`waits`).
 pub fn order(b: *std.Build, step: *std.Build.Step, named: Compiles) void {
     var compiles: std.array_hash_map.Auto(*std.Build.Step, void) = .empty;

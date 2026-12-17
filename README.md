@@ -819,6 +819,17 @@ it is handed. A plan where a job would still compile its suite in its own minute
 name. Its ci options compile (each value of its options that no configuration gives) runs in a
 job of its own, `options`, as its Linux suite's first job is its compile.
 
+A runner's suite whose binaries are past one compile job's memory or minutes compiles in
+several, as `compile_jobs` says by host and mode, as `shards` do (`{"macos": {"ReleaseSafe": 2}}`):
+the suite's own binaries (the package's `compiles.first`) are dealt one to a job, then
+`compiles.then` and every other compile in turn, each job named for its share,
+`compile (macos-latest, ReleaseSafe) 1/2`. Each records the runs of its own binaries, the first
+the setup step's too, and the suite's jobs take every share's caches. relic's two ReleaseSafe
+suite parts for the Mac peak at 7.4 GB each: both beside its programs are past a 16 GB runner,
+and one after the other about 21 minutes. Each compile job's log prints every binary's time and
+peak memory (`--summary all`), which is what the count is chosen from. The count is fixed, and
+a tier its jobs do not fit is refused by name.
+
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.
 
@@ -926,17 +937,18 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
 - `release_legs`: how the Linux release legs (the ReleaseSafe and ReleaseFast suites, the
-  hardened run, and the nightly's coverage) take jobs: `"apart"`, each its own (the default);
-  `"pairs"`, ReleaseSafe with hardened and ReleaseFast with coverage; `"one"`, every leg in one
-  job, for legs that take minutes together (preflight's sample's take 4) or a package that
-  compiles apart, whose legs' job only runs them. Four legs compiling in one job ran out of a
-  nightly's twenty minutes cold.
+  hardened run, and the nightly's coverage) take jobs: `"pairs"`, ReleaseSafe with hardened
+  and ReleaseFast with coverage (the default, which the family's packages fit their nightly
+  in); `"apart"`, each its own, for legs too long to pair; `"one"`, every leg in one job, for
+  legs that take minutes together (preflight's sample's take 4) or a package that compiles
+  apart, whose legs' job only runs them. Four legs compiling in one job ran out of a nightly's
+  twenty minutes cold.
 - `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
   takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
-- The plan folds nothing to fit the runners: each leg and each link is the job the release tier
-  runs and measures, unless one of the two keys above says otherwise, and a tier past its
-  share of the runners is refused by name, naming them.
+- The plan folds nothing to fit the runners: the legs are laid out as `release_legs` says and
+  each link is the job the release tier runs and measures, unless `links_in_one_job` says
+  otherwise, and a tier past its share of the runners is refused by name, naming them.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.

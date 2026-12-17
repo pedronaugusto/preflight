@@ -37,6 +37,7 @@ pub const pages = @import("checks/pages.zig");
 pub const graph = @import("checks/graph.zig");
 pub const compiling = @import("compiling.zig");
 pub const replay = @import("checks/replay.zig");
+pub const roots = @import("checks/roots.zig");
 
 test {
     _ = @import("cli.zig");

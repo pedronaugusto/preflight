@@ -600,7 +600,20 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
             pending(b);
             return false;
         } });
-        step.dependOn(&b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } }, .pdb_dir = .disabled }).step);
+        const installed = b.addInstallArtifact(executable, .{ .dest_dir = .{ .override = .{ .custom = runner.name.directory() } }, .pdb_dir = .disabled });
+        step.dependOn(&installed.step);
+        // On its own runner the toolchain carries Zig's Maker for the machine it is built on,
+        // which each job on a machine like it takes (src/checks/maker.zig `carry`).
+        if (runner.name == toolchain_name.Runner.host) {
+            // The installed program, which compiles it beside itself.
+            const programs: std.Build.LazyPath = .{ .relative = .{ .base = .install_prefix, .sub_path = runner.name.directory() } };
+            const carry_maker = std.Build.Step.Run.create(b, "carry Zig's Maker");
+            carry_maker.addFileArg(programs.path(b, b.fmt("preflight{s}", .{target.result.exeFileExt()})));
+            carry_maker.addArgs(&.{ "maker", "carry", "--zig-exe", b.graph.zig_exe });
+            carry_maker.has_side_effects = true;
+            carry_maker.step.dependOn(&installed.step);
+            step.dependOn(&carry_maker.step);
+        }
         // bay sits beside the checks: the runner runs a package developed with it through it.
         const bay = b.dependencyLazy("bay", .{ .target = target, .optimize = .safe }) catch {
             pending(b);

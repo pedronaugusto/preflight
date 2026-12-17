@@ -608,9 +608,9 @@ pub const Maker = struct {
     into: ?[]const u8 = null,
     zig_exe: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Zig's Maker for the machine a hosted job runs on: `machine` writes its key and name (GITHUB_OUTPUT's native and machine), `compile` compiles its Maker into --dir, `place` moves it into Zig's global cache, --into",
+        .about = "Zig's Maker for the machine a hosted job runs on: `machine` writes its key and name (GITHUB_OUTPUT's native and machine), `carry` compiles its Maker beside this program for the toolchain to carry, `take` puts the carried one in --dir when compiled on this machine (GITHUB_OUTPUT's taken), `compile` compiles its Maker into --dir, `place` moves it into Zig's global cache, --into",
         .options = .{
-            .action = .{ .positional = true, .value_name = "ACTION", .help = "machine, compile or place" },
+            .action = .{ .positional = true, .value_name = "ACTION", .help = "machine, carry, take, compile or place" },
             .dir = .{ .value_name = "DIR", .hint = .directory, .help = "The Maker's directory, laid out as Zig's global cache" },
             .into = .{ .value_name = "DIR", .hint = .directory, .help = "Zig's global cache, for place" },
             .zig_exe = zig_exe,

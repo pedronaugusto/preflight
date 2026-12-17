@@ -734,7 +734,7 @@ test "the tools are keyed by the package's ci directory alone, and no earlier se
     try std.testing.expect(std.mem.find(u8, setup[key..next], "restore-keys") == null);
 }
 
-test "every job takes Zig's Maker for its own machine before its first zig build: kept by the machine, else compiled in the job and kept on main; no job waits on another for it" {
+test "every job takes Zig's Maker for its own machine before its first zig build: kept by the machine, else the toolchain's when compiled on the same machine, else compiled in the job and kept on main; no job waits on another for it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -754,6 +754,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // preflight's (`preflight maker`, checks/maker.zig).
     try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      if: inputs.replay != 'true'\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        toolchain: ${{ inputs.toolchain }}\n");
     try contains(action, "          preflight maker machine\n");
+    try contains(action, "      run: preflight maker take --dir \"$RUNNER_TEMP/zig-maker\"\n");
     try contains(action, "      run: preflight maker compile --dir \"$RUNNER_TEMP/zig-maker\"\n");
     try contains(setup, "      run: preflight maker place --dir \"$RUNNER_TEMP/zig-maker\" --into \"$ZIG_GLOBAL_CACHE_DIR\"\n");
     // No shell names the machine or moves the Maker: Zig's account of the machine written into
@@ -761,16 +762,20 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // mode (warp's 49393059125).
     for ([_][]const u8{ "zig targets", "cksum", "awk ", "tar -", "cp -R", "chmod" }) |shell| try std.testing.expect(std.mem.find(u8, action, shell) == null);
     for ([_][]const u8{ zig, setup }) |text| try std.testing.expect(std.mem.find(u8, text, "zig targets") == null);
-    // The machine's own Maker first, kept by Zig's account of the machine; else compiled in the
-    // job, and kept on main for the next run's jobs on that machine.
+    // The machine's own Maker first, kept by Zig's account of the machine; else the one the
+    // toolchain carries, compiled where it was built (warp's ci 50079996026: a macOS shard that
+    // compiled its own ran out of its 7 minutes); else compiled in the job; and kept on main for
+    // the next run's jobs on that machine.
     const key = "        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}\n";
     const restored = std.mem.find(u8, action, "      uses: actions/cache/restore@") orelse return error.MissingRestore;
+    const taken = std.mem.find(u8, action, "    - name: Take the Maker the toolchain carries, when compiled on this machine\n") orelse return error.MissingTake;
     const compiled = std.mem.find(u8, action, "    - name: Compile Zig's Maker for this machine\n") orelse return error.MissingCompile;
     const kept = std.mem.find(u8, action, "      uses: actions/cache/save@") orelse return error.MissingSave;
-    try std.testing.expect(restored < compiled and compiled < kept);
+    try std.testing.expect(restored < taken and taken < compiled and compiled < kept);
+    try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && inputs.toolchain != ''\n      shell: bash\n      run: preflight maker take");
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, action, key));
-    try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true'\n      shell: bash\n      run: preflight maker compile");
-    try contains(action, "      if: always() && " ++ on_main ++ " && steps.compile.outcome == 'success'\n");
+    try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.take.outputs.taken != 'true'\n      shell: bash\n      run: preflight maker compile");
+    try contains(action, "      if: always() && " ++ on_main ++ " && (steps.take.outputs.taken == 'true' || steps.compile.outcome == 'success')\n");
     // The Maker is found before the caches it keys and placed in Zig's global cache before the
     // fetch, the first `zig build`.
     const found = std.mem.find(u8, setup, "    - uses: ./.preflight/.github/actions/maker\n").?;

@@ -1,5 +1,5 @@
 name: Zig's Maker
-description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
+description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else the one the toolchain carries when compiled on the same machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
 inputs:
   zig-version:
     description: The job's Zig, which keys the Maker's cache; master compiles its Maker at the job's first build, as every master build is another Zig
@@ -41,14 +41,22 @@ runs:
     # (six x86_64 ones in the family's runs on e01dad4), and a Maker compiled on one is of no use
     # on another: one compiled apart for the run served 20 of 149 x86_64 Linux jobs, while every
     # job waited for it and the macOS one queued for its runner (probe's ci 50044022920: the gate
-    # began at 14.2 of 19.7 minutes). A job that finds none kept compiles its own (about 80 s).
+    # began at 14.2 of 19.7 minutes). The toolchain carries the Maker of the machine it was built
+    # on (`preflight maker carry`, once a preflight commit and runner): a macOS job took the run's
+    # 24 times in 24, an ARM one 17 in 21. A job that finds none for its machine compiles its own
+    # (about 80 s; warp's ci 50079996026 ran a macOS shard out of its 7 minutes doing so).
+    - name: Take the Maker the toolchain carries, when compiled on this machine
+      id: take
+      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && inputs.toolchain != ''
+      shell: bash
+      run: preflight maker take --dir "$RUNNER_TEMP/zig-maker"
     - name: Compile Zig's Maker for this machine
       id: compile
-      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true'
+      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.take.outputs.taken != 'true'
       shell: bash
       run: preflight maker compile --dir "$RUNNER_TEMP/zig-maker"
     - name: Keep Zig's Maker for this machine
-      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.compile.outcome == 'success'
+      if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (steps.take.outputs.taken == 'true' || steps.compile.outcome == 'success')
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/zig-maker

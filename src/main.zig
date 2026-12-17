@@ -728,8 +728,24 @@ fn stdout(c: src.Context, text: []const u8) !void {
 fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
     const maker = checks.maker;
     const self = try maker.machine(c.a, c.io);
-    if (args.action != .machine and args.dir.len == 0) return error.MissingMakerDirectory;
+    if (args.action != .machine and args.action != .carry and args.dir.len == 0) return error.MissingMakerDirectory;
     switch (args.action) {
+        .carry => {
+            const timer: checks.phases.Timer = .begin(c, "maker");
+            const programs = try checks.roots.programs(c);
+            try maker.carry(c, env, args.zig_exe orelse "zig", programs, self);
+            try stdout(c, try c.a.print("Zig's Maker: carried beside {s}, compiled in {d} s, on {s}\n", .{ programs, @as(u64, @intFromFloat(timer.seconds(c))), self.name }));
+        },
+        .take => {
+            const taken = try maker.take(c, try checks.roots.programs(c), args.dir, self);
+            const line = switch (taken) {
+                .taken => try c.a.print("- Zig's Maker: the toolchain's, on {s}\n", .{self.name}),
+                .other => |other| if (other) |compiled_on| try c.a.print("- Zig's Maker: the toolchain's was compiled on {s}, this is {s}\n", .{ compiled_on.name, self.name }) else try c.a.print("- Zig's Maker: the toolchain carries none, on {s}\n", .{self.name}),
+            };
+            if (env.get("GITHUB_STEP_SUMMARY")) |path| try append(c, path, line);
+            try stdout(c, line);
+            if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, if (taken == .taken) "taken=true\n" else "taken=false\n");
+        },
         .machine => {
             const lines = try c.a.print("native={s}\nmachine={s}\n", .{ self.key, self.name });
             if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, lines) else try stdout(c, lines);

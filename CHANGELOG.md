@@ -88,6 +88,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The toolchain job's fetch compiles Zig's Maker first, from a build that asks for nothing, bounded by the job alone, and its tries then bound only the fetch: cold, the Maker is most of a first `zig build` (74 to 107 s on a hosted Windows runner), each try outlasted its 100 s limit compiling it and kept nothing, and warp's ci 50080053531 failed on its Windows toolchain job's "no answer in 100 s", twice.
 - A hardened-fuzz compile job no longer fails after its compile: it uploaded the campaign's report (`v` in the local cache) as the campaign's job does, found none, as the compile fuzzes nothing, and failed (relic's nightly 50059428287).
 - One compile that fails fails its own suites alone: each suite job compiled apart takes its own compiles' archives (`compiles` in its matrix entry) and its unpack refuses fewer (`preflight compiled unpack --count`), naming the compile, where every suite job of relic's nightly 50059428287 was skipped for its hardened-fuzz compile. The proof still needs every compile.
 - `compile_jobs` splits every suite compiled apart: a leg of the Linux legs' job by `linux` and the leg's mode, a machine's suite by `riscv64` or `freebsd`, as a runner's suite; it gave those one job each, where relic's Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19 minutes.

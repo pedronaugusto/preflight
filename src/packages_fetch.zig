@@ -4,8 +4,10 @@
 //! builds them, and the Zig master job) runs it first; every other job has `preflight fetch`.
 //! It configures the build it is given and builds nothing (`--list-steps`), as `preflight
 //! fetch` does: Zig fetches what that configuration asks for, and what it compiles to configure
-//! the build then finds made. A try that fails or outlasts its limit is made again, and the
-//! last one's words are the failure's. The tries together have a bound that fits the job's
+//! the build then finds made. Zig's Maker, which a cold first `zig build` compiles before it
+//! configures anything, is compiled first, from a blank build that asks for nothing, bounded only
+//! by the job's own limit (`compileMaker`). A try that fails or outlasts its limit is made again,
+//! and the last one's words are the failure's. The tries together have a bound that fits the job's
 //! limit (`held.fetchSeconds`, PREFLIGHT_JOB_TIMEOUT), so a network that is down ends the job by
 //! name, early. Std alone: run with `zig run`.
 const std = @import("std");
@@ -35,6 +37,7 @@ pub fn main(init: std.process.Init) !void {
     const within: std.Io.Duration = .fromSeconds(within_seconds);
     const one: std.Io.Duration = given.limit orelse .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
     const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
+    compileMaker(a, io, given.zig, init.environ_map);
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
     var said: []const u8 = "";
     var tries: usize = 0;
@@ -61,6 +64,23 @@ pub fn main(init: std.process.Init) !void {
         if (said.len == 0) said = try a.print("zig build ended {any} and said nothing", .{ran.term});
     }
     fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} of {d} tries within {d} s: {s}\n", .{ tries, held.attempts, within_seconds, said });
+}
+
+/// Zig's Maker compiled into the job's global cache by a build of nothing, which asks for no
+/// package: cold, it is most of a first `zig build` (74 to 107 s on a hosted Windows runner), and
+/// inside a try it outlasted the try's limit, sized for the network, and a try cut short keeps
+/// none of it, so every try compiled it again (warp's ci 50080053531: its Windows toolchain job's
+/// two tries each ended "no answer in 100 s" and failed the run). Here it is bounded by the job
+/// alone, and the tries are the network's.
+fn compileMaker(a: std.mem.Allocator, io: std.Io, zig: []const u8, env: *const std.process.Environ.Map) void {
+    const cwd = std.Io.Dir.cwd();
+    const blank = ".zig-cache/packages-fetch-maker";
+    cwd.deleteTree(io, blank) catch |err| fail("packages-fetch: {s} could not be cleared: {t}\n", .{ blank, err });
+    cwd.createDirPath(io, blank) catch |err| fail("packages-fetch: {s} could not be made: {t}\n", .{ blank, err });
+    defer cwd.deleteTree(io, blank) catch |err| std.debug.print("packages-fetch: {s} left behind ({t})\n", .{ blank, err });
+    cwd.writeFile(io, .{ .sub_path = blank ++ "/build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" }) catch |err| fail("packages-fetch: {s}/build.zig could not be written: {t}\n", .{ blank, err });
+    const ran = input.run(a, io, &.{ zig, "build", "--build-file", blank ++ "/build.zig", "--cache-dir", blank ++ "/.zig-cache", "--list-steps" }, env, .configure, .none) catch |err| fail("packages-fetch: {s} could not be run to compile Zig's Maker: {t}\n", .{ zig, err });
+    if (ran.term != .exited or ran.term.exited != 0) fail("packages-fetch: Zig's Maker could not be compiled, from a build that asks for nothing: {s}\n", .{std.mem.trim(u8, ran.stderr, " \t\r\n")});
 }
 
 fn parse(a: std.mem.Allocator, args: []const [:0]const u8) !Given {

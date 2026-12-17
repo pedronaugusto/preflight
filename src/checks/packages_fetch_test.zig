@@ -125,7 +125,9 @@ test "a network that answers nothing is tried again and ends the fetch at its bo
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    try tmp.dir.writeFile(io, .{ .sub_path = "stalled", .data = "#!/bin/sh\nexec sleep 60\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    // A network that answers nothing stalls the build that asks for packages, not the blank one
+    // that compiles Zig's Maker and asks for none.
+    try tmp.dir.writeFile(io, .{ .sub_path = "stalled", .data = "#!/bin/sh\ncase \"$*\" in *packages-fetch-maker*) exit 0;; esac\nexec sleep 60\n", .flags = .{ .permissions = .fromMode(0o755) } });
     const began = std.Io.Timestamp.now(io, .awake);
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "stalled" }), "--within", "3", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
     const took = began.durationTo(.now(io, .awake));
@@ -133,4 +135,28 @@ test "a network that answers nothing is tried again and ends the fetch at its bo
     try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, 2 of 3 tries within 3 s: no answer in ") != null);
     // One stalled zig alone would have run for 60 s.
     try std.testing.expect(took.toSeconds() < 30);
+}
+
+test "Zig's Maker is compiled before the tries and outside their limit: a cold first build longer than a try's limit fetches" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for zig is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // A zig whose first build compiles its Maker, longer than a try may take, and keeps it only
+    // once that build ends, as Zig does; a build that finds it made answers at once (warp's ci
+    // 50080053531: a Windows toolchain job's tries each ran out compiling it, and kept nothing).
+    const made = try std.Io.Dir.path.join(a, &.{ root, "maker-made" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "cold", .data = try a.print("#!/bin/sh\nif [ ! -f '{s}' ]; then sleep 4; touch '{s}'; fi\nexit 0\n", .{ made, made }), .flags = .{ .permissions = .fromMode(0o755) } });
+    const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "cold" }), "--limit", "2", "--within", "20", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
+    if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+    // The first try fetched: no try ran out.
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "no answer") == null);
+    try tmp.dir.access(io, "maker-made", .{});
+    // The blank build is gone.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/packages-fetch-maker", .{}));
 }

@@ -75,12 +75,32 @@ runs:
         zig_path=$(command -v zig)
         if [ "$RUNNER_OS" = Windows ]; then zig_path=$(cygpath -w "$zig_path"); fi
         echo "ZIG=$zig_path" >> "$GITHUB_ENV"
+    # A/B (scratch): on an x86_64 Windows job, Zig's caches go on a Dev Drive, a ReFS volume
+    # Defender scans asynchronously. reactor-tests' Debug compile took 56 s on windows-latest and
+    # 2 minutes in the SDK link job, against 10 s cross-compiled for x86_64-windows-gnu on a Mac.
+    - name: Make a Dev Drive for Zig's caches
+      if: runner.os == 'Windows' && runner.arch == 'X64' && inputs.cache-root == ''
+      shell: pwsh
+      run: |
+        $started = Get-Date
+        $vhd = Join-Path $env:RUNNER_TEMP 'zig-dev-drive.vhdx'
+        $volume = New-VHD -Path $vhd -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -Passthru | New-Partition -AssignDriveLetter -UseMaximumSize | Format-Volume -DevDrive -Confirm:$false -Force
+        $root = "$($volume.DriveLetter):\"
+        "PREFLIGHT_DEV_DRIVE=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        fsutil devdrv query "$($volume.DriveLetter):"
+        "Dev Drive $root made in $([int]((Get-Date) - $started).TotalSeconds) s"
     # Zig's own cache (what it builds for itself, the fetched packages) is kept apart from
     # the package's (.zig-cache, setup-zig's ZIG_LOCAL_CACHE_DIR), each cached on its own.
     - name: Keep Zig's own cache apart from the package's
       shell: bash
       run: |
         global="${RUNNER_TEMP}/zig-global"
+        # A/B (scratch): both caches on the Dev Drive where the job made one.
+        if [ -n "${PREFLIGHT_DEV_DRIVE:-}" ]; then
+          global="${PREFLIGHT_DEV_DRIVE}zig-global"
+          ZIG_LOCAL_CACHE_DIR="${PREFLIGHT_DEV_DRIVE}zig-local"
+          echo "ZIG_LOCAL_CACHE_DIR=$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
+        fi
         # A suite compiled apart: both caches under one root, the same for the compile and its jobs.
         if [ -n "$CACHE_ROOT" ]; then
           global="$CACHE_ROOT/global"

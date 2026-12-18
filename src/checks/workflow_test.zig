@@ -771,7 +771,9 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try contains(makers, "    if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('[\"ci\",\"release\",\"nightly\"]'), inputs.tier)\n");
     try contains(makers, "    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}\n");
     try contains(makers, "        run: preflight maker carry --into \"$RUNNER_TEMP/zig-maker-carried\"\n");
-    try contains(makers, "          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}\n          path: ${{ runner.temp }}/zig-maker-packed/toolchain.tar\n          retention-days: 90\n");
+    // The first under the runner kind's name, which the toolchain carries; the x86_64 Linux
+    // copies beside it under `-copy-<n>` (heldtoolchain_test: the six a member keeps by machine).
+    try contains(makers, "          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}${{ matrix.copy != 1 && format('-copy-{0}', matrix.copy) || '' }}\n          path: ${{ runner.temp }}/zig-maker-packed/toolchain.tar\n          retention-days: 90\n");
     try std.testing.expect(std.mem.find(u8, zig, "needs: [toolchain, makers") == null and std.mem.find(u8, zig, "makers]") == null);
     // A member's toolchain job joins the published one to the toolchain, before it keeps and
     // packs it, and leaves the toolchain as it is where none is published.

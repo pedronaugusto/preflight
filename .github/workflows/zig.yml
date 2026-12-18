@@ -191,11 +191,18 @@ jobs:
   # toolchain it publishes. A member's toolchain job takes it into the toolchain (the toolchain
   # action), and its jobs on the same machine take it from there (the maker action): a macOS
   # job took the run's Maker 24 times in 24 on e01dad4, an ARM one 17 in 21. No job waits on
-  # this one, a member's least: where none is published, a job compiles its own.
+  # this one, a member's least: where none is published, a job compiles its own. The x86_64
+  # Linux runners are machines of six CPU models or more (znver4 29%, znver3 23%, graniterapids
+  # 23%, znver5 12.5%, emeraldrapids 10%, icelake 2% of 48 jobs in eight member runs of 12-18),
+  # so that kind compiles one on six of them, `-copy-<n>` the five beside the first, each on
+  # whichever machine its job lands on: a member's toolchain job keeps each under its machine's
+  # key (the keep-maker action), which by that mix serves about 74% of x86_64 Linux jobs, against
+  # 22% for one (9 of 48 took it); a job that misses compiles its own in about 58 s, and each of
+  # the five costs preflight's run one job of about 79 s.
   makers:
     if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('["ci","release","nightly"]'), inputs.tier)
     needs: toolchain
-    name: Zig's Maker to publish (${{ matrix.runner }})
+    name: Zig's Maker to publish (${{ matrix.runner }}${{ matrix.copy != 1 && format(', copy {0}', matrix.copy) || '' }})
     runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -203,6 +210,19 @@ jobs:
     strategy:
       matrix:
         runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.ci-runners) }}
+        copy: [1]
+        # Each a combination of its own: `copy` is the matrix's, so none joins the first.
+        include:
+          - runner: linux-zig-${{ inputs.zig }}
+            copy: 2
+          - runner: linux-zig-${{ inputs.zig }}
+            copy: 3
+          - runner: linux-zig-${{ inputs.zig }}
+            copy: 4
+          - runner: linux-zig-${{ inputs.zig }}
+            copy: 5
+          - runner: linux-zig-${{ inputs.zig }}
+            copy: 6
     steps:
       - name: Install Zig (attempt 1/3)
         id: zig1
@@ -248,7 +268,7 @@ jobs:
         run: zig run .preflight/src/carry.zig -- pack "$RUNNER_TEMP/zig-maker-carried" "$RUNNER_TEMP/zig-maker-packed/toolchain.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}
+          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}${{ matrix.copy != 1 && format('-copy-{0}', matrix.copy) || '' }}
           path: ${{ runner.temp }}/zig-maker-packed/toolchain.tar
           retention-days: 90
           overwrite: true

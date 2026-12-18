@@ -11,6 +11,7 @@ const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const held = @import("../held/toolchain.zig");
 const toolchain_name = @import("../toolchain_name.zig");
+const maker = @import("maker.zig");
 const matrix = @import("matrix.zig");
 const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
 
@@ -239,7 +240,7 @@ test "no hosted step makes a path of a runner's label: the programs read its dir
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const files = [_][]const u8{ "workflows/zig.yml", "actions/toolchain/action.yml", "actions/prebuilt/action.yml", "actions/setup/action.yml", "actions/maker/action.yml", "actions/save/action.yml" };
+    const files = [_][]const u8{ "workflows/zig.yml", "actions/toolchain/action.yml", "actions/prebuilt/action.yml", "actions/setup/action.yml", "actions/maker/action.yml", "actions/save/action.yml", "actions/keep-maker/action.yml" };
     for (files) |path| {
         const text = try hosted(a, path);
         for ([_][]const u8{ ".preflight-bin/$", ".preflight-bin\"/$" }) |made| if (std.mem.find(u8, text, made) != null) {
@@ -350,6 +351,82 @@ test "a job puts on its path the one directory the toolchain's cache entry holds
     try std.testing.expect(two.term == .exited and two.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, two.stderr, "holds 2 directories") != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "github_path", .{}));
+}
+
+test "a job on the machine a published Maker was compiled on takes it from its machine's key, where the toolchain job keeps it" {
+    // Its shell is bash, which preflight's Windows suite has no promise of; the toolchain job
+    // that runs it is a Linux one.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const keep = try hosted(a, "actions/keep-maker/action.yml");
+    const restore = try stepWith(try hosted(a, "actions/maker/action.yml"), "Restore Zig's Maker for this machine");
+    // Kept under the key, and at the path, a job's maker action restores for its machine: its
+    // Zig and the machine `preflight maker machine` names, as the kept Maker's file names it.
+    const kept = try stepWith(keep, "Keep it for the jobs on its machine");
+    const looked = try stepWith(keep, "Look for this machine's Maker in the cache");
+    const as_kept = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, kept, "        key: ", "${{ matrix.runner }}", "${{ runner.temp }}"), "${{ steps.lay.outputs.zig }}", "ZIG"), "${{ steps.lay.outputs.native }}", "NATIVE");
+    const as_restored = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, restore, "        key: ", "${{ matrix.runner }}", "${{ runner.temp }}"), "${{ inputs.zig-version }}", "ZIG"), "${{ steps.native.outputs.native }}", "NATIVE");
+    try std.testing.expectEqualStrings(as_restored, as_kept);
+    try std.testing.expectEqualStrings(try given(a, kept, "        key: ", "", ""), try given(a, looked, "        key: ", "", ""));
+    for ([_][]const u8{ kept, looked, restore }) |step| try std.testing.expectEqualStrings("${{ runner.temp }}/zig-maker", try given(a, step, "        path: ", "", "${{ runner.temp }}"));
+    // A Maker carried from this machine, as preflight's run publishes it and the toolchain job
+    // unpacks it: laid where the job's restore puts it, each file with its mode, and named by
+    // the key this machine's job asks for.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const self = try maker.machine(a, io);
+    const runner = toolchain_name.Runner.host.directory();
+    const made = try std.Io.Dir.path.join(a, &.{ "from", runner, maker.carried, "o", "92b5f5c7" });
+    try tmp.dir.createDirPath(io, made);
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ made, "maker" }), .data = "program" });
+    try tmp.dir.setFilePermissions(io, try std.Io.Dir.path.join(a, &.{ made, "maker" }), .fromMode(0o755), .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ "from", runner, maker.carried_machine }), .data = try maker.machineFile(a, self) });
+    try tmp.dir.createDirPath(io, "temp");
+    const lay = try script(a, try stepWith(keep, "Lay the Maker where a job on its machine looks"));
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("RUNNER_TEMP", try std.Io.Dir.path.join(a, &.{ root, "temp" }));
+    try env.put("GITHUB_OUTPUT", try std.Io.Dir.path.join(a, &.{ root, "output" }));
+    try env.put("FROM", try std.Io.Dir.path.join(a, &.{ root, "from" }));
+    const laid = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = root }, .environ_map = &env });
+    if (laid.term != .exited or laid.term.exited != 0) std.debug.print("{s}", .{laid.stderr});
+    try std.testing.expect(laid.term == .exited and laid.term.exited == 0);
+    const output = try tmp.dir.readFileAlloc(io, "output", a, .limited(4096));
+    try std.testing.expect(std.mem.find(u8, output, try a.print("native={s}\n", .{self.key})) != null);
+    try std.testing.expect(std.mem.find(u8, output, try a.print("zig={s}\n", .{@import("builtin").zig_version_string})) != null);
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "temp/zig-maker/o/92b5f5c7/maker", .{})).permissions.toMode() & 0o777);
+    // A directory none was published into keeps nothing: no key, so neither cache step runs.
+    try tmp.dir.deleteFile(io, "output");
+    try env.put("FROM", try std.Io.Dir.path.join(a, &.{ root, "none" }));
+    const none = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = root }, .environ_map = &env });
+    try std.testing.expect(none.term == .exited and none.term.exited == 0);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "output", .{}));
+    for ([_][]const u8{ kept, looked }) |step| try std.testing.expect(std.mem.find(u8, step, "      if: steps.lay.outputs.native != ''") != null);
+}
+
+test "the x86_64 Linux Makers preflight's run publishes are the ones a member's toolchain job keeps, six of them" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const run = try hosted(a, "workflows/zig.yml");
+    const action = try hosted(a, "actions/toolchain/action.yml");
+    // Published: the first under the runner kind's name, five more under `-copy-<n>`, each its
+    // own job, on the x86_64 Linux runner kind alone.
+    const makers = run[std.mem.find(u8, run, "\n  makers:\n").?..][0..std.mem.find(u8, run[std.mem.find(u8, run, "\n  makers:\n").? + 1 ..], "\n  pinned:\n").?];
+    try std.testing.expect(std.mem.find(u8, makers, "        copy: [1]\n") != null);
+    for (2..7) |copy| try std.testing.expect(std.mem.find(u8, makers, try a.print("          - runner: linux-zig-${{{{ inputs.zig }}}}\n            copy: {d}\n", .{copy})) != null);
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, makers, "          - runner: "));
+    try std.testing.expect(std.mem.find(u8, makers, "          name: zig-maker-${{ inputs.preflight-ref }}-${{ matrix.runner }}${{ matrix.copy != 1 && format('-copy-{0}', matrix.copy) || '' }}\n") != null);
+    // Taken: the toolchain's own Maker is the first, the five copies fetched by those names, each
+    // kept, on the x86_64 Linux runner kind alone.
+    try std.testing.expect(std.mem.find(u8, action, "        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}\n      run: for copy in 2 3 4 5 6; do zig run .preflight/src/published_fetch.zig -- \"$NAME-copy-$copy\" \"$RUNNER_TEMP/preflight-makers/$copy\" --keep; done\n") != null);
+    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, action, "    - uses: ./.preflight/.github/actions/keep-maker\n      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')\n"));
+    try std.testing.expect(std.mem.find(u8, action, "        from: .preflight-bin\n") != null);
+    for (2..7) |copy| try std.testing.expect(std.mem.find(u8, action, try a.print("        from: ${{{{ runner.temp }}}}/preflight-makers/{d}\n", .{copy})) != null);
 }
 
 test "generate records the toolchain of the release a tag pins, reads it again offline, and lets it go under a commit pin, whose caller builds" {

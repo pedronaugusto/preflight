@@ -280,7 +280,11 @@ pub fn dev(b: *std.Build, _: type) void {
     const units: ?*std.Build.Step.Compile = if (part) |given| (if (given.holds(1)) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null) else null;
     if (units) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, false));
     const options = b.addOptions();
-    options.addOptionPathUntracked("root", package.path("."));
+    // The package's root, resolved: bay's development build names it as
+    // `<checkout>/.zig-cache/bay/../..`, which Zig keeps as written, and a replayed suite job,
+    // where bay never made `.zig-cache/bay`, could not open it (relic's arm replay, FileNotFound).
+    const package_root = std.Io.Dir.path.resolveAlloc(b.allocator, &.{ package.root.root_dir.path orelse ".", package.root.sub_path }) catch @panic("OOM");
+    options.addOptionPathUntracked("root", b.graph.cwdRelativePath(package_root));
     options.addOptionPathUntracked("zig_std", b.graph.path(.zig_lib, "std"));
     // The run's global Zig cache, for a test whose `HOME` is a directory of its own: Zig finds its
     // global cache under `HOME`, which would leave the test's builds one that is empty.

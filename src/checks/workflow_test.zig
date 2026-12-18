@@ -1186,3 +1186,10 @@ fn stepCondition(text: []const u8, start: []const u8) ![]const u8 {
     const opened = std.mem.findLast(u8, text[0..at], "\n    - ") orelse return error.TestExpectedFind;
     return following(text[opened..at], "      if: ");
 }
+
+test "the package root the tests are given is resolved: no `..` that a replayed job, with no `.zig-cache/bay`, could not walk" {
+    // bay's development build names preflight's root `<checkout>/.zig-cache/bay/../..`, and relic's
+    // arm replay, holding no `.zig-cache/bay`, could not open such a path (FileNotFound).
+    var parts = std.mem.tokenizeAny(u8, root, "/\\");
+    while (parts.next()) |part| try std.testing.expect(!std.mem.eql(u8, part, ".."));
+}

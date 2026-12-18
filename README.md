@@ -804,7 +804,9 @@ that needs more: one that names a path in none of these, that waits on a step wh
 outside the caches (an install, so give an example `b.tmpPath()` to run in and not `zig-out`),
 that makes or captures what another step reads, that checks a snapshot or that expects a signal.
 A path compiled into a test binary (`addOptionPath`) is the compile job's, which no replay can
-change: hand it to the run instead, as `--preflight-env=NAME=` does.
+change: hand it to the run instead, as `--preflight-env=NAME=` does. A path that must be baked is
+baked resolved: bay's development build names the package's root `.zig-cache/bay/../..`, which
+Zig keeps as written, and a replayed job, where bay never made `.zig-cache/bay`, cannot walk it.
 
 A test machine's suite (`shards.riscv64`, `shards.freebsd`) compiles apart once it is sharded,
 whether or not the package sets `compile_timeout_minutes`: its compile makes the machine's kernel

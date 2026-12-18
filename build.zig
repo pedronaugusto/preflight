@@ -76,18 +76,20 @@ pub fn build(b: *std.Build) void {
 /// and part 6 to 15.4: eight tests moved, the Windows parts each about 13 minutes warm (the jobs'
 /// own times outside their tests, part 4's at the others', as its suite's compile missed its
 /// runner's cache) and every Linux job 10 or less. A Windows part a cold compile cache meets (part
-/// 4's: 3 minutes more) is near 16. A seventh part since, sized for the slowest runner the jobs
-/// commonly land on: the same tests' times on 20 Windows jobs of nightlies 50337632336, 50364397877
-/// and 50364692966 put the CPU models at znver5 1.00, znver4 1.35, graniterapids 1.37,
-/// emeraldrapids 1.42, icelake_server 1.56 and znver3 1.66 (7 of 31 x64 Windows jobs), and part 5,
-/// the heaviest (443 s of tests on a znver5), ran out of its job's time on a znver3 in 50364397877
-/// and took 16.7 minutes on an icelake_server when run again. Eleven tests moved into a new part 5,
-/// from parts 2, 3, 5 and 6 (the last two now 6 and 7): each Windows part's tests 273 to 320 s on a
-/// znver5, 453 to 531 on a znver3, where a job's time outside its tests is about 300 s, so 14
-/// minutes, 17 with a cold compile cache. On Linux the new part joins the lightest job, the release
-/// legs' (607 s at most), about 160 s more on a znver3; the others give tests up. A test added to
-/// integration.zig joins a part here, which a test in checks.zig holds every one of them to. Only
-/// the part that holds the test a warm run serves runs it.
+/// 4's: 3 minutes more) is near 16. A seventh part since, as part 5, the heaviest (443 s of tests
+/// on a znver5), ran out of its job's time on a znver3 in nightly 50364397877. The runners' CPU
+/// models take the same tests in different times (each test's last time, about 600 of them in
+/// nightlies 50337632336, 50364397877, 50364692966 and 50391298478): on Windows znver5 1.00,
+/// graniterapids 1.12, znver4 1.20, emeraldrapids 1.23, znver3 1.41 and icelake_server 1.45, on
+/// Linux znver3 1.48 at most. Each test counts at its slowest in the nightlies of these tests
+/// (50364692966 and 50391298478), brought to a znver5's time, as a cold compile cache, which any
+/// change to build.zig brings, makes some far longer (the check of each option value took 24 s warm
+/// on an emeraldrapids and 307 s cold on a znver3); one test moved, from part 5 to 6. Each Windows
+/// part's tests are then 372 to 445 s on a znver5 and at most 627 on a znver3, where a job's time
+/// outside its tests is about 300 s: 15.5 minutes. On Linux the release legs' job holds parts 4 and
+/// 5, 869 s in 50391298478. A test added to integration.zig joins a part here, which a test in
+/// checks.zig holds every one of them to. Only the part that holds the test a warm run serves runs
+/// it.
 const SuitePart = struct { name: []const u8, part: u8 };
 const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "a fixture's cleanup removes its link to the packages and leaves the packages" },
@@ -157,7 +159,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },
     .{ .part = 6, .name = "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" },
     .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
-    .{ .part = 5, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
+    .{ .part = 6, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 3, .name = "the watchdog fails a stalled test by name and phase" },
     .{ .part = 2, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does" },
     .{ .part = 2, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },

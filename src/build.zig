@@ -447,8 +447,8 @@ const Steps = struct {
         // only then do the source checks join `test` and `ci` here, beside the tests, not before
         // them: a red one still runs the suite, and the step reports and fails on each.
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
-        // What a suite's job's `ci-test` runs, which a compile apart records for it.
-        const replayed = b.allocator.dupe(*std.Build.Step, config.tests.dependencies.items) catch @panic("OOM");
+        // What a suite's job runs, which a compile apart records for it (`Recorded`).
+        const replayed: Recorded = .of(b, config, steps.profile_options);
         const kept = testsOnly(b, steps.tests_only, config, steps.compile_only, steps.compile_part, &steps.away_runs);
         if (!steps.profile_options.runAgain()) for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
@@ -486,22 +486,24 @@ const Steps = struct {
         return test_steps.items;
     }
 
-    /// In a compile job (`-Dci-recorded`), records the runs of `tests` and of `arguments`, and the
-    /// setup step's, for its suite's jobs to replay with no Zig (`recording.zig`).
+    /// In a compile job (`-Dci-recorded`), records the runs of `recorded` and of `arguments`, and
+    /// the setup step's, for its suite's jobs to replay with no Zig (`recording.zig`), each by a
+    /// run the step the compile job's build runs depends on (`Recorded.step`).
     /// `kept`: this compile job's share of its suite's compiles (`-Dci-compile-part`), whose runs
     /// alone it records, its first share the rest's and the setup step's too.
-    fn recordRuns(steps: Steps, b: *std.Build, package: *std.Build, executable: Tool, tests: []const *std.Build.Step, arguments: *std.Build.Step, kept: ?recording.Kept) void {
+    fn recordRuns(steps: Steps, b: *std.Build, package: *std.Build, executable: Tool, recorded: Recorded, arguments: *std.Build.Step, kept: ?recording.Kept) void {
         if (!steps.compile_only) return;
         const dir = steps.recorded orelse return;
-        const roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ tests, &.{arguments} }) catch @panic("OOM");
-        const machine = recording.add(b, package, steps.tests_only, roots, executable, b.pathJoin(&.{ dir, "tests" }), null, kept);
+        const step = recorded.step orelse steps.tests_only;
+        const roots = std.mem.concat(b.allocator, *std.Build.Step, &.{ recorded.tests, &.{arguments} }) catch @panic("OOM");
+        const machine = recording.add(b, package, step, roots, executable, b.pathJoin(&.{ dir, "tests" }), null, kept);
         if (kept) |share| if (share.index != 0) return;
         const name = steps.recorded_setup orelse return;
         const setup = b.top_level_steps.get(name) orelse {
-            steps.tests_only.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
+            step.dependOn(&b.addFail(b.fmt("-D{s}={s}: the build has no such step", .{ recording.setup_option, name })).step);
             return;
         };
-        _ = recording.add(b, package, steps.tests_only, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine, null);
+        _ = recording.add(b, package, step, &.{&setup.step}, executable, b.pathJoin(&.{ dir, "setup" }), machine, null);
     }
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
@@ -732,6 +734,25 @@ fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Ste
     }
     return false;
 }
+
+/// What a compile apart records for its suite's job (`Steps.recordRuns`), read before `testsOnly`
+/// leaves the step its compiles alone: the runs of the step the build runs, and that step, where
+/// it is not `ci-test` (null). The ThreadSanitizer run's build (`-Dci-tsan`) runs the package's
+/// own step for it in place of `ci-test` where it names one (`Hardened.tsan_step`,
+/// `hardened.testsAlone`). Its compile recorded `ci-test`'s runs, which that build never ran:
+/// parley's `unit` compile recorded nothing, and its job found no runs to replay (nightly
+/// 50303159764), where strand's, whose step is its tests, replayed.
+const Recorded = struct {
+    step: ?*std.Build.Step,
+    tests: []const *std.Build.Step,
+
+    fn of(b: *std.Build, config: Config, options: hardened.Options) Recorded {
+        const given: ?Hardened = if (options.tsan) config.hardened else null;
+        const top = if (given) |profile| b.top_level_steps.get(profile.tsan_step) else null;
+        const own: ?*std.Build.Step = if (top) |found| (if (&found.step == config.tests) null else &found.step) else null;
+        return .{ .step = own, .tests = b.allocator.dupe(*std.Build.Step, (own orelse config.tests).dependencies.items) catch @panic("OOM") };
+    }
+};
 
 /// The steps whose tests run under preflight's runner, with its bound, shards and records: the
 /// tests and the fuzz step (`roots`), and the step the ThreadSanitizer run takes, which may hold

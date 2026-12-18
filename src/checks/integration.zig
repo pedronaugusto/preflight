@@ -2732,75 +2732,83 @@ test "the Linux legs' job replays each leg its compiles recorded, the hardened a
     try checkout.dir.access(io, ".zig-cache/preflight-pages/coverage.txt", .{});
 }
 
-test "the ThreadSanitizer job replays the runs its compile recorded, with no Zig, as a suite job does" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
+test "the ThreadSanitizer job replays the runs its compile recorded, with no Zig, as a suite job does, where its step is the tests and where it is a step of the package's own" {
     // Where Zig ships ThreadSanitizer's runtime (`hardened.sanitized`).
     if ((builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) or (builtin.target.cpu.arch != .x86_64 and builtin.target.cpu.arch != .aarch64)) return error.SkipZigTest;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try fixture(a, tmp.dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = replayed_sample });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, replayed_build, ".{ .tests = step }", ".{ .tests = step, .hardened = .{ .fuzz_step = null } }") });
-    const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
-    const wired = try std.mem.replaceOwned(u8, a, manifest, ".dependencies = ", ".dependencies = .{}, .dev_dependencies = ");
-    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, a, wired, ", .lazy = true", "") });
-    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
-    var carried = std.testing.tmpDir(.{});
-    defer carried.cleanup();
-    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
-    var env = try std.testing.environ.createMap(a);
-    defer env.deinit();
-    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "PREFLIGHT_RECORD", "PREFLIGHT_RECORD_SUITE", "PREFLIGHT_THEN", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
-    try env.put("PREFLIGHT_SETUP", "false");
-    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
-    try env.put("STEP", "hardened-tsan");
-    var compile = try env.clone(a);
-    try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
-    try compile.put("PREFLIGHT_RECORD", "true");
-    try compile.put("BAY", try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a));
-    try compile.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "local" }));
-    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
-    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
-    try std.testing.expect(command.succeeded(compiled));
-    try carried.dir.access(io, "preflight-runs/0/tests/00000.json", .{});
-    var moved = std.testing.tmpDir(.{});
-    defer moved.cleanup();
-    const archive_dir = try moved.dir.realPathFileAlloc(io, ".", a);
-    const archive = try std.Io.Dir.path.join(a, &.{ archive_dir, "compiled-tsan-1.tar" });
-    const packed_root = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "pack", "--root", cache_root, "--out", archive } });
-    try std.testing.expect(command.succeeded(packed_root));
-    for ([_][]const u8{ "local", "preflight-runs" }) |sub| try carried.dir.deleteTree(io, sub);
-    const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
-    if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
-    try std.testing.expect(command.succeeded(unpacked));
-    const carried_files = try filesUnder(a, carried.dir, "local");
-    var checkout = std.testing.tmpDir(.{ .iterate = true });
-    defer checkout.cleanup();
-    try copyCheckout(a, tmp.dir, checkout.dir);
-    // The job: no Zig on its path or named by ZIG, so any build it started would fail.
-    var job = try env.clone(a);
-    try job.put("BUILD_ARGS", "-Dci-lint=false");
-    try job.put("PREFLIGHT_REPLAY", "true");
-    try job.put("ZIG", try std.Io.Dir.path.join(a, &.{ archive_dir, "no-zig", "zig" }));
-    try carried.dir.createDirPath(io, "empty-global");
-    try job.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "empty-global" }));
-    try pathWithoutZig(a, &job);
-    const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
-    const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
-    const whole = command.succeeded(replayed) and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
-    if (!whole) std.debug.print("{s}\n", .{said});
-    try std.testing.expect(whole);
-    // No build ran: the local cache holds the files the unpack left and no other, where a
-    // configure or a compile writes its own.
-    try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));
+    // The package names a step of its own for ThreadSanitizer, holding a run of the tests, or
+    // not: parley's `unit` (nightly 50303159764) compiled apart recorded `ci-test`'s runs, which
+    // the ThreadSanitizer run's build never ran, and its job found none to replay.
+    for ([_]bool{ false, true }) |own_step| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const io = std.testing.io;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try fixture(a, tmp.dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = replayed_sample });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+        const profile = if (own_step) ".{ .fuzz_step = null, .tsan_step = \"unit\" }" else ".{ .fuzz_step = null }";
+        const configured = try std.mem.replaceOwned(u8, a, replayed_build, ".{ .tests = step }", try a.print(".{{ .tests = step, .hardened = {s} }}", .{profile}));
+        const unit = "    step.dependOn(&run.step);\n    const unit = b.step(\"unit\", \"Run the sample's unit tests\");\n    unit.dependOn(&run.step);\n";
+        try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = if (own_step) try std.mem.replaceOwned(u8, a, configured, "    step.dependOn(&run.step);\n", unit) else configured });
+        const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
+        const wired = try std.mem.replaceOwned(u8, a, manifest, ".dependencies = ", ".dependencies = .{}, .dev_dependencies = ");
+        try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, a, wired, ", .lazy = true", "") });
+        const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+        var carried = std.testing.tmpDir(.{});
+        defer carried.cleanup();
+        const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+        var env = try std.testing.environ.createMap(a);
+        defer env.deinit();
+        for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "PREFLIGHT_RECORD", "PREFLIGHT_RECORD_SUITE", "PREFLIGHT_THEN", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+        try env.put("PREFLIGHT_SETUP", "false");
+        try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+        try env.put("STEP", "hardened-tsan");
+        var compile = try env.clone(a);
+        try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
+        try compile.put("PREFLIGHT_RECORD", "true");
+        try compile.put("BAY", try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a));
+        try compile.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "local" }));
+        const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
+        if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+        try std.testing.expect(command.succeeded(compiled));
+        try carried.dir.access(io, "preflight-runs/0/tests/00000.json", .{});
+        var moved = std.testing.tmpDir(.{});
+        defer moved.cleanup();
+        const archive_dir = try moved.dir.realPathFileAlloc(io, ".", a);
+        const archive = try std.Io.Dir.path.join(a, &.{ archive_dir, "compiled-tsan-1.tar" });
+        const packed_root = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "pack", "--root", cache_root, "--out", archive } });
+        try std.testing.expect(command.succeeded(packed_root));
+        for ([_][]const u8{ "local", "preflight-runs" }) |sub| try carried.dir.deleteTree(io, sub);
+        const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
+        if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
+        try std.testing.expect(command.succeeded(unpacked));
+        const carried_files = try filesUnder(a, carried.dir, "local");
+        var checkout = std.testing.tmpDir(.{ .iterate = true });
+        defer checkout.cleanup();
+        try copyCheckout(a, tmp.dir, checkout.dir);
+        // The job: no Zig on its path or named by ZIG, so any build it started would fail.
+        var job = try env.clone(a);
+        try job.put("BUILD_ARGS", "-Dci-lint=false");
+        try job.put("PREFLIGHT_REPLAY", "true");
+        try job.put("ZIG", try std.Io.Dir.path.join(a, &.{ archive_dir, "no-zig", "zig" }));
+        try carried.dir.createDirPath(io, "empty-global");
+        try job.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "empty-global" }));
+        try pathWithoutZig(a, &job);
+        const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
+        const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
+        const whole = command.succeeded(replayed) and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
+        if (!whole) std.debug.print("{s}\n", .{said});
+        try std.testing.expect(whole);
+        // No build ran: the local cache holds the files the unpack left and no other, where a
+        // configure or a compile writes its own.
+        try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));
+    }
 }
 
 /// The package in `from` as a job checks it out into `to`: no cache, no package extracted.

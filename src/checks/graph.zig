@@ -32,9 +32,14 @@ test "a package's graph is fetched where one of its extra checks runs the consum
 
 /// Fetches each pin of the graph of the package in the context's directory that `global`, Zig's
 /// global cache, lacks, a lazy one excepted, until it holds the graph whole; returns how many.
-/// Each fetch is bounded and tried again (`command.retry`), in the package's directory and the
-/// context's environment, whose Zig keeps what it fetches in `global`. A fetch that leaves its pin missing, as a source whose
-/// bytes hash otherwise does, ends it, named.
+/// Each pin is fetched as the one dependency of a scratch build (`zig build --fetch`), never
+/// by `zig fetch <url>`: Zig 0.17's `zig fetch` prints an archive's hash with its one top
+/// directory taken away but keeps that directory in the copy it stores, so every later build
+/// with no unpacked copy of its own unpacks other content and refuses the pin, and a hosted
+/// job's saved store carries that copy to every run after. A build's fetch stores the package
+/// as it hashes it. Each fetch is bounded and tried again (`command.retry`), in the context's
+/// environment, whose Zig keeps what it fetches in `global`. A fetch that leaves its pin
+/// missing, as a source whose bytes hash otherwise does, ends it, named.
 pub fn fetch(c: src.Context, global: std.Io.Dir) !usize {
     const root = try seam.packageFile(c.io, c.directory(), "build.zig.zon", c.a);
     var asked: std.array_hash_map.String(void) = .empty;
@@ -43,13 +48,40 @@ pub fn fetch(c: src.Context, global: std.Io.Dir) !usize {
         if (graph.missing.len == 0) return asked.count();
         for (graph.missing) |pin| {
             if ((try asked.getOrPut(c.a, pin.hash)).found_existing) {
-                c.report("preflight: zig fetch {s} left no package {s} in Zig's package store, which {s} pins it as\n", .{ pin.url, pin.hash, pin.by });
+                c.report("preflight: {s} left no package {s} in Zig's package store, which {s} pins it as\n", .{ pin.url, pin.hash, pin.by });
                 return error.FetchedPackageMissing;
             }
-            command.retry(c, "fetch", &.{ c.zig, "fetch", pin.url }) catch |err| {
+            fetchPin(c, pin.url, pin.hash) catch |err| {
                 c.report("preflight: {s}, pinned by {s}, could not be fetched ({t})\n", .{ pin.url, pin.by, err });
                 return err;
             };
         }
     }
+}
+
+/// Where a pin's scratch build is made, under the package's directory, and removed after.
+pub const scratch = ".zig-cache/preflight-fetch";
+const scratch_name = "preflight_fetch";
+
+/// `url`, pinned as `hash`, fetched by a build whose one dependency it is: Zig checks the bytes
+/// against the hash and keeps them in its store as hashed.
+fn fetchPin(c: src.Context, url: []const u8, hash: []const u8) !void {
+    const dir = c.directory();
+    try dir.deleteTree(c.io, scratch);
+    try dir.createDirPath(c.io, scratch);
+    defer dir.deleteTree(c.io, scratch) catch |err| c.report("preflight: {s} is left in the package ({t})\n", .{ scratch, err });
+    var build = try dir.openDir(c.io, scratch, .{});
+    defer build.close(c.io);
+    try build.writeFile(c.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
+    try build.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest(c.a, url, hash) });
+    var at = c;
+    at.dir = .of(build);
+    try command.retry(at, "fetch", &.{ c.zig, "build", "--fetch" });
+}
+
+/// The scratch build's manifest: its one dependency `url` pinned as `hash`, and the fingerprint
+/// Zig asks of its name (the checksum of the name above an id).
+fn manifest(a: std.mem.Allocator, url: []const u8, hash: []const u8) ![]const u8 {
+    const fingerprint = (@as(u64, std.hash.Crc32.hash(scratch_name)) << 32) | 1;
+    return a.print(".{{ .name = .{s}, .version = \"0.0.0\", .fingerprint = 0x{x}, .paths = .{{\"\"}}, .dependencies = .{{ .pinned = .{{ .url = \"{f}\", .hash = \"{f}\" }} }} }}\n", .{ scratch_name, fingerprint, std.zig.fmtString(url), std.zig.fmtString(hash) });
 }

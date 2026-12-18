@@ -186,6 +186,11 @@ fetches for a consumer, every package at the revision each manifest pins, and fa
 holds one at two revisions, which bay's selection of one hides. It reads that graph from Zig's
 package store and fetches nothing: `fetch-consumer`, which it waits on, fetches what the store
 lacks, as `preflight fetch` has in a hosted job, so after it the check needs no network.
+It fetches each pin as the one dependency of a scratch build (`zig build --fetch`), never by
+`zig fetch <url>`, which keeps an archive whose files sit under one top directory with that
+directory in the copy it stores, under the hash of the tree without it: a later build with
+nothing unpacked takes that copy and refuses the pin, and a hosted job's saved store carries
+it to every run after.
 
 A package with optional features lists the configurations it promises once, as
 `configurations` in `ci/workflow.json`, and both checks read it: the consumer check builds a

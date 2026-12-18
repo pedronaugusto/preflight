@@ -169,6 +169,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 2, .name = "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" },
     .{ .part = 4, .name = "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" },
     .{ .part = 4, .name = "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes" },
+    .{ .part = 4, .name = "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and coverage runs make: a file two modules of the hardened build hold fails it, where the plain build passes" },
     .{ .part = 4, .name = "the hardened campaign on the tests fuzzes the package's property tests alone, as the fuzz job does, and runs no other test of the suite, not even one beside a property" },
     .{ .part = 3, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 4, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },

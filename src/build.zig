@@ -429,6 +429,7 @@ const Steps = struct {
             check.dependOn(&run.step);
         }
         steps.optionsCompile(b, package, executable, check);
+        hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
         objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .check = own_check, .semantic = steps.semantic, .tool = executable });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);

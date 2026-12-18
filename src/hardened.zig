@@ -129,6 +129,36 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     } else tsan_step.dependOn(&tsan.step);
 }
 
+/// `check`'s analysis of the builds the profile's runs make (`-Dci-semantic`, emitting nothing):
+/// `ci-check` run again as the hardened, fuzzing, ThreadSanitizer and coverage runs run the
+/// build, each where this host runs it. Each wires the tests' graphs as the plain build does
+/// not, and a graph only it builds broke only its job: shakedown's hardened tests held one file
+/// in two modules, its own and the quarantine the runner imports (tycho-30), which no `check`
+/// compiled. `options` are this build's: a build run again is one of them, and checks nothing.
+pub fn checkGraphs(b: *std.Build, package: *std.Build, profile: ?Profile, options: Options, check: *std.Build.Step) void {
+    if (options.runAgain()) return;
+    // An option no command line gives fails the runs `add` makes; analysis leaves it to them.
+    const given = forwarded(b) orelse return;
+    const host = b.graph.host.result;
+    const fuzzes = if (profile) |each| each.fuzz_step != null and host.os.tag != .windows and @bitSizeOf(usize) == 64 else false;
+    const Graph = struct { args: []const []const u8, runs: bool };
+    for ([_]Graph{
+        .{ .args = &.{"-Dci-hardened=true"}, .runs = profile != null },
+        .{ .args = &.{ "-Dci-hardened=true", "-Dci-fuzzing=true" }, .runs = fuzzes },
+        .{ .args = &.{ "-Dci-hardened=true", "-Dci-tsan=true" }, .runs = profile != null and sanitized(host) },
+        .{ .args = &.{"-Dci-coverage=true"}, .runs = true },
+    }) |graph| {
+        if (!graph.runs) continue;
+        const run = again(b, package, std.mem.concat(b.allocator, []const u8, &.{ &.{"ci-check"}, graph.args, &.{ "-Dci-lint=false", "-Dci-bench-smoke=false" } }) catch @panic("OOM"));
+        // As this build analyzes or compiles its own objects, where it was told; else analysis.
+        if (!b.user_input_options.contains("ci-semantic")) run.addArg("-Dci-semantic=true");
+        for (given) |arg| run.addArg(arg);
+        run.setCwd(package.path("."));
+        run.has_side_effects = true;
+        check.dependOn(&run.step);
+    }
+}
+
 /// The step a run of the build again runs for `name`: `ci-test`, the tests alone, where `name`
 /// is the package's tests step, which runs the source checks beside them; any other step as
 /// named. The source checks are the source checks job's, not each hardened run's.

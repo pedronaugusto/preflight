@@ -102,7 +102,12 @@ fails `zig build check` (`bay check`) and not only `test`'s smoke run. With them
 release tier's cross compiles: `check` runs `ci-check` for every configured target, as those
 hosted jobs do, so a test behind another system's branch, a Linux-only body on a Mac, fails
 on the machine at hand rather than first in the hosted run. A build that takes `-Dtarget`
-gets them. One that defines `check` before `addCi` keeps its own, with these added, and one
+gets them. It also analyzes (`-Dci-semantic`, emitting nothing) the builds the
+profile's runs make, each where the machine runs it: `ci-check` run again as the hardened,
+fuzzing, ThreadSanitizer and coverage runs run the build, which wire the tests' graphs as the
+plain build does not. A test module and the quarantine the hardened runner imports holding one
+file, as shakedown's did, fails `check` and not first the hardened job. Each costs seconds where
+the plain build is compiled (3 to 4 on preflight warm, 12 to 15 cold). One that defines `check` before `addCi` keeps its own, with these added, and one
 without gets preflight's. Each target is a build of its own, which takes every core unless
 `PREFLIGHT_JOBS=N` holds it to N jobs (`-jN`): `-j` given to the outer build cannot reach it,
 since Zig reads `-j` after the build script has made its steps. A planned job leaves them to the

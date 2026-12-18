@@ -1857,6 +1857,40 @@ test "the semantic check leaves unnamed a public declaration a target conditiona
     try std.testing.expect(command.succeeded(result));
 }
 
+test "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and coverage runs make: a file two modules of the hardened build hold fails it, where the plain build passes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // tycho-30's (shakedown df14904): a test module imports a file by path, and its graph holds
+    // a `shakedown` that imports it too. The plain build never analyzes that `shakedown`; the
+    // hardened build's runner imports it as its quarantine, and Zig refuses the file's two
+    // modules. No `check` analyzed the hardened build, so only the hardened job failed.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/shared.zig", .data = "pub const word = 1;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/quarantine.zig", .data = "pub const alloc = @import(\"real\").alloc;\npub const shared = @import(\"shared.zig\");\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/own.zig", .data = "const shared = @import(\"shared.zig\");\ntest \"shared\" {\n    try @import(\"std\").testing.expectEqual(1, shared.word);\n}\n" });
+    const run_line = "step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++
+        \\    if (b.lazyDependency("shakedown", .{ .target = target, .optimize = optimize })) |shakedown| {
+        \\        const quarantine = b.createModule(.{ .root_source_file = b.path("src/quarantine.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "real", .module = shakedown.module("shakedown") }} });
+        \\        const own = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/own.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = quarantine }} }) });
+        \\        step.dependOn(&b.addRunArtifact(own).step);
+        \\    }
+        \\
+    );
+    const plain = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dci-lint=false" });
+    if (!command.succeeded(plain)) std.debug.print("{s}\n", .{plain.stderr});
+    try std.testing.expect(command.succeeded(plain));
+    const result = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false" });
+    const named = std.mem.find(u8, result.stderr, "src/shared.zig") != null and std.mem.find(u8, result.stderr, "preflight_quarantine") != null;
+    if (command.succeeded(result) or !named) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(named);
+}
+
 test "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

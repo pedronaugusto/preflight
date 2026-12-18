@@ -70,7 +70,12 @@ pub fn build(b: *std.Build) void {
 /// plain one (the project's compiled glint rules 279 s against 181 s): counted at their plain
 /// times, parts 1 and 2 ran hardened-tsan's tests past 13 minutes and out of its job's time in
 /// 50246776658. Each job's time outside its tests is measured with it. Eight tests moved, the
-/// fewest that bring hardened-tsan's tests to 10 minutes and every other job to 14.5 or less. A test
+/// fewest that bring hardened-tsan's tests to 10 minutes and every other job to 14.5 or less.
+/// Dealt again by nightly 50305039379's times, where 0.20.2's tests ran Windows part 4 out of its
+/// job's time (its tests 13 minutes, its counts never started) and part 6 to 15.4: eight tests
+/// moved, the Windows parts each about 13 minutes warm (the jobs' own times outside their tests,
+/// part 4's at the others', as its suite's compile missed its runner's cache) and every Linux job
+/// 10 or less. A Windows part a cold compile cache meets (part 4's: 3 minutes more) is near 16. A test
 /// added to integration.zig joins a part here, which a test in checks.zig holds every one of them
 /// to. Only the part that holds the test a warm run serves runs it.
 const SuitePart = struct { name: []const u8, part: u8 };
@@ -87,7 +92,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "lint names once a selected file no module of the build compiles, where it imports a module" },
     .{ .part = 4, .name = "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" },
     .{ .part = 1, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" },
-    .{ .part = 2, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
+    .{ .part = 1, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
     .{ .part = 6, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
     .{ .part = 5, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 3, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
@@ -181,11 +186,11 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 6, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
-    .{ .part = 4, .name = "owner cross objects retain SDK declarations and validate every artifact" },
-    .{ .part = 6, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
+    .{ .part = 5, .name = "owner cross objects retain SDK declarations and validate every artifact" },
+    .{ .part = 5, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
     .{ .part = 4, .name = "owner caller regeneration replaces stale pin without a consumer planner" },
     .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework" },
-    .{ .part = 6, .name = "toolchain measuring builds without executing and injects shakedown for a consumer" },
+    .{ .part = 5, .name = "toolchain measuring builds without executing and injects shakedown for a consumer" },
     .{ .part = 4, .name = "a package developed with bay runs the gate from dev, and its consumers fetch none of it" },
     .{ .part = 4, .name = "toolchain hardened preserves test allocator ownership and detects write after free" },
     .{ .part = 1, .name = "the hardened run backs the test allocator with shakedown's quarantine: a read after free faults at the line" },
@@ -210,23 +215,23 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
     .{ .part = 6, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" },
     .{ .part = 1, .name = "a coverage build runs the tests the package gives preflight alone: no other test of its `test` step, and no source check" },
-    .{ .part = 2, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" },
+    .{ .part = 5, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" },
     .{ .part = 6, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
     .{ .part = 6, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },
     .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too" },
     .{ .part = 5, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
     .{ .part = 4, .name = "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran" },
     .{ .part = 3, .name = "the ThreadSanitizer job replays the runs its compile recorded, with no Zig, as a suite job does, where its step is the tests and where it is a step of the package's own" },
-    .{ .part = 6, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
+    .{ .part = 4, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
     .{ .part = 6, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" },
     .{ .part = 6, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 4, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },
     .{ .part = 5, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
     .{ .part = 3, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" },
-    .{ .part = 6, .name = "an extra check's build takes the preflight the lint's was given, and compiles none" },
+    .{ .part = 1, .name = "an extra check's build takes the preflight the lint's was given, and compiles none" },
     .{ .part = 1, .name = "a prebuilt preflight lists what the API roots leave unnamed in a cached run: made once under Zig's lock, and again when a source changes" },
-    .{ .part = 2, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
+    .{ .part = 1, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
     .{ .part = 6, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own" },
 };
 

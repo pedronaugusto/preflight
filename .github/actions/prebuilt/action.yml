@@ -1,13 +1,55 @@
 name: preflight's prebuilt checks
-description: Put the checks and bay the toolchain job built for this runner on the path, each program executable; Zig on the path and preflight checked out at .preflight first, as `zig run` unpacks them
+description: Put the checks and bay the toolchain job built for this runner on the path, each program executable; taken from the toolchain job's cache entry, else from its artifact, where Zig on the path and preflight checked out at .preflight unpack them
 inputs:
   toolchain:
-    description: The artifact holding the toolchain's tar, the checks built for this runner among it
+    description: The artifact holding the toolchain's tar, the checks built for this runner among it; its cache entry is the same name after `preflight-`
     required: true
+  held:
+    description: The caller's held-toolchain, empty under a pin by commit; under a pin by tag the job takes the release's toolchain from the artifact alone, never a cache entry of a toolchain built from source
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
+    # The toolchain job keeps this runner's toolchain in the repository's cache under these keys
+    # (the toolchain action), the one with the Maker in it first, each matched whole; a cache
+    # entry is a tar that keeps each file's mode. Taken from there, nothing is downloaded or
+    # compiled (`zig run` of carry.zig cost a job 4.3 s). Saved on Linux, where the toolchain
+    # jobs run: a Windows job reads it only as a cross-system entry.
+    - name: Restore the toolchain the toolchain job kept, its Maker in it
+      id: cache-maker
+      if: inputs.held == ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: .preflight-bin
+        key: preflight-${{ inputs.toolchain }}+maker
+        enableCrossOsArchive: true
+    - name: Restore the toolchain the toolchain job kept
+      id: cache
+      if: inputs.held == '' && steps.cache-maker.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: .preflight-bin
+        key: preflight-${{ inputs.toolchain }}
+        enableCrossOsArchive: true
+    # One runner's toolchain is one directory, the one the toolchain step installs for its
+    # label (build.zig: addToolchain), so the directory is read from what the entry holds, and
+    # never made of the label.
+    - name: Put the restored checks and bay on the path
+      if: steps.cache-maker.outputs.cache-hit == 'true' || steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        set -- .preflight-bin/*/
+        if [ "$#" != 1 ] || [ ! -d "$1" ]; then
+          echo "preflight: the toolchain's cache entry holds $# directories ($*), where one runner's toolchain is one" >&2
+          exit 1
+        fi
+        programs="$PWD/${1%/}"
+        if [ "$RUNNER_OS" = Windows ]; then programs=$(cygpath -w "$programs"); fi
+        echo "$programs" >> "$GITHUB_PATH"
+        echo "preflight: $programs on the path, from the toolchain job's cache entry"
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      if: steps.cache-maker.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'
       with:
         name: ${{ inputs.toolchain }}
         path: ${{ runner.temp }}/toolchain-carried
@@ -15,5 +57,6 @@ runs:
     # with each program executable, and this runner's programs put on the path
     # (src/carry.zig), with no shell's chmod.
     - name: Put the prebuilt checks and bay on the path
+      if: steps.cache-maker.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: zig run .preflight/src/carry.zig -- unpack "$RUNNER_TEMP/toolchain-carried/toolchain.tar" .preflight-bin --path

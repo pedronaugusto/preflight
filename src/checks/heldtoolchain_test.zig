@@ -257,6 +257,101 @@ test "no hosted step makes a path of a runner's label: the programs read its dir
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, carry, ".zig\")"));
 }
 
+test "a job takes its toolchain from the entry the toolchain job keeps, by the artifact's name, the one with the Maker first, and never under a tag pin" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const run = try hosted(a, "workflows/zig.yml");
+    const action = try hosted(a, "actions/toolchain/action.yml");
+    const prebuilt = try hosted(a, "actions/prebuilt/action.yml");
+    const setup = try hosted(a, "actions/setup/action.yml");
+    // The toolchain job keeps each runner's under the name it uploads it by, after `preflight-`:
+    // its artifact's name, which each job asks for, is the key it restores.
+    const uploaded = try given(a, try stepWith(run, "          name: toolchain-"), "          name: ", "${{ matrix.runner }}", "");
+    try std.testing.expectEqualStrings("toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}", uploaded);
+    try std.testing.expect(std.mem.find(u8, try stepWith(run, "      - uses: ./.preflight/.github/actions/toolchain\n"), "          runner: ${{ matrix.runner }}\n") != null);
+    // Restored and kept under both keys by the toolchain job, restored by each job; the entry
+    // with the Maker in it asked for first, and under a tag pin neither.
+    const keys = [_][2][]const u8{
+        .{ action, "        key: preflight-toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}" },
+        .{ prebuilt, "        key: preflight-${{ inputs.toolchain }}" },
+    };
+    for (keys, [_]usize{ 2, 1 }) |pair, times| {
+        const text, const key = pair;
+        const plain = try a.print("{s}\n", .{key});
+        const with_maker = try a.print("{s}+maker\n", .{key});
+        try std.testing.expectEqual(times, std.mem.count(u8, text, plain));
+        try std.testing.expectEqual(times, std.mem.count(u8, text, with_maker));
+        try std.testing.expect(std.mem.find(u8, text, with_maker).? < std.mem.find(u8, text, plain).?);
+        try std.testing.expect(std.mem.find(u8, try stepWith(text, with_maker), "      if: inputs.held == ''\n") != null);
+        try std.testing.expect(std.mem.find(u8, try stepWith(text, plain), "      if: inputs.held == ''") != null);
+    }
+    // Each job that takes a toolchain says whether the caller holds a release's, as the setup
+    // action passes on: under a tag pin the release's comes from the artifact alone.
+    var uses: usize = 0;
+    var at: usize = 0;
+    while (std.mem.findPos(u8, run, at, "uses: ./.preflight/.github/actions/")) |found| : (at = found + 1) {
+        const step = try stepWith(run[found..], "uses: ");
+        // The save action names the toolchain for its keys alone, and takes none.
+        const takes = std.mem.startsWith(u8, step, "uses: ./.preflight/.github/actions/prebuilt\n") or std.mem.startsWith(u8, step, "uses: ./.preflight/.github/actions/setup\n");
+        if (!takes or std.mem.find(u8, step, "          toolchain: toolchain-") == null) continue;
+        uses += 1;
+        // The step ends before the next one's newline: its last line has none.
+        if (std.mem.find(u8, step, "\n          held: ${{ inputs.held-toolchain }}") == null) {
+            std.debug.print("a step takes a toolchain and does not say whether the caller holds a release's:\n{s}\n", .{step});
+            return error.TestExpectedHeld;
+        }
+    }
+    try std.testing.expect(uses >= 6);
+    try std.testing.expect(std.mem.find(u8, try stepWith(setup, "    - uses: ./.preflight/.github/actions/prebuilt\n"), "        held: ${{ inputs.held }}\n") != null);
+}
+
+/// The lines of the `run: |` block of a step, as the shell reads them.
+fn script(a: std.mem.Allocator, step: []const u8) ![]const u8 {
+    const at = (std.mem.find(u8, step, "      run: |\n") orelse return error.TestExpectedScript) + "      run: |\n".len;
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, step[at..], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "        ")) break;
+        try out.appendSlice(a, line["        ".len..]);
+        try out.append(a, '\n');
+    }
+    return out.items;
+}
+
+test "a job puts on its path the one directory the toolchain's cache entry holds, and refuses an entry of two" {
+    // Its shell is bash, which preflight's Windows suite has no promise of; the hosted run is
+    // where Windows' form of the path (cygpath) is proven.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const lines = try script(a, try stepWith(try hosted(a, "actions/prebuilt/action.yml"), "Put the restored checks and bay on the path"));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const directory = toolchain_name.Runner.host.directory();
+    try tmp.dir.createDirPath(io, try std.Io.Dir.path.join(a, &.{ ".preflight-bin", directory }));
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ ".preflight-bin", directory, "preflight" }), .data = "" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("GITHUB_PATH", try std.Io.Dir.path.join(a, &.{ root, "github_path" }));
+    try env.put("RUNNER_OS", "macOS");
+    const one = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lines }, .cwd = .{ .path = root }, .environ_map = &env });
+    if (one.term != .exited or one.term.exited != 0) std.debug.print("{s}", .{one.stderr});
+    try std.testing.expect(one.term == .exited and one.term.exited == 0);
+    const programs = std.mem.trim(u8, try tmp.dir.readFileAlloc(io, "github_path", a, .limited(4096)), "\n");
+    try std.testing.expectEqualStrings(try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin", directory }), try std.Io.Dir.cwd().realPathFileAlloc(io, programs, a));
+    // Two runners' toolchains in one entry: no directory is taken as the job's.
+    try tmp.dir.createDirPath(io, ".preflight-bin/elsewhere");
+    try tmp.dir.deleteFile(io, "github_path");
+    const two = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lines }, .cwd = .{ .path = root }, .environ_map = &env });
+    try std.testing.expect(two.term == .exited and two.term.exited != 0);
+    try std.testing.expect(std.mem.find(u8, two.stderr, "holds 2 directories") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "github_path", .{}));
+}
+
 test "generate records the toolchain of the release a tag pins, reads it again offline, and lets it go under a commit pin, whose caller builds" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

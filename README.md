@@ -902,7 +902,11 @@ Call `.github/workflows/zig.yml` pinned by the same commit as the package. Pass
 that commit as `preflight-ref` and the tier as `tier`. A run checks it before it builds
 anything (`preflight pin --ref`): a manifest that pins another preflight than the caller
 runs, a re-pin whose caller was not made again, stops the run by name, since its jobs
-would run an older preflight than the build calls. Every action `zig.yml` and its
+would run an older preflight than the build calls. So does a git pin of the manifest, any
+dependency's, that no branch or tag of its remote holds: a host serves such a commit only as
+long as it keeps it, so a pin to a deleted branch's commit builds until the host collects it,
+then fails to fetch in every consumer at once. Each remote is fetched once, its commits alone.
+Every action `zig.yml` and its
 composite actions use is pinned by commit, its release in a comment beside it, and the gate
 holds a repository's own workflows to the same: a `uses:` under `.github` that names a tag
 or a branch, which the action's owners can move, fails it by file and line. The sample caller in this

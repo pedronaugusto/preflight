@@ -239,7 +239,7 @@ pub const Pin = struct {
     manifest: []const u8 = "build.zig.zon",
     config: []const u8 = "ci/workflow.json",
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Whether the package's manifest pins the preflight its caller runs, and the toolchain recorded is the pinned release's: a hosted run's first check, so a caller not made again at a re-pin never runs an older preflight than the build calls",
+        .about = "Whether the package's manifest pins the preflight its caller runs, the toolchain recorded is the pinned release's, and each git pin is held by a branch or tag of its remote: a hosted run's first check, so a caller not made again at a re-pin never runs an older preflight than the build calls, and no pin is to a commit its host may collect",
         .options = .{
             .ref = .{ .value_name = "COMMIT", .help = "The preflight commit the caller runs (its preflight-ref)" },
             .manifest = .{ .value_name = "FILE", .hint = .file, .help = "The manifest whose preflight pin is compared" },

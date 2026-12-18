@@ -323,20 +323,53 @@ fn declaredZig(a: std.mem.Allocator, name: []const u8, given: src.Value, package
     return text;
 }
 
-/// `jobs` as a hosted caller's matrix, each naming the toolchain its runner takes.
 /// A tier's jobs as the caller hands them to zig.yml: the gate's, and the compiles of the suites
-/// compiled apart (`compiledApart`) and the suite jobs that take them, each the matrix of a job
-/// of its own, as a job of one matrix cannot wait for another of it.
+/// compiled apart (`compiledApart`) and the jobs that start once every compile has ended, each
+/// the matrix of a job of its own, as a job of one matrix cannot wait for another of it.
 pub const Split = struct { gate: []const Job, compile: []const Job, compiled: []const Job };
 
+/// The jobs that start once every compile has ended (zig.yml's `compiled`): the suite jobs that
+/// take the compiles, and, where the tier compiles apart, its artifact checks (`artifactCheck`).
 pub fn split(a: std.mem.Allocator, jobs: []const Job) !Split {
     var gate: std.ArrayList(Job) = .empty;
     var compile: std.ArrayList(Job) = .empty;
     var compiled: std.ArrayList(Job) = .empty;
-    for (jobs) |job| try (if (job.operation == .compile) &compile else if (job.compiled != null) &compiled else &gate).append(a, job);
+    const apart = compilesApart(jobs);
+    for (jobs) |job| try (switch (phaseOf(job, apart)) {
+        .early => &gate,
+        .compile => &compile,
+        .late => &compiled,
+    }).append(a, job);
     return .{ .gate = gate.items, .compile = compile.items, .compiled = compiled.items };
 }
 
+/// When a job of a tier runs: in the gate's phase, from the run's start (`early`); as a compile
+/// apart, beside the gate (`compile`); or once every compile has ended (`late`), the suite jobs
+/// that take the compiles and, where the tier compiles apart, its artifact checks.
+const Phase = enum { early, compile, late };
+
+fn phaseOf(job: Job, apart: bool) Phase {
+    if (job.operation == .compile) return .compile;
+    if (job.compiled != null or (apart and artifactCheck(job))) return .late;
+    return .early;
+}
+
+/// Whether any of a tier's jobs compiles apart.
+fn compilesApart(jobs: []const Job) bool {
+    for (jobs) |job| if (job.operation == .compile) return true;
+    return false;
+}
+
+/// Whether a job checks what the package releases, built from its source alone: the cross job's
+/// shards (`objects`) and the links. Neither reads the gate's or a compile's work, so in a tier
+/// that compiles apart they start beside the suites, once the compiles have ended, and hold no
+/// runner beside the compiles: relic's release held its gate's 3 jobs, its 5 artifact checks
+/// and its 9 compiles at once, 17, past the tier's 14.
+fn artifactCheck(job: Job) bool {
+    return job.operation == .objects or job.operation == .link;
+}
+
+/// `jobs` as a hosted caller's matrix, each naming the toolchain its runner takes.
 pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     const named = try a.dupe(Job, jobs);
     for (named) |*job| job.toolchain = try toolchainName(a, job.*);
@@ -1320,22 +1353,26 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     return error.TooManyJobs;
 }
 
-/// The runners a tier's jobs hold at once, on `host` or on every one: the gate's jobs run
-/// beside the compiles apart (`compiledApart`), and the suite jobs that take them start once
-/// every compile has ended (zig.yml's compile and compiled jobs), so the more of those two.
+/// The runners a tier's jobs hold at once, on `host` or on every one, by phase (`phaseOf`): the
+/// compiles apart (`compiledApart`) run beside the gate's jobs, and the jobs that start once every
+/// compile has ended (zig.yml's compile and compiled jobs), the suites and the artifact checks,
+/// replace the compiles, not the gate's jobs, which nothing makes end first: a gate job that
+/// outlasts the compiles holds its runner beside the later phase. So the gate's jobs and the
+/// more of the two phases after them.
 fn heldAtOnce(jobs: []const Job, host: ?[]const u8) usize {
-    var gate: usize = 0;
+    const apart = compilesApart(jobs);
+    var early: usize = 0;
     var compiles: usize = 0;
-    var compiled: usize = 0;
+    var late: usize = 0;
     for (jobs) |job| {
         if (host) |name| if (!std.mem.eql(u8, job.os, name)) continue;
-        if (job.operation == .compile) {
-            compiles += 1;
-        } else if (job.compiled != null) {
-            compiled += 1;
-        } else gate += 1;
+        switch (phaseOf(job, apart)) {
+            .early => early += 1,
+            .compile => compiles += 1,
+            .late => late += 1,
+        }
     }
-    return gate + @max(compiles, compiled);
+    return early + @max(compiles, late);
 }
 
 fn hostCount(jobs: []const Job, host: []const u8) usize {
@@ -2564,11 +2601,16 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
             }
             try std.testing.expect(legs > 0);
         }
-        // The gate's matrix holds neither; each has its own.
+        // The gate's matrix holds neither; each has its own, and the artifact checks start with
+        // the suites, once the compiles have ended.
         const parts = try split(a, jobs);
         try std.testing.expectEqual(compiles, parts.compile.len);
-        try std.testing.expectEqual(runs, parts.compiled.len);
-        for (parts.gate) |job| try std.testing.expect(job.compiled == null);
+        var artifacts: usize = 0;
+        for (jobs) |job| if (artifactCheck(job)) {
+            artifacts += 1;
+        };
+        try std.testing.expectEqual(runs + artifacts, parts.compiled.len);
+        for (parts.gate) |job| try std.testing.expect(job.compiled == null and !artifactCheck(job));
         try std.testing.expect(std.mem.find(u8, try include(a, parts.gate), "\"compiled\"") == null);
         // The runners held at once, the compiles among them, within the tier's share; the plan says so.
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
@@ -3286,6 +3328,65 @@ test "nightly_suites moves a host's ci suite to the nightly tier, whole, and the
     for ([_][]const u8{ "\"windows\"", "[1]" }) |value| {
         try std.testing.expectError(error.InvalidNightlySuites, plan(a, try parseJson(a, try a.print("{{\"nightly_suites\":{s}}}", .{value})), .nightly));
     }
+}
+
+test "a tier that compiles apart runs its artifact checks beside its suites, once the compiles have ended: relic's release fits its share, which it passed while they ran beside the compiles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's release as its sizing asks (consolidate-5): its compiles split in two on the Mac,
+    // Linux's ReleaseFast and Windows' ReleaseSafe, and its cross job in two shards, beside its
+    // three links (the Mac's in one job, as it declares): 3 gate jobs, 9 compiles, 5 artifact
+    // checks and 6 suite jobs, 17 at once counted as before.
+    const config = try parseJson(a,
+        \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
+        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","links_in_one_job":["macos"],
+        \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1,"cross":2},
+        \\"compile_jobs":{"macos":{"ReleaseSafe":2},"linux":{"ReleaseFast":2},"windows":{"ReleaseSafe":2}}}
+    );
+    const jobs = plan(a, config, .release) catch |err| {
+        std.debug.print("{s}\n", .{problem});
+        return err;
+    };
+    var early: usize = 0;
+    var compiles: usize = 0;
+    var artifacts: usize = 0;
+    var suites: usize = 0;
+    for (jobs) |job| {
+        if (job.operation == .compile) {
+            compiles += 1;
+        } else if (artifactCheck(job)) {
+            artifacts += 1;
+        } else if (job.compiled != null) {
+            suites += 1;
+        } else early += 1;
+    }
+    try std.testing.expect(artifacts > 0 and compiles > 0);
+    // Counted as the gate's, the artifact checks beside the compiles: past the tier's share.
+    try std.testing.expect(early + artifacts + @max(compiles, suites) > limits(.release).jobs);
+    // Beside the suites, after the compiles: within it, and the plan says so.
+    try std.testing.expectEqual(early + @max(compiles, artifacts + suites), heldAtOnce(jobs, null));
+    try std.testing.expect(heldAtOnce(jobs, null) <= limits(.release).jobs);
+    const parts = try split(a, jobs);
+    for (parts.gate) |job| try std.testing.expect(!artifactCheck(job));
+    var late: usize = 0;
+    for (parts.compiled) |job| if (artifactCheck(job)) {
+        late += 1;
+    };
+    try std.testing.expectEqual(artifacts, late);
+    // A tier that compiles nothing apart runs its artifact checks in the gate's phase, as before,
+    // each held beside the rest.
+    const whole = try plan(a, try parseJson(a,
+        \\{"targets":["x86_64-linux-gnu","x86_64-windows-gnu","aarch64-macos"],"shards":{"cross":2}}
+    ), .release);
+    const unsplit = try split(a, whole);
+    try std.testing.expectEqual(@as(usize, 0), unsplit.compile.len + unsplit.compiled.len);
+    var checked: usize = 0;
+    for (unsplit.gate) |job| if (artifactCheck(job)) {
+        checked += 1;
+    };
+    try std.testing.expect(checked > 0);
+    try std.testing.expectEqual(whole.len, heldAtOnce(whole, null));
 }
 
 test "each tier is held to its share of the account's runners, its macOS jobs too, refused by name" {

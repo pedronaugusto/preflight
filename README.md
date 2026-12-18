@@ -736,7 +736,12 @@ minutes, every job of release and nightly within twenty, and a run asks for at m
 them on macOS: the account runs 20 at once and 5 on macOS, and bay paces a release batch's
 runs within them. The plan sizes each job's work to its tier from what the last runs recorded
 (below), deals a runner's work into as few jobs as hold it, and refuses a plan past any of
-these bounds by name.
+these bounds by name. A package that compiles apart (below) runs its compiles beside the gate's
+jobs, and its suites and its artifact checks (the cross job's shards and the links), which read
+nothing of either, once every compile has ended: a run holds the gate's jobs and the more of the
+compiles or the jobs after them at once, as no gate job need end first. relic's release holds 3
+and the more of its 9 compiles or 11 later jobs, 14; with its 5 artifact checks beside the
+compiles it held 17.
 
 - **ci**: what every push to a `land/` branch and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken

@@ -312,7 +312,8 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
         const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs, package_zig) else try matrix.toolchainRunners(a, jobs, package_zig);
         const parts = try matrix.split(a, jobs);
         try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners });
-        // A suite compiled apart: its compiles and its jobs, which zig.yml runs after them.
+        // A suite compiled apart: its compiles, and its jobs and the tier's artifact checks, which
+        // zig.yml runs after them (`matrix.split`).
         if (parts.compile.len != 0) try matrices.writer.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});
@@ -424,6 +425,22 @@ test "caller generation validates pins and output paths before replacing files" 
     try std.testing.expectError(error.InvalidPreflightPin, render(a, config, .{ .commit = "main" }, ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowConfig, render(a, .null_value, .{ .commit = "" }, ".", false, "ci.yml", 0));
     try std.testing.expectError(error.InvalidWorkflowPath, render(a, config, .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, "../escape", false, "ci.yml", 0));
+}
+
+test "a caller that compiles apart hands zig.yml its artifact checks with its suites, the matrix whose job waits on the compiles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try src.parseValue(a, "{\"zig\":\"0.17.0\",\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\",\"aarch64-macos\"],\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"shards\":{\"cross\":2}}");
+    const caller = try render(a, config, .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, ".", false, "ci.yml", 0);
+    const gate = caller[(std.mem.find(u8, caller, "      release-matrix: >-\n") orelse return error.TestExpectedMatrix)..];
+    const compiled = caller[(std.mem.find(u8, caller, "      release-compiled-matrix: >-\n") orelse return error.TestExpectedMatrix)..];
+    const gate_line = gate[0 .. std.mem.find(u8, gate, "      release-runners:") orelse gate.len];
+    const compiled_line = compiled[0 .. std.mem.findScalar(u8, compiled["      release-compiled-matrix: >-\n        ".len..], '\n').? + "      release-compiled-matrix: >-\n        ".len];
+    for ([_][]const u8{ "\"step\":\"preflight-cross-release\"", "\"step\":\"preflight-link\"" }) |artifact| {
+        try std.testing.expect(std.mem.find(u8, gate_line, artifact) == null);
+        try std.testing.expect(std.mem.find(u8, compiled_line, artifact) != null);
+    }
 }
 
 test "caller generation is deterministic with all tier matrices and refreshes its manifest pin" {

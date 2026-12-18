@@ -858,15 +858,21 @@ it is handed. A plan where a job would still compile its suite in its own minute
 name. Its ci options compile (each value of its options that no configuration gives) runs in a
 job of its own, `options`, as its Linux suite's first job is its compile.
 
-A package whose option values take more than one job's minutes splits them, as `options_jobs`
-says (`2`): that many jobs, `options (1/2)` and `options (2/2)`, each compiling its part of the
-values alone (`-Dci-options-part=1/2`, `preflight options --part 1/2`), whatever the package
-compiles in. The values are dealt by their measured seconds, `options_seconds` by `name=value`
-(`{"ref-formats=files": 433, "large-objects=false": 436}`, each value's compile at -j1 cold), the
-longest first, each to the part with the fewest seconds so far; a value with none measured, a
-new option's, weighs the mean of those measured, so it lands in one part as any other value
-does. The parts are fixed by the file, never by a run, and each job deals them alike. The tier's
-limit on its jobs counts each of them; a plan past it is refused by name.
+A package whose option values take more than one job's minutes measures them, `options_seconds`
+by `name=value` (`{"ref-formats=files": 433, "large-objects=false": 436}`, each value's compile
+in its options job, which compiles four side by side at -j1 on a 4-core runner), and each tier
+compiles them in the fewest jobs whose parts fit its job: `options (1/2)` and `options (2/2)`,
+each compiling its part alone (`-Dci-options-part=1/2`, `preflight options --part 1/2`),
+whatever the package compiles in. The values are dealt the longest first, each to the part with
+the fewest seconds so far; a value with none measured, a new option's, weighs the mean of those
+measured, so it lands in one part as any other value does. A part fits when its values, run
+four at a time, the longest first, each in the first slot free, take no more than its tier's
+job less the 3 minutes an options job spends outside them: 420 s in ci, 1020 in the release
+tier. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
+(`-Dci-options-tier=ci`, `preflight options --tier ci`); `generate` names each such value. One
+past every tier's is refused by name. The parts are fixed by the file, never by a run, and each
+job deals them alike. The tier's limit on its jobs counts each of them; a plan past it is
+refused by name.
 
 A runner's suite whose binaries are past one compile job's memory or minutes compiles in
 several, as `compile_jobs` says by host and mode, as `shards` do (`{"macos": {"ReleaseSafe": 2}}`):

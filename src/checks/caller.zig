@@ -259,6 +259,8 @@ fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifes
     const text = try workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
     // What each tier asks of the account's runners, beside its share: `generate`'s, not a check's.
     if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, config, tier))});
+    // Each option value a tier's job cannot hold alone, and where it compiles.
+    if (reported) for (try matrix.optionsNotes(c.a, config)) |note| c.report("generate: {s}\n", .{note});
     return text;
 }
 

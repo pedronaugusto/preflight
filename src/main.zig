@@ -1419,6 +1419,12 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         c.fail("options: --part {s}: a part is I/N, from 1/N to N/N", .{text});
         return error.CheckFailed;
     } else null;
+    const tier: ?checks.matrix.Tier = if (args.tier) |text| (for (checks.matrix.options_tiers) |each| {
+        if (std.mem.eql(u8, @tagName(each), text)) break each;
+    } else {
+        c.fail("options: --tier {s}: a tier that compiles the option values, ci or release", .{text});
+        return error.CheckFailed;
+    }) else null;
     const config = try c.options(args.config);
     const base = try std.mem.concat(c.a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(c.a, config) });
     const snapshot = try facts.read(c, c.zig, base);
@@ -1435,8 +1441,11 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
             else => .other,
         } });
     }
-    const all = try checks.matrix.optionValues(c.a, declared.items, config);
-    // A planned options job of a package that splits them: its part alone, which it names.
+    const declared_values = try checks.matrix.optionValues(c.a, declared.items, config);
+    // A planned options job of a tier that leaves values past its job: the others alone.
+    const all = if (tier) |given| try checks.matrix.optionsOfTier(c.a, declared_values, config, given) else declared_values;
+    if (tier) |given| if (all.len < declared_values.len) c.report("preflight: options in the {t} tier: {d} of {d} values, the others past its options job alone\n", .{ given, all.len, declared_values.len });
+    // A planned options job of a tier that deals them into parts: its part alone, which it names.
     const values = if (part) |each| try checks.matrix.optionPart(c.a, all, config, each) else all;
     if (part) |each| c.report("preflight: options part {d}/{d}: {d} of {d} values\n", .{ each.index, each.count, values.len, all.len });
     if (values.len == 0) return;

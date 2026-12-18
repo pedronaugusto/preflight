@@ -5284,10 +5284,10 @@ test "check compiles each value of the package's options, and fails naming an op
         std.debug.print("expected check to say:\n{s}\nstderr:\n{s}\n", .{ said, chosen.stderr });
         return error.TestUnexpectedResult;
     };
-    // Split into two jobs (`options_jobs`), each compiles its part alone, dealt by the values'
-    // measured seconds: the broken value, the longer, is the first part's, and the second's
-    // compiles `fast` alone and passes.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_jobs\": 2, \"options_seconds\": {\"mode=broken\": 10, \"mode=fast\": 1}}" });
+    // Dealt into two jobs, each compiles its part alone, by the values' measured seconds: the
+    // broken value, the longer, is the first part's, and the second's compiles `fast` alone
+    // and passes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_seconds\": {\"mode=broken\": 10, \"mode=fast\": 1}}" });
     const Part = struct { part: []const u8, fails: bool, says: []const []const u8 };
     for ([_]Part{
         .{ .part = "1/2", .fails = true, .says = &.{ "preflight: options part 1/2: 1 of 2 values", "preflight: check -Dmode=broken: failed", "preflight: 1 of 1 builds failed" } },
@@ -5301,6 +5301,14 @@ test "check compiles each value of the package's options, and fails naming an op
         };
         if (!each.fails) try std.testing.expect(std.mem.find(u8, ran.stderr, "-Dmode=broken") == null);
     }
+    // A value measured past a ci job alone: the ci tier's job leaves it, as its plan does, and
+    // compiles the other; the release tier's compiles it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_seconds\": {\"mode=broken\": 500, \"mode=fast\": 1}}" });
+    const in_ci = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-options", "-Dmode=small", "-Dci-lint=false", "-Dci-options-tier=ci" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(in_ci)) std.debug.print("{s}", .{in_ci.stderr});
+    try std.testing.expect(command.succeeded(in_ci));
+    try std.testing.expect(std.mem.find(u8, in_ci.stderr, "preflight: options in the ci tier: 1 of 2 values, the others past its options job alone") != null);
+    try std.testing.expect(std.mem.find(u8, in_ci.stderr, "-Dmode=broken") == null);
 }
 
 test "a configuration naming an option the package does not declare fails its check, naming the configuration" {

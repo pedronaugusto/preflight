@@ -456,7 +456,8 @@ jobs:
         run: preflight machine ${{ matrix.machine }}
       # The job's git: the runner's own where it is the held release or newer, and only where
       # it is not, the held git's build, kept from run to run by its release, preflight's
-      # recipe and the machine (the riscv64 machine's own builds in its tests' step).
+      # recipe and the machine. A job that makes a machine's image (`guest_git`) builds the
+      # machine's own in its tests' step, into the same store, which it keeps apart (`-guest`).
       - name: Find the job's git
         id: find_git
         if: matrix.setup && inputs.held-git != '' && steps.setup.outcome == 'success'
@@ -466,13 +467,13 @@ jobs:
         run: preflight prepare --find-git
       - name: Restore the held git
         id: held_git
-        if: matrix.setup && inputs.held-git != '' && steps.setup.outcome == 'success' && steps.find_git.outputs.build == 'true'
+        if: inputs.held-git != '' && steps.setup.outcome == 'success' && (matrix.setup && steps.find_git.outputs.build == 'true' || matrix.guest_git)
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 2
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}${{ matrix.guest_git && '-guest' || '' }}
       # Its own step, once: a build's deadline, where each tools attempt is a setup's.
       - name: Hold the package's git
         id: hold
@@ -569,13 +570,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Save the held git
-        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.setup && inputs.held-git != '' && steps.find_git.outputs.build == 'true' && steps.held_git.outputs.cache-hit != 'true'
+        if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.held-git != '' && (matrix.setup && steps.find_git.outputs.build == 'true' || matrix.guest_git && steps.held_git.outcome == 'success') && steps.held_git.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         timeout-minutes: 2
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           path: ${{ runner.temp }}/preflight-git
-          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}
+          key: preflight-git-${{ inputs.held-git }}-r4-${{ runner.os }}-${{ runner.arch }}-${{ matrix.machine }}${{ matrix.guest_git && '-guest' || '' }}
       # The caches the setup restored, saved whatever the gate's outcome: a job that ran out
       # of its minutes cold warms the next run's. The gate's deadline (the watchdog's
       # after_tests_s) leaves this step its minutes before the job's bound.

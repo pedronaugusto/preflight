@@ -615,6 +615,33 @@ test "the held git's build is cached by its release, the recipe and the machine,
     try std.testing.expect(std.mem.find(u8, setup, "choco") == null);
 }
 
+test "a job that makes a machine's image restores the held git's store and saves what it built there, apart from a runner's own build, with no setup of its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's nightly 50379256441: its riscv64 and FreeBSD compiles, set up for nothing, built
+    // each machine's git in every run (9m41s, 5m50s) and never restored the store.
+    const body = try job(try read(a, ".github/workflows/zig.yml"), "gate");
+    const step = struct {
+        fn of(text: []const u8, name: []const u8) ![]const u8 {
+            const at = std.mem.find(u8, text, name) orelse return error.MissingStep;
+            return text[at .. std.mem.findPos(u8, text, at + 1, "      - ") orelse text.len];
+        }
+    }.of;
+    const restore = try step(body, "- name: Restore the held git");
+    const save = try step(body, "- name: Save the held git");
+    for ([_][]const u8{ restore, save }) |cache| {
+        // Not behind the setup: a compile sets up nothing and still makes the image.
+        try contains(cache, "(matrix.setup && steps.find_git.outputs.build == 'true' || matrix.guest_git");
+        try contains(cache, "-${{ matrix.machine }}${{ matrix.guest_git && '-guest' || '' }}\n");
+    }
+    // Saved only where the store was restored, so a job that failed first warns of no path.
+    try contains(save, "matrix.guest_git && steps.held_git.outcome == 'success'");
+    // The runner's own build is still the setup's alone: the image's is the build's.
+    const hold = try step(body, "- name: Hold the package's git");
+    try std.testing.expect(std.mem.find(u8, hold, "guest_git") == null);
+}
+
 test "every step of a job set up has the job's deadline whole: the setup writes its start and its limit, the job's own, and no step sets either" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

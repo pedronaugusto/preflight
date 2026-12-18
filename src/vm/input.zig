@@ -14,9 +14,9 @@ pub const Limit = enum {
     /// kernel's module index (`modules.dep`) the first process loads modules by.
     part,
     /// A boot image the build made, its parts and a tree together, or a layer of FreeBSD's
-    /// runtime image: at most 1 GiB.
+    /// notoolchain image: at most 1 GiB.
     image,
-    /// A record of FreeBSD's runtime image: its OCI index, at most 1 MiB.
+    /// A record of FreeBSD's notoolchain image: its OCI index, at most 1 MiB.
     record,
     /// A list the host writes to describe a run to the first process (its arguments,
     /// environment, binds and scratch directories): at most 16 MiB.

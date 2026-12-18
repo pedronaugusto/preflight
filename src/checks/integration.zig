@@ -1083,7 +1083,7 @@ const MachinePins = struct {
     alpine_riscv64: Pin,
     alpine_riscv64_rootfs: Pin,
     freebsd_amd64_kernel: Pin,
-    freebsd_amd64_runtime: Pin,
+    freebsd_amd64_notoolchain: Pin,
     zig_riscv64_linux_0_17_0: Pin,
     zig_riscv64_linux_0_17_1: Pin,
     zig_x86_64_freebsd_0_17_0: Pin,

@@ -64,18 +64,20 @@
         },
 
         // The FreeBSD test machine: FreeBSD 15.1's kernel distribution set and its
-        // runtime OCI image (the base system's run-time linker, libc and shell), fetched
+        // notoolchain OCI image (the base system without its compilers: the run-time
+        // linker, libc, sh and the base utilities, and /usr/share/i18n's tables), fetched
         // only by a build that boots it. The release's base.txz cannot be a dependency:
-        // Zig's fetch refuses its hard links.
+        // Zig's fetch refuses its hard links. The image's are in its layer, which
+        // preflight's own reader unpacks (vm/freebsd.zig).
         .freebsd_amd64_kernel = .{
             .url = "https://download.freebsd.org/releases/amd64/15.1-RELEASE/kernel.txz",
             .hash = "N-V-__8AAC_9ngkzIdjDIfoFKFszRY5WsaeewthaOGDNyBWZ",
             .lazy = true,
         },
 
-        .freebsd_amd64_runtime = .{
-            .url = "https://download.freebsd.org/releases/OCI-IMAGES/15.1-RELEASE/amd64/Latest/FreeBSD-15.1-RELEASE-amd64-container-image-runtime.txz",
-            .hash = "N-V-__8AAGVbtgC1hJ0Cm64qW3BbGIMGb--Sg6Rb7t8GVPbY",
+        .freebsd_amd64_notoolchain = .{
+            .url = "https://download.freebsd.org/releases/OCI-IMAGES/15.1-RELEASE/amd64/Latest/FreeBSD-15.1-RELEASE-amd64-container-image-notoolchain.txz",
+            .hash = "N-V-__8AAHBvQAKSPegXI2exWky1Zbfy_5slWV7yu7a5Njfj",
             .lazy = true,
         },
 

@@ -625,7 +625,7 @@ bound is ten times as long there. The nightly tier's riscv64 job runs its Releas
 this way: emulated, warp's and xenoglyph's Debug suites ran out of the job's twenty minutes.
 
 What a build makes for x86_64 FreeBSD runs the same way on FreeBSD's own kernel and
-runtime image under KVM (`ci-vm=freebsd`): `qemu-system-x86_64` on the PATH and
+notoolchain image (its base system without the compilers) under KVM (`ci-vm=freebsd`): `qemu-system-x86_64` on the PATH and
 `/dev/kvm` open to the build's user, on an x86_64 Linux host only; a build on any other host is
 refused by name. The program sees FreeBSD's system read-only, its own devices with every
 open descriptor at `/dev/fd` (fdescfs), its own `/tmp` and scratch as on the riscv64

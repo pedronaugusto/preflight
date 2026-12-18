@@ -341,7 +341,7 @@ pub fn carry(c: src.Context, cache: []const u8, root: []const u8) !void {
     };
 }
 
-/// This job's places, for the runs recorded under `dir` (`<caches>/preflight-runs/<kind>`).
+/// This job's places, for the runs recorded under `dir` (`<caches>/preflight-runs/<suite>/<kind>`).
 pub fn here(c: src.Context, environ: *const std.process.Environ.Map, dir: []const u8) !Roots {
     const zig = try installed(c, environ);
     return .{
@@ -359,9 +359,14 @@ pub fn programs(c: src.Context) ![]const u8 {
     return path.dirname(program) orelse program;
 }
 
-/// The caches' root, of `dir` in it: `<caches>/preflight-runs/<kind>`.
+/// The caches' root, of `dir` in it (`<caches>/preflight-runs/<suite>/<kind>`): the directory
+/// that holds the runs' (`recorded.directory`); empty where `dir` is under none.
 pub fn cacheOf(dir: []const u8) []const u8 {
-    return path.dirname(path.dirname(dir) orelse "") orelse "";
+    var at = dir;
+    while (path.dirname(at)) |parent| : (at = parent) {
+        if (std.mem.eql(u8, path.basename(at), format.directory)) return parent;
+    }
+    return "";
 }
 
 /// The job's Zig: `ZIG`, or the first on its path; null where it has none.
@@ -379,6 +384,12 @@ fn installed(c: src.Context, environ: *const std.process.Environ.Map) !?[]const 
         };
     }
     return null;
+}
+
+test "the caches' root of a suite's recorded runs is the directory that holds the runs', whatever the suite" {
+    try std.testing.expectEqualStrings("/opt/caches", cacheOf("/opt/caches/preflight-runs/0/tests"));
+    try std.testing.expectEqualStrings("/opt/caches", cacheOf("/opt/caches/preflight-runs/2/setup"));
+    try std.testing.expectEqualStrings("", cacheOf("/opt/caches/runs/0/tests"));
 }
 
 test "a recorded path is written from the place it is in and filled with another job's, and one in no place is stray" {

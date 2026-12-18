@@ -850,6 +850,7 @@ test "a suite job that replays its compile's runs starts no Zig build: no Maker,
     try contains(setup, "        REPLAY: ${{ inputs.replay }}\n");
     try contains(zig, "          replay: ${{ matrix.replay == true }}\n");
     try contains(zig, "          PREFLIGHT_RECORD: ${{ matrix.records == true }}\n");
+    try contains(zig, "          PREFLIGHT_RECORD_SUITE: ${{ matrix.record_suite }}\n");
 }
 
 test "the compile cache is keyed on the planner's compile key, which every gate job passes; the master leg's build key names its one set of arguments" {

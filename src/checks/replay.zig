@@ -21,7 +21,7 @@ const Client = std.zig.Client.Message;
 
 /// Writes the run `given` resolves (`preflight recorded`): each argument as the Maker gave it,
 /// its role ahead of it (`recorded.Role`), with the run's spec, to `out`
-/// (`<caches>/preflight-runs/<kind>/<run>.json`). Each path is written from the place it is in
+/// (`<caches>/preflight-runs/<suite>/<kind>/<run>.json`). Each path is written from the place it is in
 /// (`roots.zig`), and each other package one is in is carried; one in no place is refused.
 pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
     var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}, .{}), .argv = &.{} };

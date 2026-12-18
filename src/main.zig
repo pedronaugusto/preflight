@@ -151,7 +151,7 @@ fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @Fie
         // A suite compiled apart replays the step's runs its compile recorded, with no Zig.
         if (replaying(environ)) {
             var env = try environ.clone(c.a);
-            _ = try checks.replay.replay(c.*, &env, try recordedDir(c.*, environ, "setup"));
+            _ = try checks.replay.replay(c.*, &env, try recordedDir(c.*, environ, 0, "setup"));
         } else try checks.command.execute(c.*, step, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{step} }));
     }
 }
@@ -1008,23 +1008,54 @@ fn replaying(env: *const std.process.Environ.Map) bool {
     return std.mem.eql(u8, env.get("PREFLIGHT_REPLAY") orelse "", "true");
 }
 
-/// Where the compile recorded the runs of `kind` (`tests`, or the setup step's), under the
-/// caches' root it carried them at.
-fn recordedDir(c: src.Context, env: *const std.process.Environ.Map, kind: []const u8) ![]const u8 {
+/// Where the compile recorded the runs of `kind` (`tests`, or the setup step's) of the job's
+/// suite `suite` (its own 0, each leg folded into it after), under the caches' root it carried
+/// them at.
+fn recordedDir(c: src.Context, env: *const std.process.Environ.Map, suite: usize, kind: []const u8) ![]const u8 {
     const root = env.get("PREFLIGHT_CACHE_ROOT") orelse {
         c.report("preflight: a replaying job holds its compile's caches at PREFLIGHT_CACHE_ROOT, which is unset\n", .{});
         return error.MissingCacheRoot;
     };
-    return std.Io.Dir.path.join(c.a, &.{ root, recorded_runs.directory, kind });
+    return std.Io.Dir.path.join(c.a, &.{ root, recorded_runs.directory, try c.a.print("{d}", .{suite}), kind });
 }
 
-/// The job's tests, replayed from what its compile recorded (`checks/replay.zig`), timed as
-/// the build's step is, and counted per root as it is.
+/// The suite a compile apart records (`PREFLIGHT_RECORD_SUITE`, the plan's `record_suite`): its
+/// place among the suites of the job that replays it, 0 when not given.
+fn recordSuite(c: src.Context, env: *const std.process.Environ.Map) !usize {
+    const text = env.get("PREFLIGHT_RECORD_SUITE") orelse "";
+    if (text.len == 0) return 0;
+    return std.fmt.parseUnsigned(usize, text, 10) catch {
+        c.report("preflight: PREFLIGHT_RECORD_SUITE={s}: a suite is its place in its job, a whole number\n", .{text});
+        return error.InvalidRecordSuite;
+    };
+}
+
+/// The job's suites, each replayed from what its compiles recorded (`checks/replay.zig`): its
+/// own, then each leg folded into it (the Linux legs'), every one whatever the others did, the
+/// job failing once all have run if any failed, naming each. Each is timed as the build's step
+/// is, and counted per root as it is.
 fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
-    if (env.get("PREFLIGHT_THEN")) |then| if (then.len != 0 and !std.mem.eql(u8, then, "null")) {
-        c.report("preflight: a replaying job runs no step after its own; the plan folds none into it\n", .{});
+    const legs: []const checks.matrix.Job.Folded = if (env.get("PREFLIGHT_THEN")) |text| if (text.len == 0 or std.mem.eql(u8, text, "null")) &.{} else try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}, .{}) else &.{};
+    for (legs) |leg| if (leg.directory.len != 0 or !checks.matrix.replayedStep(leg.step)) {
+        c.report("preflight: a replaying job replays each step folded into it, and {s}{s}{s} is no step a replay runs; the plan folds none such into it\n", .{ leg.step, if (leg.directory.len == 0) "" else " in ", leg.directory });
         return error.FoldedStepInReplay;
     };
+    var failed: usize = 0;
+    replaySuite(c, env, log, 0, env.get("STEP") orelse "ci-test", legs.len != 0) catch |err| {
+        c.report("preflight: {s} {s} failed ({t})\n", .{ env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", err });
+        failed += 1;
+    };
+    for (legs, 1..) |leg, suite| replaySuite(c, env, log, suite, leg.step, true) catch |err| {
+        c.report("preflight: {s} {s} failed ({t})\n", .{ leg.step, leg.args, err });
+        failed += 1;
+    };
+    if (failed != 0) return error.FoldedStepFailed;
+}
+
+/// One suite of the job replayed (`replayTests`): the coverage leg's under the directory its
+/// runs dump their counters in, then reported as `preflight coverage` reports a build's.
+/// `named`: the job holds several, so each is timed by its step.
+fn replaySuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, suite: usize, step: []const u8, named: bool) !void {
     const counted = counts_summary;
     c.directory().deleteFile(c.io, counted) catch |err| switch (err) {
         error.FileNotFound => {},
@@ -1035,10 +1066,26 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     try env.put(checks.counts.summary_variable, try std.Io.Dir.path.join(c.a, &.{ package, counted }));
     var at = c;
     at.environ_map = env;
-    {
-        const timer = checks.phases.Timer.begin(c, "replay the tests");
+    const coverage = std.mem.eql(u8, step, "ci-coverage");
+    // The coverage leg's runs dump their counters where its variable names, as its build's do.
+    const dumps = if (coverage) try checks.coverage.dumpsUnder(&at, env.get("PREFLIGHT_CACHE_ROOT") orelse return error.MissingCacheRoot) else "";
+    var suite_env = try env.clone(c.a);
+    if (coverage) try suite_env.put(checks.coverage.variable, dumps);
+    at.environ_map = &suite_env;
+    const passed = passed: {
+        const timer = checks.phases.Timer.begin(c, if (named) try c.a.print("replay {s}", .{step}) else "replay the tests");
         defer timer.end(c, log);
-        _ = try checks.replay.replay(at, env, try recordedDir(c, env, "tests"));
+        _ = checks.replay.replay(at, &suite_env, try recordedDir(c, env, suite, "tests")) catch |err| switch (err) {
+            // A run that failed still dumped what it ran: the coverage leg reports it.
+            error.ReplayFailed => if (coverage) break :passed false else return err,
+            else => return err,
+        };
+        break :passed true;
+    };
+    if (coverage) {
+        const before = at.errors;
+        try checks.coverage.reportDumps(&at, ".", dumps, passed);
+        if (at.errors != before) return error.CoverageFailed;
     }
     const counts = c.read(counted) catch |err| switch (err) {
         error.FileNotFound => return,
@@ -1177,9 +1224,10 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
             if (std.mem.eql(u8, name, "ci-shard")) if (env.get("PREFLIGHT_SHARD")) |shard| if (shard.len != 0) try argv.append(c.a, try c.a.print("-Dci-shard={s}", .{shard}));
             // A compile apart records the runs of the tests, and of the setup step, for its
             // suite's jobs to replay with no Zig (`recording.zig`), under the caches' root
-            // they are carried at; a run before this one's is gone first.
+            // they are carried at, under its suite's place in the job that replays it
+            // (`record_suite`); a run before this one's of that suite is gone first.
             if (std.mem.eql(u8, name, "ci-recorded")) if (try recording(c, env, build_args)) {
-                const runs = try std.Io.Dir.path.join(c.a, &.{ env.get("PREFLIGHT_CACHE_ROOT").?, recorded_runs.directory });
+                const runs = try std.Io.Dir.path.join(c.a, &.{ env.get("PREFLIGHT_CACHE_ROOT").?, recorded_runs.directory, try c.a.print("{d}", .{try recordSuite(c, env)}) });
                 try std.Io.Dir.cwd().deleteTree(c.io, runs);
                 try argv.append(c.a, try c.a.print("-Dci-recorded={s}", .{runs}));
                 if (try setupStep(c, env)) |setup_step| try argv.append(c.a, try c.a.print("-Dci-recorded-setup={s}", .{setup_step}));

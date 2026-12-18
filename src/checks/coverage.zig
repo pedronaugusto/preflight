@@ -347,34 +347,48 @@ pub fn print(c: *src.Context, name: []const u8, report: *Report) !void {
 /// and fail the job.
 pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []const []const u8) !void {
     const gpa = c.a;
-    const root = try std.Io.Dir.cwd().realPathFileAlloc(c.io, package, gpa);
-    var id: [8]u8 = undefined;
-    c.io.random(&id);
-    const base = try std.Io.Dir.path.join(gpa, &.{ cache, "preflight-coverage" });
-    const dumps = try std.Io.Dir.path.join(gpa, &.{ base, "runs", try gpa.print("{x}", .{&id}) });
+    const dumps = try dumpsUnder(c, cache);
     var environ: std.process.Environ.Map = if (c.environ_map) |given| try given.clone(gpa) else .init(gpa);
     try environ.put(variable, dumps);
     const passed = try c.runChild(.{ .name = "ci-coverage", .argv = build, .cwd = c.childCwd(), .environ_map = &environ });
     // A compile apart (`-Dci-compile-only`, matrix.zig's compiledApart): the tests built, none
-    // run, so no counters and no report; the job that takes the compile reports.
+    // run, so no counters and no report; the job that takes the compile reports, from the runs it
+    // replays (`reportDumps`).
     if (compiledOnly(build)) {
         if (!passed) c.fail("ci-coverage: the coverage build's compile failed", .{});
         return;
     }
-    var report: Report = .{};
-    const runs = try collect(c, &report, dumps);
+    try reportDumps(c, package, dumps, passed);
+}
+
+/// A directory of this run's own for its tests' dumps, under `cache`.
+pub fn dumpsUnder(c: *src.Context, cache: []const u8) ![]const u8 {
+    var id: [8]u8 = undefined;
+    c.io.random(&id);
+    return std.Io.Dir.path.join(c.a, &.{ cache, "preflight-coverage", "runs", try c.a.print("{x}", .{&id}) });
+}
+
+/// The report of the dumps the coverage build's runs left in `dumps`, of the package in
+/// `package`: read, printed and written as the site's summary; the dumps go once read. `passed`:
+/// whether the runs did, which fail the job when not, with the report of what they ran. The
+/// coverage job's own build's (`run`), and a compile apart's job's, whose runs it replayed.
+pub fn reportDumps(c: *src.Context, package: []const u8, dumps: []const u8, passed: bool) !void {
+    const gpa = c.a;
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(c.io, package, gpa);
+    var whole: Report = .{};
+    const runs = try collect(c, &whole, dumps);
     std.Io.Dir.cwd().deleteTree(c.io, dumps) catch |err| c.report("preflight: coverage: {s} was not removed ({t})\n", .{ dumps, err });
     if (runs == 0) {
         c.fail("ci-coverage: no test run dumped its counters in {s}: the coverage build's runner dumps them as each run's tests end", .{dumps});
         return;
     }
     var text: std.Io.Writer.Allocating = .init(gpa);
-    try write(&text.writer, report);
+    try write(&text.writer, whole);
     const site = try std.Io.Dir.path.join(gpa, &.{ root, pages_directory });
     try std.Io.Dir.cwd().createDirPath(c.io, site);
     const out = try std.Io.Dir.path.join(gpa, &.{ site, "coverage.txt" });
     try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = out, .data = text.written() });
-    try print(c, std.Io.Dir.path.basename(root), &report);
+    try print(c, std.Io.Dir.path.basename(root), &whole);
     c.report("coverage: {d} runs read; the site's summary is {s}\n", .{ runs, out });
     if (!passed) c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
 }

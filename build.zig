@@ -216,6 +216,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },
     .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too" },
     .{ .part = 5, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
+    .{ .part = 4, .name = "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran" },
     .{ .part = 6, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
     .{ .part = 6, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" },

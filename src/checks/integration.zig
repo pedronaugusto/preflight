@@ -2378,6 +2378,23 @@ fn recordedArgv(a: std.mem.Allocator, carried: std.Io.Dir, sub_path: []const u8)
 }
 
 /// `environ`'s `PATH` without each directory that holds a Zig: a job that installed none.
+/// The files under `sub` of `dir`, by path, sorted: what a cache holds, to see that a job wrote none.
+fn filesUnder(a: std.mem.Allocator, dir: std.Io.Dir, sub: []const u8) ![]const []const u8 {
+    const io = std.testing.io;
+    var cache = try dir.openDir(io, sub, .{ .iterate = true });
+    defer cache.close(io);
+    var walker = try cache.walk(a);
+    defer walker.deinit();
+    var files: std.ArrayList([]const u8) = .empty;
+    while (try walker.next(io)) |entry| if (entry.kind == .file) try files.append(a, try a.dupe(u8, entry.path));
+    std.mem.sort([]const u8, files.items, {}, struct {
+        fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+            return std.mem.order(u8, left, right) == .lt;
+        }
+    }.lessThan);
+    return files.items;
+}
+
 fn pathWithoutZig(a: std.mem.Allocator, environ: *std.process.Environ.Map) !void {
     const io = std.testing.io;
     for (environ.keys()) |name| if (std.ascii.eqlIgnoreCase(name, "PATH")) {
@@ -2459,6 +2476,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
     if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
     try std.testing.expect(command.succeeded(unpacked));
+    const carried_files = try filesUnder(a, carried.dir, "local");
     // The job's checkout, elsewhere than the compile's (a Mac's, whose suite Linux compiles), with
     // no package fetched into it; the compile's is gone.
     var checkout = std.testing.tmpDir(.{ .iterate = true });
@@ -2493,8 +2511,119 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     const whole = command.succeeded(replayed) and std.mem.find(u8, said, " runs replayed (0 dealt to other shards), ") != null and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
     if (!whole) std.debug.print("{s}\n", .{said});
     try std.testing.expect(whole);
-    // The Maker's and the configure's scratch were never made: no build ran.
-    try std.testing.expectError(error.FileNotFound, carried.dir.access(io, "local/tmp", .{}));
+    // No build ran: the local cache holds the files the unpack left and no other, where a
+    // configure or a compile writes its own.
+    try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));
+}
+
+test "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = replayed_sample });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    // The hardened profile, whose leg runs the tests again hardened; the coverage leg is every
+    // package's.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, replayed_build, ".{ .tests = step }", ".{ .tests = step, .hardened = .{ .fuzz_step = null } }") });
+    const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
+    const wired = try std.mem.replaceOwned(u8, a, manifest, ".dependencies = ", ".dependencies = .{}, .dev_dependencies = ");
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, a, wired, ", .lazy = true", "") });
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "PREFLIGHT_RECORD", "PREFLIGHT_RECORD_SUITE", "PREFLIGHT_THEN", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+    // The job's suites as the plan folds them: its own, then each leg, each compiled apart in a
+    // job of its own and recorded under its place in the job.
+    const legs = [_][]const u8{ "ci-test", "hardened", "ci-coverage" };
+    for (legs, 0..) |step, suite| {
+        var compile = try env.clone(a);
+        try compile.put("STEP", step);
+        try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
+        try compile.put("PREFLIGHT_RECORD", "true");
+        try compile.put("PREFLIGHT_RECORD_SUITE", try a.print("{d}", .{suite}));
+        try compile.put("BAY", try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a));
+        try compile.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "local" }));
+        const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
+        if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+        try std.testing.expect(command.succeeded(compiled));
+        // Each leg's runs under its own place, none over another's.
+        try carried.dir.access(io, try a.print("preflight-runs/{d}/tests/00000.json", .{suite}), .{});
+    }
+    // Carried as a hosted run carries them, and unpacked into a root that held nothing.
+    var moved = std.testing.tmpDir(.{});
+    defer moved.cleanup();
+    const archive_dir = try moved.dir.realPathFileAlloc(io, ".", a);
+    const archive = try std.Io.Dir.path.join(a, &.{ archive_dir, "compiled-legs-1.tar" });
+    const packed_root = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "pack", "--root", cache_root, "--out", archive } });
+    try std.testing.expect(command.succeeded(packed_root));
+    for ([_][]const u8{ "local", "preflight-runs" }) |sub| try carried.dir.deleteTree(io, sub);
+    const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
+    if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
+    try std.testing.expect(command.succeeded(unpacked));
+    const carried_files = try filesUnder(a, carried.dir, "local");
+    // The job's checkout, with no cache and no package extracted into it.
+    var checkout = std.testing.tmpDir(.{ .iterate = true });
+    defer checkout.cleanup();
+    {
+        var kept = try tmp.dir.openDir(io, ".", .{ .iterate = true });
+        defer kept.close(io);
+        var walker = try kept.walkSelectively(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| switch (entry.kind) {
+            .directory => if (!std.mem.eql(u8, entry.basename, ".zig-cache") and !std.mem.eql(u8, entry.basename, "zig-pkg")) {
+                try checkout.dir.createDirPath(io, entry.path);
+                try walker.enter(io, entry);
+            },
+            .file => try kept.copyFile(entry.path, checkout.dir, entry.path, io, .{}),
+            else => {},
+        };
+    }
+    // The legs' job: no Zig on its path or named by ZIG, so any build it started would fail.
+    var job = try env.clone(a);
+    try job.put("STEP", "ci-test");
+    try job.put("BUILD_ARGS", "-Dci-lint=false");
+    try job.put("PREFLIGHT_REPLAY", "true");
+    try job.put("PREFLIGHT_THEN",
+        \\[{"directory":"","step":"hardened","args":"-Dci-lint=false","setup":false},{"directory":"","step":"ci-coverage","args":"-Dci-lint=false","setup":false}]
+    );
+    try job.put("ZIG", try std.Io.Dir.path.join(a, &.{ archive_dir, "no-zig", "zig" }));
+    try carried.dir.createDirPath(io, "empty-global");
+    try job.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "empty-global" }));
+    try pathWithoutZig(a, &job);
+    const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
+    const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
+    // Each of the three replayed, every run passing; the coverage leg's report written.
+    const whole = command.succeeded(replayed) and std.mem.count(u8, said, ", 0 runs failed\n") == legs.len and std.mem.find(u8, said, "coverage: ") != null;
+    if (!whole) std.debug.print("{s}\n", .{said});
+    try std.testing.expect(whole);
+    try checkout.dir.access(io, ".zig-cache/preflight-pages/coverage.txt", .{});
+    // No build ran: the local cache holds the files the unpack left and no other, where a
+    // configure or a compile writes its own.
+    try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));
+    // The hardened leg's recording gone: it fails by name, and the coverage leg after it runs
+    // and reports all the same.
+    try carried.dir.deleteTree(io, "preflight-runs/1");
+    try checkout.dir.deleteTree(io, ".zig-cache/preflight-pages");
+    const broken = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
+    const told = try std.mem.concat(a, u8, &.{ broken.stdout, broken.stderr });
+    const named = !command.succeeded(broken) and std.mem.find(u8, told, "preflight: hardened -Dci-lint=false failed (NoRecordedRuns)") != null and std.mem.count(u8, told, ", 0 runs failed\n") == legs.len - 1;
+    if (!named) std.debug.print("{s}\n", .{told});
+    try std.testing.expect(named);
+    try checkout.dir.access(io, ".zig-cache/preflight-pages/coverage.txt", .{});
 }
 
 /// The fixture's tests beside six programs they run, with `compiles` as its order.
@@ -2574,7 +2703,7 @@ fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helpe
     }
     var names: std.ArrayList([]const u8) = .empty;
     var helpers: usize = 0;
-    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    var runs = try carried.dir.openDir(io, "preflight-runs/0/tests", .{ .iterate = true });
     defer runs.close(io);
     var listing = runs.iterate();
     while (try listing.next(io)) |entry| {
@@ -2582,7 +2711,7 @@ fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helpe
         // The program is the run's first argument that names it, after the bound that wraps it,
         // by its name without the system's executable suffix: Windows names it helper-0.exe
         // (preflight's nightly 50178829906 counted none there).
-        for (try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }))) |arg| {
+        for (try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/0/tests", entry.name }))) |arg| {
             const name = std.Io.Dir.path.basename(arg);
             if (std.mem.eql(u8, if (std.mem.endsWith(u8, name, builtin.target.exeFileExt())) name[0 .. name.len - builtin.target.exeFileExt().len] else name, helper)) {
                 helpers += 1;
@@ -2731,13 +2860,13 @@ test "a compile for another machine records the setup step's program and the tes
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
     var programs: std.ArrayList([]const u8) = .empty;
-    try programs.append(a, (try recordedArgv(a, carried.dir, "preflight-runs/setup/00000.json"))[0]);
+    try programs.append(a, (try recordedArgv(a, carried.dir, "preflight-runs/0/setup/00000.json"))[0]);
     // The package's tests and its setup program's: each a test binary's own run.
-    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    var runs = try carried.dir.openDir(io, "preflight-runs/0/tests", .{ .iterate = true });
     defer runs.close(io);
     var listing = runs.iterate();
     while (try listing.next(io)) |entry| {
-        const name = try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name });
+        const name = try std.Io.Dir.path.join(a, &.{ "preflight-runs/0/tests", entry.name });
         if (std.mem.find(u8, try seam.file(io, carried.dir, name, a, .record), "\"zig_test\"") != null) try programs.append(a, (try recordedArgv(a, carried.dir, name))[0]);
     }
     try std.testing.expectEqual(3, programs.items.len);
@@ -2808,14 +2937,14 @@ test "a compile for a machine's target records its run on the runner that boots 
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
     // The booted run among the recorded ones, and no run of the image's own: the compile made it.
-    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    var runs = try carried.dir.openDir(io, "preflight-runs/0/tests", .{ .iterate = true });
     defer runs.close(io);
     var it = runs.iterate();
     // A run but the tests' own is started under preflight's bound (`preflight-bound <ns> <name>
     // -- <argv>`).
     var booted: ?[]const []const u8 = null;
     while (try it.next(io)) |entry| {
-        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }));
+        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/0/tests", entry.name }));
         const start = for (argv, 0..) |arg, index| {
             if (std.mem.eql(u8, arg, "--")) break index + 1;
         } else continue;
@@ -2895,12 +3024,12 @@ test "a compile for a machine's target records its run through the runner's preb
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
-    var runs = try carried.dir.openDir(io, "preflight-runs/tests", .{ .iterate = true });
+    var runs = try carried.dir.openDir(io, "preflight-runs/0/tests", .{ .iterate = true });
     defer runs.close(io);
     var it = runs.iterate();
     var booted: ?[]const []const u8 = null;
     while (try it.next(io)) |entry| {
-        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }));
+        const argv = try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/0/tests", entry.name }));
         const start = for (argv, 0..) |arg, index| {
             if (std.mem.eql(u8, arg, "--")) break index + 1;
         } else continue;
@@ -2967,7 +3096,7 @@ test "a compile for its runner kind's CPU records the setup step's program built
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
     try std.testing.expect(command.succeeded(compiled));
-    const recorded = try recordedArgv(a, carried.dir, "preflight-runs/setup/00000.json");
+    const recorded = try recordedArgv(a, carried.dir, "preflight-runs/0/setup/00000.json");
     const said = try seam.build(a, io, .{ .argv = recorded[0..1] });
     try std.testing.expect(command.succeeded(said));
     // Where this machine's CPU is the baseline (an M1), the old recording passed this too.

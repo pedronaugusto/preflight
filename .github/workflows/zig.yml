@@ -504,8 +504,10 @@ jobs:
           PREFLIGHT_BUILT: ${{ matrix.built }}
           PREFLIGHT_JOB: ${{ matrix.cache_key }}
           PREFLIGHT_SETUP_STEP: ${{ matrix.prepare }}
-          # A compile apart records its runs for its suite's jobs (`records`).
+          # A compile apart records its runs for its suite's jobs (`records`), under its suite's
+          # place in the job that replays it (`record_suite`, the Linux legs' each leg's).
           PREFLIGHT_RECORD: ${{ matrix.records == true }}
+          PREFLIGHT_RECORD_SUITE: ${{ matrix.record_suite }}
           PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}
           # The jobs of the package's own run inside this one (`within`), after its step.
           PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}

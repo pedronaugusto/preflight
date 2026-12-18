@@ -170,6 +170,11 @@ pub const Job = struct {
     /// A compile job that records its runs for its suite's jobs to replay (`replay`). Null, and
     /// absent from the matrix, for the rest.
     records: ?bool = null,
+    /// A recording compile's suite among those its job replays (`PREFLIGHT_RECORD_SUITE`): each
+    /// folded leg's place after the job's own, which is 0, under which it records its runs
+    /// (`<caches>/preflight-runs/<suite>`), so that the Linux legs' compiles, unpacked into one
+    /// job, keep each leg's apart. Null, and absent from the matrix, for the job's own suite.
+    record_suite: ?usize = null,
     /// The cross targets a compile job covers, by name, space-separated.
     targets: []const u8 = "",
     /// The cross job's targets it compiles to objects, one per CPU no suite builds, by name,
@@ -553,6 +558,25 @@ pub const macos_target = "aarch64-macos";
 /// job, and its deadline came before the fuzzer ran an input (nightly 49907767939).
 const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage", "hardened-fuzz", "ci-fuzz" };
 
+/// The steps a compile apart's job replays with no Zig (`replay`): the tests, and the hardened
+/// and coverage legs, which build the tests again in a build of their own (`hardened.again`,
+/// `preflight coverage`) whose runs the compile records as the tests'. A fuzz campaign, a
+/// session or ThreadSanitizer's build builds as it runs.
+pub const replayed_steps = [_][]const u8{ "ci-test", "hardened", "ci-coverage" };
+
+/// Whether a job replays `step`.
+pub fn replayedStep(step: []const u8) bool {
+    for (replayed_steps) |known| if (std.mem.eql(u8, known, step)) return true;
+    return false;
+}
+
+/// Whether every leg folded into a job (`then`) is one a replay runs: a step of `replayed_steps`
+/// in the job's own directory. A job of the package's own run within it builds.
+fn replaysFolded(then: ?[]const Job.Folded) bool {
+    for (then orelse &.{}) |leg| if (leg.directory.len != 0 or !replayedStep(leg.step)) return false;
+    return true;
+}
+
 /// A tier's suites, each compiled in a job of its own and run in jobs that compile nothing. A
 /// suite's compile is the most it asks of a runner: relic's whole suite in ReleaseSafe is one
 /// LLVM module of about 15 minutes on the hosted Linux runner and 10.3 GB at its peak, past the
@@ -622,7 +646,7 @@ fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !v
 /// each compile's artifact is that and its number, so the Linux legs' job takes each leg's, and
 /// no two compiles of a run share a name.
 ///
-/// A suite job that runs `ci-test` alone replays its compile's runs (`replay`): the compile
+/// A suite job that runs `ci-test` replays its compile's runs (`replay`): the compile
 /// records each run of the tests as the Maker resolved it, every program and file it names
 /// among the caches it carries (`recording.zig`), and the job runs them with no Zig
 /// (`checks/replay.zig`). Building the step again cost each job a Zig, its Maker, a fetch and a
@@ -630,9 +654,14 @@ fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !v
 /// was not built for and met its watchdog (ci 49490306037), and its macOS shard 2/2 compiled
 /// the programs its tests' run names (`--preflight-env`) for 3.5 minutes. The setup step's runs
 /// are replayed too, a Mac's among them: its compile on Linux makes each program its runs name
-/// for the Mac (`recording.zig`). A job of several steps (the Linux legs'), a step other than
-/// `ci-test` and a package that builds a step before its tests (`before_tests_step`) build as
-/// before.
+/// for the Mac (`recording.zig`). The Linux legs' job replays each leg it holds, the hardened
+/// and coverage legs' too (`replayed_steps`), each leg's compiles recording under the leg's
+/// place in the job (`record_suite`): it built each leg on the compiles it unpacked, and Zig
+/// compiled what reached a package's C or assembly sources again, as the job's checkout
+/// extracts the packages anew (parley's ReleaseSafe leg, 9 of its 20 minutes, nightly
+/// 50224599832). A job holding a step no replay runs (a fuzz campaign, a job of the package's
+/// own), a step other than `ci-test` and a package that builds a step before its tests
+/// (`before_tests_step`) build as before.
 ///
 /// A suite a runner executes on an ABI not its own (`ownTargetJobs`, `-Dtarget`) compiles apart
 /// as the runner's own does, on its own runner: its target names its CPU, the target's baseline,
@@ -677,20 +706,23 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         // Where its compiles run, by runner: a key alone is the same on every system for one
         // step and arguments, and a job takes only what its own system's compile made.
         const compiled_on = if (on_mac and mac_on_linux) hosts[0] else job.os;
-        if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first and !own_target) job.replay = true;
+        if (std.mem.eql(u8, job.step, "ci-test") and replaysFolded(job.then) and !builds_first and !own_target) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
+        // Each part's suite among the job's, its own 0 (`record_suite`).
+        var suites: std.ArrayList(usize) = .empty;
         // Each suite the job runs, its own and each leg folded into it, that compiles in several
         // jobs (`compile_jobs`, by its runner's key and its mode) is a part of each.
         var whole: std.ArrayList(Job.Folded) = .empty;
         try whole.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
         for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try whole.append(a, leg);
         var shared = false;
-        for (whole.items) |suite| {
+        for (whole.items, 0..) |suite, index| {
             const pieces = try compileJobsOf(a, config, job.*, suite);
             shared = shared or pieces > 1;
             for (0..pieces) |piece| {
                 const share = if (pieces == 1) "" else try a.print(" {s}={d}/{d}", .{ compile_part_flag, piece + 1, pieces });
                 try parts.append(a, .{ .directory = suite.directory, .step = suite.step, .args = try a.print("{s}{s}", .{ suite.args, share }) });
+                try suites.append(a, index);
             }
         }
         // The compile key leaves the step out, so two suites of one key compile apart under the
@@ -702,10 +734,11 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         const pattern = try a.print("compiled-{s}-{s}-{s}", .{ compiled_on, try compileKey(a, job.*), try compiledSet(a, parts.items) });
         job.compiled = try a.print("{s}-*", .{pattern});
         var number: usize = 0;
-        for (parts.items) |part| {
+        for (parts.items, suites.items) |part, index| {
             const args = try a.print("{s} {s}=true", .{ part.args, compile_only_flag });
+            const record_suite: ?usize = if (job.replay != null and index != 0) index else null;
             const known = for (compiles.items) |*known| {
-                if (std.mem.startsWith(u8, known.compiled.?, pattern) and std.mem.eql(u8, known.os, compiled_on) and std.mem.eql(u8, known.step, part.step) and std.mem.eql(u8, known.args, args) and std.mem.eql(u8, known.directory, part.directory)) break known;
+                if (std.mem.startsWith(u8, known.compiled.?, pattern) and std.mem.eql(u8, known.os, compiled_on) and std.mem.eql(u8, known.step, part.step) and std.mem.eql(u8, known.args, args) and std.mem.eql(u8, known.directory, part.directory) and known.record_suite == record_suite) break known;
             } else null;
             if (known) |compile| {
                 if (job.replay != null) compile.records = true;
@@ -722,6 +755,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 .target = job.target,
                 .compiled = try a.print("{s}-{d}", .{ pattern, number }),
                 .records = job.replay,
+                .record_suite = record_suite,
                 // A machine's compile runs what makes its kernel and image (`recording.zig`),
                 // which may boot it (its packages installed), so it is set up as its shards are.
                 .machine = job.machine,
@@ -3108,21 +3142,41 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), links);
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
-        // Each suite job that runs `ci-test` alone replays its compile's runs, the Mac's too,
-        // with no build (ci 49490306037: Windows shard 2/3 compiled Zig's Maker for 107 s and met
-        // its watchdog), and each compile serving one records them; the Linux legs' job builds.
+        // Each suite job that runs `ci-test` replays its compile's runs, the Mac's too, with no
+        // build (ci 49490306037: Windows shard 2/3 compiled Zig's Maker for 107 s and met its
+        // watchdog), and each compile serving one records them; the Linux legs' job replays each
+        // leg, whose compiles record under the leg's place in the job (parley's nightly
+        // 50224599832 built three of its leg's binaries again, 9 of its 20 minutes).
         var replays: usize = 0;
+        var legs_replayed: usize = 0;
         for (jobs) |job| if (job.compiled != null and job.operation != .compile) {
             // A suite on a target the runner runs on an ABI not its own builds as before.
             const own_target = job.target != null and !std.mem.eql(u8, job.os, hosts[1]);
-            const alone = std.mem.eql(u8, job.step, "ci-test") and job.then == null and !own_target;
-            try std.testing.expectEqual(@as(?bool, if (alone) true else null), job.replay);
-            if (alone) replays += 1;
-            const compile = for (jobs) |other| {
-                if (other.operation == .compile and std.mem.startsWith(u8, other.compiled.?, job.compiled.?[0 .. job.compiled.?.len - 1])) break other;
-            } else return error.TestExpectedCompile;
-            if (alone) try std.testing.expectEqual(@as(?bool, true), compile.records);
+            const replayed = std.mem.eql(u8, job.step, "ci-test") and replaysFolded(job.then) and !own_target;
+            try std.testing.expectEqual(@as(?bool, if (replayed) true else null), job.replay);
+            if (replayed) replays += 1;
+            var served: usize = 0;
+            var suites: std.AutoHashMapUnmanaged(usize, void) = .empty;
+            for (jobs) |other| if (other.operation == .compile and std.mem.startsWith(u8, other.compiled.?, job.compiled.?[0 .. job.compiled.?.len - 1])) {
+                served += 1;
+                if (replayed) try std.testing.expectEqual(@as(?bool, true), other.records);
+                if (!replayed) try std.testing.expectEqual(@as(?usize, null), other.record_suite);
+                try suites.put(a, other.record_suite orelse 0, {});
+                // A leg's compile records under its place: its step and arguments are the leg's.
+                if (other.record_suite) |suite| {
+                    const leg = job.then.?[suite - 1];
+                    try std.testing.expectEqualStrings(leg.step, other.step);
+                    try std.testing.expect(std.mem.startsWith(u8, other.args, leg.args));
+                }
+            };
+            try std.testing.expect(served > 0);
+            if (replayed and job.then != null) {
+                legs_replayed += 1;
+                // Every suite of the job, its own and each leg, has its recording.
+                try std.testing.expectEqual(job.then.?.len + 1, suites.count());
+            }
         };
+        if (tier != .ci) try std.testing.expect(legs_replayed > 0);
         // Every compile on its own system builds for its runner kind's CPU, the Mac's on Linux
         // for the Mac's target, a machine's for the machine's.
         for (jobs) |job| if (job.operation == .compile) {

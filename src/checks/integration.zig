@@ -1064,20 +1064,29 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // Zig's global cache with what it compiled and none of its packages: Zig unpacks a lazy
-    // package it finds there whether or not a build asks for it, so one that holds a machine's
-    // says nothing of what the lint asked for.
+    // Zig's global cache with what it compiled and every package but the machines': Zig unpacks
+    // a lazy package it finds there whether or not a build asks for it, so one that holds a
+    // machine's says nothing of what the lint asked for.
+    const pins = (try ownManifest(struct { dependencies: MachinePins }, a)).dependencies;
+    var machines: [@typeInfo(MachinePins).@"struct".field_names.len][]const u8 = undefined;
+    inline for (@typeInfo(MachinePins).@"struct".field_names, 0..) |name, index| machines[index] = @field(pins, name).hash;
     var bare = std.testing.tmpDir(.{});
     defer bare.cleanup();
-    var cache = try linked_cache.LinkedCache.init(a, io, bare.dir, "cache", @import("test_options").zig_global_cache);
+    const global = @import("test_options").zig_global_cache;
+    var cache = try linked_cache.LinkedCache.init(a, io, bare.dir, "cache", global);
     defer cache.deinit(io);
     // Without links the packages are copied from the global cache this test takes away.
     if (!cache.linked) return error.SkipZigTest;
-    // The fixture's packages are preflight's but the machines'.
+    try cache.linkPackages(a, io, global, &machines);
+    // The fixture's packages are preflight's but the machines', and but the machines' host side's
+    // codecs (warp, hold), which a configure on a host the toolchain carries no preflight-vm for
+    // compiles: preflight's own packages hold them only once some build has unpacked them there,
+    // so the test passed or failed by which test ran first (Windows, nightly 50246776658).
     try fixture(a, tmp.dir);
     try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
-    const pins = (try ownManifest(struct { dependencies: MachinePins }, a)).dependencies;
-    inline for (@typeInfo(MachinePins).@"struct".field_names) |name| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", @field(pins, name).hash }));
+    for (machines) |hash| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", hash }));
+    const codecs = (try ownManifest(struct { dependencies: struct { warp: Pin, hold: Pin } }, a)).dependencies;
+    for ([_][]const u8{ codecs.warp.hash, codecs.hold.hash }) |hash| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", hash }));
     const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     // And no network: a build that asks for a machine's package fails.

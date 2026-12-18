@@ -3112,6 +3112,71 @@ test "a compile apart of the fuzz runs builds their tests plain and as Zig's --f
     try std.testing.expectEqual(made, try testBinaries(a, store, binary));
 }
 
+test "the fuzz job's sessions run on the store a compile apart carried, packed and unpacked as a hosted run carries it, though no archive holds a cache's scratch directory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print(
+        \\// {s}
+        \\const std = @import("std");
+        \\test "fails on most inputs" {{
+        \\    try std.testing.fuzz({{}}, struct {{
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {{
+        \\            var bytes: [1]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\            if (bytes[0] != 0xaa) return error.SeededBadInput;
+        \\        }}
+        \\    }}.one, .{{}});
+        \\}}
+        \\
+    , .{&tmp.sub_path}) });
+    try unitStep(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".fuzz_step = \"profile-tests\"", ".fuzz_step = \"unit\"");
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const binary = if (builtin.target.os.tag == .windows) "test.exe" else "test";
+    // The caches' root, as a hosted compile and its jobs hold it: the fuzz job's store under it.
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const cache_root = try carried.dir.realPathFileAlloc(io, ".", a);
+    var env = try std.testing.environ.createMap(a);
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    try env.put("PREFLIGHT_CACHE_ROOT", cache_root);
+    try env.put("PREFLIGHT_FUZZ_MINUTES", "1");
+    const name = std.Io.Dir.path.basename(try tmp.dir.realPathFileAlloc(io, ".", a));
+    const store = try std.Io.Dir.path.join(a, &.{ cache_root, "preflight-fuzz", name, "cache" });
+    const compiled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-fuzz", "-Dci-compile-only=true" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n", .{compiled.stderr});
+    try std.testing.expect(command.succeeded(compiled));
+    const made = try testBinaries(a, store, binary);
+    try std.testing.expect(made >= 2);
+    // Carried as a hosted run carries it: packed, and unpacked into a root that held nothing.
+    var moved = std.testing.tmpDir(.{});
+    defer moved.cleanup();
+    const archive_dir = try moved.dir.realPathFileAlloc(io, ".", a);
+    const archive = try std.Io.Dir.path.join(a, &.{ archive_dir, "compiled-fuzz-1.tar" });
+    const packed_root = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "pack", "--root", cache_root, "--out", archive } });
+    if (!command.succeeded(packed_root)) std.debug.print("{s}\n", .{packed_root.stderr});
+    try std.testing.expect(command.succeeded(packed_root));
+    try carried.dir.deleteTree(io, "preflight-fuzz");
+    const unpacked = try seam.build(a, io, .{ .argv = &.{ program, "compiled", "unpack", "--from", archive_dir, "--root", cache_root } });
+    if (!command.succeeded(unpacked)) std.debug.print("{s}\n", .{unpacked.stderr});
+    try std.testing.expect(command.succeeded(unpacked));
+    try std.testing.expectEqual(made, try testBinaries(a, store, binary));
+    // The job's sessions build there with other options than its compile, so Zig configures again
+    // in a cache whose configure script it finds compiled: strand's failed there "configuration
+    // failed: FileNotFound" (nightly 50226820289). They find the input, and compile no test.
+    const job = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (std.mem.find(u8, job.stderr, "ci-fuzz: 1 finding(s) in session 1; ") == null) std.debug.print("{s}\n", .{job.stderr});
+    try std.testing.expect(std.mem.find(u8, job.stderr, "configuration failed") == null);
+    try std.testing.expect(std.mem.find(u8, job.stderr, "ci-fuzz: 1 finding(s) in session 1; ") != null);
+    try std.testing.expectEqual(made, try testBinaries(a, store, binary));
+}
+
 test "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

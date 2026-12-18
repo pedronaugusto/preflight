@@ -221,7 +221,38 @@ pub fn storeFor(a: std.mem.Allocator, environ: *const std.process.Environ.Map, g
     if (!std.mem.eql(u8, given, default_store)) return given;
     const root = environ.get("PREFLIGHT_CACHE_ROOT") orelse return given;
     if (root.len == 0) return given;
-    return std.Io.Dir.path.join(a, &.{ root, "preflight-fuzz" });
+    return std.Io.Dir.path.join(a, &.{ root, store_directory });
+}
+
+/// The store's directory under the caches' root (`storeFor`).
+pub const store_directory = "preflight-fuzz";
+
+/// The Zig cache of each package the store under the caches' `root` holds, relative to `root`
+/// and `/`-separated (`<store_directory>/<package>/cache`): what a compile apart carries of the
+/// fuzz job's sessions.
+pub fn storeCaches(c: *src.Context, root: []const u8) ![]const []const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    var dir = std.Io.Dir.cwd().openDir(c.io, try std.Io.Dir.path.join(c.a, &.{ root, store_directory }), .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return found.items,
+        else => |e| return e,
+    };
+    defer dir.close(c.io);
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        if (entry.kind != .directory) continue;
+        // A package's directory with no cache yet: its sessions have built nothing.
+        const stat = dir.statFile(c.io, try std.Io.Dir.path.join(c.a, &.{ entry.name, "cache" }), .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => |e| return e,
+        };
+        if (stat.kind == .directory) try found.append(c.a, try c.a.print("{s}/{s}/cache", .{ store_directory, entry.name }));
+    }
+    std.mem.sort([]const u8, found.items, {}, lessThan);
+    return found.items;
+}
+
+fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.lessThan(u8, left, right);
 }
 
 /// The store `--store` names by default.

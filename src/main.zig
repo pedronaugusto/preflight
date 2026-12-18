@@ -819,8 +819,20 @@ fn compiledCommand(c: src.Context, args: @FieldType(Command, "compiled")) !void 
     switch (args.action) {
         .pack => {
             const out = args.out orelse return error.MissingCompiledOut;
-            // Zig's scratch directories are made by each job, not carried (the setup makes them).
-            const packed_files = try checks.archive.pack(c, args.root, out, &.{ "local/tmp", "global/tmp" });
+            // Each Zig cache it carries, listed so unpack makes its scratch directory, which no
+            // archive carries: the local and global caches, and the fuzz store's.
+            var caches: std.ArrayList([]const u8) = .empty;
+            for ([_][]const u8{ "local", "global" }) |cache| {
+                // A cache the compile made nothing in is not there to carry.
+                const stat = std.Io.Dir.cwd().statFile(c.io, try std.Io.Dir.path.join(c.a, &.{ args.root, cache }), .{}) catch |err| switch (err) {
+                    error.FileNotFound => continue,
+                    else => |e| return e,
+                };
+                if (stat.kind == .directory) try caches.append(c.a, cache);
+            }
+            var context = c;
+            try caches.appendSlice(c.a, try checks.budget.storeCaches(&context, args.root));
+            const packed_files = try checks.archive.pack(c, args.root, out, caches.items);
             try stdout(c, try c.a.print("{s}: {d} files of the compile's caches\n", .{ out, packed_files }));
         },
         .unpack => {

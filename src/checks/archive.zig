@@ -11,9 +11,16 @@ const hold = @import("hold");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 
-/// `from`'s files, but those under each of `leave` (relative, `/`-separated), as the tar `out`,
-/// each with its mode and time, in the order of their names; how many it holds.
-pub fn pack(c: src.Context, from: []const u8, out: []const u8, leave: []const []const u8) !usize {
+/// The archive's list of the Zig caches it carries (`pack`'s `caches`), one per line.
+pub const caches_member = ".preflight-caches";
+
+/// `from`'s files, but each of `caches`' scratch directory (`<cache>/tmp`; relative,
+/// `/`-separated), as the tar `out`, each with its mode and time, in the order of their names,
+/// with `caches` listed (`caches_member`) for `unpack` to make their scratch directories again;
+/// how many files it holds.
+pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const []const u8) !usize {
+    var leave: std.ArrayList([]const u8) = .empty;
+    for (caches) |cache| try leave.append(c.a, try c.a.print("{s}/tmp", .{cache}));
     const cwd = std.Io.Dir.cwd();
     var dir = try cwd.openDir(c.io, from, .{ .iterate = true });
     defer dir.close(c.io);
@@ -24,7 +31,7 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, leave: []const []
         // A tar names its members with `/`, whatever the system.
         const name = try std.mem.replaceOwned(u8, c.a, entry.path, std.Io.Dir.path.sep_str, "/");
         switch (entry.kind) {
-            .directory => if (!left(name, leave)) try walker.enter(c.io, entry),
+            .directory => if (!left(name, leave.items)) try walker.enter(c.io, entry),
             .file => try paths.append(c.a, name),
             else => {},
         }
@@ -37,6 +44,11 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, leave: []const []
     var writer = file.writerStreaming(c.io, &buffer);
     var staged: [64 * 1024]u8 = undefined;
     var tar: hold.tar.Writer = .init(&writer.interface, &staged, .{});
+    var listed: std.Io.Writer.Allocating = .init(c.a);
+    for (caches) |cache| try listed.writer.print("{s}\n", .{cache});
+    try tar.begin(.{ .entry = .{ .name = caches_member, .size = listed.written().len, .mode = 0o644, .uid = 0, .gid = 0, .mtime = .zero } });
+    try tar.contents().writeAll(listed.written());
+    try tar.end();
     var contents: [64 * 1024]u8 = undefined;
     for (paths.items) |name| {
         const path = try std.mem.replaceOwned(u8, c.a, name, "/", std.Io.Dir.path.sep_str);
@@ -51,6 +63,17 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, leave: []const []
     try tar.finish();
     try writer.interface.flush();
     return paths.items.len;
+}
+
+/// Whether `path`, `/`-separated, names a directory under the root it is relative to: no part of
+/// it empty, `.` or `..`, and nothing a system reads as a root or a drive.
+fn within(path: []const u8) bool {
+    if (path.len == 0 or std.mem.findAny(u8, path, "\\:") != null) return false;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
+    }
+    return true;
 }
 
 /// Whether `name` is one of `leave` or under one.
@@ -87,6 +110,20 @@ pub fn unpack(c: src.Context, archive: []const u8, into: []const u8) !void {
     var to = try cwd.openDir(c.io, into, .{});
     defer to.close(c.io);
     _ = try hold.extract(c.io, c.a, to, .{ .tar = &tar }, .{});
+    // Each cache's scratch directory, which no archive carries: Zig 0.17, configuring again in a
+    // cache whose configure script it finds compiled, makes nothing there first and fails
+    // "configuration failed: FileNotFound" without it. strand's fuzz sessions build on the
+    // compile apart's store cache with other options than its compile (nightly 50226820289),
+    // and the setup makes only the local and global caches' own.
+    const listed = seam.packageFile(c.io, to, caches_member, c.a) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => |e| return e,
+    };
+    var lines = std.mem.tokenizeScalar(u8, listed, '\n');
+    while (lines.next()) |cache| if (!within(cache)) return error.InvalidCacheList;
+    lines.reset();
+    while (lines.next()) |cache| try to.createDirPath(c.io, try std.Io.Dir.path.join(c.a, &.{ try std.mem.replaceOwned(u8, c.a, cache, "/", std.Io.Dir.path.sep_str), "tmp" }));
+    try to.deleteFile(c.io, caches_member);
 }
 
 test "a directory travels as a tar with each file's mode and time, less what it leaves out" {
@@ -115,7 +152,7 @@ test "a directory travels as a tar with each file's mode and time, less what it 
     try tmp.dir.writeFile(io, .{ .sub_path = "made/global/tmp/config", .data = "scratch" });
     try tmp.dir.writeFile(io, .{ .sub_path = "made/global/tmpfile/kept", .data = "kept" });
     const out = try std.Io.Dir.path.join(a, &.{ root, "artifact", "compiled-linux.tar" });
-    try std.testing.expectEqual(@as(usize, 3), try pack(c, try std.Io.Dir.path.join(a, &.{ root, "made" }), out, &.{ "local/tmp", "global/tmp" }));
+    try std.testing.expectEqual(@as(usize, 3), try pack(c, try std.Io.Dir.path.join(a, &.{ root, "made" }), out, &.{ "local", "global" }));
     // Unpacked where an earlier archive's file is already: it is replaced, not refused.
     try tmp.dir.createDirPath(io, "root/local/o/1f");
     try tmp.dir.writeFile(io, .{ .sub_path = "root/local/o/1f/test.o", .data = "object" });
@@ -124,8 +161,34 @@ test "a directory travels as a tar with each file's mode and time, less what it 
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o644), (try tmp.dir.statFile(io, "root/local/o/1f/test.o", .{})).permissions.toMode() & 0o777);
     try std.testing.expectEqual(then.toSeconds(), (try tmp.dir.statFile(io, "root/local/o/1f/test.o", .{})).mtime.toSeconds());
     try tmp.dir.access(io, "root/global/tmpfile/kept", .{});
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/local/tmp", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/global/tmp", .{}));
+    // Each cache's scratch directory is made again, empty, and the list is not left behind.
+    for ([_][]const u8{ "local", "global" }) |cache| {
+        try tmp.dir.access(io, try std.Io.Dir.path.join(a, &.{ "root", cache, "tmp" }), .{});
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try std.Io.Dir.path.join(a, &.{ "root", cache, "tmp", "config" }), .{}));
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "root/" ++ caches_member, .{}));
+    // A list naming a place outside the root it unpacks into makes nothing there.
+    for ([_][]const u8{ "../escaped", "/escaped", "local/../../escaped", "C:escaped", "" }) |hostile| {
+        const forged = try std.Io.Dir.path.join(a, &.{ root, "forged.tar" });
+        {
+            const file = try tmp.dir.createFile(io, "forged.tar", .{});
+            defer file.close(io);
+            var buffer: [4096]u8 = undefined;
+            var writer = file.writerStreaming(io, &buffer);
+            var staged: [4096]u8 = undefined;
+            var tar: hold.tar.Writer = .init(&writer.interface, &staged, .{});
+            const listed = try a.print("{s}\n", .{hostile});
+            try tar.begin(.{ .entry = .{ .name = caches_member, .size = listed.len, .mode = 0o644, .uid = 0, .gid = 0, .mtime = .zero } });
+            try tar.contents().writeAll(listed);
+            try tar.end();
+            try tar.finish();
+            try writer.interface.flush();
+        }
+        if (hostile.len == 0) {
+            try unpack(c, forged, try std.Io.Dir.path.join(a, &.{ root, "into" }));
+        } else try std.testing.expectError(error.InvalidCacheList, unpack(c, forged, try std.Io.Dir.path.join(a, &.{ root, "into" })));
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "escaped", .{}));
+    }
 }
 
 test "an archive's bytes, a compile's archive changed or any other, unpack or fail by name, and write nothing outside the directory they unpack into" {

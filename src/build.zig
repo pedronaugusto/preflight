@@ -409,7 +409,7 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = if (steps.profile_options.fuzzing) fuzz.scanned(b, package) else null });
+        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = fuzzTests(b, package, roots, steps.profile_options.fuzzing) });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);
         coverage.add(b, package, if (steps.profile_options.coverage) roots else null, executable);
@@ -484,6 +484,16 @@ const Steps = struct {
 
     /// The steps CI runs tests under, whose runs make a file a test root: `ci` holds the tests,
     /// and the fuzzer (`fuzzed`) and the hardened profile run the steps they name.
+    /// A fuzzing session's tests (`fuzz.scanned`), which its binaries alone compile
+    /// (`hardened.fuzzFilters`), set before the runner reads each binary's filters; null for any
+    /// other build.
+    fn fuzzTests(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step, fuzzing: bool) ?[]const []const u8 {
+        if (!fuzzing) return null;
+        const names = fuzz.scanned(b, package);
+        hardened.fuzzFilters(b, roots, names);
+        return names;
+    }
+
     fn testSteps(b: *std.Build, config: Config, fuzzed: []const u8) []const []const u8 {
         var test_steps: std.ArrayList([]const u8) = .empty;
         test_steps.append(b.allocator, "ci") catch @panic("OOM");

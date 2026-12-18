@@ -471,8 +471,12 @@ backend's lists none); without it the backend is the package's. Zig's `--fuzz` r
 test of each binary once before it fuzzes, to find the fuzz tests; in a fuzzing build that
 pass runs only the tests whose own body calls `std.testing.fuzz` or shakedown's `check`
 (`std.testing`, `@import("shakedown")` or a name the file binds either to), read from the
-package's Zig files as the build configures, and reports the rest skipped. The suite jobs run
-every test. The lint refuses, by file and line, either call anywhere else in the package's test
+package's Zig files as the build configures, and reports the rest skipped. Those tests are the
+fuzzing build's test filters, so it compiles no other test: they replace the filters a package's
+build gives its test binaries (a suite split between binaries), and binaries alike once filtered
+are built once, the fuzzed step's kept. A filter given on the command line
+(`-Dtest-filter=NAME`) narrows the session instead, to the scanned tests it names. The suite
+jobs run every test. The lint refuses, by file and line, either call anywhere else in the package's test
 code (its test files, `test_support` and `tests/` roots) or in a test block: in a helper a test
 calls, taken as a value, or in a test with no name; a library's or a program's own call, as
 shakedown's `check` makes, is no test's. That pass could not see it, and its

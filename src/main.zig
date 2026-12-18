@@ -1410,6 +1410,10 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     var c = context;
     if (environ.get("PREFLIGHT_PLANNED") != null and !args.planned) return;
     if (args.zig_exe) |zig| c.zig = zig;
+    const part: ?checks.matrix.OptionsPart = if (args.part) |text| checks.matrix.OptionsPart.parse(text) catch {
+        c.fail("options: --part {s}: a part is I/N, from 1/N to N/N", .{text});
+        return error.CheckFailed;
+    } else null;
     const config = try c.options(args.config);
     const base = try std.mem.concat(c.a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(c.a, config) });
     const snapshot = try facts.read(c, c.zig, base);
@@ -1426,7 +1430,10 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
             else => .other,
         } });
     }
-    const values = try checks.matrix.optionValues(c.a, declared.items, config);
+    const all = try checks.matrix.optionValues(c.a, declared.items, config);
+    // A planned options job of a package that splits them: its part alone, which it names.
+    const values = if (part) |each| try checks.matrix.optionPart(c.a, all, config, each) else all;
+    if (part) |each| c.report("preflight: options part {d}/{d}: {d} of {d} values\n", .{ each.index, each.count, values.len, all.len });
     if (values.len == 0) return;
     const cores = (checks.matrix.jobsFrom(environ) catch return error.InvalidJobs) orelse checks.phases.cpus();
     const memory = std.process.totalSystemMemory() catch null;

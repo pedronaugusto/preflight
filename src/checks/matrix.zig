@@ -1152,6 +1152,19 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     // A package that compiles apart has a job of its own for them (`ci-options`): the Linux
     // suite's first job is then its compile job, whose minutes are the suite's compile's
     // (relic's ci job 153945113842 compiled two values, 4 minutes each at -j1, and ran out at 7).
+    // A package that splits them (`options_jobs`) has a job for each part of them.
+    const parts = try optionsJobs(a, config);
+    try checkOptionsSeconds(a, config);
+    if (parts > 1) {
+        for (1..parts + 1) |index| try out.append(a, single(tier, .{
+            .os = hosts[0],
+            .name = try a.print("options ({d}/{d})", .{ index, parts }),
+            .step = "ci-options",
+            .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false -Dci-options-part={d}/{d}", .{ index, parts }),
+            .setup = true,
+        }));
+        return;
+    }
     if (try compileMinutes(a, config) != null) {
         try out.append(a, single(tier, .{
             .os = hosts[0],
@@ -1198,6 +1211,103 @@ pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, conf
         }
     }
     return out.items;
+}
+
+/// How many planned jobs compile the option values (`options_jobs` in ci/workflow.json): one,
+/// the default, else that many `ci-options` jobs, each its part of the values (`optionPart`).
+/// relic's six values took 47 s to 7 min 16 s each at -j1 cold, and one job of all of them ran
+/// out of its 10 minutes (ci 50293610370). The tier's limit on its jobs counts them.
+pub fn optionsJobs(a: std.mem.Allocator, config: src.Value) !usize {
+    const value = src.get(config, "options_jobs");
+    if (value == .null_value) return 1;
+    const count = src.integer(value) orelse 0;
+    if (count < 1 or count > max_jobs) {
+        problem = try a.print("options_jobs: a whole number of jobs from 1 to {d}, the jobs that compile the package's option values, each its part of them", .{max_jobs});
+        return error.InvalidOptionsJobs;
+    }
+    return @intCast(count);
+}
+
+/// A planned options job's part of the values: the `index`th (from 1) of `count`, as
+/// `-Dci-options-part=index/count` gives it.
+pub const OptionsPart = struct {
+    index: usize,
+    count: usize,
+
+    pub fn parse(text: []const u8) error{InvalidOptionsPart}!OptionsPart {
+        const slash = std.mem.findScalar(u8, text, '/') orelse return error.InvalidOptionsPart;
+        const index = std.fmt.parseInt(usize, text[0..slash], 10) catch return error.InvalidOptionsPart;
+        const count = std.fmt.parseInt(usize, text[slash + 1 ..], 10) catch return error.InvalidOptionsPart;
+        if (index < 1 or index > count or count > max_jobs) return error.InvalidOptionsPart;
+        return .{ .index = index, .count = count };
+    }
+};
+
+/// The values (`optionValues`, each `-Dname=value`) that `part` compiles: each value in one part,
+/// dealt by its measured seconds (`options_seconds` in ci/workflow.json, by `name=value`), the
+/// longest first, each to the part with the fewest seconds so far, the first of those on a tie,
+/// equal seconds taken by name. A value with no measured seconds weighs the mean of those
+/// measured, so a new value lands in one part as any other does; with none measured, each weighs
+/// alike. Fixed by the file, never tuned by a run: each job deals the same parts.
+pub fn optionPart(a: std.mem.Allocator, values: []const []const u8, config: src.Value, part: OptionsPart) ![]const []const u8 {
+    try checkOptionsSeconds(a, config);
+    const measured = src.get(config, "options_seconds");
+    const weights = try a.alloc(u64, values.len);
+    var known: u64 = 0;
+    var total: u64 = 0;
+    for (values, weights) |value, *weight| {
+        const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
+        const given = src.get(measured, named);
+        weight.* = 0;
+        if (given == .null_value) continue;
+        weight.* = @intCast(src.integer(given).?);
+        known += 1;
+        total += weight.*;
+    }
+    const mean: u64 = if (known == 0) 1 else @max(1, total / known);
+    for (weights) |*weight| if (weight.* == 0) {
+        weight.* = mean;
+    };
+    const order = try a.alloc(usize, values.len);
+    for (order, 0..) |*each, at| each.* = at;
+    const Longest = struct {
+        values: []const []const u8,
+        weights: []const u64,
+        fn before(self: @This(), left: usize, right: usize) bool {
+            if (self.weights[left] != self.weights[right]) return self.weights[left] > self.weights[right];
+            return std.mem.order(u8, self.values[left], self.values[right]) == .lt;
+        }
+    };
+    std.mem.sort(usize, order, Longest{ .values = values, .weights = weights }, Longest.before);
+    const loads = try a.alloc(u64, part.count);
+    @memset(loads, 0);
+    const dealt = try a.alloc(usize, values.len);
+    for (order) |at| {
+        var lightest: usize = 0;
+        for (loads, 0..) |load, each| if (load < loads[lightest]) {
+            lightest = each;
+        };
+        dealt[at] = lightest;
+        loads[lightest] += weights[at];
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (values, dealt) |value, each| if (each == part.index - 1) try out.append(a, value);
+    return out.items;
+}
+
+/// Refuses an `options_seconds` that is not an object of whole seconds from 1, each a value's.
+pub fn checkOptionsSeconds(a: std.mem.Allocator, config: src.Value) !void {
+    const measured = src.get(config, "options_seconds");
+    if (measured == .null_value) return;
+    if (measured == .object) {
+        // Every member a value's whole seconds, or the loop breaks to the refusal.
+        for (measured.object) |member| {
+            const seconds = src.integer(member.value) orelse break;
+            if (seconds < 1 or std.mem.findScalar(u8, member.key, '=') == null) break;
+        } else return;
+    }
+    problem = try a.print("options_seconds: an object of each option value's measured seconds, by `name=value`, each a whole number from 1", .{});
+    return error.InvalidOptionsSeconds;
 }
 
 /// Whether every job (`build_args`) or a configuration of `config` gives the option `name` the
@@ -1347,7 +1457,7 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     const macos = heldAtOnce(jobs, hosts[1]);
     if (all <= limit.jobs and macos <= limit.macos) return;
     problem = if (all > limit.jobs)
-        try a.print("the {t} tier asks for {d} jobs at once ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, all, try eachHost(a, jobs), limit.jobs, tier, max_jobs })
+        try a.print("the {t} tier asks for {d} jobs at once ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards` or `options_jobs`, or move a job of the package's own to another tier", .{ tier, all, try eachHost(a, jobs), limit.jobs, tier, max_jobs })
     else
         try a.print("the {t} tier asks for {d} macOS jobs at once, more than the {d} a {t} run may of the account's {d}; lower `shards.macos`, or move a macOS job of the package's own to another tier", .{ tier, macos, limit.macos, tier, max_macos_jobs });
     return error.TooManyJobs;
@@ -2310,6 +2420,63 @@ fn expectNames(a: std.mem.Allocator, jobs: []const Job, want: []const []const u8
     const got = try baseNames(a, jobs);
     try std.testing.expectEqual(sorted.len, got.len);
     for (sorted, got) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "a package that splits its option values plans a job for each part, each compiling its part alone, dealt by their measured seconds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's six values, each its measured seconds at -j1 cold: one job of all of them ran out
+    // of its 10 minutes (ci 50293610370).
+    const relic =
+        \\{"sdk_targets":[],"options_jobs":2,"options_seconds":{"ref-formats=files":433,"large-objects=false":436,"ref-formats=reftable":389,"large-objects=true":389,"ref-formats=whole":47,"ref-formats=both":48}}
+    ;
+    const config = try parseJson(a, relic);
+    // The tiers that compile the option values: ci, and the release tier, which runs ci's jobs.
+    for ([_]Tier{ .ci, .release }) |tier| {
+        const jobs = try plan(a, config, tier);
+        var found: usize = 0;
+        for (jobs) |job| {
+            try std.testing.expect(std.mem.find(u8, job.args, options_flag) == null);
+            if (!std.mem.startsWith(u8, job.name, "options")) continue;
+            found += 1;
+            try std.testing.expectEqualStrings("ci-options", job.step);
+            try std.testing.expect(std.mem.endsWith(u8, job.args, try a.print("-Dci-options-part={d}/2", .{found})));
+            try std.testing.expectEqualStrings(try a.print("options ({d}/2)", .{found}), job.name);
+        }
+        try std.testing.expectEqual(@as(usize, 2), found);
+    }
+    const values: []const []const u8 = &.{ "-Dref-formats=files", "-Dref-formats=reftable", "-Dref-formats=whole", "-Dref-formats=both", "-Dlarge-objects=true", "-Dlarge-objects=false" };
+    const first = try optionPart(a, values, config, .{ .index = 1, .count = 2 });
+    const second = try optionPart(a, values, config, .{ .index = 2, .count = 2 });
+    // The longest first, each to the part with fewer seconds, equal seconds by name: 436 + 389
+    // + 47 = 872 against 433 + 389 + 48 = 870. Each part keeps the values' order.
+    try std.testing.expectEqual(@as(usize, 3), first.len);
+    try std.testing.expectEqualStrings("-Dref-formats=reftable", first[0]);
+    try std.testing.expectEqualStrings("-Dref-formats=whole", first[1]);
+    try std.testing.expectEqualStrings("-Dlarge-objects=false", first[2]);
+    try std.testing.expectEqual(@as(usize, 3), second.len);
+    try std.testing.expectEqualStrings("-Dref-formats=files", second[0]);
+    try std.testing.expectEqualStrings("-Dref-formats=both", second[1]);
+    try std.testing.expectEqualStrings("-Dlarge-objects=true", second[2]);
+    // A value no one measured, as a new option's, weighs the mean and lands in one part alone.
+    const grown = try std.mem.concat(a, []const u8, &.{ values, &.{"-Dnew=true"} });
+    var holding: usize = 0;
+    for (1..3) |index| {
+        const part = try optionPart(a, grown, config, .{ .index = index, .count = 2 });
+        for (part) |value| if (std.mem.eql(u8, value, "-Dnew=true")) {
+            holding += 1;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 1), holding);
+    // One part of one is every value; with none measured, each part as many as the others.
+    try std.testing.expectEqual(values.len, (try optionPart(a, values, config, .{ .index = 1, .count = 1 })).len);
+    const unmeasured = try parseJson(a, "{}");
+    for (1..4) |index| try std.testing.expectEqual(@as(usize, 2), (try optionPart(a, values, unmeasured, .{ .index = index, .count = 3 })).len);
+    try std.testing.expectEqual(OptionsPart{ .index = 2, .count = 3 }, try OptionsPart.parse("2/3"));
+    for ([_][]const u8{ "0/2", "3/2", "2", "a/2", "1/21" }) |text| try std.testing.expectError(error.InvalidOptionsPart, OptionsPart.parse(text));
+    for ([_][]const u8{ "0", "21", "1.5", "\"2\"" }) |count| try std.testing.expectError(error.InvalidOptionsJobs, plan(a, try parseJson(a, try a.print("{{\"options_jobs\":{s}}}", .{count})), .ci));
+    for ([_][]const u8{ "[]", "{\"x=y\":0}", "{\"x\":3}", "{\"x=y\":\"3\"}" }) |seconds| try std.testing.expectError(error.InvalidOptionsSeconds, plan(a, try parseJson(a, try a.print("{{\"options_seconds\":{s}}}", .{seconds})), .ci));
 }
 
 /// How many of `jobs` are named `name` less their shard.

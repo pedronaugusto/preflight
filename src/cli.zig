@@ -216,12 +216,14 @@ pub const Options = struct {
     zig_exe: ?[]const u8 = null,
     config: []const u8 = "ci/workflow.json",
     planned: bool = false,
+    part: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Compile the package once in each value of each boolean and enum option it declares that no configuration gives it, by Zig's analysis alone, side by side; zig build check runs it",
         .options = .{
             .zig_exe = zig_exe,
             .config = workflow_config,
             .planned = .{ .negatable = false, .help = "Run in a planned job too, the one job the plan gives it (-Dci-options); any other planned job leaves it" },
+            .part = .{ .value_name = "I/N", .help = "Compile only the I-th of N parts of the values, dealt by their measured seconds (options_seconds in ci/workflow.json), as the planned options jobs of a package that splits them (options_jobs) do" },
         },
     };
 };
@@ -541,6 +543,7 @@ test "gate, lint and surface take the build's modules before what the user passe
     try std.testing.expectEqualStrings("sample", gate.working_directory.?);
     // `check`'s compile of each option value, as the build runs it.
     try std.testing.expect((try parsed(a, &.{ "options", "--zig-exe", "/z/zig", "--planned" })).command.options.planned);
+    try std.testing.expectEqualStrings("2/3", (try parsed(a, &.{ "options", "--planned", "--part", "2/3" })).command.options.part.?);
     // `check`'s compile of the other targets, as the build runs it.
     try std.testing.expectEqualStrings("ci/workflow.json", (try parsed(a, &.{ "targets", "--zig-exe", "/z/zig" })).command.targets.config);
     try std.testing.expectEqual(1, (try parsed(a, &.{ "lint", "--zig-exe", "/z/zig", "--module", "build.zig=build.zig" })).command.lint.module.len);

@@ -235,26 +235,11 @@ const Roots = struct {
         for (groups.items, 0..) |group, index| r.apiRoot(target, group, index);
     }
 
-    /// The API root of `group`'s modules, one compile.
+    /// The API root of `group`'s modules, one compile; never stripped, as a release mode would
+    /// by default: the DWARF is what glint reads.
     fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
-        const b = r.b;
-        const listing = r.tool.generate(b);
-        listing.addArg("poisoned");
-        const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
-        _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
-        // Each module's own files, and those of each it imports: a container it re-exports is
-        // reached through it.
-        for (group.reached.items) |each| if (each.root_source_file) |file| listing.addFileArg(file);
-        var source: std.Io.Writer.Allocating = .init(b.allocator);
-        source.writer.writeAll("const roots = [_]type{") catch @panic("OOM");
-        for (0..group.roots.items.len) |at| source.writer.print(" @import(\"reached{d}\"),", .{at}) catch @panic("OOM");
-        source.writer.writeAll(" };\n" ++ api_source) catch @panic("OOM");
-        const written = b.addWriteFiles().add("compiled-api.zig", source.written());
-        // Never stripped, as a release mode would by default: the DWARF is what glint reads.
-        const api_module = b.createModule(.{ .root_source_file = written, .target = target, .optimize = group.optimize, .strip = false });
-        for (group.roots.items, 0..) |module, at| api_module.addImport(b.fmt("reached{d}", .{at}), module);
-        api_module.addImport("poisoned", b.createModule(.{ .root_source_file = listed }));
-        r.root(b.fmt("api{d}", .{index}), b, api_module, &.{}, null);
+        const api_module = apiModule(r.b, r.tool, group.roots.items, group.reached.items, target, group.optimize, false);
+        r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, &.{}, null);
     }
 
     /// The build scripts as Zig's configurer compiles them, compiled again as one object for the
@@ -697,6 +682,36 @@ fn imports(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *s
 /// backend writes the DWARF of.
 fn readable(target: std.Target) bool {
     return target.cpu.arch == .x86_64 and target.os.tag == .linux and target.ofmt == .elf;
+}
+
+/// The API root of `roots` for `target` in `optimize`, a test module (`api_source`): each public
+/// declaration of each named, so Zig compiles it, and of each public container reached through
+/// them, at any depth; those `preflight poisoned` lists of `reached`'s files (each module the
+/// roots import, at any depth: a container one re-exports is reached through it) unnamed.
+/// glint's compiled roots compile it (`Roots.apiRoot`), and so does the release tier's cross
+/// check, for each target (`objects.zig`).
+pub fn apiModule(b: *std.Build, tool: Tool, roots: []const *std.Build.Module, reached: []const *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, strip: ?bool) *std.Build.Module {
+    const listing = tool.generate(b);
+    listing.addArg("poisoned");
+    const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
+    _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
+    for (reached) |each| if (each.root_source_file) |file| listing.addFileArg(file);
+    var source: std.Io.Writer.Allocating = .init(b.allocator);
+    source.writer.writeAll("const roots = [_]type{") catch @panic("OOM");
+    for (0..roots.len) |at| source.writer.print(" @import(\"reached{d}\"),", .{at}) catch @panic("OOM");
+    source.writer.writeAll(" };\n" ++ api_source) catch @panic("OOM");
+    const written = b.addWriteFiles().add("compiled-api.zig", source.written());
+    const api_module = b.createModule(.{ .root_source_file = written, .target = target, .optimize = optimize, .strip = strip });
+    for (roots, 0..) |module, at| api_module.addImport(b.fmt("reached{d}", .{at}), module);
+    api_module.addImport("poisoned", b.createModule(.{ .root_source_file = listed }));
+    return api_module;
+}
+
+/// `module` and every module it imports, at any depth, each once.
+pub fn reachedBy(b: *std.Build, module: *std.Build.Module) []const *std.Build.Module {
+    var modules: std.ArrayList(*std.Build.Module) = .empty;
+    imports(b, &modules, module);
+    return modules.items;
 }
 
 /// The generated API root, after the line declaring `roots`, the modules imported as

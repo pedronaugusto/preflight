@@ -1784,6 +1784,41 @@ test "the semantic check catches an error only a target's or a mode's analysis r
     }
 }
 
+test "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // consolidate-5's: a module's object analyzes what its root reaches, and no test calls
+    // `windowsHandle`, so the cross job passed a library whose consumer's Windows build failed.
+    const refused =
+        \\const builtin = @import("builtin");
+        \\pub fn windowsHandle() u32 {
+        \\    if (builtin.os.tag == .windows) @compileError("no Windows handle in this library");
+        \\    return 1;
+        \\}
+        \\test "run" {}
+        \\
+    ;
+    const Case = struct { source: []const u8, target: []const u8, fails: bool };
+    for ([_]Case{
+        .{ .source = refused, .target = "x86_64-windows-gnu", .fails = true },
+        .{ .source = refused, .target = "x86_64-linux-gnu", .fails = false },
+        // Without the refusal, Windows passes: the failure is the API root's analysis of it.
+        .{ .source = "pub fn windowsHandle() u32 {\n    return 1;\n}\ntest \"run\" {}\n", .target = "x86_64-windows-gnu", .fails = false },
+    }) |case| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = case.source });
+        const result = try buildFixture(a, tmp.dir, &.{ "ci-check", try a.print("-Dtarget={s}", .{case.target}), "-Doptimize=debug", "-Dci-lint=false", "-Dci-semantic=true" });
+        const named = std.mem.find(u8, result.stderr, "no Windows handle in this library") != null;
+        if (command.succeeded(result) == case.fails or named != case.fails) std.debug.print("{s}:\n{s}\n", .{ case.target, result.stderr });
+        try std.testing.expectEqual(case.fails, !command.succeeded(result));
+        try std.testing.expectEqual(case.fails, named);
+    }
+}
+
 test "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

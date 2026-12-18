@@ -1,6 +1,8 @@
 //! A compile projection of the configured build graph. Native artifacts stay
 //! intact; this graph emits objects and never proves a successful SDK link.
 const std = @import("std");
+const compiled_roots = @import("compiled.zig");
+const Tool = @import("tool.zig").Tool;
 
 /// `ci-check` compiles the tests, the installed artifacts, the package's
 /// `check` graph, its public modules and, in Debug, its benchmarks.
@@ -21,8 +23,13 @@ const std = @import("std");
 /// `semantic` (`-Dci-semantic`) analyzes each object without emitting it (`-fno-emit-bin`): the
 /// release tier's cross job checks every target so, in Debug and in ReleaseSmall, and builds
 /// one per CPU no suite builds, which alone compiles inline assembly and C sources. An object
-/// whose file a module reads (a helper program a test names by path) is still emitted.
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false };
+/// whose file a module reads (a helper program a test names by path) is still emitted. There
+/// each public module's API root (`compiled_roots.apiModule`, as glint's compiled roots name it) is
+/// analyzed too: a module's object analyzes only what its root reaches, so a public function no
+/// test calls, behind a branch on the target (a `@compileError` for Windows), failed first in
+/// a consumer's build. `tool`, preflight's program, lists the declarations the root leaves
+/// unnamed (`preflight poisoned`).
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, tool: ?Tool = null };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
@@ -50,6 +57,15 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         if (!steps.semantic) _ = with_libc.getEmittedBin();
         objects.dependOn(&with_libc.step);
     }
+    if (steps.semantic) if (steps.tool) |tool| for (package.modules.values()) |module| {
+        const file = module.root_source_file orelse continue;
+        if (file != .src_path or file.src_path.owner != package) continue;
+        const target = module.resolved_target orelse continue;
+        const projected = projection.module(module);
+        const api = compiled_roots.apiModule(b, tool, &.{projected}, compiled_roots.reachedBy(b, projected), target, module.optimize orelse .debug, null);
+        const object = std.Build.Step.Compile.create(b, .{ .name = "ci-api", .root_module = api, .kind = .test_obj });
+        objects.dependOn(&object.step);
+    };
 }
 
 const Projection = struct {

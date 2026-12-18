@@ -2,7 +2,9 @@
 //! ci/machine.zig: what a test makes beside its scratch reaches the host (`check` reads it
 //! after the run), and its scratch holds while the host changes the share's directory under
 //! it (`change`, during the run). Both run only in the sample's FreeBSD run, whose build makes
-//! the channel first (`prepare`).
+//! the channel first (`prepare`). And the machine's system as a package's tests and the
+//! programs they start use it: FreeBSD's base utilities, its character-set tables (iconv), no
+//! core files, and a name.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -74,4 +76,56 @@ fn waitFor(io: std.Io, dir: std.Io.Dir, name: []const u8) !void {
         try io.sleep(.fromMilliseconds(100), .awake);
     }
     return error.HostNeverChanged;
+}
+
+/// Runs `script` with the machine's sh: the test fails, with its stderr, unless it exits 0.
+fn shell(script: []const u8) !void {
+    const gpa = std.testing.allocator;
+    const result = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", script } });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    // A failed script's stderr says why: the expectation prints it.
+    if (result.term != .exited or result.term.exited != 0) try std.testing.expectEqualStrings("", result.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
+}
+
+test "the FreeBSD machine runs the base utilities a package's tests and git start" {
+    if (!onMachine()) return error.SkipZigTest;
+    // git's launchctl path runs `true`; relic's spawns run `true` and `false`. Each is looked
+    // for as a program on the path, as exec finds it: sh's `command -v` names its own builtins.
+    try shell(
+        \\for u in true false cat ls cp mv rm mkdir chmod ln test sed awk grep find xargs env diff tar gzip id od tr hostname iconv; do
+        \\  found=; IFS=:; for d in $PATH; do [ -f "$d/$u" ] && [ -x "$d/$u" ] && found=1 && break; done; unset IFS
+        \\  [ -n "$found" ] || { echo "no $u on $PATH" >&2; exit 1; }
+        \\done
+        \\true && ! false || exit 1
+        \\test "$(echo a b | sed s/a/x/ | awk '{print $2 $1}')" = bx
+    );
+}
+
+test "the FreeBSD machine converts between character sets with its i18n data" {
+    if (!onMachine()) return error.SkipZigTest;
+    // é, UTF-8's two bytes to ISO-8859-1's one, through /usr/share/i18n's tables.
+    try shell("test \"$(printf '\\303\\251' | iconv -f UTF-8 -t ISO-8859-1 | od -An -tx1 | tr -d ' \\n')\" = e9");
+}
+
+test "the FreeBSD machine makes no core files: the limit is zero, soft and hard" {
+    // Known as it compiles: off FreeBSD, where no libc may be linked (the lint's compiled
+    // roots), the C call below is never analyzed.
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
+    if (!onMachine()) return error.SkipZigTest;
+    var limit: std.c.rlimit = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.getrlimit(.CORE, &limit));
+    try std.testing.expectEqual(@as(std.c.rlim_t, 0), limit.cur);
+    try std.testing.expectEqual(@as(std.c.rlim_t, 0), limit.max);
+}
+
+test "the FreeBSD machine has a name" {
+    // Known as it compiles: off FreeBSD, where no libc may be linked (the lint's compiled
+    // roots), the C call below is never analyzed.
+    if (builtin.target.os.tag != .freebsd) return error.SkipZigTest;
+    if (!onMachine()) return error.SkipZigTest;
+    var name: [256]u8 = @splat(0);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.gethostname(&name, name.len));
+    try std.testing.expectEqualStrings("preflight-freebsd", std.mem.sliceTo(&name, 0));
 }

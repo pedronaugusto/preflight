@@ -67,8 +67,8 @@ const Handshake = struct {
     }
 };
 
-/// The tests of the FreeBSD machine's directories (src/testing/machine.zig), a root of their
-/// own, which skip off the machine, and their host's side (ci/machine.zig), which the tests
+/// The tests of the FreeBSD machine's directories and system (src/testing/machine.zig), a root
+/// of their own, which skip off the machine, and their host's side (ci/machine.zig), which the tests
 /// step compiles on any target and, on FreeBSD, runs: the channel made before the tests, the
 /// share changed while they run, and what they made beside their scratch read after them.
 ///

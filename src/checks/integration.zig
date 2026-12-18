@@ -1828,6 +1828,35 @@ test "the semantic check analyzes each public module's API: a public function no
     }
 }
 
+test "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // conduit's `Child.waitTree` written as a target-limited declaration: on the target that
+    // refuses it the API root must not name it, in each way a conditional writes the refusal.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const builtin = @import("builtin");
+        \\fn handle() u32 {
+        \\    return 1;
+        \\}
+        \\pub const off_windows = if (builtin.os.tag == .windows) @compileError("no Windows handle in this library") else handle;
+        \\pub const on_posix = if (builtin.os.tag != .windows) handle else @compileError("no Windows handle in this library");
+        \\pub const by_os = switch (builtin.os.tag) {
+        \\    .windows => @compileError("no Windows handle in this library"),
+        \\    else => handle,
+        \\};
+        \\test "run" {}
+        \\
+    });
+    const result = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-windows-gnu", "-Doptimize=debug", "-Dci-lint=false", "-Dci-semantic=true" });
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+}
+
 test "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

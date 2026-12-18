@@ -1,7 +1,11 @@
 //! The declarations the generated API root (src/compiled.zig) leaves unnamed: one whose value
 //! is a bare `@compileError`, a constant initialized by one or a function whose body is one
-//! (`_ = x;` discards aside). Such a declaration exists to refuse its use (aegis's
-//! `Choice.format`), and naming it fails the root's compile. Read lexically, from each module's
+//! (`_ = x;` discards aside), and a constant a target conditional initializes with one in a
+//! branch (`pub const waitTree = if (supported) waitTreeImpl else @compileError("...")`, its
+//! mirror, or a `switch` with such a prong). Such a declaration exists to refuse its use (aegis's
+//! `Choice.format`, a function some targets do not have), and naming it fails the root's compile
+//! where it refuses. A lexical read cannot tell which targets take the branch, so a conditional
+//! one is left unnamed on every target: the targets it serves compile it through their tests. Read lexically, from each module's
 //! root file and the files it imports by path, and named as `@typeName` names a container (Zig
 //! 0.17): the file's path from its module root's directory, dotted, without `.zig`
 //! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each
@@ -84,7 +88,7 @@ const Scan = struct {
             const declaration = tree.fullVarDecl(member) orelse continue;
             const value = declaration.ast.init_node.unwrap() orelse continue;
             const name = try std.mem.concat(s.a, u8, &.{ prefix, ".", tree.tokenSlice(declaration.ast.mut_token + 1) });
-            if (compileError(tree, value)) {
+            if (compileError(tree, value) or refusesSome(tree, value)) {
                 try s.names.append(s.a, name);
                 continue;
             }
@@ -105,6 +109,22 @@ fn refuses(tree: *const Ast, body: Ast.Node.Index) bool {
         } else if (!discard(tree, statement)) return false;
     }
     return errors == 1;
+}
+
+/// Whether `node` is a conditional one of whose branches is a bare `@compileError`: `if (c) x
+/// else @compileError(..)`, its mirror, an `else if` chain holding one, or a `switch` with such
+/// a prong.
+fn refusesSome(tree: *const Ast, node: Ast.Node.Index) bool {
+    if (tree.fullIf(node)) |branch| {
+        if (compileError(tree, branch.ast.then_expr)) return true;
+        const other = branch.ast.else_expr.unwrap() orelse return false;
+        return compileError(tree, other) or refusesSome(tree, other);
+    }
+    if (tree.fullSwitch(node)) |choice| for (choice.ast.cases) |case| {
+        const prong = tree.fullSwitchCase(case) orelse continue;
+        if (compileError(tree, prong.ast.target_expr)) return true;
+    };
+    return false;
 }
 
 fn compileError(tree: *const Ast, node: Ast.Node.Index) bool {
@@ -176,6 +196,14 @@ test "a declaration whose value is a bare @compileError, named as @typeName name
         \\pub const outside = @import("../out.zig");
         \\pub const std = @import("std");
         \\pub const Refused = @compileError("no");
+        \\pub const off_windows = if (@import("builtin").os.tag == .windows) @compileError("no") else Kept.empty;
+        \\pub const on_linux = if (@import("builtin").os.tag == .linux) Kept.empty else @compileError("no");
+        \\pub const chained = if (@import("builtin").os.tag == .linux) Kept.empty else if (@import("builtin").os.tag == .macos) Kept.empty else @compileError("no");
+        \\pub const by_arch = switch (@import("builtin").cpu.arch) {
+        \\    .x86_64, .aarch64 => Kept.empty,
+        \\    else => @compileError("no"),
+        \\};
+        \\pub const either = if (@import("builtin").os.tag == .windows) Kept.two else Kept.empty;
         \\pub const Kept = struct {
         \\    pub const Deeper = union { pub const refused = @compileError("deeper"); a: u8 };
         \\    pub fn checked(x: u8) void { if (x == 0) @compileError("conditional"); }
@@ -197,10 +225,16 @@ test "a declaration whose value is a bare @compileError, named as @typeName name
     });
     try tmp.dir.writeFile(io, .{ .sub_path = "out.zig", .data = "pub const x = @compileError(\"outside\");\n" });
     const found = try scan(a, io, tmp.dir, &.{"src/root.zig"});
-    try std.testing.expectEqual(3, found.names.len);
+    try std.testing.expectEqual(7, found.names.len);
     try std.testing.expectEqualStrings("root.Refused", found.names[0]);
-    try std.testing.expectEqualStrings("root.Kept.Deeper.refused", found.names[1]);
-    try std.testing.expectEqualStrings("secret.value.Choice.format", found.names[2]);
+    // A conditional with a refusing branch, however it is written; one whose branches both
+    // give a value is named.
+    try std.testing.expectEqualStrings("root.off_windows", found.names[1]);
+    try std.testing.expectEqualStrings("root.on_linux", found.names[2]);
+    try std.testing.expectEqualStrings("root.chained", found.names[3]);
+    try std.testing.expectEqualStrings("root.by_arch", found.names[4]);
+    try std.testing.expectEqualStrings("root.Kept.Deeper.refused", found.names[5]);
+    try std.testing.expectEqualStrings("secret.value.Choice.format", found.names[6]);
     // Each file once, the missing one and the one out of the module's directory unread.
     try std.testing.expectEqual(2, found.files.len);
     try std.testing.expectEqualStrings("src/root.zig", found.files[0]);
@@ -209,6 +243,10 @@ test "a declaration whose value is a bare @compileError, named as @typeName name
         \\//! The declarations whose value is a bare @compileError, which the API root leaves unnamed (preflight poisoned).
         \\pub const names = [_][]const u8{
         \\    "root.Refused",
+        \\    "root.off_windows",
+        \\    "root.on_linux",
+        \\    "root.chained",
+        \\    "root.by_arch",
         \\    "root.Kept.Deeper.refused",
         \\    "secret.value.Choice.format",
         \\};

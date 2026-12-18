@@ -804,8 +804,41 @@ test "a prebuilt preflight lists what the API roots leave unnamed in a cached ru
         errdefer std.debug.print("{s}", .{again.stderr});
         try std.testing.expect(command.succeeded(again));
         try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) cached") != null);
+        // A listing run again where nothing changed: what its depfile told Zig's cache, and
+        // whether each file it names is there (Windows, nightly 50294546865: one of the two ran
+        // again, the other was cached).
+        if (std.mem.find(u8, again.stderr, "(poisoned.zig) success") != null) std.debug.print("{s}", .{try listings(a, io, try tmp.dir.realPathFileAlloc(io, ".", a))});
         try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) success") == null);
     }
+}
+
+/// Each depfile a listing of the fixture at `at` wrote in the fixtures' cache, and whether each
+/// file it names exists: what the cache reads to take the listing as done.
+fn listings(a: std.mem.Allocator, io: std.Io, at: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    var outputs = try std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ try fixtureCache(a), "o" }), .{ .iterate = true });
+    defer outputs.close(io);
+    var each = outputs.iterate();
+    while (try each.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const text = seam.packageFile(io, outputs, try std.Io.Dir.path.join(a, &.{ entry.name, "poisoned.d" }), a) catch |err| switch (err) {
+            // An output of another step: no listing.
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        if (std.mem.find(u8, text, at) == null) continue;
+        try out.writer.print("o/{s}/poisoned.d:\n{s}\n", .{ entry.name, text });
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        _ = lines.first();
+        while (lines.next()) |line| {
+            const path = std.mem.trim(u8, std.mem.trimEnd(u8, line, " \\\r"), " ");
+            if (path.len == 0) continue;
+            if (std.Io.Dir.cwd().statFile(io, path, .{})) |stat| {
+                try out.writer.print("  {s}: {d} bytes\n", .{ path, stat.size });
+            } else |err| try out.writer.print("  {s}: {t}\n", .{ path, err });
+        }
+    }
+    return out.written();
 }
 
 /// How many sites of `rule` the lint said no compiled root holds, 0 where it named none.
@@ -1885,7 +1918,8 @@ test "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and cover
     if (!command.succeeded(plain)) std.debug.print("{s}\n", .{plain.stderr});
     try std.testing.expect(command.succeeded(plain));
     const result = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false" });
-    const named = std.mem.find(u8, result.stderr, "src/shared.zig") != null and std.mem.find(u8, result.stderr, "preflight_quarantine") != null;
+    // Zig names the file with the host's separator (`src\shared.zig` on Windows, nightly 50294546865).
+    const named = std.mem.find(u8, result.stderr, "shared.zig:1:1: error: file exists in modules") != null and std.mem.find(u8, result.stderr, "preflight_quarantine") != null;
     if (command.succeeded(result) or !named) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(named);

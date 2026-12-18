@@ -118,3 +118,41 @@ runs:
     - name: Pack the toolchain for the run's jobs
       shell: bash
       run: zig run .preflight/src/carry.zig -- pack .preflight-bin "$RUNNER_TEMP/toolchain-carried/toolchain.tar"
+    # The x86_64 Linux runners are machines of six CPU models or more, and a Maker serves its own
+    # alone: the toolchain's one Maker served 9 of 48 x86_64 Linux jobs in eight member runs of
+    # 12-18, and the rest compiled their own, about 58 s each. preflight's own run compiles one on
+    # six of them (zig.yml's `makers`), each on whichever machine it landed on, and this job keeps
+    # each, its own toolchain's among them, under the key the maker action restores for that
+    # machine: a job takes the one compiled on its machine from the cache, about 74% of them by
+    # those runs' mix of machines, and nothing grows the toolchain every job restores.
+    - name: Take the Makers preflight's run compiled on other machines of this runner kind
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}
+      run: for copy in 2 3 4 5 6; do zig run .preflight/src/published_fetch.zig -- "$NAME-copy-$copy" "$RUNNER_TEMP/preflight-makers/$copy" --keep; done
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: .preflight-bin
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: ${{ runner.temp }}/preflight-makers/2
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: ${{ runner.temp }}/preflight-makers/3
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: ${{ runner.temp }}/preflight-makers/4
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: ${{ runner.temp }}/preflight-makers/5
+    - uses: ./.preflight/.github/actions/keep-maker
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      with:
+        from: ${{ runner.temp }}/preflight-makers/6

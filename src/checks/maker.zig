@@ -65,7 +65,13 @@ pub fn carry(c: src.Context, env: *const std.process.Environ.Map, zig: []const u
     const dir = try std.Io.Dir.path.join(c.a, &.{ programs, carried });
     try cwd.deleteTree(c.io, dir);
     try compile(c, env, zig, dir);
-    try cwd.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ programs, carried_machine }), .data = try c.a.print("{s}\n{s}\n", .{ self.key, self.name }) });
+    try cwd.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ programs, carried_machine }), .data = try machineFile(c.a, self) });
+}
+
+/// What `carried_machine` holds: the machine's key, which keys the maker action's cache of a
+/// machine's Maker (`preflight maker machine`), then its name.
+pub fn machineFile(a: std.mem.Allocator, m: Machine) error{OutOfMemory}![]const u8 {
+    return a.print("{s}\n{s}\n", .{ m.key, m.name });
 }
 
 /// What `take` found: the carried Maker, taken; or the machine another was compiled on, null

@@ -1,0 +1,45 @@
+name: Keep a published Maker for its machine
+description: Keep one Maker preflight's run published, compiled on whichever machine its job landed on, in the repository's cache under the key the maker action restores for that machine, so a job on the same machine takes it and compiles none; one the cache already holds is left as it is
+inputs:
+  from:
+    description: The directory a published Maker was unpacked into (its runner's directory under it, as preflight's tar lays it out); one that holds none keeps nothing
+    required: true
+runs:
+  using: composite
+  steps:
+    # One runner kind's Maker is one directory, the published tar's (src/carry.zig), read from
+    # what the directory holds and never made of a runner's label. Laid where the maker action
+    # restores and keeps a machine's Maker, keyed as it keys it: the machine as `preflight maker
+    # machine` names it, the first line of the file `preflight maker carry` writes beside it,
+    # and the Zig, the job's own, which built the toolchain its Maker is for.
+    - name: Lay the Maker where a job on its machine looks
+      id: lay
+      shell: bash
+      env:
+        FROM: ${{ inputs.from }}
+      run: |
+        set -- "$FROM"/*/zig-maker.machine
+        if [ "$#" != 1 ] || [ ! -f "$1" ]; then
+          echo "preflight: no Maker in $FROM"
+          exit 0
+        fi
+        rm -rf "$RUNNER_TEMP/zig-maker"
+        cp -Rp "${1%.machine}" "$RUNNER_TEMP/zig-maker"
+        { read -r native; read -r machine; } < "$1"
+        echo "native=$native" >> "$GITHUB_OUTPUT"
+        echo "zig=$(zig version)" >> "$GITHUB_OUTPUT"
+        echo "preflight: a published Maker, compiled on $machine"
+    - name: Look for this machine's Maker in the cache
+      id: held
+      if: steps.lay.outputs.native != ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/zig-maker
+        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.lay.outputs.zig }}-${{ steps.lay.outputs.native }}
+        lookup-only: true
+    - name: Keep it for the jobs on its machine
+      if: steps.lay.outputs.native != '' && steps.held.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/zig-maker
+        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.lay.outputs.zig }}-${{ steps.lay.outputs.native }}

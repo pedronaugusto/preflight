@@ -2544,9 +2544,12 @@ fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helpe
     var listing = runs.iterate();
     while (try listing.next(io)) |entry| {
         try names.append(a, try a.dupe(u8, entry.name));
-        // The program is the run's first argument that names it, after the bound that wraps it.
+        // The program is the run's first argument that names it, after the bound that wraps it,
+        // by its name without the system's executable suffix: Windows names it helper-0.exe
+        // (preflight's nightly 50178829906 counted none there).
         for (try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/tests", entry.name }))) |arg| {
-            if (std.mem.eql(u8, std.Io.Dir.path.basename(arg), helper)) {
+            const name = std.Io.Dir.path.basename(arg);
+            if (std.mem.eql(u8, if (std.mem.endsWith(u8, name, builtin.target.exeFileExt())) name[0 .. name.len - builtin.target.exeFileExt().len] else name, helper)) {
                 helpers += 1;
                 break;
             }
@@ -2822,10 +2825,12 @@ test "a compile for a machine's target records its run through the runner's preb
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // A run as `vm.zig`'s Machine.wrap makes one with a prebuilt host side: its path first, as a
-    // file the run reads, its command and the image a run of it makes, then the tests.
+    // file the run reads, its command and the image a run of it makes, then the tests. The path
+    // is escaped as a Zig string: Windows writes `D:\a\...`, no escape Zig has, and the build
+    // did not compile (preflight's nightly 50178829906).
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n", try a.print(
-        \\    const machine_tool = b.graph.cwdRelativePath("{s}");
-        \\    const make_image = b.addSystemCommand(&.{{"{s}"}});
+        \\    const machine_tool = b.graph.cwdRelativePath("{f}");
+        \\    const make_image = b.addSystemCommand(&.{{"{f}"}});
         \\    make_image.addFileInput(machine_tool);
         \\    make_image.addArg("image");
         \\    const image = make_image.addOutputFileArg("image");
@@ -2837,7 +2842,7 @@ test "a compile for a machine's target records its run through the runner's preb
         \\    booted.addArtifactArg(tests);
         \\    step.dependOn(&booted.step);
         \\
-    , .{ host_side, host_side }));
+    , .{ std.zig.fmtString(host_side), std.zig.fmtString(host_side) }));
     try std.Io.Dir.cwd().copyFile(@import("test_options").preflight, held.dir, "preflight", io, .{});
     const program = try std.Io.Dir.path.join(a, &.{ held_root, "preflight" });
     var carried = std.testing.tmpDir(.{});
@@ -2872,7 +2877,8 @@ test "a compile for a machine's target records its run through the runner's preb
     const recorded = booted orelse return error.TestExpectedBootedRun;
     // The prebuilt host side itself, written from preflight's place, which each suite's job
     // fills with the directory its own preflight runs from: nothing compiled for it, and it runs.
-    try std.testing.expectEqualStrings("\x00preflight\x00/sample-vm", recorded[0]);
+    // What follows the place is as the run wrote it: the separator this system joined with.
+    try std.testing.expectEqualStrings("\x00preflight\x00" ++ std.Io.Dir.path.sep_str ++ "sample-vm", recorded[0]);
     const filled = try std.mem.replaceOwned(u8, a, recorded[0], "\x00preflight\x00", held_root);
     try std.testing.expectEqualStrings(host_side, filled);
     const said = try seam.build(a, io, .{ .argv = &.{ filled, "cpu" } });

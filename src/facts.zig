@@ -139,6 +139,20 @@ pub fn developmentRoot(c: src.Context, bay: []const u8) ![]const u8 {
     return std.mem.trim(u8, located.stdout, "\r\n");
 }
 
+/// The errors a `bsp_configuration_failed` message's body holds, as Zig renders them: build.zig
+/// and what it imports, where they do not compile. Empty for a body that holds none, as a build
+/// that failed otherwise sends.
+fn configureErrors(a: std.mem.Allocator, body: []const u8) error{OutOfMemory}![]const u8 {
+    const bundle = std.zig.Server.allocErrorBundle(a, body) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.EndOfStream => return "",
+    };
+    if (bundle.errorMessageCount() == 0) return "";
+    var out: Io.Writer.Allocating = .init(a);
+    bundle.renderToWriter(.{}, &out.writer) catch return error.OutOfMemory;
+    return out.written();
+}
+
 fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
     // Contained: the build and what it started end with the read, however it ends.
     var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv, .cwd = try c.cwdPath(c.childCwd()), .environ = c.environ_map, .stdio = .{ .pipes = .{} }, .descendants = .contain });
@@ -174,7 +188,12 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         try protocol.writer.writeStruct(header, .little);
         try protocol.writer.writeAll(body);
         if (header.tag == .bsp_configuration_failed) {
-            // What the build wrote to stderr says why; it ends after saying so.
+            // build.zig's own compile errors are this message's body, not the build's stderr,
+            // which under `--listen` says only "TODO stay running…" (preflight's nightly
+            // 50178829906: a fixture's build.zig that did not compile on Windows, named nowhere).
+            // Read before the stderr below, whose reads may move this body's buffer.
+            const compiled = try configureErrors(c.a, body);
+            // What the build wrote to stderr says the rest; it ends after saying so.
             while (multi.fill(4096, .none)) |_| {
                 if (multi.reader(1).bufferedLen() > limit) break;
             } else |err| switch (err) {
@@ -182,7 +201,7 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
                 error.EndOfStream => {},
                 else => c.report("preflight: the build's error output was not read to its end ({t})\n", .{err}),
             }
-            c.report("preflight: the build failed to configure ({s}):\n{s}\n", .{ try std.mem.join(c.a, " ", argv), multi.reader(1).buffered() });
+            c.report("preflight: the build failed to configure ({s}):\n{s}{s}\n", .{ try std.mem.join(c.a, " ", argv), compiled, multi.reader(1).buffered() });
             return error.BuildConfigurationFailed;
         }
         if (header.tag != .bsp_handshake and header.tag != .bsp_configuration) return error.UnexpectedBuildProtocolMessage;
@@ -711,6 +730,25 @@ test "build protocol chunked transport cancellation child status and output faul
     const seed = try fixture.seed(a);
     const loaded = try configured_build.load(a, seed);
     try std.testing.expectError(error.WriteFailed, write(a, .{ .config = loaded, .path = "path" }, &writer));
+}
+
+test "a build.zig that does not compile is named by its errors, which a build under --listen sends and does not write" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A path written into a string literal as Windows writes it, as a fixture's once was: `\a`
+    // is no escape Zig has. Its stderr said only "TODO stay running…" (preflight's nightly
+    // 50178829906).
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {\n    _ = \"D:\\a\\_temp\";\n}\n" });
+    var held: Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir), .held = &held };
+    try std.testing.expectError(error.BuildConfigurationFailed, capture(c, &.{ "zig", "build", "--listen=-" }));
+    for ([_][]const u8{ "build.zig:2:", "invalid escape character" }) |said| if (std.mem.find(u8, held.written(), said) == null) {
+        std.debug.print("expected the report to say {s}:\n{s}\n", .{ said, held.written() });
+        return error.TestUnexpectedResult;
+    };
 }
 
 test "the configured build is waited for by what it writes, not by time: a configure past any clock still reads" {

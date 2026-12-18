@@ -4,7 +4,7 @@
 //! leaves out what a kernel does (process reaping, pidfds, io_uring, file maps):
 //! Alpine Linux's kernel and root file system, with preflight's own first process
 //! (vm/guest.zig) and host side (vm/host.zig). x86_64 FreeBSD's is FreeBSD's
-//! kernel and runtime image under KVM, with vm/freebsd/guest.zig and
+//! kernel and notoolchain image under KVM, with vm/freebsd/guest.zig and
 //! vm/freebsd.zig (`ci-vm=freebsd`, an x86_64 Linux host's only). Each machine is pinned
 //! by hash in preflight's manifest and fetched only by a build that runs on it.
 const std = @import("std");
@@ -388,18 +388,18 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
     return .{ .runner = vm, .command = "run", .kernel = kernel, .image = with_trees };
 }
 
-/// The x86_64 FreeBSD machine: FreeBSD's kernel set and runtime image with
+/// The x86_64 FreeBSD machine: FreeBSD's kernel set and notoolchain image with
 /// preflight's first process (vm/freebsd/guest.zig) and the package's held git; null until
 /// its pins are fetched.
 fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, holds_git: bool, trees: []const std.Build.LazyPath) ?Machine {
     const kernel_set = pkg.dependencyLazy("freebsd_amd64_kernel", .{}) catch return null;
-    const runtime = pkg.dependencyLazy("freebsd_amd64_runtime", .{}) catch return null;
+    const image = pkg.dependencyLazy("freebsd_amd64_notoolchain", .{}) catch return null;
     const init = firstProcess(b, pkg, programs, .x86_64_freebsd) orelse return null;
     const vm = runner(b, pkg, programs, host) orelse return null;
     const make = vm.generate(b);
     make.addArg("freebsd-image");
     make.addDirectoryArg2(kernel_set.path("."), .{});
-    make.addDirectoryArg2(runtime.path("."), .{});
+    make.addDirectoryArg2(image.path("."), .{});
     make.addFileArg(init);
     const kernel = make.addOutputFileArg2("kernel", .{});
     const root = make.addOutputFileArg2("root.iso", .{});

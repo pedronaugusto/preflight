@@ -221,8 +221,11 @@ an x86_64 Linux host only (vm/freebsd.zig refuses any other by name); it is the 
 for what no hosted runner is and a cross-compile cannot show: FreeBSD's kernel TLS and
 its sockets. The machine is FreeBSD's own release files, pinned by hash in preflight's
 manifest and fetched only by a build that asks for it, as the riscv64 machine's Alpine
-files are: the kernel distribution set (`kernel.txz`) and the runtime OCI image, whose
-one layer is the base system a program needs (`ld-elf.so.1`, libc, libthr, `sh`).
+files are: the kernel distribution set (`kernel.txz`) and the notoolchain OCI image, whose
+one layer is the base system without its compilers: what a program needs (`ld-elf.so.1`,
+libc, libthr, `sh`) and what a package's tests start (the base utilities, `iconv` and its
+tables). The machine's first process names it `preflight-freebsd` and sets the core-file
+limit to zero for everything it runs.
 
 There is no loader. The release's `base.txz`, the one archive holding `loader.efi`,
 cannot be a dependency (below), and pkgbase's `.pkg` files are not an archive type Zig

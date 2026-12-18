@@ -2,9 +2,11 @@
 //! FreeBSD's own kernel and userland, booted under QEMU with KVM.
 //!
 //! Both halves are FreeBSD's release files, pinned by hash in preflight's
-//! manifest: the kernel distribution set (`kernel.txz`) and the runtime OCI
-//! image, whose one layer is the base system a program needs (the run-time
-//! linker, libc, libthr, sh). The release's `base.txz` is not among them: Zig's
+//! manifest: the kernel distribution set (`kernel.txz`) and the notoolchain OCI
+//! image, whose one layer is the base system without its compilers: what a program
+//! needs (the run-time linker, libc, libthr, sh) and what a package's tests and the
+//! programs they start run (the base utilities, iconv's tables in /usr/share/i18n).
+//! Its hard links are read here (`addLayer`), not by Zig's fetch. The release's `base.txz` is not among them: Zig's
 //! package fetch refuses its hard links (std.tar leaves them out), and the loader
 //! ships only there, so the machine has none: QEMU starts the kernel at its PVH
 //! entry (`-kernel`), with its environment on the command line. The kernel mounts
@@ -173,7 +175,7 @@ fn blob(io: Io, gpa: std.mem.Allocator, image_dir: Io.Dir, digest: []const u8) !
 }
 
 /// A layer's members into the root image; a whiteout (a later layer removing
-/// what an earlier one holds) is refused, as the runtime image has one layer.
+/// what an earlier one holds) is refused, as the notoolchain image has one layer.
 /// hold's tar reader reads the layer's ustar, pax and GNU long names and its hard links, which
 /// std.tar leaves out; a member the root image cannot hold (a device, a fifo) is refused. The
 /// image keeps each file's bytes and each link's target as given: they are `gpa`'s.

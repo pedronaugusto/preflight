@@ -197,7 +197,7 @@ pub fn platform(target: std.Target) ?Platform {
     const arch = target.cpu.arch;
     if (arch != .x86_64 and arch != .aarch64 and arch != .riscv64) return null;
     switch (target.os.tag) {
-        // FreeBSD's libc holds iconv, as its runtime image does /etc/ssl/cert.pem.
+        // FreeBSD's libc holds iconv, as its notoolchain image does /etc/ssl/cert.pem.
         .freebsd => if (arch == .x86_64) return .{ .name = "x86_64-freebsd", .zig = "x86_64-freebsd", .host = "x86_64-unknown-freebsd", .uname_s = "FreeBSD", .uname_m = "amd64", .ca_bundle = "/etc/ssl/cert.pem", .kind = .freebsd },
         .macos => if (arch != .riscv64) return .{
             .name = if (arch == .x86_64) "x86_64-macos" else "aarch64-macos",

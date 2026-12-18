@@ -37,6 +37,7 @@ extern "c" fn chroot(path: [*:0]const u8) c_int;
 extern "c" fn setgroups(ngroups: c_int, gidset: [*]const c.gid_t) c_int;
 extern "c" fn cfmakeraw(t: *c.termios) void;
 extern "c" fn sigprocmask(how: c_int, set: ?*const c.sigset_t, old: ?*c.sigset_t) c_int;
+extern "c" fn sethostname(name: [*]const u8, len: c_int) c_int;
 
 /// sys/reboot.h: power the machine off after halting, without the kernel's own
 /// write-back, which the first process has done.
@@ -46,6 +47,11 @@ const read_only = 0x1;
 /// signal.h's SIG_BLOCK and SIG_SETMASK.
 const sig_block = 1;
 const sig_setmask = 3;
+/// The machine's name, as a running system's rc gives it one: with none, gethostname
+/// returns an empty name, which a program that names itself by it (git's committer
+/// and lock identities, a test's address) takes for no name at all.
+pub const hostname = "preflight-freebsd";
+
 /// How often a wait for a port looks again: a thousand looks are ten seconds.
 const wait_step: aegis.units.Duration(.millisecond, u32) = .literal("10ms");
 
@@ -96,6 +102,8 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
         }
     }
     try loopbackUp();
+    try check(sethostname(hostname.ptr, hostname.len), error.Hostname);
+    try noCores();
     try makeRoot(io, gpa);
     try mount("run", run_mount, "p9fs", &.{}, 0);
     const argv = try readList(io, gpa, run_mount ++ "/argv");
@@ -128,6 +136,14 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const ending = try launch(gpa, .{ .argv = argv, .environ = environ, .cwd = cwd, .user = user, .home = home }, ports);
     try copyBack(io, host, &split);
     return ending;
+}
+
+/// No core files, for the program and every process it starts: the limit is the first
+/// process's, which each inherits, at zero soft and hard, so none raises it. A crash's
+/// core in the program's directory is the host's, through 9p, the size of the process.
+fn noCores() !void {
+    const none: c.rlimit = .{ .cur = 0, .max = 0 };
+    try check(c.setrlimit(.CORE, &none), error.CoreLimit);
 }
 
 /// The kernel starts the first process with no descriptors: /dev/null takes 0, 1 and 2,

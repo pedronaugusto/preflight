@@ -196,6 +196,13 @@ pub const Job = struct {
     run_timeout: ?usize = null,
     /// The machine the job's tests run on (`-Dci-vm`), whose tools the runner installs.
     machine: Machine = .none,
+    /// A job that makes its machine's image, and so builds the package's held git for the
+    /// machine (`vm.heldGit`): a machine's compile, or its suite where none replays one. The
+    /// gate restores and saves the held git's store for it as for a runner's own build: relic's
+    /// riscv64 compile built it in every run, 9m41s of its 19 minutes, and FreeBSD's 5m50s
+    /// (nightly 50379256441), as a compile sets up nothing and so restored no store. Null, and
+    /// absent from the matrix, for the rest, and for every job of a package that holds no git.
+    guest_git: ?bool = null,
     /// A job of the package's own that names no runner: the package's on any machine, which
     /// the hosted gate runs on Linux and a gate at hand runs wherever it is.
     any_host: bool = false,
@@ -543,6 +550,10 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         job.cache_key = try key(a, job.*);
         job.compile_key = try compileKey(a, job.*);
     }
+    // After the keys, which it leaves as they were: the store is cached apart from Zig's caches.
+    if (src.get(config, "git") != .null_value) for (jobs.items) |*job| {
+        if (job.machine != .none and job.replay != true) job.guest_git = true;
+    };
     if (tier != .fuzz) bounded(a, tier, jobs.items) catch |err| {
         if (tier != .ci) problem = try a.print("{s}, or declare jobs that share a runner: the Linux legs' (`release_legs`, \"{t}\") or a system's links (`links_in_one_job`)", .{ problem, legs });
         return err;
@@ -3375,6 +3386,42 @@ test "a machine's sharded suite compiles once, for the machine, and its shards b
         // The compile's wave runs before its shards': as many runners at once as before.
         try std.testing.expectEqual(jobs.len - compiles, heldAtOnce(jobs, null));
     }
+}
+
+test "a job that makes a machine's image builds the machine's held git, and says so, so the gate keeps its store: a machine's compile and its suite where none replays one, not a replaying shard" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's nightly 50379256441: its riscv64 compile built riscv64's git in 9m41s, FreeBSD's
+    // compile FreeBSD's in 5m50s, every run, where no compile restored the store.
+    const git =
+        \\"git":{"version":"2.56.1","sha256":"0000000000000000000000000000000000000000000000000000000000000000","windows":{"x86_64":"0000000000000000000000000000000000000000000000000000000000000000","aarch64":"0000000000000000000000000000000000000000000000000000000000000000"}},
+    ;
+    for ([_][]const u8{ git, "" }) |held| {
+        const config = try parseJson(a, try a.print(
+            \\{{{s}"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{{"riscv64":4}}}}
+        , .{held}));
+        const jobs = try plan(a, config, .nightly);
+        var guests: usize = 0;
+        for (jobs) |job| {
+            const builds = job.machine != .none and job.replay != true;
+            if (held.len != 0 and builds) {
+                guests += 1;
+                try std.testing.expectEqual(@as(?bool, true), job.guest_git);
+            } else try std.testing.expectEqual(@as(?bool, null), job.guest_git);
+        }
+        // riscv64's compile, and FreeBSD's suite in its one job; never riscv64's four shards.
+        try std.testing.expectEqual(@as(usize, if (held.len != 0) 2 else 0), guests);
+    }
+    // The field is the matrix's alone: every job's cache key is as it was without it.
+    const with = try plan(a, try parseJson(a, "{" ++ git ++
+        \\"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{"riscv64":4}}
+    ), .nightly);
+    const without = try plan(a, try parseJson(a,
+        \\{"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{"riscv64":4}}
+    ), .nightly);
+    try std.testing.expectEqual(without.len, with.len);
+    for (with, without) |held, plain| try std.testing.expectEqualStrings(plain.cache_key, held.cache_key);
 }
 
 test "the runner kind's CPU is only a suite's: what a package releases, its cross objects, links and own steps, keeps the CPU it names" {

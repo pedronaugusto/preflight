@@ -41,13 +41,44 @@ pub fn guestName(kind: Kind) []const u8 {
     };
 }
 
+/// The trees each machine is given under its `/usr/local` (`Config.vm_trees`), by machine:
+/// each holds programs built for its machine's target, and no machine is given another's.
+pub const Trees = struct {
+    /// The riscv64 Linux machine's.
+    riscv64: []const std.Build.LazyPath = &.{},
+    /// The x86_64 FreeBSD machine's.
+    freebsd: []const std.Build.LazyPath = &.{},
+
+    /// `kind`'s trees alone.
+    pub fn of(trees: Trees, kind: Kind) []const std.Build.LazyPath {
+        return switch (kind) {
+            .riscv64_linux => trees.riscv64,
+            .x86_64_freebsd => trees.freebsd,
+        };
+    }
+};
+
+test "each machine is given its own trees and no other's: a FreeBSD tree goes to the FreeBSD machine alone" {
+    // relic's git-lfs, held to 3.8.0: one built for riscv64 Linux, one for FreeBSD, which its LFS
+    // tests on the FreeBSD machine had no way to be given.
+    const riscv64: []const std.Build.LazyPath = &.{.{ .relative = .{ .base = .cwd, .sub_path = "lfs-riscv64" } }};
+    const freebsd: []const std.Build.LazyPath = &.{.{ .relative = .{ .base = .cwd, .sub_path = "lfs-freebsd" } }};
+    const trees: Trees = .{ .riscv64 = riscv64, .freebsd = freebsd };
+    try std.testing.expectEqualStrings("lfs-freebsd", trees.of(.x86_64_freebsd)[0].relative.sub_path);
+    try std.testing.expectEqual(@as(usize, 1), trees.of(.x86_64_freebsd).len);
+    try std.testing.expectEqualStrings("lfs-riscv64", trees.of(.riscv64_linux)[0].relative.sub_path);
+    try std.testing.expectEqual(@as(usize, 1), trees.of(.riscv64_linux).len);
+    const only_freebsd: Trees = .{ .freebsd = freebsd };
+    try std.testing.expectEqual(@as(usize, 0), only_freebsd.of(.riscv64_linux).len);
+}
+
 /// Puts a machine in front of each run under `tests` of an artifact built for a
 /// target no runner is: riscv64 Linux's (vm/host.zig), or x86_64 FreeBSD's
 /// (vm/freebsd.zig), which runs under KVM and so is refused by name on a host
 /// other than x86_64 Linux. `pkg` is the preflight whose sources and pins the machines
 /// come from, each fetched only when a run needs it; `packages` are the Alpine
-/// packages installed on the riscv64 machine beside its minimal system, and `trees` go under
-/// its `/usr/local`. Every machine is given the package's held git (`git` in its
+/// packages installed on the riscv64 machine beside its minimal system, and each machine's
+/// `trees` go under its own `/usr/local`. Every machine is given the package's held git (`git` in its
 /// ci/workflow.json), built for that machine (`heldGit`). Called after every other part of
 /// the gate has added its runs.
 ///
@@ -56,7 +87,7 @@ pub fn guestName(kind: Kind) []const u8 {
 /// machine's pins: lint configures the nightly tier's builds on every source checks job, and
 /// each fetched kernels, images and a Zig no step of it runs (37 to 81 s of a job that had not
 /// cached them, 7 s of one that had).
-pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: []const std.Build.LazyPath, boots: bool) void {
+pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, packages: []const []const u8, trees: Trees, boots: bool) void {
     const holds_git = held.named(package);
     for (packages) |entry| if (refusal(entry, holds_git)) |reason| {
         tests.dependOn(&b.addFail(b.fmt("vm_packages: {s}: {s}", .{ entry, reason })).step);
@@ -68,7 +99,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
     if (runs.get(.riscv64_linux).items.len > 0) {
         if (refusesZig(b, tests, pkg, .riscv64_linux, runs.get(.riscv64_linux).items)) return;
         if (boots) {
-            const machine = riscv64Machine(b, package, pkg, tool, programs, host, packages, holds_git, trees) orelse return;
+            const machine = riscv64Machine(b, package, pkg, tool, programs, host, packages, holds_git, trees.of(.riscv64_linux)) orelse return;
             const zig = guestZig(b, pkg, .riscv64_linux, runs.get(.riscv64_linux).items);
             if (zig == .unavailable) return;
             for (runs.get(.riscv64_linux).items) |run| machine.wrap(b, run, zig.given());
@@ -80,7 +111,7 @@ pub fn add(b: *std.Build, tests: *std.Build.Step, package: *std.Build, pkg: *std
             return;
         }
         if (refusesZig(b, tests, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items) or !boots) return;
-        const machine = freebsdMachine(b, package, pkg, tool, programs, host, holds_git) orelse return;
+        const machine = freebsdMachine(b, package, pkg, tool, programs, host, holds_git, trees.of(.x86_64_freebsd)) orelse return;
         const zig = guestZig(b, pkg, .x86_64_freebsd, runs.get(.x86_64_freebsd).items);
         if (zig == .unavailable) return;
         for (runs.get(.x86_64_freebsd).items) |run| machine.wrap(b, run, zig.given());
@@ -360,7 +391,7 @@ fn riscv64Machine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
 /// The x86_64 FreeBSD machine: FreeBSD's kernel set and runtime image with
 /// preflight's first process (vm/freebsd/guest.zig) and the package's held git; null until
 /// its pins are fetched.
-fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, holds_git: bool) ?Machine {
+fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, programs: Programs, host: std.Build.ResolvedTarget, holds_git: bool, trees: []const std.Build.LazyPath) ?Machine {
     const kernel_set = pkg.dependencyLazy("freebsd_amd64_kernel", .{}) catch return null;
     const runtime = pkg.dependencyLazy("freebsd_amd64_runtime", .{}) catch return null;
     const init = firstProcess(b, pkg, programs, .x86_64_freebsd) orelse return null;
@@ -373,6 +404,9 @@ fn freebsdMachine(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Too
     const kernel = make.addOutputFileArg2("kernel", .{});
     const root = make.addOutputFileArg2("root.iso", .{});
     if (holds_git) make.addDirectoryArg2(heldGit(b, package, pkg, tool, .x86_64_freebsd) orelse return null, .{});
+    // The package's own trees for the machine, after its held git: one put later wins a path two
+    // share, as on the riscv64 machine.
+    for (trees) |tree| make.addDirectoryArg2(tree, .{});
     return .{ .runner = vm, .command = "freebsd-run", .kernel = kernel, .image = root };
 }
 

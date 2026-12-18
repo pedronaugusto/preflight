@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
         .bench = sampleBench(target, optimize),
         .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 },
         .vm_packages = &.{"tree"},
-        .vm_trees = &.{machineTree(b, target)},
+        .vm_trees = .{ .riscv64 = &.{machineTree(b, target)} },
         // The machine's tests answer the host's side through the channel: one run holds both.
         .unsharded = if (handshake) |sides| b.allocator.dupe(*std.Build.Step.Compile, &.{sides.tests}) catch @panic("OOM") else &.{},
     });

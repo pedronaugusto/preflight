@@ -59,8 +59,9 @@ const Arguments = struct {
             init: []const u8,
             kernel_out: []const u8,
             root_out: []const u8,
-            /// Trees under the image's `/usr/local`: the package's held git, built for the machine,
-            /// where the package holds one; none where it does not.
+            /// Trees under the image's `/usr/local`, in order, one put later winning a path two
+            /// share: the package's held git, built for the machine, where the package holds one,
+            /// then the package's own trees for the machine (`vm_trees.freebsd`).
             trees: []const []const u8 = &.{},
             pub const spec: ensign.Spec(@This()) = .{ .about = "Make the FreeBSD machine's kernel and root image", .options = .{ .kernel_set = .{ .positional = true }, .runtime_image = .{ .positional = true }, .init = .{ .positional = true }, .kernel_out = .{ .positional = true }, .root_out = .{ .positional = true }, .trees = .{ .positional = true } } };
         },
@@ -867,6 +868,9 @@ test "preflight-vm reads the build's commands: a run's program takes its own opt
     const holding = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso", "held-git" }, .{})).parsed.command;
     try std.testing.expectEqual(@as(usize, 1), holding.freebsd_image.trees.len);
     try std.testing.expectEqualStrings("held-git", holding.freebsd_image.trees[0]);
+    const given = (try ensign.parse(Arguments, a, &.{ "freebsd-image", "kernel-set", "runtime", "init", "kernel", "root.iso", "held-git", "lfs" }, .{})).parsed.command;
+    try std.testing.expectEqual(@as(usize, 2), given.freebsd_image.trees.len);
+    try std.testing.expectEqualStrings("lfs", given.freebsd_image.trees[1]);
     const installed = (try ensign.parse(Arguments, a, &.{ "install", "Image", "initrd", "rootfs", "out", "git", "make" }, .{})).parsed.command;
     try std.testing.expectEqual(@as(usize, 2), installed.install.packages.len);
     try std.testing.expectError(error.MissingProgram, runCommand(&.{}));

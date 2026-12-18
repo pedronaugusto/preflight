@@ -24,7 +24,7 @@ pub fn parseValue(a: std.mem.Allocator, text: []const u8) !Value {
 
 /// The JSON `text` holds, owning its memory and every string: `deinit` frees it.
 pub fn parsedValue(gpa: std.mem.Allocator, text: []const u8) !strand.core.Parsed(Value) {
-    return strand.json.parseOwned(Value, gpa, text, .{});
+    return strand.json.parseOwned(Value, gpa, text, .{}, .{});
 }
 
 /// `value` written as JSON by strand's checked writer (a string that is no UTF-8 is refused),

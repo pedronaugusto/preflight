@@ -1046,7 +1046,7 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
     const text = env.get("PREFLIGHT_THEN") orelse return;
     if (text.len == 0 or std.mem.eql(u8, text, "null")) return;
-    const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{});
+    const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}, .{});
     var failed: usize = 0;
     for (folded) |each| foldedStep(c, env, log, each) catch |err| {
         c.report("preflight: {s}{s}{s} failed ({t})\n", .{ each.step, if (each.directory.len == 0) "" else " in ", each.directory, err });

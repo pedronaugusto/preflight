@@ -259,6 +259,9 @@ pub fn dev(b: *std.Build, _: type) void {
     // The integration tests run fixture packages the way their authors do: through bay; and
     // the checks read CHANGELOG.md with bay's reader of it.
     const bay = package.dependencyLazy("bay", .{ .optimize = .safe }) catch return pending(b);
+    // bay's reader of CHANGELOG.md as the suite builds: its aegis is then the suite's own, one
+    // module, where the program's (ReleaseSafe, for this machine) would be a second over its files.
+    const changelog = (package.dependencyLazy("bay", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("changelog");
     // The hosted runner's preflight and bay of this commit (`-Dci-checks`, `-Dci-bay`), which the
     // tests, the warm runs and every fixture's build take in place of compiling them: then a
     // shard spends its minutes on its tests. Unset, as at hand, the build compiles them.
@@ -268,7 +271,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The package's glint configuration as the lint resolves it, a module of its own that comlink
     // builds on its glint and gantry.
     const lint_policy = ci.lintPolicyModule(b, package, glint, gantry);
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "lint_policy", .module = lint_policy } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "lint_policy", .module = lint_policy } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes

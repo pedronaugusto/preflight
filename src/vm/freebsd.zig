@@ -146,10 +146,10 @@ const Manifest = struct { layers: []const Descriptor };
 
 /// The image's layers, uncompressed, in order: the index's one manifest's.
 fn layers(io: Io, gpa: std.mem.Allocator, image_dir: Io.Dir) ![]const []const u8 {
-    const options: strand.json.ParseOptions = .{ .ignore_unknown_fields = true };
-    const index = try strand.json.parseLeaky(Index, gpa, try seam.file(io, image_dir, "index.json", gpa, .record), options);
+    const accept: strand.json.Accept = .{ .ignore_unknown_fields = true };
+    const index = try strand.json.parseLeaky(Index, gpa, try seam.file(io, image_dir, "index.json", gpa, .record), accept, .{});
     if (index.manifests.len != 1) return error.OciManifests;
-    const manifest = try strand.json.parseLeaky(Manifest, gpa, try blob(io, gpa, image_dir, index.manifests[0].digest), options);
+    const manifest = try strand.json.parseLeaky(Manifest, gpa, try blob(io, gpa, image_dir, index.manifests[0].digest), accept, .{});
     const out = try gpa.alloc([]const u8, manifest.layers.len);
     for (manifest.layers, out) |layer, *bytes| {
         const data = try blob(io, gpa, image_dir, layer.digest);

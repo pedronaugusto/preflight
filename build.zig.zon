@@ -108,8 +108,8 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay#4c9e077084f7df80a784a1f0272867043bca7111",
-            .hash = "bay-0.3.1-uwJ5Z0xREADgDVktLAU923C2GxK3ahlPM2mrNKicqnR3",
+            .url = "git+https://github.com/pedronaugusto/bay#0db3ec9e655576bb046cf21d2be41d67afb04452",
+            .hash = "bay-0.3.1-uwJ5Z0Z_EQCKE90BvPV_TQgtX8vOMQs1pNkVEc6zrQYB",
             .lazy = true,
         },
 
@@ -130,8 +130,8 @@
         // convert each number from its digits. Pinned at its land/strand-train commit, which the
         // train moves onto strand's version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand#4506032b5c09468bc1eb89214eece1a59beb57dc",
-            .hash = "strand-0.15.0-8LNWVrAzJwCSdpPei9wqF9sYlcFq-AL6_nmCrFS43143",
+            .url = "git+https://github.com/pedronaugusto/strand#05257ee04f565d8a9aa0b3ad69355119beff3262",
+            .hash = "strand-0.15.0-8LNWVt1vJwCcNk5-YFCroD3J5dEUEBhywc9yXDZwAsvA",
             .lazy = true,
         },
 

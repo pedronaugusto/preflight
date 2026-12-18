@@ -255,6 +255,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
         .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
+        .options_part = b.option([]const u8, options_part_option, "The planned options job's part of the values, i/n, where `options_jobs` deals them into n jobs (`preflight options --part`); not a package's to set"),
         .compile_part = b.option([]const u8, compile_part_option, "The planned compile job's share of its suite's compiles, i/n, where the suite compiles in n jobs: the suite's binaries dealt one a job, the rest after them, and the runs of its own binaries recorded; not a package's to set"),
         .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
         .recorded_setup = b.option([]const u8, recording.setup_option, "The planned compile job's: the package's setup step, whose runs it records beside the tests' (-Dci-recorded); not a package's to set"),
@@ -268,6 +269,9 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
 pub const compile_only_option = "ci-compile-only";
 /// The option giving a compile job its share of its suite's compiles (`-Dci-compile-part=i/n`).
 pub const compile_part_option = "ci-compile-part";
+
+/// The planned options job's part of the option values (`matrix.optionsJobs`).
+pub const options_part_option = "ci-options-part";
 /// Controls accepted during a root script's lazy-discovery pass.
 pub const CiOptions = struct {
     profile_options: hardened.Options,
@@ -287,6 +291,9 @@ pub const CiOptions = struct {
     semantic: bool,
     /// Whether this planned job compiles each option value (`preflight options`).
     options: bool,
+    /// The planned options job's part of the values, `i/n` (`options_part_option`); null for one
+    /// job of all of them.
+    options_part: ?[]const u8 = null,
     /// Whether `ci-test` compiles the tests and runs none (`compile_only_option`).
     compile_only: bool,
     /// The compile job's share of its suite's compiles, `i/n` (`compile_part_option`).
@@ -320,6 +327,7 @@ const Steps = struct {
     semantic: bool,
     roots_together: bool,
     options: bool,
+    options_part: ?[]const u8,
     compile_only: bool,
     compile_part: ?[]const u8,
     recorded: ?[]const u8,
@@ -342,7 +350,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .options_part = controls.options_part, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
@@ -616,6 +624,8 @@ const Steps = struct {
         // 4 minutes a value, out of time 7 minutes in).
         const alone = executable.run(b);
         alone.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe, "--planned" });
+        // A package that splits them (`options_jobs`): this job's part of them.
+        if (steps.options_part) |part| alone.addArgs(&.{ "--part", part });
         alone.setCwd(package.path("."));
         alone.has_side_effects = true;
         configure.claim(b, options_step, "The planned options job: compile each value of the package's options that no configuration gives it, and nothing else").dependOn(&alone.step);
@@ -852,7 +862,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, compile_part_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, compile_part_option, options_part_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

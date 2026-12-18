@@ -5157,6 +5157,23 @@ test "check compiles each value of the package's options, and fails naming an op
         std.debug.print("expected check to say:\n{s}\nstderr:\n{s}\n", .{ said, chosen.stderr });
         return error.TestUnexpectedResult;
     };
+    // Split into two jobs (`options_jobs`), each compiles its part alone, dealt by the values'
+    // measured seconds: the broken value, the longer, is the first part's, and the second's
+    // compiles `fast` alone and passes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_jobs\": 2, \"options_seconds\": {\"mode=broken\": 10, \"mode=fast\": 1}}" });
+    const Part = struct { part: []const u8, fails: bool, says: []const []const u8 };
+    for ([_]Part{
+        .{ .part = "1/2", .fails = true, .says = &.{ "preflight: options part 1/2: 1 of 2 values", "preflight: check -Dmode=broken: failed", "preflight: 1 of 1 builds failed" } },
+        .{ .part = "2/2", .fails = false, .says = &.{"preflight: options part 2/2: 1 of 2 values"} },
+    }) |each| {
+        const ran = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-options", "-Dmode=small", "-Dci-lint=false", try a.print("-Dci-options-part={s}", .{each.part}) }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        try std.testing.expectEqual(each.fails, !command.succeeded(ran));
+        for (each.says) |said| if (std.mem.find(u8, ran.stderr, said) == null) {
+            std.debug.print("expected part {s} to say:\n{s}\nstderr:\n{s}\n", .{ each.part, said, ran.stderr });
+            return error.TestUnexpectedResult;
+        };
+        if (!each.fails) try std.testing.expect(std.mem.find(u8, ran.stderr, "-Dmode=broken") == null);
+    }
 }
 
 test "a configuration naming an option the package does not declare fails its check, naming the configuration" {

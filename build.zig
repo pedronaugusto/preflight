@@ -62,18 +62,17 @@ pub fn build(b: *std.Build) void {
 }
 
 /// preflight's integration tests in the six fixed parts its nightly jobs run (`-Dsuite-part`):
-/// Windows each part a job, Linux in four jobs (`1-2/6`, `3/6`, `4/6`, `5-6/6`), each inside a
-/// short job of the sample's so every one ends minutes inside its deadline. Nightly 49962720459
-/// ran parts 1 to 3 in hardened-tsan out of time at 17 minutes, a minute past its last pass: one
-/// test of part 2, the project's compiled glint rules, takes 282 s on Linux and 300 s on
-/// Windows, and moved to part 4, the lightest, with two more moved off the heaviest Windows
-/// jobs (the module shapes from part 5, the SDK declarations from part 6). Balanced once and
-/// written here, not measured again: each test's time on a Windows runner with the tests run
-/// one at a time (nightly runs 49251536059, 49571800587, 49674402989, 49719822960 and
-/// 49762848675), and 1.65 times its time on a Mac for the 37 those never ran, about 2970 s in
-/// all, each part's share fitted to its job's room: the first beside the units, the fourth
-/// beside the package developed with bay and its warm run, the fifth and sixth inside the
-/// sample's Windows ReleaseSafe suite and its Windows SDK link. A test added to integration.zig
+/// Windows each part a job, the fifth inside the sample's Windows ReleaseSafe suite; Linux in four
+/// jobs (`1-2/6` in hardened-tsan, `3/6` in hardened-fuzz, `4/6` in the release legs' job, `5-6/6`
+/// in the musl Debug suite). Balanced once and written here, not measured again: each test's time
+/// on both systems in nightly 50232558960, where Windows parts 3 and 4 met their job's time at
+/// 14m19s and 14m22s of their tests (part 4 inside the project's compiled glint rules, about 400 s
+/// on Windows, 181 s on Linux) and hardened-fuzz took 15.5 of its 20 minutes, and each job's time
+/// outside its tests measured with it. Seven tests moved, the fewest that bring every one of the
+/// ten jobs to 14.5 minutes or less: the compiled glint rules from part 4 to 2 (hardened-tsan,
+/// which runs only parts 1 and 2 since nightly 49962720459), the undeclared option's check (about
+/// 305 s on each) from 3 to 6, and five lighter ones each way. The Linux-only tests whose fixtures
+/// compile apart (about a minute each) sit where Linux has room. A test added to integration.zig
 /// joins a part here, which a test in checks.zig holds every one of them to. Only the part that
 /// holds the test a warm run serves runs it.
 const SuitePart = struct { name: []const u8, part: u8 };
@@ -108,7 +107,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" },
     .{ .part = 4, .name = "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" },
     .{ .part = 5, .name = "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" },
-    .{ .part = 4, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
+    .{ .part = 2, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
     .{ .part = 5, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 2, .name = "an extra check that runs a step the lint sits under is refused by name before it runs" },
     .{ .part = 6, .name = "an extra check beside the lint runs and passes" },
@@ -135,7 +134,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
     .{ .part = 2, .name = "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" },
     .{ .part = 2, .name = "the fuzz job's sessions run on the store a compile apart carried, packed and unpacked as a hosted run carries it, though no archive holds a cache's scratch directory" },
-    .{ .part = 5, .name = "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" },
+    .{ .part = 3, .name = "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" },
     .{ .part = 3, .name = "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },
@@ -145,13 +144,13 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },
     .{ .part = 5, .name = "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" },
     .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
-    .{ .part = 4, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
+    .{ .part = 5, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 3, .name = "the watchdog fails a stalled test by name and phase" },
     .{ .part = 2, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does" },
     .{ .part = 2, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },
     .{ .part = 5, .name = "a test's process holds the same descriptors while the watchdog reads its tree, and a child it starts holds none of the runner's" },
     .{ .part = 4, .name = "the watchdog names the Io teardown of a test that leaves a task running" },
-    .{ .part = 4, .name = "a process a test leaves holding the tests' output is named at once, and a crash's report still reaches the build" },
+    .{ .part = 3, .name = "a process a test leaves holding the tests' output is named at once, and a crash's report still reaches the build" },
     .{ .part = 1, .name = "a test the watchdog ends leaves no process it started running" },
     .{ .part = 4, .name = "the watchdog ends a test that deadlocks, by name, and lets a test a throttle slows run on far past its limit" },
     .{ .part = 3, .name = "the watchdog ends a test that spins, by name, once it has used its CPU time" },
@@ -175,14 +174,14 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 4, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
     .{ .part = 6, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },
-    .{ .part = 3, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
+    .{ .part = 6, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
     .{ .part = 1, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
     .{ .part = 2, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
     .{ .part = 2, .name = "structure runner reads the namespaces' re-exports from ci/layers.zig" },
     .{ .part = 1, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 6, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
-    .{ .part = 3, .name = "owner cross objects retain SDK declarations and validate every artifact" },
+    .{ .part = 4, .name = "owner cross objects retain SDK declarations and validate every artifact" },
     .{ .part = 6, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
     .{ .part = 4, .name = "owner caller regeneration replaces stale pin without a consumer planner" },
     .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework" },

@@ -12,8 +12,8 @@
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry#758f7e78c941f57cdb3b0d8674caec1114bc5702",
-            .hash = "gantry-0.5.0-1iNrkYYGDgBvn_WovSJkwS3zzSCedux1oZ9DoVDvWZV-",
+            .url = "git+https://github.com/pedronaugusto/gantry#e4a20605f7db2432dd1bb9542e4ea86ecaa51014",
+            .hash = "gantry-0.5.0-1iNrkWgFDgDXs6-bwPnA3YdhVp9GCrsbFjS_K5TbuvMX",
             .lazy = true,
         },
 
@@ -108,8 +108,8 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay#0db3ec9e655576bb046cf21d2be41d67afb04452",
-            .hash = "bay-0.3.1-uwJ5Z0Z_EQCKE90BvPV_TQgtX8vOMQs1pNkVEc6zrQYB",
+            .url = "git+https://github.com/pedronaugusto/bay#7e91617e2d44f2f67134d38282ebcb68f388aa79",
+            .hash = "bay-0.3.1-uwJ5Z_ONEQBP0AnNQtLH2T3gTVA-ZnofSRMq3Wv_GKpJ",
             .lazy = true,
         },
 
@@ -130,8 +130,8 @@
         // convert each number from its digits. Pinned at its land/strand-train commit, which the
         // train moves onto strand's version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand#05257ee04f565d8a9aa0b3ad69355119beff3262",
-            .hash = "strand-0.15.0-8LNWVt1vJwCcNk5-YFCroD3J5dEUEBhywc9yXDZwAsvA",
+            .url = "git+https://github.com/pedronaugusto/strand#163fb149437a6503855e782e047888e4e08ad7d2",
+            .hash = "strand-0.15.0-8LNWVihxJwDfnyiFW2IAopol-E-zGg8WgTkod0NIyxDN",
             .lazy = true,
         },
 

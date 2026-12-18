@@ -198,7 +198,10 @@ jobs:
   # whichever machine its job lands on: a member's toolchain job keeps each under its machine's
   # key (the keep-maker action), which by that mix serves about 74% of x86_64 Linux jobs, against
   # 22% for one (9 of 48 took it); a job that misses compiles its own in about 58 s, and each of
-  # the five costs preflight's run one job of about 79 s.
+  # the five costs preflight's run one job of about 79 s. The x64 Windows runners alike, on five
+  # models (znver4 9, znver5 7, znver3 7, emeraldrapids 7, icelake_server 1 of 31 jobs of 12-18):
+  # six serve about 79%, against 24% for one (3 of 31 took it); a job that misses compiles its
+  # own in 99-122 s, and each of the five costs a Windows job of about 2 minutes.
   makers:
     if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('["ci","release","nightly"]'), inputs.tier)
     needs: toolchain
@@ -222,6 +225,16 @@ jobs:
           - runner: linux-zig-${{ inputs.zig }}
             copy: 5
           - runner: linux-zig-${{ inputs.zig }}
+            copy: 6
+          - runner: windows-zig-${{ inputs.zig }}
+            copy: 2
+          - runner: windows-zig-${{ inputs.zig }}
+            copy: 3
+          - runner: windows-zig-${{ inputs.zig }}
+            copy: 4
+          - runner: windows-zig-${{ inputs.zig }}
+            copy: 5
+          - runner: windows-zig-${{ inputs.zig }}
             copy: 6
     steps:
       - name: Install Zig (attempt 1/3)

@@ -124,35 +124,46 @@ runs:
     # six of them (zig.yml's `makers`), each on whichever machine it landed on, and this job keeps
     # each, its own toolchain's among them, under the key the maker action restores for that
     # machine: a job takes the one compiled on its machine from the cache, about 74% of them by
-    # those runs' mix of machines, and nothing grows the toolchain every job restores.
+    # those runs' mix of machines, and nothing grows the toolchain every job restores. The x64
+    # Windows runners alike: 31 jobs of 12-18 (25 in nine member runs, 6 in preflight's nightly
+    # 50305039379) on five models, znver4 9, znver5 7, znver3 7, emeraldrapids 7, icelake_server
+    # 1; the toolchain's Maker served 3 and a Windows job compiles its own in 99-122 s. Six serve
+    # about 79% by that mix. Kept from this Linux job under the path the maker action names for a
+    # Windows job, written alike on both (keep-maker).
     - name: Take the Makers preflight's run compiled on other machines of this runner kind
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}
       run: for copy in 2 3 4 5 6; do zig run .preflight/src/published_fetch.zig -- "$NAME-copy-$copy" "$RUNNER_TEMP/preflight-makers/$copy" --keep; done
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: .preflight-bin
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: ${{ runner.temp }}/preflight-makers/2
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: ${{ runner.temp }}/preflight-makers/3
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: ${{ runner.temp }}/preflight-makers/4
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: ${{ runner.temp }}/preflight-makers/5
     - uses: ./.preflight/.github/actions/keep-maker
-      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-')
+      if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:
+        os: ${{ startsWith(inputs.runner, 'windows') && 'Windows' || 'Linux' }}
         from: ${{ runner.temp }}/preflight-makers/6

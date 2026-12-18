@@ -30,13 +30,23 @@ runs:
           zig run "$GITHUB_WORKSPACE/.preflight/src/packages_fetch.zig" -- -- --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE"
           zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE" maker -- machine
         fi
+        # Where the Maker's cache entry lies, as the cache names a path: a cache entry is a job's
+        # own OS's but for one whose path is written alike on each, and a Windows job's Makers are
+        # kept by the toolchain job, a Linux one (keep-maker). On the hosted runners the
+        # workspace's grandparent holds the runner's temporary directory on every OS.
+        if [ "$RUNNER_OS" = Windows ] && [ "$(cd "$(cygpath -u "$GITHUB_WORKSPACE" 2>/dev/null || echo "$GITHUB_WORKSPACE")/../../_temp" 2>/dev/null && pwd -P)" = "$(cd "$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")" && pwd -P)" ]; then
+          echo "path=../../_temp/zig-maker" >> "$GITHUB_OUTPUT"
+        else
+          echo "path=$RUNNER_TEMP/zig-maker" >> "$GITHUB_OUTPUT"
+        fi
     - name: Restore Zig's Maker for this machine
       id: cache
       if: inputs.zig-version != 'master'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ runner.temp }}/zig-maker
+        path: ${{ steps.native.outputs.path }}
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
+        enableCrossOsArchive: true
     # No job waits on another for its Maker. A run's jobs land on machines of several CPU models
     # (six x86_64 ones in the family's runs on e01dad4), and a Maker compiled on one is of no use
     # on another: one compiled apart for the run served 20 of 149 x86_64 Linux jobs, while every
@@ -59,5 +69,6 @@ runs:
       if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (steps.take.outputs.taken == 'true' || steps.compile.outcome == 'success')
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ runner.temp }}/zig-maker
+        path: ${{ steps.native.outputs.path }}
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
+        enableCrossOsArchive: true

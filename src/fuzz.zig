@@ -7,6 +7,7 @@ const std = @import("std");
 const configure = @import("configure.zig");
 const hardened = @import("hardened.zig");
 const Tool = @import("tool.zig").Tool;
+const fuzz_calls = @import("fuzz/calls.zig");
 
 /// `named`: the package named the step, and so must declare shakedown; else a package that
 /// declares none has no `fuzz` step, as it has no properties, and no `ci-fuzz`, so the planner
@@ -62,14 +63,29 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
 /// or a fixture's as much as a test's: fuzzing the tests' whole graph had each session run
 /// all of it, and two of hull's table generators wrote one output path (hull 7623e71, which
 /// named a step of its own until this). None found fails by name. Any other step, as named.
+/// The fuzz job and the hardened campaign (`hardened.zig`) share the one step.
 pub fn properties(b: *std.Build, package: *std.Build, tests: *std.Build.Step, name: []const u8) []const u8 {
     const top = b.top_level_steps.get(name) orelse return name;
     if (&top.step != tests) return name;
+    if (properties_of == b) return properties_step;
+    properties_of = b;
     const step = configure.claim(b, properties_step, "The package's own property tests alone, which the fuzz steps fuzz: the runs of the tests' binaries that import shakedown, and no other run");
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    if (!collect(b, package, tests, step, &seen)) step.dependOn(&b.addFail("ci-fuzz: no test binary the tests run imports shakedown, in whose check the properties the fuzz job fuzzes are written; write them with shakedown, or name the step to fuzz (addCi .fuzz_step)").step);
+    if (!collect(b, package, tests, step, &seen)) step.dependOn(&b.addFail("ci-fuzz, hardened-fuzz: no test binary the tests run imports shakedown, in whose check the properties the fuzz steps fuzz are written; write them with shakedown, or name the step to fuzz (addCi .fuzz_step, .hardened's fuzz_step)").step);
     return properties_step;
 }
+
+/// The step the hardened campaign fuzzes, of the profile's `fuzz_step`: what the fuzz job does
+/// (`properties`), where it is the tests and the package declares shakedown, the one step both
+/// fuzz; else the step as named; null for none.
+pub fn campaign(b: *std.Build, package: *std.Build, tests: *std.Build.Step, fuzz_step: ?[]const u8) ?[]const u8 {
+    const name = fuzz_step orelse return null;
+    return if (configure.declares(b, "shakedown")) properties(b, package, tests, name) else name;
+}
+
+/// The build whose property tests' step `properties` made: the configuring thread's own, as
+/// the build graph it configures is.
+threadlocal var properties_of: ?*std.Build = null;
 
 /// The step of the package's own property tests (`properties`).
 pub const properties_step = "ci-properties";
@@ -101,4 +117,40 @@ fn importsShakedown(b: *std.Build, root: *std.Build.Module) bool {
         for (module.import_table.values()) |imported| graph.put(b.allocator, imported, {}) catch @panic("OOM");
     }
     return false;
+}
+
+/// The tests a fuzzing build's first pass runs, by the names their compiled tests end with
+/// (`fuzz_calls.qualified`): those of the package's own Zig files whose own body calls
+/// `std.testing.fuzz` or shakedown's `check`, read from the files' syntax as the build
+/// configures (`fuzz_calls.tests`). Zig's `--fuzz` runs every test of each binary once before it
+/// fuzzes, to find the fuzz tests: relic's whole ReleaseSafe suite (136 s to 816 s) ran first and
+/// left the campaign's deadline no time for an input (nightly 50201968210). The runner reports
+/// the rest skipped (`runner.zig`); a call the scan cannot see, in a helper, the lint refuses
+/// (`checks/fuzz.zig`). Every file and directory read is declared to the configuration cache.
+pub fn scanned(b: *std.Build, package: *std.Build) []const []const u8 {
+    const io = b.graph.io;
+    var root = package.root.openDir(io, ".", .{ .iterate = true }) catch |err| std.debug.panic("fuzz scan: {f}: {t}", .{ package.root, err });
+    defer root.close(io);
+    var walker = root.walkSelectively(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    b.dependOnDirectoryContents(package.path("."));
+    var names: std.ArrayList([]const u8) = .empty;
+    while (walker.next(io) catch |err| std.debug.panic("fuzz scan: {f}: {t}", .{ package.root, err })) |entry| switch (entry.kind) {
+        .directory => if (!configure.generated(entry.basename)) {
+            b.dependOnDirectoryContents(package.path(entry.path));
+            walker.enter(io, entry) catch |err| std.debug.panic("fuzz scan: {s}: {t}", .{ entry.path, err });
+        },
+        .file => if (std.mem.endsWith(u8, entry.basename, ".zig")) {
+            const sub_path = b.graph.dupeString(entry.path);
+            b.dependOnFileContents(package.path(sub_path));
+            const text = root.readFileAllocOptions(io, sub_path, b.allocator, .unlimited, .of(u8), 0) catch |err| std.debug.panic("fuzz scan: {s}: {t}", .{ sub_path, err });
+            // Only a file that names either call can make one.
+            if (std.mem.find(u8, text, "fuzz") == null and std.mem.find(u8, text, "check") == null) continue;
+            var tree = std.zig.Ast.parse(b.allocator, text, .{ .mode = .zig }) catch @panic("OOM");
+            for (fuzz_calls.tests(b.allocator, tree) catch @panic("OOM")) |n| names.append(b.allocator, fuzz_calls.qualified(b.allocator, n) catch @panic("OOM")) catch @panic("OOM");
+            tree.deinit(b.allocator);
+        },
+        else => {},
+    };
+    return names.items;
 }

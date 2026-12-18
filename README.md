@@ -449,7 +449,7 @@ tests run that the package builds and whose modules import shakedown, and no oth
 the tests' graph. A session of Zig's fuzzer runs every Run step its step reaches again, a
 generator's or a fixture's as much as a test's, so fuzzing the whole tests step had each
 session run all of them (hull's two table generators wrote one output path). A package with
-no such binary is refused by name; one fuzzing `std.testing.fuzz` tests outside shakedown
+no such binary is refused by name, its fuzz job and its hardened campaign both; one fuzzing `std.testing.fuzz` tests outside shakedown
 names its step. The fuzzer refuses a step with no property or fuzz test. The fuzzer and the
 properties are the package's own shakedown, which the build that calls `addCi` declares (a
 dev dependency with bay); a package that declares none has no `fuzz` step and fetches
@@ -457,7 +457,16 @@ nothing for one, and one that names a `fuzz_step` without it is refused. The fuz
 the corpora and the shrinking are shakedown's; preflight wires the step. Each session's
 build is given `-Dci-fuzzing=true`, which builds the tests the fuzz step runs with LLVM,
 whose instrumentation lists the coverage Zig's fuzzer reads (the self-hosted x86_64
-backend's lists none); without it the backend is the package's.
+backend's lists none); without it the backend is the package's. Zig's `--fuzz` runs each
+test of each binary once before it fuzzes, to find the fuzz tests; in a fuzzing build that
+pass runs only the tests whose own body calls `std.testing.fuzz` or shakedown's `check`
+(`std.testing`, `@import("shakedown")` or a name the file binds either to), read from the
+package's Zig files as the build configures, and reports the rest skipped. The suite jobs run
+every test. The lint refuses, by file and line, either call anywhere else in the package's test
+code (its test files, `test_support` and `tests/` roots) or in a test block: in a helper a test
+calls, taken as a value, or in a test with no name; a library's or a program's own call, as
+shakedown's `check` makes, is no test's. That pass could not see it, and its
+property would go unfuzzed; call it in the body of the test that runs it.
 
 On GitHub the nightly tier's fuzz job does the same for `fuzz_minutes` of `ci/workflow.json`
 (10 by default and at most, which leaves its 20-minute job room for its build; 0 for none; a
@@ -546,7 +555,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 `zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the family's policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements; this batch adds no such exceptions. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
 
-`zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded. On a hosted job its campaign ends 30 s before the job's deadline, whatever runs `--fuzz` still counts, and passes on what it fuzzed ("ended at the job's deadline after N runs"); the gate's bound, at the deadline itself, is the hard stop for a hang. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
+`zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded, on the hardened profile's `fuzz_step`, and where that is the tests, on the package's own property tests alone (`ci-properties`, as the fuzz job's): Zig's `--fuzz` runs each test of each binary it reaches once before it fuzzes, so a campaign on the tests ran the whole suite first, which the `hardened` run runs, and relic's left its deadline no time for an input. On a hosted job its campaign ends 30 s before the job's deadline, whatever runs `--fuzz` still counts, and passes on what it fuzzed ("ended at the job's deadline after N runs"); the gate's bound, at the deadline itself, is the hard stop for a hang. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
 
 `zig build hardened-tsan` compiles with LLVM ThreadSanitizer and executes the selected tests on native x86_64 or aarch64 Linux or macOS. Every selected module's target is checked. Other hosts fail with an explicit eligibility message. The sample executes real concurrent tests; preflight's Linux regression first runs a synchronized consumer, then requires a real intentional-race diagnostic. Sanitizer startup failures remain failures. The existing test runner continues to own `std.testing.allocator`, using std's SafeAllocator with `check_write_after_free = true`; a real consumer test frees storage and writes through it to prove detection. There is no substitute allocator, verifier or future language feature.
 

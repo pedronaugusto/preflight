@@ -1563,6 +1563,14 @@ fn reported(flags: std.zig.Server.Message.TestResults.Flags) bool {
 fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     const index = try server.receiveBody_u32();
     const test_fn = builtin.test_functions[order[index]];
+    if (options.fuzz_only and !fuzzTest(test_fn.name)) {
+        // A fuzzing build's: Zig's fuzzer runs each test once to find those that fuzz, and
+        // these call neither the fuzzer nor a property in their own body (`fuzz/calls.zig`).
+        try server.serveStringMessage(.test_started, &.{});
+        try fence(index);
+        try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
+        return;
+    }
     var watchdog: Watchdog = .{ .name = test_fn.name };
     try watchdog.start();
     defer watchdog.stop();
@@ -1609,15 +1617,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
             fuzz_called = false;
         }
     }
-    // A worker fences the test's output, the build's protocol after it: its dispatcher hands
-    // the build what came before the fence as the test's.
-    if (worker_token) |fence_token| {
-        var fence_buffer: [128]u8 = undefined;
-        const mark = try dispatch.fence(&fence_buffer, fence_token, index);
-        _ = std.debug.lockStderr(&.{});
-        defer std.debug.unlockStderr();
-        try diagnosticsFile().writeStreamingAll(io, mark);
-    }
+    try fence(index);
     const flags: std.zig.Server.Message.TestResults.Flags = .{
         .status = status,
         .fuzz = fuzz_called,
@@ -1626,6 +1626,28 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     };
     if (worker_token == null and reported(flags)) try Supervisor.awaitRead();
     try server.serveTestResults(.{ .index = index, .flags = flags });
+}
+
+/// A worker fences the test's output, the build's protocol after it: its dispatcher hands the
+/// build what came before the fence as the test's.
+fn fence(index: u32) !void {
+    const fence_token = worker_token orelse return;
+    var fence_buffer: [128]u8 = undefined;
+    const mark = try dispatch.fence(&fence_buffer, fence_token, index);
+    _ = std.debug.lockStderr(&.{});
+    defer std.debug.unlockStderr();
+    try diagnosticsFile().writeStreamingAll(io, mark);
+}
+
+/// Whether the test `name` is one a fuzzing build runs (`options.fuzz_tests`): its compiled name
+/// ends with one of theirs (`test.<name>`, `decltest.<name>`), after a declaration path's dot.
+fn fuzzTest(name: []const u8) bool {
+    for (options.fuzz_tests) |own| {
+        if (!std.mem.endsWith(u8, name, own)) continue;
+        const before = name.len - own.len;
+        if (before == 0 or name[before - 1] == '.') return true;
+    }
+    return false;
 }
 
 /// Runs a test that leaked under `untraced_options` again with the stack traces, so its

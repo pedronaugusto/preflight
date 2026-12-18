@@ -169,6 +169,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" },
     .{ .part = 1, .name = "a fuzz input's group tasks on std.testing.io are freed before its leaks are counted" },
     .{ .part = 2, .name = "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" },
+    .{ .part = 4, .name = "the hardened campaign on the tests fuzzes the package's property tests alone, as the fuzz job does, and runs no other test of the suite, not even one beside a property" },
     .{ .part = 6, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 4, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
     .{ .part = 6, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },

@@ -3155,6 +3155,55 @@ test "the hardened-fuzz compile job and its campaign's job, carried as a hosted 
     try carried.dir.access(io, "local/v", .{});
 }
 
+test "the hardened campaign on the tests fuzzes the package's property tests alone, as the fuzz job does, and runs no other test of the suite, not even one beside a property" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // relic's (nightly 50201968210): its campaign on the tests ran its whole hardened suite
+    // first, as Zig's --fuzz runs each test of each binary once before it fuzzes, from 136 s to
+    // 816 s, and its deadline came before the first input; and relic's suite is one binary that
+    // imports shakedown, its plain tests beside its properties. The hardened run runs the suite.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/property.zig", .data =
+        \\const std = @import("std");
+        \\const shakedown = @import("shakedown");
+        \\fn anyByte(_: void, case: *shakedown.Case) !void {
+        \\    _ = shakedown.gen.intRange(case.source, u8, 0, 255);
+        \\}
+        \\test "fuzz: any byte" {
+        \\    try shakedown.check(std.testing.allocator, {}, anyByte, .{ .cases = 100, .seed = 1 });
+        \\}
+        \\test "a plain test beside the property, which a fuzzing build skips" {
+        \\    return error.WholeSuiteRan;
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/plain.zig", .data =
+        \\test "a test of the suite, which the hardened run runs and the campaign does not" {
+        \\    return error.WholeSuiteRan;
+        \\}
+        \\
+    });
+    const run_line = "step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/plain.zig"), .target = target, .optimize = optimize }) })).step);
+        \\    if (b.lazyDependency("shakedown", .{ .target = target, .optimize = optimize })) |shakedown| {
+        \\        const property = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/property.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = shakedown.module("shakedown") }} }) });
+        \\        step.dependOn(&b.addRunArtifact(property).step);
+        \\    }
+        \\
+    );
+    try edit(a, tmp.dir, "build.zig", ".hardened = .{ .fuzz_step = \"profile-tests\"", ".hardened = .{ .fuzz_step = \"test\"");
+    const result = try buildFixture(a, tmp.dir, &.{"hardened-fuzz"});
+    if (!try fuzzerRan(result)) return;
+    if (!command.succeeded(result) or std.mem.find(u8, result.stderr, "WholeSuiteRan") != null) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "WholeSuiteRan") == null);
+    try std.testing.expect(command.succeeded(result));
+}
+
 test "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

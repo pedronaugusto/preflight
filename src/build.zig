@@ -401,14 +401,15 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage });
+        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage, .fuzz_tests = if (steps.profile_options.fuzzing) fuzz.scanned(b, package) else null });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);
         coverage.add(b, package, if (steps.profile_options.coverage) roots else null, executable);
         apidocs.add(b, package, executable);
         fuzz.add(b, package, config.tests, fuzzed, config.fuzz_step != null, executable, steps.compile_only);
         held.add(b, package, pkg, executable);
-        hardened.add(b, package, config.tests, config.hardened, steps.profile_options, executable, steps.compile_only);
+        const campaign = if (config.hardened) |given| fuzz.campaign(b, package, config.tests, given.fuzz_step) else null;
+        hardened.add(b, package, config.tests, config.hardened, campaign, steps.profile_options, executable, steps.compile_only);
         // `check` compiles, running nothing: here, all `ci-check` does (the tests, the programs
         // they run, an example among them, the installed artifacts, the public modules and the
         // benchmarks in Debug), so a broken benchmark fails it and not only a smoke run of

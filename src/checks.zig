@@ -69,6 +69,7 @@ test {
     _ = @import("vm/iso9660.zig");
     _ = @import("vm/gzip.zig");
     _ = @import("record_test.zig");
+    _ = @import("fuzz/calls.zig");
     _ = @import("configure.zig");
     _ = @import("facts.zig");
     _ = @import("facts_test.zig");

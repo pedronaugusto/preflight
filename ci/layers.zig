@@ -10,6 +10,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
     .{ .name = "lint policy", .patterns = &.{"src/lint_policy.zig"} },
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },
+    .{ .name = "fuzz calls", .patterns = &.{"src/fuzz/calls.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/runner/printed.zig", "src/whole.zig" } },
     .{ .name = "test runner", .patterns = &.{ "src/runner/input.zig", "src/runner/tree.zig", "src/runner/dispatch.zig", "src/runner/debug_io.zig", "src/runner.zig", "src/bounded.zig", "src/bound.zig" } },
     .{ .name = "test machine", .patterns = &.{ "src/vm/input.zig", "src/vm/freebsd/input.zig", "src/vm/account.zig", "src/vm/identity.zig", "src/vm/cpu.zig", "src/vm/cpio.zig", "src/vm/iso9660.zig", "src/vm/gzip.zig", "src/vm/guest.zig", "src/vm/freebsd/tree.zig", "src/vm/freebsd/guest.zig", "src/vm/freebsd.zig", "src/vm/ending.zig", "src/vm/host.zig" } },

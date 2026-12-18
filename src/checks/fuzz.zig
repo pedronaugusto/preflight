@@ -22,6 +22,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const src = @import("source.zig");
 const family = @import("../family.zig");
+const fuzz_calls = @import("../fuzz/calls.zig");
 
 pub const Parser = struct { path: []const u8, name: []const u8, line: usize, decl: Decl };
 
@@ -230,8 +231,34 @@ fn reach(a: std.mem.Allocator, s: *const src.Source, node: Ast.Node.Index, funct
     }
 }
 
-/// Prints the report, and adds it to the job summary when there is one.
+/// A call of `std.testing.fuzz` or shakedown's `check` the first pass of a fuzzing build cannot
+/// find: outside a test's own body, taken as a value, or in a test with no name
+/// (`fuzz_calls.misplaced`).
+pub const Misplaced = struct { path: []const u8, line: usize, call: []const u8, reason: fuzz_calls.Misplaced.Reason };
+
+/// Each misplaced call, under any policy: in the package's test code (`src.testCode`: its test
+/// files and the `test_support` it declares, and `tests`, the test roots the source checks do not
+/// walk), and in a test block anywhere. A fuzzing build runs only the tests whose own body makes
+/// one (`fuzz.scanned`), so a property called from anywhere else would go unfuzzed, and none
+/// does unseen. A library's or a program's function is no test's (shakedown's own `check`).
+pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value) ![]const Misplaced {
+    var out: std.ArrayList(Misplaced) = .empty;
+    for ([_][]const src.Source{ sources, tests }, [_]bool{ false, true }) |set, roots| for (set) |*s| {
+        const test_code = roots or try src.testCode(a, s.path, config);
+        for (try fuzz_calls.misplaced(a, s.tree)) |m| if (test_code or m.in_test) try out.append(a, .{
+            .path = s.path,
+            .line = s.tree.tokenLocation(0, m.token).line + 1,
+            .call = if (std.mem.eql(u8, s.tree.tokenSlice(m.token), "fuzz")) "std.testing.fuzz" else "shakedown.check",
+            .reason = m.reason,
+        });
+    };
+    return out.items;
+}
+
+/// Prints the report, and adds it to the job summary when there is one; fails on each misplaced
+/// fuzz call (`misplaced`).
 pub fn summary(c: *src.Context, sources: []const src.Source, tests: []const src.Source, config: src.Value, output: ?[]const u8) !void {
+    for (try misplaced(c.a, sources, tests, config)) |m| c.fail("fuzz: {s}:{d}: {s} {s}", .{ m.path, m.line, m.call, m.reason.text() });
     const r = try report(c.a, sources, tests, config);
     const failing = fails(src.policy(config), r);
     c.report("preflight: fuzz: {d} parsers of untrusted input, {d} with no fuzz target\n", .{ r.parsers.len, r.unfuzzed.len });
@@ -397,4 +424,39 @@ test "a fuzz target in a test root the source checks do not walk reaches the pac
     const r = try report(a, &sources, &tests, .null_value);
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
+}
+
+test "a property called in a helper is refused by file and line in test code, one in its test's own body passes, and a library's own call is no test's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // visor's roundtrip_test.zig `checked`: the tests that call it would not be fuzzed.
+    const sources = [_]src.Source{
+        try .parse(a, "src/roundtrip_test.zig",
+            \\const shakedown = @import("shakedown");
+            \\fn checked(property: anytype) !void {
+            \\    try shakedown.check(gpa, {}, property, .{});
+            \\}
+            \\test "roundtrip" { try checked(any); }
+            \\test "own body" { try shakedown.check(gpa, {}, any, .{}); }
+        ),
+        // shakedown's own check.zig: the call that makes a property fuzz is the library's.
+        try .parse(a, "src/check.zig",
+            \\const std = @import("std");
+            \\pub fn check(ctx: anytype) !void { try std.testing.fuzz(ctx, one, .{}); }
+        ),
+        // A test in a library's file that calls the fuzzer through a function it declares.
+        try .parse(a, "src/codec.zig",
+            \\const std = @import("std");
+            \\test "inner" { const S = struct { fn go() !void { try std.testing.fuzz({}, one, .{}); } }; try S.go(); }
+        ),
+    };
+    const found = try misplaced(a, &sources, &.{}, .null_value);
+    try std.testing.expectEqual(@as(usize, 2), found.len);
+    try std.testing.expectEqualStrings("src/codec.zig", found[1].path);
+    try std.testing.expectEqualStrings("std.testing.fuzz", found[1].call);
+    try std.testing.expectEqualStrings("src/roundtrip_test.zig", found[0].path);
+    try std.testing.expectEqual(@as(usize, 3), found[0].line);
+    try std.testing.expectEqualStrings("shakedown.check", found[0].call);
+    try std.testing.expectEqual(fuzz_calls.Misplaced.Reason.outside, found[0].reason);
 }

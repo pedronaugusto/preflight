@@ -51,10 +51,12 @@ pub fn declare(b: *std.Build) Options {
 /// The option of a fuzzing build that builds its tests as `--fuzz` rebuilds them (`Options.fuzz_instrumented`).
 pub const instrumented_option = "ci-fuzz-instrumented";
 
-/// `tool` is preflight's program, which judges the fuzz campaign. `compile_only`: the build is a
+/// `campaign`: the step the fuzz campaign fuzzes, the profile's `fuzz_step` as the fuzz job reads
+/// it (`fuzz.properties`); null where the profile names none. `tool` is preflight's program,
+/// which judges the fuzz campaign. `compile_only`: the build is a
 /// compile apart's (`-Dci-compile-only`), whose hardened-fuzz compiles the campaign's tests and
 /// runs nothing (`fuzzCompiles`).
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: ?Profile, options: Options, tool: Tool, compile_only: bool) void {
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: ?Profile, campaign: ?[]const u8, options: Options, tool: Tool, compile_only: bool) void {
     const given = profile orelse {
         if (options.active or options.tsan) tests.dependOn(&b.addFail("hardened: this configuration runs no native tests (Config.hardened is null)").step);
         return;
@@ -97,9 +99,13 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     fuzz.addDirectoryArg2(package.path("."), .{});
     fuzz.addArg("--");
     fuzz.addArgs(configure.rerun(b, package));
+    // What the fuzz job fuzzes (`campaign`, `fuzz.properties`): where the step is the package's
+    // tests, the runs of its own test binaries that import shakedown, and no other Run step of
+    // the tests' graph. The hardened leg runs the suite.
+    const fuzzed = if (given.fuzz_step != null) testsAlone(b, tests, campaign.?) else "ci-test";
     // A fuzzing session's build, as the fuzz job's is: each test binary one run of one process,
     // whatever `-Dci-parts` this build forwards (`oneRunEach`).
-    fuzz.addArgs(&.{ testsAlone(b, tests, given.fuzz_step orelse "test"), "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
+    fuzz.addArgs(&.{ fuzzed, "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
     forward(b, fuzz);
     fuzz.has_side_effects = true;
     const fuzz_step = configure.claim(b, "hardened-fuzz", "Execute a bounded native Zig fuzzer campaign; Zig retains cache corpus and coverage");
@@ -110,7 +116,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     } else if (b.graph.host.result.os.tag == .windows or @bitSizeOf(usize) != 64) {
         fuzz_step.dependOn(configure.hostRefusal(b, "hardened-fuzz: needs native 64-bit non-Windows Zig fuzzer support"));
     } else if (compile_only) {
-        const build: []const []const u8 = &.{ testsAlone(b, tests, given.fuzz_step.?), "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false" };
+        const build: []const []const u8 = &.{ fuzzed, "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false" };
         fuzz_step.dependOn(fuzzCompiles(b, package, build, std.Build.LazyPath.cache_root));
     } else fuzz_step.dependOn(&fuzz.step);
     const tsan = again(b, package, &.{ testsAlone(b, tests, given.tsan_step), "-Dci-hardened=true", "-Dci-tsan=true", "-Dci-lint=false", "-Dci-bench-smoke=false" });

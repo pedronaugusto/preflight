@@ -795,7 +795,8 @@ caches as an artifact, with each run of the tests recorded; the suite's jobs rep
 of those runs with no Zig build. The Linux legs' job replays each of its legs so, the hardened run
 and the coverage run among them: each leg's compile records under the leg's place in the job, and
 the coverage leg reports from the counters its replayed runs dump. A leg that fails fails the job
-by name once the others ran. A leg built again compiled each binary that reaches C or assembly
+by name once the others ran. The ThreadSanitizer job (`hardened-tsan`) replays its compile's runs
+as a suite job does. A leg built again compiled each binary that reaches C or assembly
 sources again, as Zig keys those by the files' identity on disk, never the same in two jobs
 (parley's nightly 50224599832, 9 of its 20 minutes). A package with a `before_tests_step` builds
 the same step with the same arguments instead, and finds the compiles of its Zig sources there.

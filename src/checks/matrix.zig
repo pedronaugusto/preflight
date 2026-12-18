@@ -591,11 +591,11 @@ pub const macos_target = "aarch64-macos";
 /// job, and its deadline came before the fuzzer ran an input (nightly 49907767939).
 const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage", "hardened-fuzz", "ci-fuzz" };
 
-/// The steps a compile apart's job replays with no Zig (`replay`): the tests, and the hardened
-/// and coverage legs, which build the tests again in a build of their own (`hardened.again`,
-/// `preflight coverage`) whose runs the compile records as the tests'. A fuzz campaign, a
-/// session or ThreadSanitizer's build builds as it runs.
-pub const replayed_steps = [_][]const u8{ "ci-test", "hardened", "ci-coverage" };
+/// The steps a compile apart's job replays with no Zig (`replay`): the tests, and the hardened,
+/// ThreadSanitizer and coverage runs, which build the tests again in a build of their own
+/// (`hardened.again`, `preflight coverage`) whose runs the compile records as the tests'. A fuzz
+/// campaign or session builds as it runs, its tests the fuzzer's.
+pub const replayed_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage" };
 
 /// Whether a job replays `step`.
 pub fn replayedStep(step: []const u8) bool {
@@ -739,7 +739,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         // Where its compiles run, by runner: a key alone is the same on every system for one
         // step and arguments, and a job takes only what its own system's compile made.
         const compiled_on = if (on_mac and mac_on_linux) hosts[0] else job.os;
-        if (std.mem.eql(u8, job.step, "ci-test") and replaysFolded(job.then) and !builds_first and !own_target) job.replay = true;
+        if (replayedStep(job.step) and replaysFolded(job.then) and !builds_first and !own_target) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
         // Each part's suite among the job's, its own 0 (`record_suite`).
         var suites: std.ArrayList(usize) = .empty;
@@ -3184,19 +3184,22 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), links);
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
         try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
-        // Each suite job that runs `ci-test` replays its compile's runs, the Mac's too, with no
-        // build (ci 49490306037: Windows shard 2/3 compiled Zig's Maker for 107 s and met its
-        // watchdog), and each compile serving one records them; the Linux legs' job replays each
-        // leg, whose compiles record under the leg's place in the job (parley's nightly
-        // 50224599832 built three of its leg's binaries again, 9 of its 20 minutes).
+        // Each suite job that runs `ci-test` or another replayed step (hardened-tsan) replays its
+        // compile's runs, the Mac's too, with no build (ci 49490306037: Windows shard 2/3
+        // compiled Zig's Maker for 107 s and met its watchdog), and each compile serving one
+        // records them; the Linux legs' job replays each leg, whose compiles record under the
+        // leg's place in the job (parley's nightly 50224599832 built three of its leg's binaries
+        // again, 9 of its 20 minutes).
         var replays: usize = 0;
+        var tsan_replayed = false;
         var legs_replayed: usize = 0;
         for (jobs) |job| if (job.compiled != null and job.operation != .compile) {
             // A suite on a target the runner runs on an ABI not its own builds as before.
             const own_target = job.target != null and !std.mem.eql(u8, job.os, hosts[1]);
-            const replayed = std.mem.eql(u8, job.step, "ci-test") and replaysFolded(job.then) and !own_target;
+            const replayed = replayedStep(job.step) and replaysFolded(job.then) and !own_target;
             try std.testing.expectEqual(@as(?bool, if (replayed) true else null), job.replay);
             if (replayed) replays += 1;
+            if (replayed and std.mem.eql(u8, job.step, "hardened-tsan")) tsan_replayed = true;
             var served: usize = 0;
             var suites: std.AutoHashMapUnmanaged(usize, void) = .empty;
             for (jobs) |other| if (other.operation == .compile and std.mem.startsWith(u8, other.compiled.?, job.compiled.?[0 .. job.compiled.?.len - 1])) {
@@ -3219,6 +3222,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
             }
         };
         if (tier != .ci) try std.testing.expect(legs_replayed > 0);
+        try std.testing.expectEqual(tier == .nightly, tsan_replayed);
         // Every compile on its own system builds for its runner kind's CPU, the Mac's on Linux
         // for the Mac's target, a machine's for the machine's.
         for (jobs) |job| if (job.operation == .compile) {

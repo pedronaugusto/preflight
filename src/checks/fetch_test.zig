@@ -106,6 +106,13 @@ fn manifest(a: std.mem.Allocator, name: []const u8, dependencies: []const u8) ![
     return a.print(".{{ .name = .{s}, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .dependencies = .{{{s}}}, .paths = .{{\"\"}} }}\n", .{ name, fingerprint, dependencies });
 }
 
+/// `path` with forward slashes, as a URL's path is written on every host.
+fn slashed(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    const out = try a.dupe(u8, path);
+    std.mem.replaceScalar(u8, out, '\\', '/');
+    return out;
+}
+
 test "a pin whose archive holds one top directory is fetched as a build fetches it, so a build with nothing unpacked takes the store's copy as pinned" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -124,7 +131,10 @@ test "a pin whose archive holds one top directory is fetched as a build fetches 
     const carry = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.carry, a);
     const archived = try seam.build(a, io, .{ .argv = &.{ carry, "pack", "top", "dep.tar.gz" }, .cwd = .{ .path = root } });
     try std.testing.expect(archived.term == .exited and archived.term.exited == 0);
-    const url = try a.print("file://{s}/dep.tar.gz", .{root});
+    // `file:` and the path, never `file://`: Zig opens the URL's path as it is, and on Windows
+    // `file://D:\a\x` is no URL, `D:` read as a host and its port (InvalidPort, nightly
+    // 50283525253), where `file:D:/a/x` is the path, as `file:/tmp/x` is elsewhere.
+    const url = try a.print("file:{s}/dep.tar.gz", .{try slashed(a, root)});
     // Its hash, from `zig fetch` into a store of its own: the copy that one keeps is the one at
     // fault, and nothing reads it.
     var apart = try LinkedCache.init(a, io, tmp.dir, "apart", test_options.zig_global_cache);
@@ -133,6 +143,7 @@ test "a pin whose archive holds one top directory is fetched as a build fetches 
     try hashing.put("ZIG_GLOBAL_CACHE_DIR", apart.path);
     const hashed = try seam.build(a, io, .{ .argv = &.{ zig, "fetch", url }, .cwd = .{ .path = root }, .environ_map = &hashing });
     const hash = std.mem.trim(u8, hashed.stdout, " \r\n");
+    if (!std.mem.startsWith(u8, hash, "N-V-")) std.debug.print("zig fetch {s}:\n{s}{s}\n", .{ url, hashed.stdout, hashed.stderr });
     try std.testing.expect(std.mem.startsWith(u8, hash, "N-V-"));
     // The package that pins it, its build installing the archive's file.
     try tmp.dir.createDirPath(io, "app");

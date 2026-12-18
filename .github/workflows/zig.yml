@@ -237,6 +237,7 @@ jobs:
       - uses: ./.preflight/.github/actions/prebuilt
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}
+          held: ${{ inputs.held-toolchain }}
       - name: Compile Zig's Maker on this runner kind
         shell: bash
         run: preflight maker carry --into "$RUNNER_TEMP/zig-maker-carried"
@@ -299,6 +300,7 @@ jobs:
       - uses: ./.preflight/.github/actions/prebuilt
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+          held: ${{ inputs.held-toolchain }}
       # The run checks the package with the preflight its manifest pins: a caller not made
       # again at a re-pin would run an older preflight than the build calls.
       - name: Check the package pins the preflight this caller runs
@@ -395,6 +397,7 @@ jobs:
           zig-version: ${{ matrix.zig }}
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
+          held: ${{ inputs.held-toolchain }}
           # A suite compiled apart: Zig's caches at one path for the compile and its jobs, as
           # Zig's cache digest names each input by path and a macOS test binary the objects that
           # hold its debug information. A runner of a kind has the same temporary directory;
@@ -752,6 +755,7 @@ jobs:
         continue-on-error: true
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+          held: ${{ inputs.held-toolchain }}
       - name: Install Zig master (attempt 1/3)
         id: master1
         if: steps.bay.outcome == 'success'
@@ -962,6 +966,7 @@ jobs:
       - uses: ./.preflight/.github/actions/prebuilt
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+          held: ${{ inputs.held-toolchain }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: ${{ inputs.tier == 'nightly' }}
         with:
@@ -1033,6 +1038,7 @@ jobs:
       - uses: ./.preflight/.github/actions/prebuilt
         with:
           toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+          held: ${{ inputs.held-toolchain }}
       - name: Every job had a runner
         env:
           GITHUB_TOKEN: ${{ github.token }}

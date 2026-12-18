@@ -25,6 +25,9 @@ inputs:
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
+  held:
+    description: The caller's held-toolchain, empty under a pin by commit; under a pin by tag the checks come from the artifact alone (the prebuilt action)
+    default: ''
   cache-root:
     description: Where Zig's caches are (global/ and local/) for a suite compiled apart, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; empty keeps them in the runner's temporary directory
     default: ''
@@ -72,6 +75,7 @@ runs:
       if: inputs.toolchain != ''
       with:
         toolchain: ${{ inputs.toolchain }}
+        held: ${{ inputs.held }}
     # bay builds a package with the Zig its manifest names, which it downloads, unless ZIG
     # names one: a hosted job has just installed that Zig, so bay takes it.
     - name: Give bay the Zig just installed

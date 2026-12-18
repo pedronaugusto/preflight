@@ -533,6 +533,8 @@ fn foldLinks(a: std.mem.Allocator, jobs: *std.ArrayList(Job), system: []const u8
             const other = jobs.items[j];
             if (other.operation == .link and std.mem.eql(u8, other.os, first.os) and std.mem.startsWith(u8, other.name, name)) {
                 first.targets = try a.print("{s} {s}", .{ first.targets, other.targets });
+                // What runs within the folded link's job (`within`) runs within this one.
+                if (other.then) |steps| first.then = try std.mem.concat(a, Job.Folded, &.{ first.then orelse &.{}, steps });
                 _ = jobs.orderedRemove(j);
             } else j += 1;
         }
@@ -615,9 +617,10 @@ fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !v
 /// nothing of main's on a znver4 and compiled its tests for 3m50 of its 7 minutes (ci
 /// 49973723720).
 ///
-/// A job takes its compiles by a pattern: the runner they ran on and its compile key
-/// (`compiled`, "compiled-<runner>-<key>-*");
-/// each compile's artifact is that and its number, so the Linux legs' job takes each leg's.
+/// A job takes its compiles by a pattern: the runner they ran on, its compile key and what it
+/// compiles (`compiled`, "compiled-<runner>-<key>-<set>-*", `compiledSet`);
+/// each compile's artifact is that and its number, so the Linux legs' job takes each leg's, and
+/// no two compiles of a run share a name.
 ///
 /// A suite job that runs `ci-test` alone replays its compile's runs (`replay`): the compile
 /// records each run of the tests as the Maker resolved it, every program and file it names
@@ -674,8 +677,6 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         // Where its compiles run, by runner: a key alone is the same on every system for one
         // step and arguments, and a job takes only what its own system's compile made.
         const compiled_on = if (on_mac and mac_on_linux) hosts[0] else job.os;
-        const pattern = try a.print("compiled-{s}-{s}", .{ compiled_on, try compileKey(a, job.*) });
-        job.compiled = try a.print("{s}-*", .{pattern});
         if (std.mem.eql(u8, job.step, "ci-test") and job.then == null and !builds_first and !own_target) job.replay = true;
         var parts: std.ArrayList(Job.Folded) = .empty;
         // Each suite the job runs, its own and each leg folded into it, that compiles in several
@@ -692,6 +693,14 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 try parts.append(a, .{ .directory = suite.directory, .step = suite.step, .args = try a.print("{s}{s}", .{ suite.args, share }) });
             }
         }
+        // The compile key leaves the step out, so two suites of one key compile apart under the
+        // key and what they compile (`compiledSet`): each compile's artifact is named once in the
+        // run, and a suite's pattern takes its own compiles and no other's. strand's fuzz and
+        // hardened-tsan (one key) each uploaded `compiled-ubuntu-latest-<key>-1`, the download
+        // merged the two into one archive, and each job's unpack found 1 of its 2 (nightly
+        // 50191500388).
+        const pattern = try a.print("compiled-{s}-{s}-{s}", .{ compiled_on, try compileKey(a, job.*), try compiledSet(a, parts.items) });
+        job.compiled = try a.print("{s}-*", .{pattern});
         var number: usize = 0;
         for (parts.items) |part| {
             const args = try a.print("{s} {s}=true", .{ part.args, compile_only_flag });
@@ -733,6 +742,26 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         job.compiles = count;
     };
     try jobs.appendSlice(a, compiles.items);
+}
+
+/// What a suite job compiles, hashed: each part's directory, step and arguments less the run-only
+/// ones. Jobs that compile the same (a suite's shards) share their compiles; any other two differ.
+fn compiledSet(a: std.mem.Allocator, parts: []const Job.Folded) ![]const u8 {
+    var hasher: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (parts) |part| {
+        hasher.update(part.directory);
+        hasher.update("\x00");
+        hasher.update(part.step);
+        hasher.update("\x00");
+        var words = std.mem.tokenizeAny(u8, part.args, " \t");
+        while (words.next()) |word| if (!runOnly(word)) {
+            hasher.update(word);
+            hasher.update(" ");
+        };
+        hasher.update("\x01");
+    }
+    const hash = hasher.finalResult();
+    return a.print("{x}", .{hash[0..4]});
 }
 
 /// Refuses, by name, a job of a package that compiles apart that would still compile its suite
@@ -880,7 +909,7 @@ pub const release_legs_name = "Linux release legs";
 /// each group's first leg's job, then each other's run after it (`Job.then`) in the package's
 /// directory with its own options, every one run whatever the others did, the job failing if any
 /// did. A group of which the tier plans one leg keeps its job. A leg split into shards keeps its
-/// jobs.
+/// jobs. A leg's job's own steps (`within`) go with the leg, after it.
 fn releaseLegs(a: std.mem.Allocator, jobs: *std.ArrayList(Job), layout: LegsLayout) !void {
     var gone: std.ArrayList(usize) = .empty;
     for (legGroups(layout)) |group| {
@@ -894,7 +923,13 @@ fn releaseLegs(a: std.mem.Allocator, jobs: *std.ArrayList(Job), layout: LegsLayo
         };
         if (held.items.len < 2) continue;
         var legs: std.ArrayList(Job.Folded) = .empty;
-        for (held.items[1..]) |i| try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false });
+        for (held.items[1..]) |i| {
+            try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false });
+            // What runs within the leg's job (`within`) runs within the job that holds the leg,
+            // after it: folded in a pair, aegis's contracts-choices (`within` hardened) went
+            // with hardened's job and ran in no tier (67c59be).
+            try legs.appendSlice(a, jobs.items[i].then orelse &.{});
+        }
         const merged = &jobs.items[held.items[0]];
         merged.name = try a.print("{s} ({s})", .{ release_legs_name, try std.mem.join(a, ", ", labels.items) });
         merged.then = try std.mem.concat(a, Job.Folded, &.{ merged.then orelse &.{}, legs.items });
@@ -1362,9 +1397,9 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             }
         }
         for (tiers_named.items) |each| wanted = wanted or each == tier;
-        // A job the release tier runs and the ci tier does not runs nightly too, as the release
-        // tier's own jobs do: a release run meets nothing for the first time.
-        if (tier == .nightly and !wanted) {
+        // A release-only job runs nightly too: a release run meets nothing for the first time.
+        // One run `within` another runs in the tiers it names alone (aegis's 50183462975).
+        if (tier == .nightly and !wanted and within == null) {
             var release = false;
             var ci = false;
             for (tiers_named.items) |each| switch (each) {
@@ -2455,7 +2490,8 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
             if (std.mem.eql(u8, job.os, hosts[2])) windows_runs += 1;
             try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
             const compiled_on = if (std.mem.eql(u8, job.os, hosts[1])) hosts[0] else job.os;
-            try std.testing.expectEqualStrings(try a.print("compiled-{s}-{s}-*", .{ compiled_on, job.compile_key.? }), pattern);
+            try std.testing.expect(std.mem.startsWith(u8, pattern, try a.print("compiled-{s}-{s}-", .{ compiled_on, job.compile_key.? })));
+            try std.testing.expect(std.mem.endsWith(u8, pattern, "-*"));
             // Each step it runs has its compile: the same step and arguments but the one, keyed
             // as the job, on the system whose cache it can use.
             var steps: std.ArrayList(Job.Folded) = .empty;
@@ -2539,6 +2575,102 @@ fn foldedLegs(jobs: []const Job) usize {
         found += 1;
     };
     return found;
+}
+
+test "every compile's archive is named once in a run, and each suite job takes its own compiles and no other's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // strand's nightly 50191500388: its ci/workflow.json at b88660d, first (`fuzzed` is what
+    // `plan` reads from its manifest), whose fuzz and hardened-tsan suites, of one compile key,
+    // each uploaded `compiled-ubuntu-latest-<key>-1`; the download merged them, and each job's
+    // unpack found 1 of its 2. The same with its release legs apart, where the hardened and
+    // coverage suites take the key too: four suites of one key. relic's layout and compile_jobs,
+    // and the sample's, the same way.
+    const layouts = [_][]const u8{
+        \\{"release_legs":"one","links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
+        \\"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],"hardened":true,"fuzzed":true}
+        ,
+        \\{"release_legs":"apart","links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
+        \\"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],"hardened":true,"fuzzed":true}
+        ,
+        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,"release_legs":"one","shards":{"macos":2,"windows":2}}
+        ,
+        \\{"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2}}}
+    };
+    // The most suites of different steps one compile key held on one runner, in any plan.
+    var most_sharing: usize = 0;
+    for (layouts) |layout| for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const jobs = try plan(a, try parseJson(a, layout), tier);
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        for (jobs) |job| if (job.operation == .compile) {
+            const seen = try names.getOrPut(a, job.compiled.?);
+            if (seen.found_existing) std.debug.print("two compiles upload {s}\n", .{job.compiled.?});
+            try std.testing.expect(!seen.found_existing);
+        };
+        for (jobs) |job| if (job.compiled) |pattern| if (job.operation != .compile) {
+            // What the job compiles: its own step and each leg's that compiles.
+            var steps: std.ArrayList([]const u8) = .empty;
+            try steps.append(a, job.step);
+            for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try steps.append(a, leg.step);
+            var taken: usize = 0;
+            for (jobs) |compile| if (compile.operation == .compile and std.mem.startsWith(u8, compile.compiled.?, pattern[0 .. pattern.len - 1])) {
+                taken += 1;
+                for (steps.items) |step| {
+                    if (std.mem.eql(u8, step, compile.step)) break;
+                } else return error.TestUnexpectedCompile;
+            };
+            try std.testing.expectEqual(job.compiles.?, taken);
+            var sharing: std.StringHashMapUnmanaged(void) = .empty;
+            for (jobs) |other| if (other.operation != .compile and other.compiled != null and std.mem.eql(u8, other.os, job.os) and std.mem.eql(u8, other.compile_key.?, job.compile_key.?)) {
+                try sharing.put(a, other.step, {});
+            };
+            most_sharing = @max(most_sharing, sharing.count());
+        };
+    };
+    // The case itself, past two: strand's suites of one compile key, four with its legs apart,
+    // each with its own compiles.
+    try std.testing.expect(most_sharing >= 3);
+}
+
+test "a job run within another runs in the job that holds it once the legs or links share jobs, and in the tiers it names alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // aegis's: contracts-choices within hardened, which the default pairs fold beside the
+    // ReleaseSafe suite, and a release-only ThreadSanitizer within the ReleaseFast suite, a job the
+    // nightly runs too (67c59be: the first ran in no tier, the second in the nightly).
+    const config = try parseJson(a,
+        \\{"hardened":true,"targets":["x86_64-windows-gnu","aarch64-windows-gnu"],"sdk_targets":[],"links_in_one_job":["windows"],"jobs":[
+        \\ {"name":"Contracts (choices)","step":"contracts-choices","tiers":["release"],"setup":false,"within":"hardened"},
+        \\ {"name":"ThreadSanitizer","step":"test","args":["-Dthread-sanitizer=true"],"tiers":["release"],"within":"test (ubuntu-latest, ReleaseFast)"},
+        \\ {"name":"both","step":"both-check","tiers":["release","nightly"],"within":"hardened"},
+        \\ {"name":"linked","step":"linked-check","os":["windows-latest"],"tiers":["release"],"within":"SDK link (Windows) aarch64-windows-gnu"}]}
+    );
+    const Placed = struct { job: []const u8, after: ?[]const u8 };
+    const placed = struct {
+        fn of(jobs: []const Job, step: []const u8) ?Placed {
+            for (jobs) |job| for (job.then orelse &.{}, 0..) |leg, i| if (std.mem.eql(u8, leg.step, step)) {
+                return .{ .job = job.name, .after = if (i == 0) null else job.then.?[i - 1].step };
+            };
+            return null;
+        }
+    }.of;
+    const release = try plan(a, config, .release);
+    // In the ReleaseSafe legs' job, after hardened, its leg.
+    const choices = placed(release, "contracts-choices") orelse return error.TestExpectedPlaced;
+    try std.testing.expectEqualStrings(release_legs_name ++ " (ReleaseSafe, hardened)", choices.job);
+    try std.testing.expectEqualStrings("hardened", choices.after.?);
+    try std.testing.expect(placed(release, "both-check") != null);
+    try std.testing.expect(placed(release, "test") != null);
+    // In the one job the Windows links share.
+    const linked = placed(release, "linked-check") orelse return error.TestExpectedPlaced;
+    try std.testing.expectEqualStrings("SDK link (Windows)", linked.job);
+    // The nightly runs the release legs but not the release-only checks within them.
+    const nightly = try plan(a, config, .nightly);
+    try std.testing.expect(placed(nightly, "contracts-choices") == null);
+    try std.testing.expect(placed(nightly, "test") == null);
+    try std.testing.expect(placed(nightly, "both-check") != null);
 }
 
 test "release_legs and links_in_one_job lay out the legs and links as declared; with none, the legs in pairs and each link a job, and a plan past the runners is refused by name, never folded" {

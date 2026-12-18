@@ -932,6 +932,10 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   a small job takes no runner of its own (preflight's sample builds run so, inside its own suite
   jobs and the macOS ReleaseSafe job). Such a job has no `shards`, `timeout`, `zig` or
   `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
+  It runs in the tiers it names alone (a release job of the package's own also runs nightly; one
+  run within another does not), and inside whichever job holds the job it names once the Linux
+  legs (`release_legs`) or a system's links (`links_in_one_job`) share jobs: `within`
+  `hardened`, folded in a pair, runs in the ReleaseSafe legs' job, after hardened.
   Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,

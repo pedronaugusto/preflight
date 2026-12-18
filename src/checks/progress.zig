@@ -15,7 +15,7 @@ pub const variable = "PREFLIGHT_PROGRESS";
 pub const directory = ".zig-cache/preflight-progress";
 
 /// How often the printer looks for new lines.
-const every = aegis.units.Duration(.second, u32).literal("2s");
+const Every = aegis.units.Duration(.second, u32);
 /// The time since the build began, which each line printed carries.
 const Elapsed = aegis.units.Duration(.nanosecond, i96);
 
@@ -27,6 +27,8 @@ pub const Printer = struct {
     /// The bytes printed of each file, by its name.
     printed: std.StringHashMapUnmanaged(u64) = .empty,
     watching: ?std.Io.Future(void) = null,
+    /// How often it looks for new lines.
+    every: Every = .literal("2s"),
 
     /// An emptied progress directory, named to the build's runners in `env`, and a printer of
     /// what they write to it. Without a thread to print on, the lines are printed at the end.
@@ -47,13 +49,20 @@ pub const Printer = struct {
         printer.watching = null;
     }
 
-    /// Looks every `every` until `stop` cancels it, its one way to end, and then a last time.
+    /// Looks every `every` until `stop` cancels it, its one way to end, and then a last time,
+    /// wherever the cancel lands: in the wait or in a look. A cancel is given once, and a watcher
+    /// that took one in a look and looked on was never ended: reactor's job (nightly 50310325112)
+    /// passed its tests in 10 s, printed "the tests' progress, at ...: Canceled" and its last
+    /// lines, and waited for its watcher until the hosted run's 20 minutes ended it.
     fn watch(printer: *Printer) void {
         while (true) {
-            printer.c.io.sleep(every.toIoDuration(), .awake) catch |err| switch (err) {
+            printer.c.io.sleep(printer.every.toIoDuration(), .awake) catch |err| switch (err) {
                 error.Canceled => return printer.print(),
             };
-            printer.print();
+            printer.look() catch |err| switch (err) {
+                error.Canceled => return printer.print(),
+                else => printer.failed(err),
+            };
         }
     }
 
@@ -61,7 +70,11 @@ pub const Printer = struct {
     /// the build began. These lines are evidence and the build's result is the job's, so a
     /// look that fails says why and the build goes on.
     fn print(printer: *Printer) void {
-        printer.look() catch |err| printer.c.report("preflight: the tests' progress, at {s}: {t}\n", .{ printer.path, err });
+        printer.look() catch |err| printer.failed(err);
+    }
+
+    fn failed(printer: *Printer, err: anyerror) void {
+        printer.c.report("preflight: the tests' progress, at {s}: {t}\n", .{ printer.path, err });
     }
 
     fn look(printer: *Printer) !void {
@@ -90,3 +103,28 @@ pub const Printer = struct {
         slot.value_ptr.* += whole;
     }
 };
+
+test "the printer stops wherever its cancel lands, in its wait or in a look: a cancel is given once" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The printer's thread allocates apart from the test's (`printFile`).
+    const gpa = std.heap.page_allocator;
+    var held: std.Io.Writer.Allocating = .init(gpa);
+    defer held.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    // With no wait between looks and files enough that a look is the longer, most cancels land in
+    // a look; before the watcher ended there, `stop` waited for it for good.
+    for (0..200) |_| {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const c: src.Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir), .held = &held };
+        var printer: Printer = .{ .c = c, .path = "", .started = .now(io, .awake), .every = .literal("0s") };
+        try printer.start(&env);
+        var progress = try tmp.dir.openDir(io, directory, .{});
+        defer progress.close(io);
+        for (0..32) |n| try progress.writeFile(io, .{ .sub_path = try c.a.print("{d}", .{n}), .data = "a line\n" });
+        printer.stop();
+    }
+}

@@ -94,6 +94,7 @@ test {
     _ = maker;
     _ = archive;
     _ = caches;
+    _ = progress;
     _ = glint;
     _ = fuzz;
     _ = coverage;

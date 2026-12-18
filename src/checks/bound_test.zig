@@ -79,3 +79,51 @@ test "a build run beside others that leaves a process holding its output ends, a
     try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
     try std.testing.expect(std.mem.find(u8, result.stderr, "written late") != null);
 }
+
+/// `preflight fetch` in a package developed with bay, whose bay is `script`, naming a quiet
+/// run as `quiet` says (`PREFLIGHT_QUIET`, `<first>,<every>` in milliseconds): its stderr.
+fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam.Ran {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{\"\"},\n    .dev_dependencies = .{},\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print("#!/bin/sh\n{s}\n", .{script}) });
+    const inherited = try std.testing.environ.createMap(a);
+    var environ: std.process.Environ.Map = .init(a);
+    if (inherited.get("PATH")) |path| try environ.put("PATH", path);
+    const package = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try environ.put("BAY", try std.Io.Dir.path.join(a, &.{ package, "bay" }));
+    try environ.put("PREFLIGHT_QUIET", quiet);
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
+    const result = try seam.build(a, io, .{ .argv = &.{ program, "fetch" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+    errdefer std.debug.print("{s}", .{result.stderr});
+    try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
+    return result;
+}
+
+test "a fetch that prints nothing is named while it waits, and again each interval after, by the command lines of its live processes" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // A bay waiting on a sleep it started, printing nothing: a fetch whose connection trickles
+    // (relic's ci 50379205725: 305 s, and the log never said in what).
+    const result = try quietFetch(arena.allocator(), "300,500", "sleep 1.6");
+    errdefer std.debug.print("{s}", .{result.stderr});
+    const named = "preflight: `fetch` has printed nothing for ";
+    // At 0.3 s, 0.8 s and 1.3 s: two at least, however slow the machine.
+    try std.testing.expect(std.mem.count(u8, result.stderr, named) >= 2);
+    try std.testing.expect(std.mem.find(u8, result.stderr, " of CPU time since the last line; running: /bin/sh ") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "/bay dev --list-steps; sleep 1.6\n") != null);
+}
+
+test "a fetch that keeps printing is never named, and once it stops it is" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // A line every 100 ms for a second, then nothing for 0.7 s: named once, 0.3 s into the
+    // quiet, the next line two seconds after.
+    const result = try quietFetch(arena.allocator(), "300,2000", "i=0; while [ $i -lt 10 ]; do echo working >&2; sleep 0.1; i=$((i+1)); done; sleep 0.7");
+    errdefer std.debug.print("{s}", .{result.stderr});
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, result.stderr, "preflight: `fetch` has printed nothing for "));
+    try std.testing.expectEqual(@as(usize, 10), std.mem.count(u8, result.stderr, "working\n"));
+}

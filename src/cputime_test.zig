@@ -193,3 +193,31 @@ test "a tree that holds a setuid program it started is read, that one process's 
     try io.sleep(.fromMilliseconds(300), .awake);
     _ = try cpu_time.tree(io, std.testing.allocator, self());
 }
+
+test "a command line kept with NULs between its words reads as its words with spaces" {
+    const a = std.testing.allocator;
+    const line = try cpu_time.joined(a, "zig\x00build\x00--fetch\x00");
+    defer a.free(line);
+    try std.testing.expectEqualStrings("zig build --fetch", line);
+}
+
+test "a tree's command lines are its live processes', the root's first" {
+    if (os != .linux and os != .macos) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    // A shell that waits on a sleep it started: two processes, the sleep the shell's child.
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 30; :" }, .stdout = .ignore, .stderr = .ignore });
+    defer child.kill(io);
+    var lines: []const []const u8 = &.{};
+    // The sleep may not have started yet: read until it has, a few seconds at most.
+    for (0..100) |_| {
+        lines = try cpu_time.commandLines(io, a, child.id.?, 8);
+        if (lines.len >= 2) break;
+        try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    }
+    try std.testing.expect(lines.len >= 2);
+    try std.testing.expectEqualStrings("/bin/sh -c sleep 30; :", lines[0]);
+    try std.testing.expectEqualStrings("sleep 30", lines[1]);
+}

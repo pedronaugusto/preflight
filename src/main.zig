@@ -177,7 +177,12 @@ fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,
 /// absolute, for the build's cache.
 fn poisonedCommand(c: *src.Context, args: @FieldType(Command, "poisoned")) !void {
-    const found = try checks.poisoned.scan(c.a, c.io, .cwd(), args.roots);
+    const imports = try c.a.alloc(checks.poisoned.Import, args.import.len);
+    for (args.import, imports) |text, *each| each.* = checks.poisoned.parseImport(text, args.roots.len) orelse {
+        c.fail("poisoned: --import={s} is not I:J:NAME, two of the {d} roots' indices and the name the first imports the second as", .{ text, args.roots.len });
+        return;
+    };
+    const found = try checks.poisoned.scan(c.a, c.io, .cwd(), args.roots, imports);
     const here = try std.process.currentPathAlloc(c.io, c.a);
     const files = try c.a.alloc([]const u8, found.files.len);
     for (found.files, files) |file, *absolute| absolute.* = try std.Io.Dir.path.resolveAlloc(c.a, &.{ here, file });

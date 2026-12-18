@@ -695,6 +695,18 @@ pub fn apiModule(b: *std.Build, tool: Tool, roots: []const *std.Build.Module, re
     listing.addArg("poisoned");
     const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
     _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
+    // Each reached module with a root file is a ROOT, counted in order; each import of one by
+    // another, by the name the importer's table gives it, an `--import`, so an alias through a
+    // module's import (conduit's `const tty = @import("conduit.tty")`) reaches what it names.
+    var index: std.AutoHashMapUnmanaged(*std.Build.Module, usize) = .empty;
+    for (reached) |each| if (each.root_source_file != null) index.put(b.allocator, each, index.count()) catch @panic("OOM");
+    for (reached) |each| {
+        const importer = index.get(each) orelse continue;
+        for (each.import_table.keys(), each.import_table.values()) |name, imported| {
+            const at = index.get(imported) orelse continue;
+            listing.addArg(b.fmt("--import={d}:{d}:{s}", .{ importer, at, name }));
+        }
+    }
     for (reached) |each| if (each.root_source_file) |file| listing.addFileArg(file);
     var source: std.Io.Writer.Allocating = .init(b.allocator);
     source.writer.writeAll("const roots = [_]type{") catch @panic("OOM");

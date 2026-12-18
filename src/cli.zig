@@ -461,12 +461,14 @@ pub const Docs = struct {
 pub const Poisoned = struct {
     out: []const u8,
     depfile: []const u8,
+    import: []const []const u8 = &.{},
     roots: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "The declarations whose value is a bare @compileError in the modules rooted at each ROOT, which the generated API root (preflight-compiled-roots) leaves unnamed",
         .options = .{
             .out = .{ .value_name = "FILE", .hint = .file, .help = "Where their names are written, a Zig file the API root imports" },
             .depfile = .{ .value_name = "FILE", .hint = .file, .help = "Where the files read are written, a Makefile rule the build's cache reads" },
+            .import = .{ .value_name = "I:J:NAME", .help = "The module at ROOT I imports the one at ROOT J as NAME (each counted from 0), repeated" },
             .roots = .{ .positional = true, .value_name = "ROOT", .hint = .file, .help = "A module's root file, repeated" },
         },
     };
@@ -588,7 +590,8 @@ test "the build's helper commands" {
     try std.testing.expectEqual(1 << 20, (try parsed(a, &.{ "cache", "--path", ".zig-cache" })).command.cache.cap);
     try std.testing.expectEqualStrings("api", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig", "api" })).command.docs.region);
     try std.testing.expectEqualStrings("usage", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig" })).command.docs.region);
-    const poisoned = (try parsed(a, &.{ "poisoned", "--out=/o/poisoned.zig", "--depfile=/o/poisoned.d", "src/root.zig", "/d/lib.zig" })).command.poisoned;
+    const poisoned = (try parsed(a, &.{ "poisoned", "--out=/o/poisoned.zig", "--depfile=/o/poisoned.d", "--import=0:1:lib.tty", "src/root.zig", "/d/lib.zig" })).command.poisoned;
+    try std.testing.expectEqualStrings("0:1:lib.tty", poisoned.import[0]);
     try std.testing.expectEqualStrings("/o/poisoned.zig", poisoned.out);
     try std.testing.expectEqualStrings("/o/poisoned.d", poisoned.depfile);
     try std.testing.expectEqual(2, poisoned.roots.len);

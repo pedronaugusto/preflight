@@ -780,10 +780,10 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
 fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "fetch")) !void {
     var c = given;
     if (args.zig_exe) |zig| c.zig = zig;
-    if (args.global_cache) |cache| {
-        try env.put("ZIG_GLOBAL_CACHE_DIR", cache);
-        c.environ_map = env;
-    }
+    if (args.global_cache) |cache| try env.put("ZIG_GLOBAL_CACHE_DIR", cache);
+    // Its runs read the job's environment: its deadline, by which a fetch still running is
+    // ended, named, before the host cancels the job, and when a quiet one is named.
+    c.environ_map = env;
     if (args.graph) {
         _ = try fetchGraph(c, env);
         return;
@@ -1161,11 +1161,14 @@ fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 /// Runs `child` under preflight's bound (`bounded.zig`), whose bound here is the hosted job's
 /// deadline (`PREFLIGHT_DEADLINE`, which `gate` sets from the job's start and limit): ended
 /// before the host cancels the job, it names the child, its command and the last line it
-/// printed. Outside a hosted job, nothing ends it. Whether it exited 0.
+/// printed. Outside a hosted job, nothing ends it. One that prints nothing for half a minute is
+/// named while it runs (`bounded.Quiet`): its fetch, a nested build or a check, never silent for
+/// minutes. Whether it exited 0.
 fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const environ = child.environ_map orelse c.environ_map;
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
-    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .measure = c.peak != null, .whole = child.whole });
+    const quiet = try quietOf(if (environ) |map| map.get("PREFLIGHT_QUIET") else null);
+    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole });
     // The bound runs it with std; the context holds how it ended as conduit's runs say it.
     if (c.ended) |slot| slot.* = if (ended == .exited) switch (ended.exited.term) {
         .exited => |code| .{ .exited = code },
@@ -1175,6 +1178,17 @@ fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     } else null;
     if (c.peak) |slot| slot.* = if (ended == .exited) if (ended.exited.peak) |p| .{ .tree = p.tree, .single = p.single } else null else null;
     return ended.passed();
+}
+
+/// When a quiet run is named (`bounded.Quiet`): `PREFLIGHT_QUIET`, `<first>,<every>` in
+/// milliseconds, where it is set (a test's, which cannot wait half a minute), else its own.
+fn quietOf(given: ?[]const u8) !bounded.Quiet {
+    const text = given orelse return .{};
+    const comma = std.mem.findScalar(u8, text, ',') orelse return error.InvalidQuiet;
+    return .{
+        .first = .fromMilliseconds(std.fmt.parseInt(u32, text[0..comma], 10) catch return error.InvalidQuiet),
+        .every = .fromMilliseconds(std.fmt.parseInt(u32, text[comma + 1 ..], 10) catch return error.InvalidQuiet),
+    };
 }
 
 /// Runs `zig build <step> <build_args>`, or `bay <step> ...` under bay, as the hosted gate does, timed.

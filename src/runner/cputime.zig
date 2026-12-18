@@ -32,6 +32,28 @@ pub fn tree(io: std.Io, gpa: std.mem.Allocator, root: Root) !u64 {
     };
 }
 
+/// The command line of `root` and of every live process whose parent links lead to it, each
+/// its words joined by spaces, at most `most` of them, the root's first; a process that ends
+/// while the tree is read is left out. What a run that has printed nothing for a while is
+/// waiting in (`bounded.zig`'s quiet line): Linux's `/proc/<pid>/cmdline`, macOS's
+/// `KERN_PROCARGS2`; `error.Unsupported` on a system with no such reading here, where the caller
+/// names the run's own command.
+pub fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
+    return switch (os) {
+        .linux => Linux.commandLines(io, gpa, root, most),
+        .macos => Darwin.commandLines(gpa, root, most),
+        else => error.Unsupported,
+    };
+}
+
+/// A command line as the system keeps it, its words split by NULs, joined by spaces; empty
+/// where it keeps none (a process that is ending).
+pub fn joined(gpa: std.mem.Allocator, words: []const u8) ![]const u8 {
+    const text = try gpa.dupe(u8, std.mem.trimEnd(u8, words, "\x00"));
+    std.mem.replaceScalar(u8, text, 0, ' ');
+    return text;
+}
+
 /// One process of a system's table: its parent, and the CPU time it and the children it has
 /// waited for have used.
 const Process = struct { pid: std.posix.pid_t, parent: std.posix.pid_t, ns: u64 };
@@ -84,6 +106,53 @@ const Linux = struct {
             try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = read.ticks *| (std.time.ns_per_s / hz) });
         }
         return sum(gpa, table.items, root);
+    }
+
+    fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
+        var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
+        defer proc.close(io);
+        const Entry = struct { pid: std.posix.pid_t, parent: std.posix.pid_t };
+        var table: std.ArrayList(Entry) = .empty;
+        defer table.deinit(gpa);
+        var entries = proc.iterate();
+        var buffer: [1024]u8 = undefined;
+        while (try entries.next(io)) |entry| {
+            // A process's directory is its number; the others (self, net) are the kernel's.
+            if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
+            const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
+            const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
+            const read = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
+            try table.append(gpa, .{ .pid = pid, .parent = std.math.cast(std.posix.pid_t, read.parent) orelse return error.ProcessStatUnread });
+        }
+        // The root first, then each generation as its parent is taken.
+        var members: std.ArrayList(std.posix.pid_t) = .empty;
+        defer members.deinit(gpa);
+        try members.append(gpa, root);
+        var next: usize = 0;
+        while (next < members.items.len) : (next += 1) {
+            for (table.items) |entry| if (entry.parent == members.items[next] and entry.pid != root) try members.append(gpa, entry.pid);
+        }
+        var lines: std.ArrayList([]const u8) = .empty;
+        var text: [4096]u8 = undefined;
+        for (members.items) |pid| {
+            if (lines.items.len == most) break;
+            var path: [32]u8 = undefined;
+            var number: [16]u8 = undefined;
+            const name = try std.mem.print(&number, "{d}", .{pid});
+            // One that ended since the listing, or while it is read, has no command line to name.
+            const file = proc.openFile(io, try std.mem.print(&path, "{s}/cmdline", .{name}), .{}) catch |err| {
+                if (try ended(io, proc, name)) continue;
+                return err;
+            };
+            defer file.close(io);
+            const n = file.readPositionalAll(io, &text, 0) catch |err| {
+                if (try ended(io, proc, name)) continue;
+                return err;
+            };
+            const line = try joined(gpa, text[0..n]);
+            if (line.len != 0) try lines.append(gpa, line);
+        }
+        return lines.toOwnedSlice(gpa);
     }
 
     /// The `/proc/<pid>/stat` line of the process `name` names, or null for one that ended
@@ -163,6 +232,57 @@ const Darwin = struct {
     }
     extern "c" fn proc_listpids(kind: u32, info: u32, buffer: ?*anyopaque, size: c_int) c_int;
     extern "c" fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *RusageInfo) c_int;
+
+    fn commandLines(gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
+        var lines: std.ArrayList([]const u8) = .empty;
+        var pending: std.ArrayList(std.posix.pid_t) = .empty;
+        defer pending.deinit(gpa);
+        try pending.append(gpa, root);
+        var children: std.ArrayList(c_int) = .empty;
+        defer children.deinit(gpa);
+        try children.resize(gpa, 64);
+        // The root first, then each generation as its parent is taken.
+        var next: usize = 0;
+        while (next < pending.items.len and lines.items.len < most) : (next += 1) {
+            const pid = pending.items[next];
+            if (try arguments(gpa, pid)) |line| if (line.len != 0) try lines.append(gpa, line);
+            while (true) {
+                const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
+                const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);
+                if (bytes < 0) return error.ChildrenUnlisted;
+                const listed: usize = @intCast(@divTrunc(bytes, @sizeOf(c_int)));
+                // A full buffer may have cut the list: list again into a larger one.
+                if (listed >= children.items.len) {
+                    try children.resize(gpa, children.items.len * 2);
+                    continue;
+                }
+                for (children.items[0..listed]) |child| if (child > 0) try pending.append(gpa, child);
+                break;
+            }
+        }
+        return lines.toOwnedSlice(gpa);
+    }
+
+    /// `pid`'s words by `KERN_PROCARGS2`: its argument count, its executable's path, NULs to
+    /// align, then the words; null for a process that ended or is not this user's to read.
+    fn arguments(gpa: std.mem.Allocator, pid: std.posix.pid_t) !?[]const u8 {
+        var mib = [_]c_int{ 1, 49, pid }; // CTL_KERN, KERN_PROCARGS2
+        var buffer: [16 * 1024]u8 = undefined;
+        var size: usize = buffer.len;
+        if (std.c.sysctl(&mib, mib.len, &buffer, &size, null, 0) != 0) return null;
+        if (size < @sizeOf(c_int)) return null;
+        const count: usize = @intCast(@max(0, std.mem.readInt(c_int, buffer[0..@sizeOf(c_int)], builtin.target.cpu.arch.endian())));
+        var at: usize = @sizeOf(c_int);
+        // The executable's path, then the NULs after it.
+        at = (std.mem.findScalarPos(u8, buffer[0..size], at, 0) orelse return null);
+        while (at < size and buffer[at] == 0) at += 1;
+        const start = at;
+        var words: usize = 0;
+        while (at < size and words < count) : (at += 1) {
+            if (buffer[at] == 0) words += 1;
+        }
+        return try joined(gpa, buffer[start..at]);
+    }
 
     fn tree(gpa: std.mem.Allocator, root: Root) !u64 {
         var timebase: std.c.mach_timebase_info_data = undefined;

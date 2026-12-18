@@ -263,6 +263,109 @@ pub fn fuzzing(b: *std.Build, roots: []const *std.Build.Step, instrumented: bool
     oneRunEach(b, roots[roots.len - 1]);
 }
 
+/// A fuzzing session's build (`-Dci-fuzzing`, the fuzz job's and hardened-fuzz's, each pass):
+/// each test binary under `roots` compiles only the tests the session runs, `names` (the
+/// configure-time scan's, `fuzz.scanned`: those whose own body calls `std.testing.fuzz` or
+/// shakedown's `check`), as Zig's test filters, so the rest are never analysed or built. relic's
+/// ReleaseSafe build of its whole suite took 391 s and 14 GiB, of its 89 property tests 167 s and
+/// 7 GiB, and its hosted hardened-fuzz compile ran out at 19 minutes. A filter matches a test
+/// whose name holds it, so a test named alike compiles too, and the runner skips it as before
+/// (`fuzz_only`). The scan's names replace a binary's own filters: a package's filters split its
+/// suite between binaries (relic's two parts), which a fuzzing session runs whole, and kept, they
+/// left relic's whole suite compiling. A filter the command line gives (`-Dtest-filter`) narrows
+/// the session instead: each binary takes it, and the runner fuzzes the scanned tests it matches
+/// alone. Binaries alike but for their name and filters then compile the same tests, and one alone
+/// is built and run (`collapse`), the fuzzed step's (`roots`' last) before the tests'. With no
+/// such test found, none is filtered.
+pub fn fuzzFilters(b: *std.Build, roots: []const *std.Build.Step, names: []const []const u8) void {
+    if (names.len == 0) return;
+    const filters = commandFilters(b) orelse names;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (roots) |step| filterTests(b, step, &seen, filters);
+    var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var first: std.StringHashMapUnmanaged(*std.Build.Step.Compile) = .empty;
+    // The fuzzed step's binaries are kept: cloak's `parser-fuzz` runs one alike to its tests', and
+    // the session runs that step alone.
+    var index = roots.len;
+    while (index > 0) {
+        index -= 1;
+        collapse(b, roots[index], &walked, &first);
+    }
+}
+
+/// The option a package's tests are selected by on the command line, the family's.
+pub const test_filter_option = "test-filter";
+
+/// The test filters the command line gives (`-Dtest-filter`), null where it gives none.
+fn commandFilters(b: *std.Build) ?[]const []const u8 {
+    const value = b.user_input_options.get(test_filter_option) orelse return null;
+    return switch (value) {
+        .scalar => |text| b.allocator.dupe([]const u8, &.{text}) catch @panic("OOM"),
+        .list => |list| if (list.items.len == 0) null else list.items,
+        else => null,
+    };
+}
+
+fn filterTests(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), names: []const []const u8) void {
+    const entry = seen.getOrPut(b.allocator, step) catch @panic("OOM");
+    if (entry.found_existing) return;
+    if (step.cast(std.Build.Step.Compile)) |artifact| if (artifact.kind.isTest()) {
+        artifact.filters = b.allocator.dupe([]const u8, names) catch @panic("OOM");
+    };
+    for (step.dependencies.items) |dep| filterTests(b, dep, seen, names);
+}
+
+/// Each run under `step` of a test binary alike to one an earlier run took (`alike`) taken out
+/// of the steps that depend on it: relic's two parts, one root module made twice, are one build
+/// once the scan's names are both filters.
+fn collapse(b: *std.Build, step: *std.Build.Step, walked: *std.AutoHashMapUnmanaged(*std.Build.Step, void), first: *std.StringHashMapUnmanaged(*std.Build.Step.Compile)) void {
+    const entry = walked.getOrPut(b.allocator, step) catch @panic("OOM");
+    if (entry.found_existing) return;
+    var index: usize = 0;
+    while (index < step.dependencies.items.len) {
+        const dep = step.dependencies.items[index];
+        const artifact = if (dep.cast(std.Build.Step.Run)) |run| run.producer else null;
+        if (artifact) |made| if (made.kind.isTest()) if (alike(b, made)) |key| {
+            const kept = first.getOrPut(b.allocator, key) catch @panic("OOM");
+            if (!kept.found_existing) kept.value_ptr.* = made else if (kept.value_ptr.* != made) {
+                _ = step.dependencies.orderedRemove(index);
+                continue;
+            }
+        };
+        collapse(b, dep, walked, first);
+        index += 1;
+    }
+}
+
+/// What makes two test binaries build the same, under one set of filters: their kind, root source,
+/// target, mode and each import's name and root source. Null for one whose root is no file of a
+/// package's, which is never taken for another.
+fn alike(b: *std.Build, artifact: *std.Build.Step.Compile) ?[]const u8 {
+    const module = artifact.root_module;
+    var key: std.Io.Writer.Allocating = .init(b.allocator);
+    const out = &key.writer;
+    const target = module.resolved_target orelse return null;
+    out.print("{t} {s} {s} {t} {?}\x00", .{ artifact.kind, target.result.zigTriple(b.allocator) catch @panic("OOM"), target.result.cpu.model.name, module.optimize orelse .debug, artifact.use_llvm }) catch @panic("OOM");
+    if (!source(out, module.root_source_file orelse return null)) return null;
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| {
+        out.print("\x00{s}=", .{name}) catch @panic("OOM");
+        if (!source(out, imported.root_source_file orelse return null)) return null;
+    }
+    return key.written();
+}
+
+/// `path` written to `out` as it names one file, where it does: false for a path no file of a
+/// package's names.
+fn source(out: *std.Io.Writer, path: std.Build.LazyPath) bool {
+    switch (path) {
+        .src_path => |given| out.print("src {x} {s}", .{ @intFromPtr(given.owner), given.sub_path }) catch @panic("OOM"),
+        .generated => |given| out.print("generated {d} {d} {s}", .{ @backingInt(given.index), given.up, given.sub_path }) catch @panic("OOM"),
+        .dependency => |given| out.print("dependency {x} {s}", .{ @intFromPtr(given.dependency), given.sub_path }) catch @panic("OOM"),
+        else => return false,
+    }
+    return true;
+}
+
 /// A fuzzing session's build reaches each test binary through one run under `fuzzed`, the step
 /// the session runs. Zig 0.17's fuzzer rebuilds every run's binary at once (`Fuzz.init`), and
 /// two runs of one binary rebuild one executable side by side: two passed silently while the

@@ -3635,6 +3635,97 @@ test "the hardened campaign on the tests fuzzes the package's property tests alo
     try std.testing.expect(command.succeeded(result));
 }
 
+test "a fuzzing build compiles only the property tests the configure-time scan names, in place of a binary's own filters: a test beside them, a binary of none and a second part alike are never analysed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // relic's (consolidate-5): its hardened fuzzing build compiled the whole suite, 391 s and
+    // 14 GiB in ReleaseSafe, where its 89 property tests alone took 167 s and 7 GiB, and the
+    // hosted compile ran out at 19 minutes. Each test but the property refuses to compile in the
+    // instrumented pass (`builtin.fuzz`), so the pass compiles only if none is analysed.
+    const refused = "    comptime if (@import(\"builtin\").fuzz) @compileError(\"a test the fuzzing build analysed\");\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/property.zig", .data = try std.mem.concat(a, u8, &.{
+        \\const std = @import("std");
+        \\const shakedown = @import("shakedown");
+        \\fn anyByte(_: void, case: *shakedown.Case) !void {
+        \\    _ = shakedown.gen.intRange(case.source, u8, 0, 255);
+        \\}
+        \\test "fuzz: any byte" {
+        \\    try shakedown.check(std.testing.allocator, {}, anyByte, .{ .cases = 100, .seed = 1 });
+        \\}
+        \\test "a plain test beside the property" {
+        \\
+        ,
+        refused,
+        \\}
+        \\
+    }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/plain.zig", .data = try std.mem.concat(a, u8, &.{ "test \"a test of the suite, in a binary of no property\" {\n", refused, "}\n" }) });
+    const run_line = "step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/plain.zig"), .target = target, .optimize = optimize }) })).step);
+        \\    if (b.lazyDependency("shakedown", .{ .target = target, .optimize = optimize })) |shakedown| {
+        \\        // relic's parts: its suite split between binaries by its own filters, each module
+        \\        // made anew, the property in one part and the plain test in the other, unless the
+        \\        // command line names tests.
+        \\        const asked = b.option([]const []const u8, "test-filter", "Select tests by name") orelse &.{};
+        \\        const parts: []const []const []const u8 = if (asked.len != 0) &.{asked} else &.{ &.{"fuzz: any byte"}, &.{"a plain test beside"} };
+        \\        for (parts, 1..) |filters, part| {
+        \\            const property = b.addTest(.{ .name = b.fmt("property-{d}", .{part}), .filters = filters, .root_module = b.createModule(.{ .root_source_file = b.path("src/property.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = shakedown.module("shakedown") }} }) });
+        \\            step.dependOn(&b.addRunArtifact(property).step);
+        \\        }
+        \\    }
+        \\
+    );
+    try edit(a, tmp.dir, "build.zig", ".hardened = .{ .fuzz_step = \"profile-tests\"", ".hardened = .{ .fuzz_step = \"test\"");
+    // The fuzz job's compile: both passes, plain and instrumented, running nothing.
+    const result = try buildFixture(a, tmp.dir, &.{ "hardened-fuzz", "-Dci-compile-only=true" });
+    if (!try fuzzerRan(result)) return;
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "a test the fuzzing build analysed") == null);
+    try std.testing.expect(command.succeeded(result));
+    // The scan's names replaced each part's filters, so the two parts were alike and the first
+    // alone was built: the passes' summaries name it and never the second.
+    if (std.mem.find(u8, result.stderr, "compile test property-1") == null or std.mem.find(u8, result.stderr, "property-2") != null) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "compile test property-1") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "property-2") == null);
+
+    // cloak's: the fuzzed step runs a binary of its own alike to the tests' (its filter "fuzz"),
+    // and the session runs that step alone, so that binary is the one kept.
+    const parts_line = "        for (parts, 1..) |filters, part| {\n";
+    try edit(a, tmp.dir, "build.zig", parts_line,
+        \\        const parser = b.addTest(.{ .name = "parser-fuzz", .filters = &.{"fuzz"}, .root_module = b.createModule(.{ .root_source_file = b.path("src/property.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = shakedown.module("shakedown") }} }) });
+        \\        b.step("parser-fuzz", "Fuzz the parser").dependOn(&b.addRunArtifact(parser).step);
+        \\
+    ++ parts_line);
+    try edit(a, tmp.dir, "build.zig", ".hardened = .{ .fuzz_step = \"test\"", ".hardened = .{ .fuzz_step = \"parser-fuzz\"");
+    const own = try buildFixture(a, tmp.dir, &.{ "hardened-fuzz", "-Dci-compile-only=true" });
+    const kept = command.succeeded(own) and std.mem.find(u8, own.stderr, "compile test parser-fuzz") != null and std.mem.find(u8, own.stderr, "a test the fuzzing build analysed") == null;
+    if (!kept) std.debug.print("{s}\n", .{own.stderr});
+    try std.testing.expect(kept);
+
+    // A filter the command line gives narrows the session: a property it does not name, which
+    // refuses to compile there, is never analysed, though the scan names it.
+    try edit(a, tmp.dir, "build.zig", ".hardened = .{ .fuzz_step = \"parser-fuzz\"", ".hardened = .{ .fuzz_step = \"test\"");
+    const property = try seam.packageFile(io, tmp.dir, "src/property.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/property.zig", .data = try std.mem.concat(a, u8, &.{
+        property,
+        \\test "fuzz: a property the filter leaves out" {
+        \\    comptime if (@import("builtin").fuzz) @compileError("a property the filter leaves out");
+        \\    try shakedown.check(std.testing.allocator, {}, anyByte, .{ .cases = 100, .seed = 1 });
+        \\}
+        \\
+    }) });
+    const narrowed = try buildFixture(a, tmp.dir, &.{ "hardened-fuzz", "-Dci-compile-only=true", "-Dtest-filter=fuzz: any byte" });
+    const named = command.succeeded(narrowed) and std.mem.find(u8, narrowed.stderr, "a property the filter leaves out") == null;
+    if (!named) std.debug.print("{s}\n", .{narrowed.stderr});
+    try std.testing.expect(named);
+}
+
 test "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -4971,8 +5062,10 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // The fuzz step's binary and a second one of the same module: both fuzz
-    // the module's fuzz test.
+    // The fuzz step's binary and a second one of the same root with one more import:
+    // both fuzz the module's fuzz test. A second binary alike to the first (the same
+    // root and imports) is not compiled at all (`hardened.fuzzFilters`), so this one
+    // differs by an import.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
         \\const std = @import("std");
         \\test "fuzzes twice" {
@@ -4986,7 +5079,12 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
         \\
     });
     const run_line = "profile_step.dependOn(&b.addRunArtifact(profile).step);\n";
-    try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    profile_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = profile.root_module, .name = \"again\" })).step);\n");
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++
+        \\    const again = b.createModule(.{ .root_source_file = profile.root_module.root_source_file, .target = profile.root_module.resolved_target, .optimize = profile.root_module.optimize });
+        \\    again.addImport("cases", b.createModule(.{ .root_source_file = b.path("src/testing/cases.zig") }));
+        \\    profile_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = again, .name = "again" })).step);
+        \\
+    );
     const twice = try buildFixture(a, tmp.dir, &.{"hardened-fuzz"});
     if (!try fuzzerRan(twice)) return;
     try std.testing.expect(!command.succeeded(twice));

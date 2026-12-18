@@ -73,6 +73,23 @@ fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step
     for (found.compiles.items) |compile| compile.root_module.cached_graph = .{ .modules = &.{}, .names = &.{} };
 }
 
+/// The root modules of the tests a coverage build instruments (`instrument`): every test the
+/// coverage build's `roots` reach. The runner counts in these alone (`record.Options.coverage`):
+/// a test the build compiles beyond them, a ThreadSanitizer step's (warp's `concurrent`), imports
+/// no counters module and has none to dump. Read before the runner is given (`record.add`).
+pub fn tested(b: *std.Build, roots: []const *std.Build.Step) std.AutoHashMapUnmanaged(*std.Build.Module, void) {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    for (roots) |step| testsUnder(b, step, &seen, &modules);
+    return modules;
+}
+
+fn testsUnder(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), modules: *std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return;
+    if (step.cast(std.Build.Step.Compile)) |artifact| if (artifact.kind.isTest()) modules.put(b.allocator, artifact.root_module, {}) catch @panic("OOM");
+    for (step.dependencies.items) |dependency| testsUnder(b, dependency, seen, modules);
+}
+
 /// What a coverage build instruments: the package's modules by their roots under it, the tests
 /// that compile them, and every compile whose graph may hold one.
 const Found = struct {

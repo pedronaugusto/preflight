@@ -4809,6 +4809,35 @@ test "a coverage build runs the tests the package gives preflight alone: no othe
     try std.testing.expect(std.mem.find(u8, checked.stderr, "unformatted.zig") != null);
 }
 
+test "a coverage build compiles a test its coverage leg never runs with the plain runner: a ThreadSanitizer step's binary that `check` compiles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // warp's shape (tycho-30, warp on preflight bac11ce): its ThreadSanitizer step's tests are a
+    // binary of their own, outside the tests and the fuzzed step, and `check` compiles them. The
+    // coverage leg's build gave every test the runner that dumps counters, and instrumented only
+    // those its roots reach: this one compiled with no counters module (runner.zig's
+    // `@import("preflight_coverage")`), and preflight's own `check`, which analyzes that build,
+    // failed.
+    try edit(a, tmp.dir, "build.zig", ".tsan_step = \"profile-tests\"", ".tsan_step = \"concurrent\"");
+    const check_line = "b.step(\"check\", \"Compile the sample\").dependOn(&tests.step);\n";
+    try edit(a, tmp.dir, "build.zig", check_line, check_line ++
+        \\    const concurrent = b.addTest(.{ .name = "concurrent", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/concurrent.zig"), .target = target, .optimize = optimize }) });
+        \\    b.step("concurrent", "Run the tests whose work threads share").dependOn(&b.addRunArtifact(concurrent).step);
+        \\    b.top_level_steps.get("check").?.step.dependOn(&concurrent.step);
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/concurrent.zig", .data = "test \"shared\" {\n    try @import(\"std\").testing.expect(true);\n}\n" });
+    const result = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dci-coverage=true", "-Dci-lint=false" });
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "no module named 'preflight_coverage'") == null);
+    try std.testing.expect(command.succeeded(result));
+}
+
 test "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

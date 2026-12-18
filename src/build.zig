@@ -401,7 +401,7 @@ const Steps = struct {
         // binaries, and each run prints one summary.
         const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
-        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = steps.profile_options.coverage, .fuzz_tests = if (steps.profile_options.fuzzing) fuzz.scanned(b, package) else null });
+        const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = if (steps.profile_options.fuzzing) fuzz.scanned(b, package) else null });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);
         coverage.add(b, package, if (steps.profile_options.coverage) roots else null, executable);

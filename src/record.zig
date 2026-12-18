@@ -23,8 +23,10 @@ pub const Options = struct {
     policy: family.Policy,
     /// Test binaries that run whole, on shard 1/n (`Config.unsharded`).
     unsharded: []const *std.Build.Step.Compile = &.{},
-    /// A coverage build's (`-Dci-coverage`): the runner records the blocks its tests ran.
-    coverage: bool = false,
+    /// A coverage build's (`-Dci-coverage`): the root modules of the tests it instruments
+    /// (`coverage.tested`), whose runner records the blocks they ran. Every other test the build
+    /// compiles takes the plain runner: it has no counters to record.
+    coverage: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
     /// A fuzzing build's (`-Dci-fuzzing`): the tests whose own body fuzzes (`fuzz.scanned`),
     /// the only ones the runner runs; it reports the rest skipped.
     fuzz_tests: ?[]const []const u8 = null,
@@ -181,7 +183,7 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         const quarantined = options.quarantine and quarantine(b, run, artifact, options.policy);
         runner.addOption(bool, "quarantine", quarantined);
         runner.addOption(bool, "unsharded", std.mem.findScalar(*std.Build.Step.Compile, options.unsharded, artifact) != null);
-        runner.addOption(bool, "coverage", options.coverage);
+        runner.addOption(bool, "coverage", options.coverage.contains(artifact.root_module));
         runner.addOption(bool, "fuzz_only", options.fuzz_tests != null);
         runner.addOption([]const []const u8, "fuzz_tests", options.fuzz_tests orelse &.{});
         artifact.root_module.addOptions("preflight_runner_options", runner);

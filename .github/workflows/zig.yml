@@ -953,11 +953,14 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      # The manifest alone, for the package's name and version.
+      # The manifest alone, for the package's name and version. A pattern anchored at the
+      # repository's root: git reads a non-cone pattern as .gitignore does, where `./build.zig.zon`,
+      # the default directory's, names nothing, and the job found no manifest (airlock's nightly
+      # 50432227484: `preflight pages` failed FileNotFound reading build.zig.zon).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: ${{ inputs.working-directory }}/build.zig.zon
+          sparse-checkout: ${{ (inputs.working-directory == '.' || inputs.working-directory == '') && '/build.zig.zon' || format('/{0}/build.zig.zon', inputs.working-directory) }}
           sparse-checkout-cone-mode: false
       # The program that unpacks the checks (src/carry.zig, `zig run`) and the action that runs
       # it, from the pinned preflight, and the Zig that runs it.

@@ -513,3 +513,35 @@ test "the site's pages name what it has, escaped, and a file's lines not run as 
     try std.testing.expect(std.mem.find(u8, html, "<td>3-5, 9</td>") != null);
     try std.testing.expect(std.mem.find(u8, html, "Lines 1/5 (20.0%), branches 1/1 (100.0%)") != null);
 }
+
+test "a nightly whose latest release carries no docs publishes its coverage alone, the docs named missing" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for gh is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    // airlock's nightly 50432227484: its latest release carried no docs archive, and gh said so.
+    try tmp.dir.createDirPath(io, "bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data = "#!/bin/sh\necho 'no assets to download' >&2\nexit 1\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.createDirPath(io, "package");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .airlock, .version = \"0.3.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    try tmp.dir.createDirPath(io, "in");
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ coverage_summary, .data = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", try a.print("{s}/bin:/usr/bin:/bin", .{root}));
+    var held: std.Io.Writer.Allocating = .init(a);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
+    try assemble(&c, .nightly, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc");
+    errdefer std.debug.print("{s}\n", .{held.written()});
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: no docs from the latest release (no assets to download)\n") != null);
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: airlock 0.3.0: docs none yet, coverage published\n") != null);
+    const site = try seam.file(io, tmp.dir, "site/site.json", a, .site);
+    try std.testing.expect(std.mem.find(u8, site, "\"docs\":null") != null);
+    try tmp.dir.access(io, "site/coverage/index.html", .{});
+}

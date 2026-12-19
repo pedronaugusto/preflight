@@ -1223,3 +1223,21 @@ test "the package root the tests are given is resolved: no `..` that a replayed 
     var parts = std.mem.tokenizeAny(u8, root, "/\\");
     while (parts.next()) |part| try std.testing.expect(!std.mem.eql(u8, part, ".."));
 }
+
+test "the pages job checks out the package's manifest by a pattern anchored at the repository's root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "pages");
+    const key = "          sparse-checkout: ";
+    const start = std.mem.find(u8, body, key) orelse return error.MissingManifestCheckout;
+    const end = std.mem.findScalarPos(u8, body, start, '\n') orelse body.len;
+    const pattern = body[start + key.len .. end];
+    // git reads a non-cone pattern as .gitignore does: `./build.zig.zon`, which the default
+    // directory `.` made, names nothing, and the job found no manifest (airlock's nightly
+    // 50432227484, `preflight pages` failing FileNotFound). The default directory's pattern is the
+    // root's manifest, a subdirectory's that directory's, each anchored.
+    try contains(pattern, "inputs.working-directory == '.'");
+    try contains(pattern, "&& '/build.zig.zon' ||");
+    try contains(pattern, "format('/{0}/build.zig.zon', inputs.working-directory)");
+    try std.testing.expect(std.mem.find(u8, pattern, "}}/build.zig.zon") == null);
+}

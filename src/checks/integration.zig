@@ -4031,7 +4031,11 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // The bound is 1 s and the counting 5 s, so the watchdog reads forty times, every 125 ms: a
     // tree is stalled under 50 ms of CPU time in a whole bound (`watchdog.progress_floor`), and a
     // 300 ms bound asked the counting loop for a sixth of a core in every 300 ms, which a Mac at a
-    // load average of 11 once did not give it, the test then ended as stalled.
+    // load average of 11 once did not give it, the test then ended as stalled. The loop counts
+    // half the time, 5 ms on and 5 ms asleep: about 2.5 s of CPU time, half the 5 s a test of a
+    // 1 s bound may use before the watchdog ends it as spinning, and 500 ms in each second, ten
+    // times the floor. Counting the whole 5 s used all 5 s of it, and a musl Debug run whose
+    // reading came after that ended it so (nightly 50414008698, "used 5s of CPU time").
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -4054,7 +4058,11 @@ test "a test's process holds the same descriptors while the watchdog reads its t
         \\    const before = open();
         \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
         \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 5000 * std.time.ns_per_ms) {
-        \\        try std.testing.expectEqual(before, open());
+        \\        const slice: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
+        \\        while (slice.untilNow(std.testing.io).raw.nanoseconds < 5 * std.time.ns_per_ms) {
+        \\            try std.testing.expectEqual(before, open());
+        \\        }
+        \\        try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
         \\    }
         \\}
         \\test "starts a child that holds none of what the runner holds of its supervisor" {

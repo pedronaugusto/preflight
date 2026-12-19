@@ -6,14 +6,14 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint#ace5bd850acc6bac1120165aefe3440c7d943cb8",
-            .hash = "glint-0.9.0-3jcpoaFwGgAMkR0AXEKkBBLFdMCfufbwjMhFmU4NcsYW",
+            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.9.1#0717910c4c7ea10ea916ad25d27c28114d83dcee",
+            .hash = "glint-0.9.1-3jcpofyAGgA_mmq3dfIwDhjXnodxUIX8Ez0Zw_a7Uv8e",
             .lazy = true,
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry#e4a20605f7db2432dd1bb9542e4ea86ecaa51014",
-            .hash = "gantry-0.5.0-1iNrkWgFDgDXs6-bwPnA3YdhVp9GCrsbFjS_K5TbuvMX",
+            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.0#a405d2e188dd97fa06bf5ec8a44a29ff1dfb0876",
+            .hash = "gantry-0.5.0-1iNrkZwPDgBJjPX0Y5ux_5cYA-AIcXeWlbN9UKqzUDfu",
             .lazy = true,
         },
 
@@ -110,8 +110,8 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay#7e91617e2d44f2f67134d38282ebcb68f388aa79",
-            .hash = "bay-0.3.1-uwJ5Z_ONEQBP0AnNQtLH2T3gTVA-ZnofSRMq3Wv_GKpJ",
+            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.3.1#72fc80569534b6be1440eb9999c8a90405b6141c",
+            .hash = "bay-0.3.1-uwJ5ZxucEQBR3nQ9vybd8JHvA3tJL0nM8heb0oONYSzf",
             .lazy = true,
         },
 
@@ -124,16 +124,16 @@
         // under a deadline and bounds what it collects. Pinned at its main's commit until its
         // release, as the bootstrap rule allows.
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit#57f07d3a4b2bdccd821dd358f19d464fad14b03a",
-            .hash = "conduit-0.10.6-4rIA75zJFwAGzkXSLw74dHj9ilAWYpuxHPKkRv5eAdMJ",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.11.0#0fc1f15a4473fcebc8315e6465ec5dee92819826",
+            .hash = "conduit-0.11.0-4rIA7wUwGACERH4daIo20EiNJEjhDsUsYryFQB9usX3v",
             .lazy = true,
         },
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and
         // convert each number from its digits. Pinned at its land/strand-train commit, which the
         // train moves onto strand's version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand#163fb149437a6503855e782e047888e4e08ad7d2",
-            .hash = "strand-0.15.0-8LNWVihxJwDfnyiFW2IAopol-E-zGg8WgTkod0NIyxDN",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.0#365a9ad7fcb81ef904dc4be2d8e84e3b69bc6766",
+            .hash = "strand-0.16.0-8LNWVkFxJwAp0syZC7LcgCimDTBisxYJ5K2rTmOe0WQp",
             .lazy = true,
         },
 
@@ -150,20 +150,20 @@
         // bay builds the graph with the newest commit pinned, this one. Lazy, fetched by a build
         // that boots a machine and by preflight's own.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp#4fbe707af63ee63fd364ed265f5bc0d716088d87",
-            .hash = "warp-0.5.1-JASxFZF0MQDU4dqo24XmOAcV1aGP5MTCs_BXXv9Sqh2P",
+            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f1411177677ec7a239fdf75f4047818c47642d8c",
+            .hash = "warp-0.5.1-JASxFfyOMQDJ44tlaSHKGqzZWTvSWSE5o92S8FRsdjG1",
             .lazy = true,
         },
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold#96c48907c004efecc5c9f1d79d38f9472a960501",
-            .hash = "hold-0.2.1-jtBieqAABgDwckWwj0zxycUASQ5fvf_Px5aNR82Pio1Z",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.1#7dea5ece04656913aae99db3636be119d0fd68f2",
+            .hash = "hold-0.2.1-jtBieu7_BQBbePRjYbzvsSr2DEB-lyjW6RbaotQSFLFl",
             .lazy = true,
         },
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#f0a774c863ea766fc160e6084a9b580a8c0eb93b",
-            .hash = "shakedown-0.7.0-BR8U42nOHACeWEaVduefdoCZ7pmy2kI55wo4oZwMGg5Q",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.0#b92eb37a348af71e193068369c13ad9ff45f7d5f",
+            .hash = "shakedown-0.8.0-BR8U402uHQCxCM_tR_VVDF3Ub8vARHbSZtM_MGNyRZG4",
         },
     },
 }

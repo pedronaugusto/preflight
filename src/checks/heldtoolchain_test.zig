@@ -10,6 +10,9 @@ const src = @import("source.zig");
 const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const held = @import("../held/toolchain.zig");
+
+/// What a fetch here may take, its tries and their waits together: the most a job's does.
+const fetch_budget: std.Io.Duration = .fromSeconds(300);
 const toolchain_name = @import("../toolchain_name.zig");
 const maker = @import("maker.zig");
 const matrix = @import("matrix.zig");
@@ -60,7 +63,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "bay" } });
     const at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.9", "linux");
-    const recorded = switch (try held.fetch(std.testing.io, a, try zig(a), at, null)) {
+    const recorded = switch (try held.fetch(std.testing.io, a, try zig(a), at, null, fetch_budget, null)) {
         .hash => |hash| hash,
         .missing => {
             std.debug.print("zig fetch {s}: no such asset\n", .{at});
@@ -78,7 +81,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     try std.testing.expectEqualStrings("bay", try tmp.dir.readFileAlloc(std.testing.io, ".preflight-bin/linux/bay", a, .limited(64)));
     // The same release with one program changed: another package hash, which the job refuses.
     try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "not bay" } });
-    const tampered = switch (try held.fetch(std.testing.io, a, try zig(a), at, null)) {
+    const tampered = switch (try held.fetch(std.testing.io, a, try zig(a), at, null, fetch_budget, null)) {
         .hash => |hash| hash,
         .missing, .failed => return error.TestUnexpectedResult,
     };
@@ -210,7 +213,7 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             try std.Io.Dir.cwd().copyFile(packed_at, std.Io.Dir.cwd(), attached, io, .{});
             // Fetched by a package pinned to that release, into the directory a build fills.
             const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
-            const hash = switch (try held.fetch(io, a, try zig(a), try held.location(a, releases, "v9.9.9", label), null)) {
+            const hash = switch (try held.fetch(io, a, try zig(a), try held.location(a, releases, "v9.9.9", label), null, fetch_budget, null)) {
                 .hash => |hash| hash,
                 .missing, .failed => return error.TestUnexpectedResult,
             };
@@ -554,7 +557,7 @@ test "a release that holds no asset by the toolchain's name stops generate in on
     try std.testing.expectEqual(@as(usize, 1), refusals);
     for ([_][]const u8{ "FileNotFound", "could not be fetched", "tries" }) |zig_said| try std.testing.expect(std.mem.find(u8, said.written(), zig_said) == null);
     // So is a Windows path that is not there, which `zig fetch` reads as a URL of the scheme `D`.
-    try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", null)));
+    try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", null, fetch_budget, null)));
     // Nothing recorded from a fetch that failed.
     try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
 }
@@ -625,4 +628,21 @@ test "a toolchain record is a release's tag and each runner's package hash, else
     try std.testing.expect(std.mem.find(u8, heldtoolchain.problem, "windows") != null);
     try std.testing.expectError(error.StaleHeldToolchain, heldtoolchain.follows(a, good, "v0.20.0", &.{"linux"}));
     try std.testing.expect(std.mem.find(u8, heldtoolchain.problem, "macos") != null);
+}
+
+test "a toolchain fetch that never answers ends within its budget, each try bounded, and says so" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A Zig whose fetch waits on a connection that never answers: unbounded, every try waited.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = "#!/bin/sh\nexec sleep 10\n", .flags = .{ .permissions = .executable_file } });
+    const waiting = try tmp.dir.realPathFileAlloc(io, "zig", a);
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    const fetched = try held.fetch(io, a, waiting, "https://example.invalid/toolchain.tar.gz", null, .fromMilliseconds(900), null);
+    try std.testing.expect(started.durationTo(.now(io, .awake)).raw.nanoseconds < 4 * std.time.ns_per_s);
+    try std.testing.expect(std.mem.startsWith(u8, fetched.failed, "no answer in "));
 }

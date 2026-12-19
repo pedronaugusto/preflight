@@ -38,11 +38,14 @@ pub fn main(init: std.process.Init) !void {
     const cache = given.cache orelse try std.Io.Dir.path.join(a, &.{ given.bin, ".held-fetch" });
     const at = try held.location(a, given.from, record.tag, given.runner);
     try init.environ_map.put("ZIG_GLOBAL_CACHE_DIR", cache);
-    const fetched = try held.fetch(io, a, given.zig, at, init.environ_map);
+    const within_seconds = held.fetchSeconds(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("held-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{});
+    var retry_buffer: [256]u8 = undefined;
+    var retry_out = std.Io.File.stderr().writer(io, &retry_buffer);
+    const fetched = try held.fetch(io, a, given.zig, at, init.environ_map, .fromSeconds(within_seconds), &retry_out.interface);
     const hash = switch (fetched) {
         .hash => |hash| hash,
         .missing => fail("held-fetch: {s}: the release holds no such asset\n", .{at}),
-        .failed => |said| fail("held-fetch: {s} could not be fetched, {d} tries: {s}\n", .{ at, held.attempts, said }),
+        .failed => |said| fail("held-fetch: {s} could not be fetched within {d} s, {d} tries at the most: {s}\n", .{ at, within_seconds, held.attempts, said }),
     };
     if (!std.mem.eql(u8, hash, recorded)) fail("held-fetch: {s}\n", .{try held.refusal(a, given.runner, record.tag, at, hash, recorded)});
     held.unpack(io, a, cache, hash, into) catch |err|

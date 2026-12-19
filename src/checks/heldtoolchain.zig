@@ -8,6 +8,7 @@
 //! to the toolchain job (`held-toolchain`), which fetches each asset and refuses one whose
 //! hash differs; a record that does not follow the pin is refused by name.
 const std = @import("std");
+const aegis = @import("aegis");
 const src = @import("source.zig");
 const held = @import("../held/toolchain.zig");
 
@@ -140,7 +141,7 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
     for (runners) |runner| {
         const at = try held.location(c.a, releases, pinned, runner);
         c.report("generate: {s}\n", .{at});
-        const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.environ_map)) {
+        const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.environ_map, aegis.units.Duration(.second, u32).fromRaw(try held.fetchSeconds(null)).toIoDuration(), null)) {
             .hash => |hash| hash,
             // The release holds none by this name: a release before toolchains were named by
             // their Zig (`<runner>-zig-<version>`), pinned while a newer

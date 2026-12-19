@@ -8,9 +8,28 @@
 //! (`--filter=tree:0`), into a bare repository of its own; a commit it does not hold, or one no
 //! ref there contains, is not held. git is never let fetch the commit itself (`--no-lazy-fetch`):
 //! a host serves it whether or not a ref holds it.
+//!
+//! A fetch is bounded (`Patience`) and tried again, naming the remote each time: an unbounded one
+//! waited curl's 300 s on a connection that never came, then failed the job on its first try
+//! (conduit's pinned job 155522968217, aegis's remote).
 const std = @import("std");
+const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const command = @import("command.zig");
+
+/// How each remote is fetched: git's bound on a transfer, the run's on a tree that makes no
+/// progress (a connection that never completes, which git leaves to curl's 300 s), and the waits
+/// between the tries.
+pub const Patience = struct {
+    /// A transfer under 1 KiB/s for this long ends (git's `http.lowSpeedLimit`/`lowSpeedTime`),
+    /// a connection accepted and never answered among them.
+    low_speed_seconds: u32 = 30,
+    /// An attempt whose tree uses no CPU time for this long ends, where the run is bounded.
+    stall: std.Io.Duration = command.net_stall,
+    /// The wait before each try after the first.
+    backoff: []const std.Io.Duration = &command.backoff,
+};
 
 /// A dependency the manifest pins by git commit (`git+<remote>[?ref=<ref>]#<commit>`).
 pub const Pin = struct { name: []const u8, remote: []const u8, commit: []const u8 };
@@ -61,6 +80,11 @@ fn parse(url: []const u8) ?struct { remote: []const u8, commit: []const u8 } {
 /// remote holds; `work`, under the package's directory, is where each remote is fetched, removed
 /// after.
 pub fn check(c: *src.Context, manifest_path: []const u8, work: []const u8) !void {
+    return checkWith(c, manifest_path, work, .{});
+}
+
+/// `check`, each remote fetched with `patience`.
+pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, patience: Patience) !void {
     const text = try c.a.dupeSentinel(u8, try c.read(manifest_path), 0);
     const found = try pins(c.a, text);
     if (found.len == 0) return;
@@ -73,11 +97,7 @@ pub fn check(c: *src.Context, manifest_path: []const u8, work: []const u8) !void
         const entry = try fetched.getOrPut(c.a, pin.remote);
         if (!entry.found_existing) {
             const bare = try std.Io.Dir.path.join(c.a, &.{ work, try c.a.print("{d}.git", .{fetched.count() - 1}) });
-            const cloned = try git(c, &.{ "clone", "--quiet", "--bare", "--filter=tree:0", "--no-local", pin.remote, bare });
-            if (!cloned.ok) {
-                c.fail("pin: {s}: fetching {s}'s branches and tags: {s}", .{ pin.name, pin.remote, cloned.err });
-                return error.UnheldPin;
-            }
+            if (!try clone(c, pin, bare, patience)) return error.UnheldPin;
             entry.value_ptr.* = bare;
         }
         const bare = entry.value_ptr.*;
@@ -89,6 +109,29 @@ pub fn check(c: *src.Context, manifest_path: []const u8, work: []const u8) !void
     }
     if (unheld != 0) return error.UnheldPin;
     c.report("pin: {d} git pins of {s}, each held by a branch or tag of its remote ({d} fetched)\n", .{ found.len, manifest_path, fetched.count() });
+}
+
+/// `pin.remote`'s branches and tags fetched into `bare`, each try bounded by `patience`; false,
+/// failed by name, once every try has failed. git's own words are the job's, above.
+fn clone(c: *src.Context, pin: Pin, bare: []const u8, patience: Patience) !bool {
+    const speed = try c.a.print("http.lowSpeedTime={d}", .{patience.low_speed_seconds});
+    const argv: []const []const u8 = &.{ "git", "-c", "http.lowSpeedLimit=1024", "-c", speed, "clone", "--quiet", "--bare", "--filter=tree:0", "--no-local", pin.remote, bare };
+    const tries = patience.backoff.len + 1;
+    for (0..tries) |attempt| {
+        // git refuses to clone into what an ended try left.
+        try c.directory().deleteTree(c.io, bare);
+        command.within(c.*, "pin", argv, patience.stall) catch |err| {
+            if (attempt + 1 == tries) {
+                c.fail("pin: {s}: fetching {s}'s branches and tags failed {d} times ({t}; git's words above)", .{ pin.name, pin.remote, tries, err });
+                return false;
+            }
+            c.report("pin: {s}: fetching {s} failed, or stalled or slowed past its bound; retry {d}/{d}\n", .{ pin.name, pin.remote, attempt + 2, tries });
+            try std.Io.sleep(c.io, patience.backoff[attempt], .awake);
+            continue;
+        };
+        return true;
+    }
+    unreachable;
 }
 
 const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
@@ -162,3 +205,83 @@ test "a pin to a commit no branch or tag of its remote holds is refused by name,
         try std.testing.expectEqual(@as(usize, if (case.held) 0 else 1), c.errors);
     }
 }
+
+test "a remote that accepts and never answers fails its pin by name in seconds: each try bounded, each retry naming the remote" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // conduit's pinned job 155522968217: aegis's remote never answered, and the unbounded clone
+    // waited curl's 300 s, then failed the job on its first try.
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var silent: Silent = .{ .server = .init(try address.listen(io, .{})) };
+    defer silent.server.deinit(io);
+    var group: std.Io.Group = .init;
+    try group.concurrent(io, Silent.hold, .{ &silent, io });
+    // The test's own deadline: unbounded, a try waits on the remote for ever.
+    try group.concurrent(io, Silent.cut, .{ &silent, io, .fromSeconds(12) });
+    defer {
+        group.cancel(io);
+        silent.closeHeld(io);
+    }
+    const remote = try a.print("http://127.0.0.1:{d}/aegis", .{silent.server.borrow().socket.address.getPort()});
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .name = .sample, .dependencies = .{{ .aegis = .{{ .url = \"git+{s}#0123456789abcdef0123456789abcdef01234567\", .hash = \"h\" }} }} }}\n", .{remote}) });
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(tmp.dir), .held = &held };
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    const patience: Patience = .{ .low_speed_seconds = 1, .stall = .fromSeconds(5), .backoff = &.{.fromMilliseconds(50)} };
+    try std.testing.expectError(error.UnheldPin, checkWith(&c, "build.zig.zon", ".zig-cache/preflight-pins", patience));
+    const took = started.durationTo(.now(io, .awake)).raw;
+    const said = held.written();
+    errdefer std.debug.print("took {d} ms:\n{s}\n", .{ @divTrunc(took.nanoseconds, std.time.ns_per_ms), said });
+    try std.testing.expect(took.nanoseconds < 10 * std.time.ns_per_s);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    // Both tries reached the remote: a dead answer, not a refused connection, ended each.
+    try std.testing.expectEqual(@as(usize, 2), silent.accepted.load(.acquire).raw());
+    try std.testing.expect(std.mem.find(u8, said, try a.print("pin: aegis: fetching {s} failed, or stalled or slowed past its bound; retry 2/2\n", .{remote})) != null);
+    try std.testing.expect(std.mem.find(u8, said, try a.print("pin: aegis: fetching {s}'s branches and tags failed 2 times", .{remote})) != null);
+}
+
+/// A server that accepts each connection and never answers it, holding it open until the test's
+/// own deadline (`cut`), past which it closes each one it holds: code with no bound of its own
+/// then fails the test, by its time, rather than hanging it.
+pub const Silent = struct {
+    server: aegis.own.Server,
+    held: [8]aegis.own.Stream = undefined,
+    accepted: aegis.Atomic(Connections) = .init(.fromRaw(0)),
+    closed: usize = 0,
+
+    /// The connections the server took, and the index of the next.
+    pub const Connections = aegis.units.Count(enum { connections }, usize);
+
+    pub fn hold(s: *Silent, io: std.Io) std.Io.Cancelable!void {
+        // The one writer of `accepted`: it counts here, and says each count once its stream is held.
+        for (&s.held, 1..) |*slot, count| {
+            slot.* = .init(s.server.borrowMut().accept(io) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                // Nothing more to hold: the test reads how many it took.
+                else => return,
+            });
+            s.accepted.store(.fromRaw(count), .release);
+        }
+    }
+
+    /// Past `deadline`, closes every connection held, and each one after as it comes.
+    pub fn cut(s: *Silent, io: std.Io, deadline: std.Io.Duration) std.Io.Cancelable!void {
+        try std.Io.sleep(io, deadline, .awake);
+        while (true) {
+            s.closeHeld(io);
+            try std.Io.sleep(io, aegis.units.Duration(.millisecond, u32).literal("100ms").toIoDuration(), .awake);
+        }
+    }
+
+    /// Closes what is held and not yet closed: the cutter's, and the test's once both are canceled.
+    pub fn closeHeld(s: *Silent, io: std.Io) void {
+        const accepted = s.accepted.load(.acquire).raw();
+        for (s.held[s.closed..accepted]) |*stream| stream.deinit(io);
+        s.closed = accepted;
+    }
+};

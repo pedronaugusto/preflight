@@ -193,13 +193,21 @@ pub const backoff = [_]std.Io.Duration{ Wait.literal("5s").toIoDuration(), Wait.
 pub const stall = stall_wait.toIoDuration();
 const stall_wait = Wait.literal("60s");
 
+/// How long an attempt that only waits on the network, a git's, may make no progress (its tree
+/// uses no CPU time) before it is ended and tried again. git leaves a connection that never
+/// completes to curl, whose own bound is 300 s: conduit's pinned job 155522968217 waited that
+/// for aegis's remote in `preflight pin`, then failed red, on its first try.
+pub const net_stall = net_stall_wait.toIoDuration();
+const net_stall_wait = Wait.literal("30s");
+
 /// Runs `argv` up to three times, waiting `backoff` on `c.io` between attempts, for a fetch the
-/// network may fail or stall: an attempt that makes no progress for `stall` fails.
+/// network may fail or stall: an attempt that makes no progress for `stall` fails. Each retry
+/// names the command it runs again.
 pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
     for (0..backoff.len + 1) |attempt| {
         within(c, name, argv, stall) catch |err| {
             if (attempt == backoff.len) return err;
-            c.report("preflight: fetch failed or made no progress for {d} s; retry {d}/{d}\n", .{ stall_wait.raw(), attempt + 2, backoff.len + 1 });
+            c.report("preflight: {s} (`{s}`) failed or made no progress for {d} s; retry {d}/{d}\n", .{ name, try std.mem.join(c.a, " ", argv), stall_wait.raw(), attempt + 2, backoff.len + 1 });
             try std.Io.sleep(c.io, backoff[attempt], .awake);
             continue;
         };

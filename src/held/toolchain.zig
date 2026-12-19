@@ -64,15 +64,36 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 /// `at` fetched by `zig` (`zig fetch`, which hashes what it fetched as a package) with
 /// `environ` (this process's where null; its `ZIG_GLOBAL_CACHE_DIR` names the cache Zig keeps
 /// it in): its package hash, or what Zig said on the last of `attempts` tries. A hash is Zig's
-/// answer about the bytes, and never asked again.
-pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, environ: ?*const std.process.Environ.Map) !Fetched {
+/// answer about the bytes, and never asked again. The tries and their waits take `within` at
+/// the most (`fetchSeconds`), each two thirds of it at the most, as packages-fetch's: Zig's
+/// fetch bounds no connection and no read, and a try that waited on one held the job.
+/// Each retry is said to `retries`, where given, naming `at`.
+pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, environ: ?*const std.process.Environ.Map, within: Io.Duration, retries: ?*Io.Writer) !Fetched {
     // A release tree's file is looked for here: `zig fetch` takes a path that is not there for a
     // URL, and says what it makes of that one (`D:\...` has the scheme `D`).
     if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().access(io, at, .{}) catch |err| if (err == error.FileNotFound) return .missing;
     var said: []const u8 = "";
+    const one: Io.Duration = .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
+    const end = Io.Timestamp.now(io, .awake).addDuration(within);
     for (0..attempts) |attempt| {
-        if (attempt != 0) try Io.sleep(io, backoff[attempt - 1], .awake);
-        const ran = try input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch, .none);
+        if (attempt != 0) {
+            // No try is left the time to be made once its wait is over.
+            if (Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= backoff[attempt - 1].nanoseconds) break;
+            if (retries) |w| {
+                try w.print("held-fetch: {s}: {s}\nheld-fetch: try {d}/{d}\n", .{ at, said, attempt + 1, attempts });
+                try w.flush();
+            }
+            try Io.sleep(io, backoff[attempt - 1], .awake);
+        }
+        const left = Io.Timestamp.now(io, .awake).durationTo(end);
+        const limit: Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
+        const ran = input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
+            error.Timeout => {
+                said = try a.print("no answer in {d} s", .{limit.toSeconds()});
+                continue;
+            },
+            else => |e| return e,
+        };
         const hash = std.mem.trim(u8, ran.stdout, " \t\r\n");
         if (ran.term == .exited and ran.term.exited == 0 and isHash(hash)) return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");

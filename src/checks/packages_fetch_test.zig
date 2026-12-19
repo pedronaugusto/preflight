@@ -160,3 +160,29 @@ test "Zig's Maker is compiled before the tries and outside their limit: a cold f
     // The blank build is gone.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/packages-fetch-maker", .{}));
 }
+
+test "the tries' budget starts once Zig's Maker is compiled: a slow compile leaves the tries all of it, and a try with no answer is made again and fetches" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for zig is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // preflight's ci 50426510644: a macOS toolchain job's Maker compile took 94 s of its 150, its
+    // first try no answer in the 56 s left, and no second try was made. Here the Maker takes 3 s
+    // of a 4 s budget; the first try gets no answer, the second fetches at once.
+    const asked = try std.Io.Dir.path.join(a, &.{ root, "asked" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = try a.print(
+        \\#!/bin/sh
+        \\case "$*" in *packages-fetch-maker*) sleep 3; exit 0;; esac
+        \\if [ ! -f '{s}' ]; then touch '{s}'; exec sleep 60; fi
+        \\exit 0
+        \\
+    , .{ asked, asked }), .flags = .{ .permissions = .fromMode(0o755) } });
+    const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "slow" }), "--limit", "2", "--within", "4", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
+    if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: no answer in 2 s\npackages-fetch: try 2/3\n") != null);
+}

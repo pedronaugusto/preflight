@@ -36,8 +36,12 @@ pub fn main(init: std.process.Init) !void {
     const within_seconds = given.within orelse (held.fetchSeconds(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("packages-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{}));
     const within: std.Io.Duration = .fromSeconds(within_seconds);
     const one: std.Io.Duration = given.limit orelse .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
-    const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
     compileMaker(a, io, given.zig, init.environ_map);
+    // From here: the Maker's compile is the job's, not the tries'. Counted from before it, a cold
+    // compile took most of the budget and left the first try what remained and no second one
+    // (preflight's ci 50426510644, a macOS toolchain job: "1 of 3 tries within 150 s: no answer
+    // in 56 s", the Maker's compile the other 94 s).
+    const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
     var said: []const u8 = "";
     var tries: usize = 0;

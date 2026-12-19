@@ -193,6 +193,8 @@ fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
 /// are any (GITHUB_OUTPUT's docs): a package that exports no module has none, and its release
 /// job offers no archive.
 fn apiDocsCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "api_docs")) !void {
+    // The run names the repository and the commit `site.json` gives (`release_data`).
+    c.environ_map = env;
     const written = try checks.pages.apiDocs(c, args.out, args.module);
     if (c.errors != 0) return;
     if (env.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (written) "docs=true\n" else "docs=false\n");
@@ -337,6 +339,8 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // these bytes, as comlink reads them for the editor.
     const config_text: ?[]const u8 = if (try c.exists(args.config)) try c.read(args.config) else null;
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
+    // What a release says of the package (`site.json`): refused at the lint, not first at a release.
+    checks.release_data.check(c, args.config, config);
     if (args.zig_exe) |zig| c.zig = zig;
     // Each stage that runs a build is a phase, as the source checks are (`lint`).
     const log = checks.phases.Log.init(init.environ_map);

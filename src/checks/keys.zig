@@ -11,7 +11,7 @@ pub const preflight = [_][]const u8{
     "test_support",        "glint",             "glint_paths",    "extra_checks",
     "docs",                "layout_exceptions", "function_limit", "function_limits",
     "function_exceptions", "shipped",           "fuzz",           "vendored",
-    "binary",
+    "binary",              "site",
 };
 
 /// The options of `ci/workflow.json`, and keys the planner adds to it as it reads it (from the

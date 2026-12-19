@@ -546,24 +546,35 @@ package that exports no module, a program's, has no API docs: the step says so a
 leaving `api-docs.none` in their place, and its release attaches no archive. The nightly's
 coverage leg leaves its summary as the artifact `preflight-coverage`.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
-latest release's `api-docs.tar.gz`, a release takes the coverage from the last nightly's
-artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
+latest release's `api-docs.tar.gz` and `site.json`, a release takes the coverage from the last
+nightly's artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
 alone before any nightly, coverage alone before any release or for a package with no module;
 none, said and not failed, for such a package before any nightly). The site is `index.html`,
-`docs/<module>/`, `coverage/` (the report, and its `coverage.txt`) and `site.json`, which the
-family's catalogue reads:
+`docs/<module>/`, `coverage/` (the report, and its `coverage.txt`), and at its root the release's
+own data: the `site.json` its docs came with and the nightly's `coverage.json`, each the file the
+Release attaches (below), so a package is described one way wherever it is read. A file that is
+not the schema fails the pages job, naming it.
 
-```json
-{"name": "warp", "version": "0.5.1", "commit": "<the run's commit>",
- "docs": {"path": "docs/", "modules": ["warp"]},
- "coverage": {"path": "coverage/", "lines": {"ran": 9120, "of": 11034}, "branches": {"ran": 6233, "of": 8410}}}
-```
-
-`docs` and `coverage` are null where the site has none yet. The repository's Pages source is
-GitHub Actions (Settings, Pages, Build and deployment), and the `github-pages` environment
-deploys the default branch, as GitHub sets it; the generated caller grants the gate
+The repository's Pages source is GitHub Actions (Settings, Pages, Build and deployment), and
+the `github-pages` environment deploys the default branch, as GitHub sets it; the generated caller grants the gate
 `pages: write` and `id-token: write`, which the pages job alone takes. The pages job counts
 among a run's jobs: a release asks for at most 13 more, a nightly 18.
+
+### A release's data
+
+Each release carries, beside its notes, up to three files at fixed names, at
+`https://github.com/<owner>/<repo>/releases/download/v<version>/<file>` (and
+`releases/latest/download/<file>`): `site.json`, what the package is (name, version, license,
+its pins, its modules, its notes' page); `api-docs.tar.gz`, its API docs, none for a program's
+package; and `coverage.json`, the lines and branches the nightly's tests ran. The source checks
+job writes the first two (`ci-api-docs`) and the nightly's coverage leg the third, each left as
+the run's `release-<file>` artifact, which `bay release` attaches as `<file>`; a nightly writes
+all three, so a release proved by one carries them all. Each has a `schema_version`, which grows
+only when a field is taken away or changes meaning. A package says what it is in
+`ci/preflight.json`, `"site": {"description": ..., "category": ..., "license": ...}`, each
+optional and one line, the license an SPDX expression (`NOASSERTION` where it names none);
+nothing is read from the README or the LICENSE file. The schema is described in
+[docs/release-data.md](docs/release-data.md).
 
 ### Hardened profile
 

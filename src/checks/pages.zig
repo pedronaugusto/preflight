@@ -7,8 +7,9 @@
 //! own tier's part and the other's last one: a nightly takes the docs from the latest release's
 //! archive, a release the coverage from the last nightly's artifact, each through `gh`, the
 //! run's token. A site holds what it has: docs alone where no nightly reported, coverage alone
-//! before any release. The site's root names both in `site.json` (`Site`), which the family's
-//! catalogue reads.
+//! before any release. Its root holds the release's own data (release/data.zig): the
+//! `site.json` its docs came with, and the nightly's `coverage.json` beside it, each the file
+//! a release attaches, so a package is described one way wherever it is read.
 const std = @import("std");
 const hold = @import("hold");
 const warp = @import("warp");
@@ -16,12 +17,13 @@ const src = @import("source.zig");
 const seam = @import("input.zig");
 const coverage = @import("coverage.zig");
 const manifest = @import("manifest.zig");
+const release_data = @import("release/data.zig");
 
 /// Where, under the package's directory, the jobs leave their parts: the docs (`docs_tree`, the
 /// archive `docs_archive`) and the coverage summary (`coverage_summary`).
 pub const directory = ".zig-cache/preflight-pages";
 pub const docs_tree = "api-docs";
-pub const docs_archive = "api-docs.tar.gz";
+pub const docs_archive = release_data.docs_file;
 /// What the docs' part holds in place of the tree where the package exports no module: a
 /// program's package has no API to document, and its release publishes no docs, by design.
 pub const no_docs = "api-docs.none";
@@ -29,8 +31,9 @@ pub const coverage_summary = "coverage.txt";
 /// The nightly's artifact holding its coverage summary, which a release's pages job takes.
 pub const coverage_artifact = "preflight-coverage";
 
-/// The site's own description, its root's `site.json`: what the family's catalogue links.
-pub const Site = struct {
+/// What the site's index shows: the package, its docs and its coverage. Not written: the
+/// site's data is the release's (`release_data`).
+const Shown = struct {
     name: []const u8,
     version: []const u8,
     /// The commit the run published from.
@@ -80,6 +83,8 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !b
         try cwd.createDirPath(c.io, out);
         try cwd.writeFile(c.io, .{ .sub_path = none_path, .data = "the package exports no module (b.addModule): no API docs to publish\n" });
         c.report("api-docs: the package exports no module (b.addModule): no API docs to publish\n", .{});
+        // A release of it still says what the package is, with no module to name.
+        try release_data.writeSiteFile(c, out, &.{});
         return false;
     }
     // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
@@ -104,6 +109,8 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !b
     const archive = try pack(c, into);
     try cwd.writeFile(c.io, .{ .sub_path = archive_path, .data = archive });
     c.report("api-docs: {d} modules in {s}, archived as {s}\n", .{ names.items.len, tree, docs_archive });
+    // What a release says of the package, naming each module's directory in the archive.
+    try release_data.writeSiteFile(c, out, names.items);
     return true;
 }
 
@@ -191,7 +198,8 @@ const site_limit = 256 * 1024 * 1024;
 pub const Tier = enum { release, nightly };
 
 /// `pages`: the site at `out`, from the parts `input` holds (the run's artifacts: the docs tree
-/// or archive, or `no_docs` where the package exports no module; the coverage summary), the
+/// or archive, or `no_docs` where the package exports no module, and the release's
+/// `site.json`; the coverage summary and `coverage.json`), the
 /// other part's last one fetched through `gh` from `repository` where `input` lacks it, and the
 /// package's manifest here for its name and version. `commit` is the run's. Returns whether it
 /// made a site: none where a package with no module to document has no coverage yet either,
@@ -211,7 +219,7 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     try cwd.deleteTree(c.io, out);
     var site_dir = try cwd.createDirPathOpen(c.io, out, .{});
     defer site_dir.close(c.io);
-    var site: Site = .{ .name = try manifest.name(c), .version = try manifest.version(c), .commit = commit, .docs = null, .coverage = null };
+    var site: Shown = .{ .name = try manifest.name(c), .version = try manifest.version(c), .commit = commit, .docs = null, .coverage = null };
     // The docs: the tree a release's run built, else the latest release's archive.
     if (try exists(c, given, docs_tree)) {
         var tree = try given.openDir(c.io, docs_tree, .{ .iterate = true });
@@ -258,7 +266,9 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
         c.fail("pages: nothing to publish: no docs in {s} or from a release, and no coverage summary", .{input});
         return false;
     }
-    try site_dir.writeFile(c.io, .{ .sub_path = "site.json", .data = try src.writeJson(a, site, .{}) });
+    // The release's data, as the Release holds it, each file only once it reads as the schema.
+    if (!try publishData(c, given, site_dir, release_data.site_file)) return false;
+    if (site.coverage != null and !try publishData(c, given, site_dir, release_data.coverage_file)) return false;
     try site_dir.writeFile(c.io, .{ .sub_path = "index.html", .data = try siteIndex(a, site) });
     const docs_said = if (site.docs != null) "published" else if (try exists(c, given, no_docs)) "none (it exports no module)" else "none yet";
     c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, site.version, docs_said, if (site.coverage != null) "published" else "none yet" });
@@ -294,6 +304,32 @@ pub fn deploys(c: *src.Context, repository: []const u8) !bool {
     }
 }
 
+/// `name`, one of the release's data files, from `given` into the site as it is: none where
+/// `given` lacks it, said; false, failed, where it is not the schema's (`release_data`).
+fn publishData(c: *src.Context, given: std.Io.Dir, site_dir: std.Io.Dir, name: []const u8) !bool {
+    if (!try exists(c, given, name)) {
+        c.report("pages: no {s} to publish: no run or release gave one\n", .{name});
+        return true;
+    }
+    const text = try seam.file(c.io, given, name, c.a, .site);
+    checkData(c.a, name, text) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => {
+            c.fail("pages: {s} is not the release data preflight writes ({t})", .{ name, err });
+            return false;
+        },
+    };
+    try site_dir.writeFile(c.io, .{ .sub_path = name, .data = text });
+    return true;
+}
+
+/// Whether `text` reads as `name`'s schema, as a reader of it reads it.
+fn checkData(a: std.mem.Allocator, name: []const u8, text: []const u8) !void {
+    if (std.mem.eql(u8, name, release_data.site_file)) {
+        _ = try release_data.parseSite(a, text);
+    } else _ = try release_data.parseCoverage(a, text);
+}
+
 fn exists(c: *src.Context, dir: std.Io.Dir, path: []const u8) !bool {
     dir.access(c.io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
@@ -302,15 +338,21 @@ fn exists(c: *src.Context, dir: std.Io.Dir, path: []const u8) !bool {
     return true;
 }
 
-/// The latest release's docs archive into `input`, through `gh release download`; none where
-/// the package has no release yet, or its release carries none.
+/// The latest release's docs archive and its `site.json` into `input`, through `gh release
+/// download`; none where the package has no release yet, or its release carries none.
 fn latestDocs(c: *src.Context, repository: []const u8, input: []const u8) !void {
-    const ran = try seam.run(c.a, c.io, .{ .argv = &.{ "gh", "release", "download", "--repo", repository, "--pattern", docs_archive, "--dir", input }, .environ_map = c.environ_map }, .line);
-    if (!@import("conduit").succeeded(ran.term)) c.report("pages: no docs from the latest release ({s})\n", .{std.mem.trim(u8, ran.stderr, " \n")});
+    for ([_]struct { file: []const u8, what: []const u8 }{
+        .{ .file = docs_archive, .what = "docs" },
+        .{ .file = release_data.site_file, .what = release_data.site_file },
+    }) |asset| {
+        const ran = try seam.run(c.a, c.io, .{ .argv = &.{ "gh", "release", "download", "--repo", repository, "--pattern", asset.file, "--dir", input }, .environ_map = c.environ_map }, .line);
+        if (!@import("conduit").succeeded(ran.term)) c.report("pages: no {s} from the latest release ({s})\n", .{ asset.what, std.mem.trim(u8, ran.stderr, " \n") });
+    }
 }
 
-/// The last nightly's coverage summary into `into`: the newest unexpired `coverage_artifact`
-/// of `repository`, through `gh api`; none where no nightly left one.
+/// The last nightly's coverage summary and its `coverage.json` into `into`: the newest
+/// unexpired `coverage_artifact` of `repository`, through `gh api`; none where no nightly left
+/// one.
 fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir) !void {
     const a = c.a;
     const listed = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=1", .{ repository, coverage_artifact }) }, .environ_map = c.environ_map }, .listing);
@@ -335,16 +377,18 @@ fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir) !void
     var buffer: [4096]u8 = undefined;
     var stream: hold.zip.Stream = .init(a, &input, &buffer, .{});
     defer stream.deinit();
+    var summary = false;
     while (try stream.next()) |record| {
-        if (!std.mem.eql(u8, record.entry.name, coverage_summary)) continue;
+        const name = record.entry.name;
+        if (!std.mem.eql(u8, name, coverage_summary) and !std.mem.eql(u8, name, release_data.coverage_file)) continue;
         const text = stream.contents().allocRemaining(a, .limited(site_limit)) catch |err| switch (err) {
             error.ReadFailed => return stream.err() orelse err,
             else => |e| return e,
         };
-        try into.writeFile(c.io, .{ .sub_path = coverage_summary, .data = text });
-        return;
+        try into.writeFile(c.io, .{ .sub_path = name, .data = text });
+        if (std.mem.eql(u8, name, coverage_summary)) summary = true;
     }
-    c.report("pages: the last nightly's coverage artifact holds no {s}\n", .{coverage_summary});
+    if (!summary) c.report("pages: the last nightly's coverage artifact holds no {s}\n", .{coverage_summary});
 }
 
 // --- The pages ------------------------------------------------------------------------------
@@ -372,7 +416,7 @@ fn head(w: *std.Io.Writer, title: []const u8) !void {
 }
 
 /// The site's root: the package, its docs' modules and its coverage's totals.
-fn siteIndex(a: std.mem.Allocator, site: Site) ![]u8 {
+fn siteIndex(a: std.mem.Allocator, site: Shown) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try head(w, site.name);
@@ -570,8 +614,10 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: no docs from the latest release (no assets to download)\n") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: airlock 0.3.0: docs none yet, coverage published\n") != null);
-    const site = try seam.file(io, tmp.dir, "site/site.json", a, .site);
-    try std.testing.expect(std.mem.find(u8, site, "\"docs\":null") != null);
+    // No release carried a site.json either: the site has none, said, and no data of its own.
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: no site.json from the latest release (no assets to download)\n") != null);
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: no site.json to publish: no run or release gave one\n") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site/site.json", .{}));
     try tmp.dir.access(io, "site/coverage/index.html", .{});
 }
 
@@ -590,7 +636,9 @@ test "api-docs of a package that exports no module writes no docs and says so in
     c.held = &held;
     try std.testing.expect(!try apiDocs(&c, out, &.{}));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
-    try std.testing.expectEqualStrings("api-docs: the package exports no module (b.addModule): no API docs to publish\n", held.written());
+    // Off GitHub, no run names the repository and the commit `site.json` gives.
+    try std.testing.expectEqualStrings("api-docs: the package exports no module (b.addModule): no API docs to publish\n" ++
+        "api-docs: site.json not written: no run on GitHub names the repository and the commit\n", held.written());
     try tmp.dir.access(c.io, "pages/" ++ no_docs, .{});
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ docs_archive, .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ docs_tree, .{}));
@@ -599,6 +647,51 @@ test "api-docs of a package that exports no module writes no docs and says so in
     try tmp.dir.writeFile(c.io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
     try std.testing.expect(try apiDocs(&c, out, &.{try a.print("warp={s}", .{try tmp.dir.realPathFileAlloc(c.io, "o/docs_warp", a)})}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ no_docs, .{}));
+}
+
+test "api-docs on a run on GitHub writes site.json beside the docs, naming the modules and the archive, or no archive where the package exports no module" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "package/ci");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .warp, .version = \"0.3.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/ci/preflight.json", .data = "{\"site\": {\"license\": \"MIT\"}}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/CHANGELOG.md", .data = "## [Unreleased]\n\n## [0.3.0] - 2026-12-20\n" });
+    try tmp.dir.createDirPath(io, "o/docs_warp");
+    try tmp.dir.writeFile(io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const out = try std.Io.Dir.path.join(a, &.{ root, "pages" });
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("GITHUB_REPOSITORY", "o/warp");
+    try env.put("GITHUB_SHA", "0123abcd");
+    var held: std.Io.Writer.Allocating = .init(a);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
+    errdefer std.debug.print("{s}\n", .{held.written()});
+
+    try std.testing.expect(try apiDocs(&c, out, &.{try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "docs_warp" })})}));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    const with_docs = try release_data.parseSite(a, try seam.file(io, tmp.dir, "pages/" ++ release_data.site_file, a, .site));
+    try std.testing.expectEqualStrings("warp", with_docs.name);
+    try std.testing.expectEqualStrings("MIT", with_docs.license);
+    try std.testing.expectEqualStrings("2026-12-20", with_docs.released.?);
+    try std.testing.expectEqualStrings("https://github.com/o/warp", with_docs.repository);
+    try std.testing.expectEqualStrings(docs_archive, with_docs.docs.?);
+    try std.testing.expectEqual(@as(usize, 1), with_docs.modules.len);
+    try std.testing.expectEqualStrings("warp/", with_docs.modules[0].docs);
+
+    // A package that exports no module still says what it is, naming no archive: its Release
+    // has none (retrofit 0.1.0's).
+    try std.testing.expect(!try apiDocs(&c, out, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    const text = try seam.file(io, tmp.dir, "pages/" ++ release_data.site_file, a, .site);
+    const without = try release_data.parseSite(a, text);
+    try std.testing.expect(without.docs == null and without.modules.len == 0);
+    try std.testing.expect(std.mem.find(u8, text, "\"docs\"") == null);
 }
 
 test "a release of a package that exports no module publishes its coverage alone, or no site and no failure before any nightly" {
@@ -629,7 +722,26 @@ test "a release of a package that exports no module publishes its coverage alone
     try std.testing.expect(try assemble(&c, .release, in, out, null, "abc"));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: retrofit 0.1.0: docs none (it exports no module), coverage published\n") != null);
-    try std.testing.expect(std.mem.find(u8, try seam.file(io, tmp.dir, "site/site.json", a, .site), "\"docs\":null") != null);
+    // Its data is the release's, as given: site.json naming no docs, and coverage.json beside it.
+    const manifest_text = try seam.file(io, tmp.dir, "package/build.zig.zon", a, .site);
+    const described = try release_data.writeSite(a, try release_data.site(a, manifest_text, .{ .object = &.{} }, null, &.{}, .{ .server = "https://github.com", .repository = "o/retrofit", .commit = "abc" }));
+    var report: coverage.Report = .{};
+    try coverage.merge(a, &report, "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n");
+    const measured = try release_data.writeCoverage(a, try coverage.dataOf(a, report, "abc", "2026-12-20"));
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.site_file, .data = described });
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.coverage_file, .data = measured });
+    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings(described, try seam.file(io, tmp.dir, "site/" ++ release_data.site_file, a, .site));
+    try std.testing.expectEqualStrings(measured, try seam.file(io, tmp.dir, "site/" ++ release_data.coverage_file, a, .site));
+    try std.testing.expect((try release_data.parseSite(a, described)).docs == null);
+    // A site.json that is not the schema is not published: the run fails, naming it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.site_file, .data = "{\"name\": \"retrofit\"}" });
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    c.errors = 0;
+    try tmp.dir.deleteFile(io, "in/" ++ release_data.site_file);
+    try tmp.dir.deleteFile(io, "in/" ++ release_data.coverage_file);
     // A run with neither part, and no record that the package exports none, still fails.
     try tmp.dir.deleteFile(io, "in/" ++ no_docs);
     try tmp.dir.deleteFile(io, "in/" ++ coverage_summary);

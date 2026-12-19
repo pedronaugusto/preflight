@@ -108,6 +108,30 @@ test "a release run offers its API docs' archive alone, which bay release attach
     try contains(step, "          if-no-files-found: error\n");
 }
 
+test "a release's data is offered file by file: site.json by the source checks, docs or none, and coverage.json by the nightly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "gate");
+    // The nightly builds the docs as the release run does, so either run, taken as a release's
+    // proof, offers what bay attaches (src/checks/release/data.zig).
+    const docs = std.mem.find(u8, body, "      - name: API docs\n") orelse return error.MissingDocsStep;
+    const docs_step = body[docs .. std.mem.findPos(u8, body, docs + 1, "      - ") orelse body.len];
+    try contains(docs_step, "        if: (inputs.tier == 'release' || inputs.tier == 'nightly') && matrix.step == 'lint' && steps.suite.outcome == 'success'\n");
+    for ([_]struct { name: []const u8, @"if": []const u8, missing: []const u8 }{
+        // Docs or none: a package that exports no module still says what it is.
+        .{ .name = "release-site.json", .@"if" = "steps.api_docs.outcome == 'success'\n", .missing = "error" },
+        // Only the nightly's coverage leg measures, and only it writes the file.
+        .{ .name = "release-coverage.json", .@"if" = "always() && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'\n", .missing = "ignore" },
+    }) |offer| {
+        const start = std.mem.find(u8, body, try std.mem.concat(arena.allocator(), u8, &.{ "          name: ", offer.name, "\n" })) orelse return error.MissingDataOffer;
+        const from = std.mem.findLast(u8, body[0..start], "      - ") orelse return error.MissingDataOffer;
+        const step = body[from .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
+        try contains(step, try std.mem.concat(arena.allocator(), u8, &.{ "        if: ", offer.@"if" }));
+        try contains(step, try std.mem.concat(arena.allocator(), u8, &.{ "/.zig-cache/preflight-pages/", offer.name["release-".len..], "\n" }));
+        try contains(step, try std.mem.concat(arena.allocator(), u8, &.{ "          if-no-files-found: ", offer.missing, "\n" }));
+    }
+}
+
 test "the pages job uploads a site only where it assembled one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -93,6 +93,19 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
             std.debug.print("expected `{s}` in: {s}\n", .{ named, refused.stderr });
             return error.TestExpectedNamed;
         };
+    // An asset that holds anything but the runner's programs is refused by name: none of its
+    // entries gains the executable bit Zig's copy dropped.
+    try release(tmp.dir, a, "v9.9.8", "linux", &.{ .{ "preflight", "the checks" }, .{ "notes.txt", "notes" } });
+    const stray_at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.8", "linux");
+    const stray = switch (try held.fetch(std.testing.io, a, try zig(a), stray_at, null, fetch_budget, null)) {
+        .hash => |hash| hash,
+        .missing, .failed => return error.TestUnexpectedResult,
+    };
+    try tmp.dir.deleteTree(std.testing.io, ".preflight-bin");
+    const strayed = try fetchJob(a, root, "linux", try a.print("{{\"tag\":\"v9.9.8\",\"hashes\":{{\"linux\":\"{s}\"}}}}", .{stray}));
+    try std.testing.expectEqual(@as(u8, 1), strayed.term.exited);
+    try std.testing.expect(std.mem.find(u8, strayed.stderr, "holds `notes.txt`, which is none of linux's programs (bay, preflight, preflight-vm, preflight-vm-init-riscv64-linux, preflight-vm-init-x86_64-freebsd): refused") != null);
+    if (comptime std.Io.File.Permissions.has_executable_bit) try std.testing.expect((try tmp.dir.statFile(std.testing.io, ".preflight-bin/linux/notes.txt", .{})).permissions.toMode() & 0o111 == 0);
     // A runner the record lacks is refused by name, nothing fetched.
     const unrecorded = try fetchJob(a, root, "macos", record);
     try std.testing.expectEqual(@as(u8, 1), unrecorded.term.exited);
@@ -194,7 +207,12 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             const directory = (try toolchain_name.parse(label)).runner.directory();
             const installed = try std.Io.Dir.path.join(a, &.{ "built", ".preflight-bin", directory });
             try tmp.dir.createDirPath(io, installed);
-            for ([_][]const u8{ "preflight", "bay" }) |program| try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ installed, program }), .data = label });
+            // Each program a script that says its label, run where this machine's lands; and a
+            // Maker the toolchain job joined beside them, which the asset leaves out.
+            const runner = (try toolchain_name.parse(label)).runner;
+            const said = try a.print("#!/bin/sh\necho {s}\n", .{label});
+            for (runner.programs()) |program| try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ installed, program }), .data = said, .flags = .{ .permissions = .executable_file } });
+            try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ installed, "zig-maker.machine" }), .data = "a machine" });
             var env: std.process.Environ.Map = .init(a);
             try env.put("RUNNER", label);
             try env.put("RUNNER_TEMP", temp);
@@ -220,7 +238,14 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             try env.put("HELD", try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"}}}}", .{ label, hash }));
             const fetched = try std.Io.Dir.path.join(a, &.{ root, "fetched" });
             _ = try runStep(a, action, "zig run .preflight/src/held_fetch.zig -- ", test_options.held_fetch, &.{ "--zig", try zig(a), "--from", releases, "--cache", cache.path }, fetched, &env);
-            for ([_][]const u8{ "preflight", "bay" }) |program| try std.testing.expectEqualStrings(label, try tmp.dir.readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, program }), a, .limited(64)));
+            // Zig's copy of the asset keeps no mode: each program is executable again, and the
+            // Maker beside them never travelled.
+            for (runner.programs()) |program| {
+                const at = try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, program });
+                try std.testing.expectEqualStrings(said, try tmp.dir.readFileAlloc(io, at, a, .limited(64)));
+                if (comptime std.Io.File.Permissions.has_executable_bit) try std.testing.expect((try tmp.dir.statFile(io, at, .{})).permissions.toMode() & 0o111 == 0o111);
+            }
+            try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, "zig-maker.machine" }), .{}));
             // This machine's: carried to a job, whose path holds its programs, built or fetched.
             if (!std.mem.eql(u8, directory, toolchain_name.Runner.host.directory())) continue;
             on_path = true;
@@ -232,7 +257,14 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
                 try std.Io.Dir.cwd().createDirPath(io, into);
                 _ = try runStep(a, prebuilt, "zig run .preflight/src/carry.zig -- unpack ", test_options.carry, &.{}, into, &env);
                 const programs = std.mem.trim(u8, try std.Io.Dir.cwd().readFileAlloc(io, github_path, a, .limited(4096)), "\r\n");
-                try std.testing.expectEqualStrings(label, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ programs, "preflight" }), a, .limited(64)));
+                const preflight = try std.Io.Dir.path.join(a, &.{ programs, runner.programs()[1] });
+                try std.testing.expectEqualStrings(said, try std.Io.Dir.cwd().readFileAlloc(io, preflight, a, .limited(64)));
+                // The job runs it: where a file has an executable bit, the program has it, built
+                // or taken from the release.
+                if (comptime !std.Io.File.Permissions.has_executable_bit) continue;
+                const ran = try seam.build(a, io, .{ .argv = &.{preflight} });
+                try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+                try std.testing.expectEqualStrings(try a.print("{s}\n", .{label}), ran.stdout);
             }
         }
     }

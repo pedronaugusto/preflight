@@ -4,7 +4,8 @@
 //! directory), refuses it unless its package hash is the one the caller records (`--record`,
 //! the caller's `held-toolchain`, as `generate` wrote it from ci/workflow.json), naming the
 //! asset, the release and both hashes, and unpacks it into the runner's directory under `bin`,
-//! where a build of it installs its programs (`toolchain_name.zig`). `held/toolchain.zig` holds
+//! where a build of it installs its programs (`toolchain_name.zig`), each executable, and
+//! refuses an entry that is none of them. `held/toolchain.zig` holds
 //! the names. Std alone: run with `zig run` before any of preflight's dependencies is fetched.
 const std = @import("std");
 const held = @import("held/toolchain.zig");
@@ -48,8 +49,11 @@ pub fn main(init: std.process.Init) !void {
         .failed => |said| fail("held-fetch: {s} could not be fetched within {d} s, {d} tries at the most: {s}\n", .{ at, within_seconds, held.attempts, said }),
     };
     if (!std.mem.eql(u8, hash, recorded)) fail("held-fetch: {s}\n", .{try held.refusal(a, given.runner, record.tag, at, hash, recorded)});
-    held.unpack(io, a, cache, hash, into) catch |err|
-        fail("held-fetch: {s} is fetched, and Zig's copy in {s} could not be unpacked into {s}: {t}\n", .{ at, cache, into, err });
+    switch (held.unpack(io, a, cache, hash, into, label.runner) catch |err|
+        fail("held-fetch: {s} is fetched, and Zig's copy in {s} could not be unpacked into {s}: {t}\n", .{ at, cache, into, err })) {
+        .programs => {},
+        .stray => |name| fail("held-fetch: {s} holds `{s}`, which is none of {s}'s programs ({s}): refused, a release's asset holds its runner's programs alone\n", .{ at, name, given.runner, try std.mem.join(a, ", ", label.runner.programs()) }),
+    }
     var buffer: [256]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &buffer);
     try stdout.interface.print("held-fetch: {s} of preflight {s}, {s}, in {s}\n", .{ try held.assetName(a, given.runner), record.tag, hash, into });

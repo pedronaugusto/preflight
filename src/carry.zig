@@ -4,8 +4,8 @@
 //! that keeps each file's mode and time, and `--path` puts this runner's programs
 //! (`<into>/<runner>`) on the job's path (GITHUB_PATH). `pack` writes a gzip when `out` ends in
 //! `.gz`, and `release` packs the toolchain `runner` (`<runner>-zig-<version>`) names, its
-//! directory under `bin`, as the asset a release carries it in, which `zig fetch` takes by its
-//! package hash (`toolchain_name.zig` names both).
+//! programs in its directory under `bin` and nothing else there, as the asset a release carries
+//! it in, which `zig fetch` takes by its package hash (`toolchain_name.zig` names all three).
 //! Std alone: run with `zig run` before any of preflight's programs can be, and before
 //! any of its dependencies is fetched.
 const std = @import("std");
@@ -26,8 +26,8 @@ pub fn main(init: std.process.Init) !void {
         const label = toolchain_name.parse(args[3]) catch |err| fail("carry: `{s}` names no runner's toolchain ({t})\n", .{ args[3], err });
         const from = try std.Io.Dir.path.join(a, &.{ args[2], label.runner.directory() });
         const out = try std.Io.Dir.path.join(a, &.{ args[4], try toolchain_name.asset(a, args[3]) });
-        const count = pack(io, a, cwd, from, out) catch |err| fail("carry: {s} could not be packed into {s}: {t}\n", .{ from, out, err });
-        try say(io, "carry: {s}: {d} files of {s}\n", .{ out, count, from });
+        const count = packNamed(io, a, cwd, from, out, label.runner.programs()) catch |err| fail("carry: {s}'s programs ({s}) could not be packed into {s}: {t}\n", .{ from, try std.mem.join(a, ", ", label.runner.programs()), out, err });
+        try say(io, "carry: {s}: {d} programs of {s}\n", .{ out, count, from });
     } else if (std.mem.eql(u8, args[1], "unpack") and (args.len == 4 or (args.len == 5 and std.mem.eql(u8, args[4], "--path")))) {
         unpack(io, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be unpacked into {s}: {t}\n", .{ args[2], args[3], err });
         if (args.len == 5) {
@@ -51,7 +51,22 @@ pub fn pack(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, from: []const u8,
         // A tar names its members with `/`, whatever the system.
         if (entry.kind == .file) try names.append(a, try std.mem.replaceOwned(u8, a, entry.path, std.Io.Dir.path.sep_str, "/"));
     }
-    std.mem.sort([]const u8, names.items, {}, lessThan);
+    return packFiles(io, a, dir, source, names.items, out);
+}
+
+/// `programs` of `from`, each a file there, as the tar `out` and nothing else of `from`: a
+/// release's asset, which holds a runner's programs alone, so that each may be made executable
+/// where it is taken. The toolchain job may have joined a Maker to `from` before (zig.yml),
+/// which stays out. A program `from` lacks is refused, `error.FileNotFound`.
+pub fn packNamed(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, from: []const u8, out: []const u8, programs: []const []const u8) !usize {
+    var source = try dir.openDir(io, from, .{});
+    defer source.close(io);
+    return packFiles(io, a, dir, source, programs, out);
+}
+
+fn packFiles(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, source: std.Io.Dir, given: []const []const u8, out: []const u8) !usize {
+    const names = try a.dupe([]const u8, given);
+    std.mem.sort([]const u8, names, {}, lessThan);
     if (std.Io.Dir.path.dirname(out)) |parent| try dir.createDirPath(io, parent);
     const file = try dir.createFile(io, out, .{});
     defer file.close(io);
@@ -62,7 +77,7 @@ pub fn pack(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, from: []const u8,
     var compress: std.compress.flate.Compress = if (gzip) try .init(&writer.interface, window, .gzip, .default) else undefined;
     var tar: std.tar.Writer = .{ .underlying_writer = if (gzip) &compress.writer else &writer.interface };
     var contents: [64 * 1024]u8 = undefined;
-    for (names.items) |name| {
+    for (names) |name| {
         const path = try std.mem.replaceOwned(u8, a, name, "/", std.Io.Dir.path.sep_str);
         const member = try source.openFile(io, path, .{});
         defer member.close(io);
@@ -73,7 +88,7 @@ pub fn pack(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, from: []const u8,
     try tar.finishPedantically();
     if (gzip) try compress.finish();
     try writer.interface.flush();
-    return names.items.len;
+    return names.len;
 }
 
 /// A file's mode as a tar keeps it: its own where the system has one, else a plain file's.

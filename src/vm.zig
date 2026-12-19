@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const configure = @import("configure.zig");
 const held = @import("held.zig");
 const Tool = @import("tool.zig").Tool;
+const toolchain_name = @import("toolchain_name.zig");
 
 /// How many times slower a test runs on the machine than on the host, at most:
 /// QEMU translates every instruction of a whole system, on one host thread per
@@ -31,13 +32,13 @@ pub const Programs = union(enum) {
 };
 
 /// preflight-vm's name in the toolchain.
-pub const runner_name = "preflight-vm";
+pub const runner_name = toolchain_name.vm_host;
 
 /// `kind`'s machine's first process's name in the toolchain.
 pub fn guestName(kind: Kind) []const u8 {
     return switch (kind) {
-        .riscv64_linux => "preflight-vm-init-riscv64-linux",
-        .x86_64_freebsd => "preflight-vm-init-x86_64-freebsd",
+        .riscv64_linux => toolchain_name.vm_guests[0],
+        .x86_64_freebsd => toolchain_name.vm_guests[1],
     };
 }
 

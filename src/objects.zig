@@ -29,7 +29,9 @@ const Tool = @import("tool.zig").Tool;
 /// test calls, behind a branch on the target (a `@compileError` for Windows), failed first in
 /// a consumer's build. `tool`, preflight's program, lists the declarations the root leaves
 /// unnamed (`preflight poisoned`).
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, tool: ?Tool = null };
+/// `analysis_runner` is the test runner a target with no operating system compiles the tests
+/// with (src/runner/analysis.zig): one that names each test and needs no system.
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, tool: ?Tool = null };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
@@ -37,16 +39,16 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
     // compares the two as text.
     const program = steps.program.dupe(b.graph);
-    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = program, .semantic = steps.semantic };
+    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = program, .analysis_runner = steps.analysis_runner, .semantic = steps.semantic };
     projection.collect(tests, links);
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .debug = true, .semantic = steps.semantic };
+        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic };
         debug.collect(bench, links);
     }
-    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .libc = true, .semantic = steps.semantic };
+    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
         const object = b.addObject(.{ .name = "ci-root", .root_module = projection.module(module) });
@@ -63,7 +65,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         const target = module.resolved_target orelse continue;
         const projected = projection.module(module);
         const api = compiled_roots.apiModule(b, tool, &.{projected}, compiled_roots.reachedBy(b, projected), target, module.optimize orelse .debug, null);
-        const object = std.Build.Step.Compile.create(b, .{ .name = "ci-api", .root_module = api, .kind = .test_obj });
+        const object = b.addObject(.{ .name = "ci-api", .root_module = api });
         objects.dependOn(&object.step);
     };
 }
@@ -74,6 +76,8 @@ const Projection = struct {
     sdk: ?[]const u8,
     /// The source of preflight's own program, which a run of it brings into no projection.
     program: std.Build.LazyPath,
+    /// The runner a freestanding target's tests compile with (`Steps.analysis_runner`).
+    analysis_runner: std.Build.LazyPath,
     /// Compile every module in Debug, whatever the graph asks.
     debug: bool = false,
     /// Link libc in every module: the tests alone, each where Zig ships the
@@ -137,12 +141,16 @@ const Projection = struct {
 
     fn artifact(p: *Projection, original: *std.Build.Step.Compile) *std.Build.Step.Compile {
         if (p.artifacts.get(original)) |object| return object;
+        const root_module = p.module(original.root_module);
+        // A target with no system has no runner that runs tests: its tests are named by one that
+        // needs none (`Steps.analysis_runner`), and analyzed.
+        const freestanding = if (root_module.resolved_target) |target| target.result.os.tag == .freestanding else false;
         const object = std.Build.Step.Compile.create(original.step.owner, .{
             .name = if (p.libc) p.b.fmt("{s}-libc", .{original.name}) else original.name,
-            .root_module = p.module(original.root_module),
+            .root_module = root_module,
             .kind = if (original.kind.isTest()) .test_obj else .obj,
             .filters = original.filters,
-            .test_runner = original.test_runner,
+            .test_runner = if (original.kind.isTest() and freestanding) .{ .path = p.analysis_runner, .mode = .simple } else original.test_runner,
             .use_llvm = original.use_llvm,
             .use_lld = original.use_lld,
             .zig_lib_dir = original.zig_lib_dir,

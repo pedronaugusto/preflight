@@ -12,7 +12,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },
     .{ .name = "fuzz calls", .patterns = &.{"src/fuzz/calls.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/runner/printed.zig", "src/whole.zig" } },
-    .{ .name = "test runner", .patterns = &.{ "src/runner/input.zig", "src/runner/tree.zig", "src/runner/dispatch.zig", "src/runner/debug_io.zig", "src/runner.zig", "src/bounded.zig", "src/bound.zig" } },
+    .{ .name = "test runner", .patterns = &.{ "src/runner/input.zig", "src/runner/tree.zig", "src/runner/dispatch.zig", "src/runner/debug_io.zig", "src/runner.zig", "src/runner/analysis.zig", "src/bounded.zig", "src/bound.zig" } },
     .{ .name = "test machine", .patterns = &.{ "src/vm/input.zig", "src/vm/freebsd/input.zig", "src/vm/account.zig", "src/vm/identity.zig", "src/vm/cpu.zig", "src/vm/cpio.zig", "src/vm/iso9660.zig", "src/vm/gzip.zig", "src/vm/guest.zig", "src/vm/freebsd/tree.zig", "src/vm/freebsd/guest.zig", "src/vm/freebsd.zig", "src/vm/ending.zig", "src/vm/host.zig" } },
     .{ .name = "build helper", .patterns = &.{ "src/build/input.zig", "src/package_listing.zig", "src/vm.zig", "src/held.zig", "src/configure.zig", "src/bench.zig", "src/fuzz.zig", "src/hardened.zig", "src/coverage.zig", "src/apidocs.zig", "src/record.zig", "src/parts.zig", "src/dealt.zig", "src/compiling.zig", "src/objects.zig", "src/compiled.zig", "src/consumer.zig", "src/plain.zig", "src/owned.zig", "src/nested.zig", "src/tool.zig", "src/runs.zig", "src/recording.zig", "src/own_options.zig", "src/build.zig" } },
     .{ .name = "checks", .patterns = &.{ "src/checks/*.zig", "src/checks/glint/*.zig" } },
@@ -27,7 +27,7 @@ pub const layers: []const gantry.rules.Layer = &.{
 };
 pub const required = [_][]const u8{ "src/main.zig", "src/structure.zig", "src/build.zig", "src/runner.zig", "src/order.zig", "src/timings.zig", "src/watchdog.zig" };
 /// Roots a build compiles; nothing imports them.
-pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig", "src/held_fetch.zig", "src/packages_fetch.zig", "src/published_fetch.zig" };
+pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/runner/analysis.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig", "src/held_fetch.zig", "src/packages_fetch.zig", "src/published_fetch.zig" };
 /// The modules the build helper injects into a package's test binaries.
 pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "preflight_order", .path = "src/order.zig" },

@@ -105,7 +105,7 @@ const Roots = struct {
             const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
             for (r.tests.items) |known| if (known.alike(test_root)) return;
             r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
-            r.root(compile.name, compile.step.owner, compile.root_module, compile.filters, compile.test_runner);
+            r.root(compile.name, compile.step.owner, compile.root_module, .test_obj, compile.filters, compile.test_runner);
             return;
         }
         for (step.dependencies.items) |dependency| r.collect(dependency);
@@ -130,11 +130,13 @@ const Roots = struct {
         for (step.dependencies.items) |dependency| r.artifacts(package, dependency);
     }
 
-    fn root(r: *Roots, name: []const u8, owner: *std.Build, root_module: *std.Build.Module, filters: []const []const u8, test_runner: ?std.Build.Step.Compile.TestRunner) void {
+    /// A test's root is compiled as its test object (`kind` test_obj), an API root as a plain
+    /// object (obj), its declarations named at compile time (`api_source`).
+    fn root(r: *Roots, name: []const u8, owner: *std.Build, root_module: *std.Build.Module, kind: std.Build.Step.Compile.Kind, filters: []const []const u8, test_runner: ?std.Build.Step.Compile.TestRunner) void {
         const object = std.Build.Step.Compile.create(owner, .{
             .name = r.b.fmt("{s}-compiled", .{name}),
             .root_module = r.detached(root_module),
-            .kind = .test_obj,
+            .kind = kind,
             .filters = filters,
             .test_runner = test_runner,
             .use_llvm = false,
@@ -239,7 +241,7 @@ const Roots = struct {
     /// by default: the DWARF is what glint reads.
     fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
         const api_module = apiModule(r.b, r.tool, group.roots.items, group.reached.items, target, group.optimize, false);
-        r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, &.{}, null);
+        r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, .obj, &.{}, null);
     }
 
     /// The build scripts as Zig's configurer compiles them, compiled again as one object for the
@@ -729,7 +731,9 @@ pub fn reachedBy(b: *std.Build, module: *std.Build.Module) []const *std.Build.Mo
 /// The generated API root, after the line declaring `roots`, the modules imported as
 /// `reached0`, `reached1` and on: each public declaration of each named, so Zig compiles it,
 /// and of each public container reached through them, at any depth; one `poisoned` lists left
-/// unnamed.
+/// unnamed. They are named in a container's `comptime` block, so the root compiles as a plain
+/// object: a test's object would hold Zig's test runner, its start code and what it calls,
+/// which a freestanding target refuses whatever the package declares.
 const api_source =
     \\const std = @import("std");
     \\const poisoned = @import("poisoned").names;
@@ -779,11 +783,11 @@ const api_source =
     \\    }
     \\}
     \\
-    \\test {
+    \\comptime {
     \\    @setEvalBranchQuota(100_000_000);
-    \\    inline for (comptime closure(&roots)) |T| {
-    \\        inline for (comptime std.meta.declarations(T)) |name| {
-    \\            if (comptime refused(T, name)) continue;
+    \\    for (closure(&roots)) |T| {
+    \\        for (std.meta.declarations(T)) |name| {
+    \\            if (refused(T, name)) continue;
     \\            switch (@typeInfo(@TypeOf(@field(T, name)))) {
     \\                // Nothing to compile: a type is reached as a container above.
     \\                .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn => {},

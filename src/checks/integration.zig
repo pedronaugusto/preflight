@@ -1861,6 +1861,52 @@ test "the semantic check analyzes each public module's API: a public function no
     }
 }
 
+test "the semantic check passes a freestanding target: the API root is an object and the tests are named by a runner that needs no system, both analyzed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // cloak's wasm32-freestanding check: the API root compiled as a test's object held Zig's
+    // test runner, and the package's tests held preflight's, whose threaded Io, stdout and
+    // process arguments std has none of with no system, whatever the package declares.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\pub const Counter = struct {
+        \\    count: u32 = 0,
+        \\    pub fn add(c: *Counter, n: u32) void {
+        \\        c.count += n;
+        \\    }
+        \\};
+        \\pub fn twice(n: u32) u32 {
+        \\    return n * 2;
+        \\}
+        \\
+    });
+    for ([_][]const u8{ "debug", "small" }) |optimize| {
+        const result = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dtarget=wasm32-freestanding", try a.print("-Doptimize={s}", .{optimize}), "-Dci-lint=false", "-Dci-semantic=true" });
+        if (!command.succeeded(result)) std.debug.print("{s}:\n{s}\n", .{ optimize, result.stderr });
+        try std.testing.expect(command.succeeded(result));
+    }
+    // Its tests are analyzed for the target all the same, by a runner that needs no system: one
+    // refused there fails the check.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\pub fn twice(n: u32) u32 {
+        \\    return n * 2;
+        \\}
+        \\test "twice" {
+        \\    if (@import("builtin").os.tag == .freestanding) @compileError("a test analyzed with no system");
+        \\    _ = twice(2);
+        \\}
+        \\
+    });
+    const refused = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dtarget=wasm32-freestanding", "-Doptimize=debug", "-Dci-lint=false", "-Dci-semantic=true" });
+    if (command.succeeded(refused) or std.mem.find(u8, refused.stderr, "a test analyzed with no system") == null) std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(!command.succeeded(refused));
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "a test analyzed with no system") != null);
+}
+
 test "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

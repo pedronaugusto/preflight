@@ -633,14 +633,17 @@ jobs:
       # The package's site's parts (`preflight pages`), each its job's artifact for the run's
       # pages job: the release tier's API docs, built in its source checks job once they pass
       # (`ci-api-docs`), and the nightly's coverage summary, which its Linux release legs job's
-      # coverage leg writes. The docs' archive is also offered alone, `release-api-docs.tar.gz`,
-      # which `bay release` attaches to the tag's GitHub Release as `api-docs.tar.gz`: the file
-      # a nightly's pages job takes from the latest release. A package that exports no module
-      # has no docs (the step's docs output false): its part says so (`api-docs.none`), and it
-      # offers no archive.
+      # coverage leg writes. A release's data (src/checks/release/data.zig, docs/release-data.md)
+      # is offered file by file, each `release-<file>` artifact a zip of that one file, which
+      # `bay release` attaches to the tag's GitHub Release as `<file>`: the docs' archive
+      # (`api-docs.tar.gz`, the file a nightly's pages job takes from the latest release) and
+      # `site.json` from the source checks, `coverage.json` from the nightly's coverage leg. The
+      # nightly builds the docs too, so any run bay takes as a release's proof offers them. A
+      # package that exports no module has no docs (the step's docs output false): its part says
+      # so (`api-docs.none`), and it offers no archive, though its `site.json` still.
       - name: API docs
         id: api_docs
-        if: inputs.tier == 'release' && matrix.step == 'lint' && steps.suite.outcome == 'success'
+        if: (inputs.tier == 'release' || inputs.tier == 'nightly') && matrix.step == 'lint' && steps.suite.outcome == 'success'
         timeout-minutes: 10
         continue-on-error: ${{ matrix.advisory == true }}
         working-directory: ${{ matrix.directory || inputs.working-directory }}
@@ -651,7 +654,7 @@ jobs:
           PREFLIGHT_SETUP: ${{ matrix.setup }}
         run: preflight run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.api_docs.outcome == 'success'
+        if: inputs.tier == 'release' && steps.api_docs.outcome == 'success'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
@@ -671,12 +674,36 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.api_docs.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          name: release-site.json
+          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/site.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
           name: preflight-coverage
-          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/coverage.txt
+          # The summary the site's report is made from, and the release data beside it, which a
+          # release's pages job publishes as the nightly left it.
+          path: |
+            ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/coverage.txt
+            ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/coverage.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          name: release-coverage.json
+          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/coverage.json
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90

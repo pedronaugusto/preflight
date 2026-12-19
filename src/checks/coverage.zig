@@ -12,11 +12,14 @@
 //! where it ran in any.
 const std = @import("std");
 const aegis = @import("aegis");
+const strand = @import("strand");
+const almanac = @import("almanac");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const budget = @import("budget.zig");
 const instrument = @import("instrument.zig");
 const matrix = @import("matrix.zig");
+const release_data = @import("release/data.zig");
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
 
@@ -388,6 +391,8 @@ pub fn reportDumps(c: *src.Context, package: []const u8, dumps: []const u8, pass
     try std.Io.Dir.cwd().createDirPath(c.io, site);
     const out = try std.Io.Dir.path.join(gpa, &.{ site, "coverage.txt" });
     try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = out, .data = text.written() });
+    // What a release offers its readers of the coverage, beside the site's summary.
+    try writeDataFile(c, site, whole);
     try print(c, std.Io.Dir.path.basename(root), &whole);
     c.report("coverage: {d} runs read; the site's summary is {s}\n", .{ runs, out });
     if (!passed) c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
@@ -397,6 +402,45 @@ pub fn reportDumps(c: *src.Context, package: []const u8, dumps: []const u8, pass
 fn compiledOnly(build: []const []const u8) bool {
     for (build) |arg| if (std.mem.eql(u8, arg, matrix.compile_only_flag ++ "=true")) return true;
     return false;
+}
+
+/// The package's `coverage.json`: `report`'s files and totals, measured at `commit` on `date`.
+pub fn dataOf(a: std.mem.Allocator, report: Report, commit: []const u8, date: []const u8) !release_data.Coverage {
+    const paths = try a.dupe([]const u8, report.files.keys());
+    std.mem.sort([]const u8, paths, {}, pathBefore);
+    const files = try a.alloc(release_data.Coverage.File, paths.len);
+    for (paths, files) |path, *row| {
+        const measured = report.files.get(path).?;
+        row.* = .{ .path = path, .lines = dataCount(lines(measured)), .branches = dataCount(branches(measured)) };
+    }
+    const whole = totals(report);
+    return .{
+        .schema_version = release_data.schema_version,
+        .commit = commit,
+        .date = date,
+        .totals = .{ .lines = dataCount(whole.lines), .branches = dataCount(whole.branches) },
+        .files = files,
+    };
+}
+
+fn dataCount(tally: Tally) release_data.Coverage.Count {
+    return .{ .covered = tally.ran, .total = tally.of };
+}
+
+fn pathBefore(_: void, x: []const u8, y: []const u8) bool {
+    return std.mem.lessThan(u8, x, y);
+}
+
+/// `coverage.json` in `directory`, of `report`, from the run's environment (`GITHUB_SHA`) and
+/// today's date: a run elsewhere has no commit to name, and writes none, saying so.
+pub fn writeDataFile(c: *src.Context, directory: []const u8, report: Report) !void {
+    const commit = if (c.environ_map) |env| env.get("GITHUB_SHA") orelse "" else "";
+    if (commit.len == 0) {
+        c.report("coverage: {s} not written: GITHUB_SHA names the commit, which a run on GitHub sets\n", .{release_data.coverage_file});
+        return;
+    }
+    const made = try dataOf(c.a, report, commit, try release_data.day(c.a, almanac.now(c.io)));
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ directory, release_data.coverage_file }), .data = try release_data.writeCoverage(c.a, made) });
 }
 
 test "a coverage build that compiles apart reports nothing, and one that runs reports" {
@@ -460,4 +504,21 @@ test "summaries merge as one: a line or branch ran where it ran in any, and a su
     for ([_][]const u8{ "", "preflight coverage 2\n", summary_header ++ "L 1 1\n", summary_header ++ "F x\nL 1 2\n", summary_header ++ "F x\nB 1 2\n", summary_header ++ "F x\nQ 1\n" }) |bad| {
         try std.testing.expectError(error.InvalidSummary, merge(a, &merged, bad));
     }
+}
+
+test "coverage.json holds the totals and each file's lines and branches, in order, and reads back as written" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var report: Report = .{};
+    try merge(a, &report, "preflight coverage 1\nF src/b.zig\nL 1 1\nL 2 0\nB 3 5 0 1\nB 3 9 1 0\nF src/a.zig\nL 7 1\n");
+    const made = try dataOf(a, report, "0123abcd", "2026-12-19");
+    try std.testing.expectEqual(@as(usize, 2), made.files.len);
+    try std.testing.expectEqualStrings("src/a.zig", made.files[0].path);
+    try std.testing.expectEqual(release_data.Coverage.Count{ .covered = 2, .total = 3 }, made.totals.lines);
+    try std.testing.expectEqual(release_data.Coverage.Count{ .covered = 1, .total = 2 }, made.totals.branches);
+    try std.testing.expectEqual(release_data.Coverage.Count{ .covered = 1, .total = 2 }, made.files[1].lines);
+    const text = try release_data.writeCoverage(a, made);
+    try std.testing.expectEqualDeep(made, try release_data.parseCoverage(a, text));
+    try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(release_data.Coverage, a, text, .{}, .{}));
 }

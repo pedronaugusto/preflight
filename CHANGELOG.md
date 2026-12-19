@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- A package's Pages site describes it with the release's own data, not a schema of the site's: its root holds the `site.json` its docs came with and the nightly's `coverage.json`, as the Release attaches them, and a file that does not read as their schema fails the pages job. The site's earlier `site.json` (`name`, `version`, `commit`, `docs: {path, modules}`, `coverage: {path, lines, branches}`) is gone; nothing read it.
+
+### Added
+
+- A release's data (docs/release-data.md): `site.json`, what the package is (name, version, `minimum_zig_version`, license, repository, category, its pins in the manifest's order, its modules and their directories in the docs' archive, the CHANGELOG's date for the version, the commit, its notes' page), beside `api-docs.tar.gz`, and the nightly's `coverage.json` (lines and branches, in total and per file). The source checks job writes `site.json` with the docs, a program's package too, its `docs` absent; the nightly's coverage leg writes `coverage.json`. Each is offered as the run's `release-<file>` artifact, which `bay release` attaches as `<file>`, and the nightly builds the docs as the release run does, so a release proved by either carries them. Each file has a `schema_version`, which grows only when a field is taken away or changes meaning.
+- `site` in `ci/preflight.json`: `description`, `category` and `license` (an SPDX expression, `NOASSERTION` where it names none), each optional and one line, refused by the lint by name otherwise. Nothing is read from the README or the LICENSE file.
+
 ## [0.21.2] - 2026-12-20
 
 ### Fixed

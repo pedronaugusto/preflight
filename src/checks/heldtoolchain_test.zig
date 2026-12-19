@@ -565,9 +565,8 @@ test "a release that holds no asset by the toolchain's name stops generate in on
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
-    // v0.20.0's release carries its toolchains by runner alone (`toolchain-linux.tar.gz`); a
-    // newer preflight generating for a package still pinned to it (a workspace's) asks for the
-    // name its Zig is in.
+    // A release that names its toolchain by runner alone (`toolchain-linux.tar.gz`) holds none
+    // by the name generate asks for, the runner's and its Zig's.
     try release(tmp.dir, a, "v0.20.0", "linux", &.{.{ "preflight", "linux" }});
     var c = try package(tmp.dir, a, "?ref=v0.20.0#" ++ commit, "{}\n");
     var said: std.Io.Writer.Allocating = .init(a);

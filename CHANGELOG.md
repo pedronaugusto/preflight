@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-19
+
 ### Fixed
 
 - A package pinned to a preflight release by its tag runs the release's toolchain again: its jobs refused every program, `.preflight-bin/linux/preflight: Permission denied` (parallax's pinned job 155708443687). The release's asset holds each program executable, but the toolchain job unpacks Zig's own copy of it, `p/<hash>.tar.gz` in Zig's cache, which Zig 0.17 writes with no file's mode. The toolchain job now gives each program its executable bit as it unpacks, and refuses an asset entry that is none of the runner's programs, naming it, so nothing else gains the bit. `carry release` packs the runner's programs and nothing else (each runner's are named once, in `toolchain_name.zig`), and refuses a toolchain that lacks one; a Maker the job joined beside them stays out of the asset.

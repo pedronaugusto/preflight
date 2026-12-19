@@ -13,7 +13,7 @@ prove raw-pointer lifetimes.
 ## Install
 
 Requires Zig 0.17. Add preflight as a development dependency with bay at a release tag,
-`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.20.0`, which pins the tag
+`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.20.1`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -728,13 +728,14 @@ the command's name.
 
 A package that pins preflight by a release tag (`?ref=vX.Y.Z#<commit>`) runs the checks and
 bay that release carries, the ones its release tier ran, and builds none of them. preflight's
-own release and nightly runs pack each runner's toolchain as `toolchain-<runner>.tar.gz`, and
-`bay release` attaches each to the GitHub Release. `bay generate` records the release's tag
-and each runner's package hash in `ci/workflow.json`, fetching the assets once when the pin
-moves to another tag:
+own release and nightly runs pack each runner's toolchain for each Zig release CI proves as
+`toolchain-<runner>-zig-<version>.tar.gz`, and `bay release` attaches each to the GitHub
+Release. `bay generate` records the release's tag and the package hash of each toolchain the
+package's jobs take in `ci/workflow.json`, fetching the assets once when the pin moves to
+another tag:
 
 ```json
-{"toolchain": {"tag": "v0.20.0", "hashes": {"linux": "N-V-__8A...", "macos": "N-V-__8A..."}}}
+{"toolchain": {"tag": "v0.20.1", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
 ```
 
 and copies the record into the caller. The toolchain job `zig fetch`es its runner's asset and

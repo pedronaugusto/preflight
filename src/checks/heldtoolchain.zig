@@ -1,12 +1,12 @@
 //! The held toolchain a package pinned to a preflight release by its tag records in
-//! `ci/workflow.json`, `"toolchain": {"tag": "v0.20.0", "hashes": {"linux": ..., ...}}`: the
-//! release, and the package hash of the asset that holds each runner's toolchain, for every
-//! runner the package's jobs take theirs on (`held/toolchain.zig` names the assets). The record
-//! follows the pin: `generate` fetches and records it whenever the release the manifest pins
-//! is not the one recorded, or a runner the jobs take is missing, and lets it go under a commit
-//! pin, which builds the toolchain; elsewhere it is read, never fetched. The caller carries it
-//! to the toolchain job (`held-toolchain`), which fetches each asset and refuses one whose
-//! hash differs; a record that does not follow the pin is refused by name.
+//! `ci/workflow.json`, `"toolchain": {"tag": "v0.20.1", "hashes": {"linux-zig-0.17.1": ..., ...}}`:
+//! the release, and the package hash of the asset that holds each toolchain, a runner's for a
+//! Zig, for every one the package's jobs take theirs from (`held/toolchain.zig` names the
+//! assets). The record follows the pin: `generate` fetches and records it whenever the release
+//! the manifest pins is not the one recorded, or a runner the jobs take is missing, and lets it
+//! go under a commit pin, which builds the toolchain; elsewhere it is read, never fetched. The
+//! caller carries it to the toolchain job (`held-toolchain`), which fetches each asset and
+//! refuses one whose hash differs; a record that does not follow the pin is refused by name.
 const std = @import("std");
 const aegis = @import("aegis");
 const src = @import("source.zig");
@@ -32,7 +32,7 @@ pub const Record = struct {
 /// Why the record was refused, set when a function here fails.
 pub threadlocal var problem: []const u8 = "";
 
-const shape = "toolchain is {\"tag\": <the release preflight is pinned at>, \"hashes\": {<runner>: <its asset's package hash>}}; `generate` writes it";
+const shape = "toolchain is {\"tag\": <the release preflight is pinned at>, \"hashes\": {<runner>-zig-<version>: <its asset's package hash>}}; `generate` writes it";
 
 /// The record `config` (all of `ci/workflow.json`) holds; null where it holds none.
 pub fn parse(a: std.mem.Allocator, config: src.Value) error{ InvalidHeldToolchain, OutOfMemory }!?Record {

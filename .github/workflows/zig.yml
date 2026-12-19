@@ -632,8 +632,10 @@ jobs:
           retention-days: 30
       # The package's site's parts (`preflight pages`), each its job's artifact for the run's
       # pages job: the release tier's API docs, built in its source checks job once they pass
-      # (`ci-api-docs`; bay attaches their archive to the tag's GitHub Release), and the
-      # nightly's coverage summary, which its Linux release legs job's coverage leg writes.
+      # (`ci-api-docs`), and the nightly's coverage summary, which its Linux release legs job's
+      # coverage leg writes. The docs' archive is also offered alone, `release-api-docs.tar.gz`,
+      # which `bay release` attaches to the tag's GitHub Release as `api-docs.tar.gz`: the file
+      # a nightly's pages job takes from the latest release.
       - name: API docs
         id: api_docs
         if: inputs.tier == 'release' && matrix.step == 'lint' && steps.suite.outcome == 'success'
@@ -653,6 +655,16 @@ jobs:
         with:
           name: preflight-api-docs-${{ github.sha }}
           path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.api_docs.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          name: release-api-docs.tar.gz
+          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/api-docs.tar.gz
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90

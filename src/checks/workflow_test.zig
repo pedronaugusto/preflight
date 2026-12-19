@@ -92,6 +92,20 @@ test "a guest leg's machine is made ready by preflight, one step with room for a
     try std.testing.expectError(error.FileNotFound, read(arena.allocator(), ".github/workflows/freebsd-boot.yml"));
 }
 
+test "a release run offers its API docs' archive alone, which bay release attaches to the tag's GitHub Release" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "gate");
+    // bay attaches each `release-<file>` artifact of a release's proving runs as `<file>`, a zip
+    // of that one file; the nightly's pages job downloads `api-docs.tar.gz` from the latest release.
+    const start = std.mem.find(u8, body, "          name: release-api-docs.tar.gz\n") orelse return error.MissingDocsOffer;
+    const from = std.mem.findLast(u8, body[0..start], "      - ") orelse return error.MissingDocsOffer;
+    const step = body[from .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
+    try contains(step, "        if: steps.api_docs.outcome == 'success'\n");
+    try contains(step, "          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/api-docs.tar.gz\n");
+    try contains(step, "          if-no-files-found: error\n");
+}
+
 test "a run stops before it builds when the package pins another preflight than its caller runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

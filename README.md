@@ -540,8 +540,8 @@ in the release and nightly tiers, from the default branch. The release tier buil
 its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-femit-docs`)
 of each module the package exports (`b.addModule`), gathered into
 `.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
-kept as the run's artifact `preflight-api-docs-<commit>` for bay to attach to the tag's GitHub
-Release. The nightly's coverage leg leaves its summary as the artifact `preflight-coverage`.
+kept as the run's artifact `preflight-api-docs-<commit>` for its pages job, and the archive alone
+as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. The nightly's coverage leg leaves its summary as the artifact `preflight-coverage`.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
 latest release's `api-docs.tar.gz`, a release takes the coverage from the last nightly's
 artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs

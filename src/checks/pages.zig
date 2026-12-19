@@ -236,6 +236,35 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, site.version, if (site.docs != null) "published" else "none yet", if (site.coverage != null) "published" else "none yet" });
 }
 
+/// Whether a repository publishes a site, as GitHub answers its Pages site: one once its owner
+/// enabled Pages (Settings, Pages, source GitHub Actions), and 404 where none did. A site built
+/// for a repository with none is uploaded all the same and deployed nowhere: its deploy was
+/// refused, "Ensure GitHub Pages has been enabled", in every nightly of a package that had not
+/// (preflight's 50414008698, where no package of the family had). Any other answer is unread,
+/// which is no reason to skip a deploy: the job fails.
+pub const Publishing = enum { enabled, not_enabled, unread };
+
+/// `answered` and `stderr` are `gh api repos/OWNER/REPO/pages`'s: whether it succeeded, and
+/// what it wrote on failing, which names the status as `(HTTP 404)`.
+pub fn publishing(answered: bool, stderr: []const u8) Publishing {
+    if (answered) return .enabled;
+    return if (std.mem.find(u8, stderr, "(HTTP 404)") != null) .not_enabled else .unread;
+}
+
+/// Whether the run deploys the site to `repository`'s Pages (`publishing`); an answer that went
+/// unread fails the run.
+pub fn deploys(c: *src.Context, repository: []const u8) !bool {
+    const ran = try seam.run(c.a, c.io, .{ .argv = &.{ "gh", "api", try c.a.print("repos/{s}/pages", .{repository}) }, .environ_map = c.environ_map }, .listing);
+    switch (publishing(@import("conduit").succeeded(ran.term), ran.stderr)) {
+        .enabled => return true,
+        .not_enabled => return false,
+        .unread => {
+            c.fail("pages: whether {s} publishes a site went unread: {s}", .{ repository, std.mem.trim(u8, ran.stderr, " \n") });
+            return false;
+        },
+    }
+}
+
 fn exists(c: *src.Context, dir: std.Io.Dir, path: []const u8) !bool {
     dir.access(c.io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
@@ -396,6 +425,14 @@ fn missed(a: std.mem.Allocator, w: *std.Io.Writer, f: coverage.File) !void {
         if (j == i) try w.print("{d}", .{numbers.items[i]}) else try w.print("{d}-{d}", .{ numbers.items[i], numbers.items[j] });
         i = j + 1;
     }
+}
+
+test "a repository deploys its site once it answers a Pages site, not where GitHub answers none, and fails on any other answer" {
+    try std.testing.expectEqual(Publishing.enabled, publishing(true, ""));
+    // gh's own words for the nightly's repository, which had enabled no Pages.
+    try std.testing.expectEqual(Publishing.not_enabled, publishing(false, "gh: Not Found (HTTP 404)\n"));
+    try std.testing.expectEqual(Publishing.unread, publishing(false, "gh: Server Error (HTTP 502)\n"));
+    try std.testing.expectEqual(Publishing.unread, publishing(false, "error connecting to api.github.com\n"));
 }
 
 test "a docs archive unpacks to the tree it was packed from, and a member that leaves it is refused" {

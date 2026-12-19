@@ -1006,7 +1006,10 @@ jobs:
         with:
           name: ${{ inputs.tier == 'release' && format('preflight-api-docs-{0}', github.sha) || 'preflight-coverage' }}
           path: ${{ runner.temp }}/pages-in
+      # The site is built and uploaded whether or not the repository publishes one; the deploy
+      # runs where its owner has enabled GitHub Pages (`preflight pages`' deploy output).
       - name: Assemble the site
+        id: site
         working-directory: ${{ inputs.working-directory }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1015,6 +1018,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/site
       - id: deploy
+        if: steps.site.outputs.deploy == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
   # Last: the jobs GitHub never gave a runner. A job queued until GitHub cancelled it ("not
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is

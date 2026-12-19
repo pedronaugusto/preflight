@@ -359,7 +359,7 @@ pub const Pages = struct {
             .tier = .{ .value_name = "TIER", .help = "The run's tier: release or nightly" },
             .input = .{ .value_name = "DIR", .hint = .directory, .help = "The run's part, as its artifact holds it" },
             .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the site is written" },
-            .repository = .{ .value_name = "OWNER/REPO", .help = "Where the other part's last one is fetched from, through gh" },
+            .repository = .{ .value_name = "OWNER/REPO", .help = "Where the other part's last one is fetched from, through gh, and whose Pages the site deploys to: in a job, GITHUB_OUTPUT's deploy says whether it has enabled them" },
         },
     };
 };

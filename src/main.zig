@@ -167,11 +167,22 @@ fn coverageCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Com
     try checks.coverage.run(c, args.package, args.cache, args.build);
 }
 
-/// `pages`: the package's site, assembled for the run's pages job, which says so in its summary.
+/// `pages`: the package's site, assembled for the run's pages job, which says so in its summary,
+/// and whether the job deploys it (GITHUB_OUTPUT's deploy): where the repository publishes a
+/// site (`pages.deploys`).
 fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "pages")) !void {
     c.environ_map = init.environ_map;
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
     try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
+    const repository = args.repository orelse return;
+    const outputs = init.environ_map.get("GITHUB_OUTPUT") orelse return;
+    if (c.errors != 0) return;
+    const deploys = try checks.pages.deploys(c, repository);
+    try append(c.*, outputs, if (deploys) "deploy=true\n" else "deploy=false\n");
+    if (!deploys and c.errors == 0) {
+        try stdout(c.*, try c.a.print("::notice title=GitHub Pages::{s} has not enabled GitHub Pages; the site was built and not deployed\n", .{repository}));
+        if (c.summary_path) |summary| try append(c.*, summary, try c.a.print("pages: {s} has not enabled GitHub Pages (Settings, Pages, source GitHub Actions): the site was built and not deployed\n", .{repository}));
+    }
 }
 
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,

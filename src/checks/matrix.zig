@@ -27,6 +27,30 @@ pub fn packageZig(a: std.mem.Allocator, config: src.Value) ![]const u8 {
     return given.string;
 }
 
+/// The Zig a tool's run builds with: the newest verified release of the package's Zig's minor,
+/// or null where that is the package's own (or its Zig is a master build). A tool's run (the
+/// fuzz campaigns, ThreadSanitizer's run) proves nothing of the oldest Zig the package takes:
+/// what it finds is the package's, on any patch of the minor, and its tool is Zig's own, which
+/// a patch release fixes. 0.17.0's build runner freed its web server's step names twice under
+/// `--fuzz` (lib/compiler/Maker/WebServer.zig), and panicked in some nights' campaigns of
+/// every 0.17.0 package (morse's, visor's); 0.17.1 frees them once. The suites, checks,
+/// compiles and links keep the package's Zig, which they prove.
+pub fn toolZig(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
+    const package = try packageZig(a, config);
+    const own = std.SemanticVersion.parse(package) catch return null;
+    var newest: ?std.SemanticVersion = null;
+    var chosen: ?[]const u8 = null;
+    for (zig_version.releases) |release| {
+        const version = std.SemanticVersion.parse(release) catch continue;
+        if (version.major != own.major or version.minor != own.minor) continue;
+        if (newest) |known| if (version.order(known) != .gt) continue;
+        newest = version;
+        chosen = release;
+    }
+    const tool = chosen orelse return null;
+    return if (std.mem.eql(u8, tool, package)) null else tool;
+}
+
 fn verifiedRelease(text: []const u8) bool {
     const version = std.SemanticVersion.parse(text) catch return false;
     return version.pre == null and version.build == null and zig_version.series(version) != null;
@@ -282,6 +306,7 @@ fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
         .step = "ci-fuzz",
         .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(config, "build_args"))}),
         .setup = true,
+        .zig = try toolZig(a, config),
     });
 }
 
@@ -1759,13 +1784,15 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
         try suiteJobs(a, out, tier, job, "hardened", try shardsOf(a, config, host_names[0], .debug));
         return;
     }
+    // The heavy runs are a tool's (`toolZig`); the release tier's safety-on run is the suite's.
     var tsan = base;
+    tsan.zig = try toolZig(a, config);
     tsan.step = "hardened-tsan";
     try suiteJobs(a, out, tier, tsan, "hardened-tsan", try shardsOf(a, config, tsan_name, .debug));
     if (!try declaresFuzzing(config)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
-    var fuzz = base;
+    var fuzz = tsan;
     fuzz.name = "hardened-fuzz";
     fuzz.step = "hardened-fuzz";
     fuzz.args = try a.print("-Doptimize={t} {s}", .{ Mode.safe, args });
@@ -3043,7 +3070,8 @@ test "the toolchain is built for the runners a tier's jobs run on, and Linux, on
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
     // The ci tier runs nothing on ARM, so its run builds no ARM toolchain; the nightly takes all.
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, config, .ci), "0.17.0"), "arm") == null);
-    try std.testing.expectEqualStrings("[\"linux-zig-0.17.0\",\"linux-arm-zig-0.17.0\",\"macos-zig-0.17.0\",\"windows-zig-0.17.0\",\"windows-arm-zig-0.17.0\"]", try toolchainRunners(a, try plan(a, config, .nightly), "0.17.0"));
+    // The nightly's fuzz campaigns and ThreadSanitizer run take 0.17.1's (`toolZig`).
+    try std.testing.expectEqualStrings("[\"linux-zig-0.17.0\",\"linux-zig-0.17.1\",\"linux-arm-zig-0.17.0\",\"macos-zig-0.17.0\",\"windows-zig-0.17.0\",\"windows-arm-zig-0.17.0\"]", try toolchainRunners(a, try plan(a, config, .nightly), "0.17.0"));
     // Each job of the caller's matrix names its runner's toolchain, which the gate downloads.
     const written = try include(a, try plan(a, config, .nightly));
     try std.testing.expect(std.mem.find(u8, written, "\"os\":\"windows-11-arm\"") != null);
@@ -4480,6 +4508,38 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
     // No target that needs a system's linker, no link job.
     for (try plan(a, try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}"), .release)) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "preflight-link"));
     try std.testing.expectError(error.InvalidSdkTargets, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-macos\"],\"sdk_targets\":\"x86_64-macos\"}"), .release));
+}
+
+test "a tool's runs build with the newest verified patch of the package's Zig's minor, and every other job with the package's Zig" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = [_][]const u8{ "ci-fuzz", "hardened-fuzz", "hardened-tsan" };
+    // A 0.17.0 package: its fuzz campaigns and its ThreadSanitizer run on 0.17.1, whose build
+    // runner no longer frees its fuzz web server's step names twice; the rest prove 0.17.0.
+    const oldest = try parseJson(a, "{\"zig\":\"0.17.0\",\"hardened\":true,\"fuzzed\":true}");
+    try std.testing.expectEqualStrings("0.17.1", (try toolZig(a, oldest)).?);
+    var tooled: usize = 0;
+    for (std.enums.values(Tier)) |tier| for (try plan(a, oldest, tier)) |job| {
+        const tool = for (tools) |step| {
+            if (std.mem.eql(u8, job.step, step)) break true;
+        } else false;
+        tooled += @intFromBool(tool);
+        try std.testing.expectEqualStrings(if (tool) "0.17.1" else "0.17.0", job.zig.?);
+    };
+    // The nightly's two campaigns and its ThreadSanitizer run, and the fuzz tier's campaign.
+    try std.testing.expectEqual(4, tooled);
+    // The nightly takes the Linux toolchain of each Zig its jobs build with.
+    const names = try toolchainRunnerNames(a, try plan(a, oldest, .nightly), "0.17.0", .taken);
+    for ([_][]const u8{ "linux-zig-0.17.0", "linux-zig-0.17.1" }) |want| {
+        for (names) |name| {
+            if (std.mem.eql(u8, name, want)) break;
+        } else return error.TestExpectedToolchain;
+    }
+    // A package on the newest patch already: one Zig for every job.
+    const newest = try parseJson(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"fuzzed\":true}");
+    try std.testing.expectEqual(null, try toolZig(a, newest));
+    for (std.enums.values(Tier)) |tier| for (try plan(a, newest, tier)) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
 }
 
 test "the hardened fuzz campaign is planned for a hardened package that declares shakedown, and for no other, as the fuzz job is" {

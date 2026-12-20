@@ -939,7 +939,12 @@ summary reports its result, and a break is a note for the next port's rewrite ta
 Every hosted job builds with the package's own Zig, the one bay builds it with on the
 machine: build.zig.zon's `.zig_version`, else its `.minimum_zig_version`, exactly, which
 `generate` writes into the caller (`zig:`), or a verified release a job of the package's own
-names (`zig` in ci/workflow.json). Each job takes its runner's toolchain built with that Zig,
+names (`zig` in ci/workflow.json). A tool's run, the fuzz campaigns (`fuzz`, `hardened-fuzz`)
+and ThreadSanitizer's (`hardened-tsan`), builds with the newest release preflight verifies of
+that Zig's minor instead: what it finds is the package's on any patch of the minor, and its
+tool is Zig's own, which a patch fixes (0.17.0's build runner panicked in some fuzz campaigns;
+0.17.1's does not). The suites, checks, compiles and links prove the package's own Zig.
+Each job takes its runner's toolchain built with its Zig,
 `<runner>-zig-<version>`, and no workflow names a Zig of its own, so the hosted jobs and a
 local gate never build with different ones. A package whose manifest names no Zig, or one
 preflight does not verify, is refused at `generate`. The setup action takes `zig-version`

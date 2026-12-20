@@ -261,15 +261,21 @@ pub const max_fuzz_minutes = 10;
 /// last session are given and 10 to spare.
 pub const max_dispatched_fuzz_minutes = 330;
 
+/// Whether the package declares shakedown, whose fuzz tests its fuzz runs fuzz (`fuzzed`, which
+/// the planner adds from the build).
+fn declaresFuzzing(config: src.Value) !bool {
+    const fuzzed = src.get(config, "fuzzed");
+    if (fuzzed != .null_value and fuzzed != .boolean) return error.InvalidWorkflowConfig;
+    return fuzzed == .boolean and fuzzed.boolean;
+}
+
 /// The fuzz job: the package's properties under the fuzzer for its minutes (`ci-fuzz`), where
 /// the build has the step, which it has when the package declares shakedown, and its minutes
 /// are not 0. The nightly tier runs it, and a dispatched fuzz run runs it alone. It shares no
 /// job: its corpora are its job's.
 fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
     const budget = try fuzzMinutes(config);
-    const fuzzed = src.get(config, "fuzzed");
-    if (fuzzed != .null_value and fuzzed != .boolean) return error.InvalidWorkflowConfig;
-    if (budget == 0 or fuzzed != .boolean or !fuzzed.boolean) return null;
+    if (budget == 0 or !try declaresFuzzing(config)) return null;
     return single(tier, .{
         .os = hosts[0],
         .name = "fuzz",
@@ -1741,7 +1747,9 @@ fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
 
 /// The hardened profile's runs, each the suite as the Linux test jobs run it: the safety-on run
 /// in the release tier, and the ThreadSanitizer run and the native fuzz campaign, the heavy ones,
-/// in the nightly tier. The fuzz campaign is a job of its own: its corpora are its job's.
+/// in the nightly tier. The fuzz campaign is a job of its own: its corpora are its job's. A
+/// package that declares no shakedown has no fuzz tests (`fuzzed`, as `fuzzJob` reads it), and
+/// no campaign: shakedown's own nightly ran one every night that found none to fuzz.
 fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(config, "build_args"))});
     const base: Job = .{ .os = hosts[0], .name = "", .args = args, .setup = true };
@@ -1754,6 +1762,7 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     var tsan = base;
     tsan.step = "hardened-tsan";
     try suiteJobs(a, out, tier, tsan, "hardened-tsan", try shardsOf(a, config, tsan_name, .debug));
+    if (!try declaresFuzzing(config)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
     var fuzz = base;
@@ -4473,6 +4482,28 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
     try std.testing.expectError(error.InvalidSdkTargets, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-macos\"],\"sdk_targets\":\"x86_64-macos\"}"), .release));
 }
 
+test "the hardened fuzz campaign is planned for a hardened package that declares shakedown, and for no other, as the fuzz job is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // shakedown's own: hardened, declaring no shakedown, so its build has no fuzz tests, and its
+    // campaign found none to fuzz every night.
+    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":true,\"fuzzed\":false}", "{\"policy\":\"family\",\"fuzzed\":false}" }) |text| {
+        const nightly = try plan(a, try parseJson(a, text), .nightly);
+        try std.testing.expectEqual(0, jobsNamed(nightly, "hardened-fuzz"));
+        try std.testing.expectEqual(0, jobsNamed(nightly, "fuzz"));
+        try std.testing.expect(jobsNamed(nightly, "hardened-tsan") > 0);
+    }
+    for ([_][]const u8{ "{\"hardened\":true,\"fuzzed\":true}", "{\"policy\":\"family\",\"fuzzed\":true}" }) |text| {
+        const nightly = try plan(a, try parseJson(a, text), .nightly);
+        try std.testing.expectEqual(1, jobsNamed(nightly, "hardened-fuzz"));
+        try std.testing.expectEqual(1, jobsNamed(nightly, "fuzz"));
+    }
+    // A package that says nothing of hardening has neither hardened run, fuzzed or not.
+    try std.testing.expectEqual(0, jobsNamed(try plan(a, try parseJson(a, "{\"fuzzed\":true}"), .nightly), "hardened-fuzz"));
+    try std.testing.expectError(error.InvalidWorkflowConfig, plan(a, try parseJson(a, "{\"hardened\":true,\"fuzzed\":1}"), .nightly));
+}
+
 test "the hardened runs are every package's under the family's policy, and without it a package's that says hardened" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -4501,7 +4532,8 @@ test "the hardened runs are every package's under the family's policy, and witho
         try std.testing.expectEqual(want, runsStep(released, "hardened"));
         try std.testing.expectEqual(want, runsStep(nightly, "hardened"));
         try std.testing.expectEqual(want, jobsNamed(nightly, "hardened-tsan") > 0);
-        try std.testing.expectEqual(@as(usize, @intFromBool(want)), jobsNamed(nightly, "hardened-fuzz"));
+        // None of these declares shakedown (`fuzzed`): no campaign.
+        try std.testing.expectEqual(0, jobsNamed(nightly, "hardened-fuzz"));
         for (released) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "hardened-tsan") and !std.mem.eql(u8, job.step, "hardened-fuzz"));
         for ([_][]const Job{ released, nightly }) |jobs| for (jobs) |job| if (std.mem.startsWith(u8, job.step, "hardened")) {
             try std.testing.expectEqualStrings(hosts[0], job.os);

@@ -100,6 +100,12 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
     // Reported where it was found.
     const change = surfaceSince(c, tag, modules, builds) catch |err| switch (err) {
         error.SurfaceUnreadable, error.HistoryUnreadable => return,
+        // What the tag exported is unknown, as a package's with no release is: said once, and
+        // the release after it, whose `build.zig` names its modules, is the next one compared.
+        error.BaselineUnreadable => {
+            c.report("preflight: " ++ unread_baseline ++ "; the changes since it are compared with nothing, as a package's that has released nothing are\n", .{ tag, literal_module, tag });
+            return;
+        },
         else => return err,
     };
     const gone = change.removed;
@@ -350,28 +356,34 @@ pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surfac
     return .{ .removed = try surface.removed(c.a, then, now), .added = try surface.added(c.a, then, now) };
 }
 
+/// The `addModule` the public surface reads a module from: its name and its root as literals.
+pub const literal_module = "`b.addModule(\"name\", .{ .root_source_file = b.path(\"src/root.zig\") })`";
+
+/// What a tag whose `build.zig` names a module or its root through other than a literal gives:
+/// formatted with its tag, `literal_module` and its tag again.
+pub const unread_baseline = "build.zig at {s} names a module or its root through other than a literal ({s}), so what {s} exported is unknown";
+
 /// The modules the package exported at `tag` and exports now, each read from its `build.zig`
 /// (`surface.declaredModules`). Each module the configured build exports must be one the text
 /// says, or the text is not the whole of it, and the tag's cannot be read from its text either.
 fn modulesSince(c: *src.Context, tag: []const u8, configured: []const surface.Module) !struct { then: []const surface.Module, now: []const surface.Module } {
-    const literal = "`b.addModule(\"name\", .{ .root_source_file = b.path(\"src/root.zig\") })`";
     const now = try surface.declaredModules(c.a, try c.read("build.zig")) orelse {
-        c.fail("build.zig: an `addModule` names its module or its root through other than a literal ({s}), so what {s} exported cannot be read beside it", .{ literal, tag });
+        c.fail("build.zig: an `addModule` names its module or its root through other than a literal ({s}), so what {s} exported cannot be read beside it", .{ literal_module, tag });
         return error.SurfaceUnreadable;
     };
     for (configured) |module| {
         for (now) |said| {
             if (std.mem.eql(u8, said.name, module.name) and std.mem.eql(u8, said.root, module.root)) break;
         } else {
-            c.fail("build.zig exports {s} (rooted at {s}) where no `addModule` in it says so ({s}), so what {s} exported cannot be read from its text", .{ module.name, module.root, literal, tag });
+            c.fail("build.zig exports {s} (rooted at {s}) where no `addModule` in it says so ({s}), so what {s} exported cannot be read from its text", .{ module.name, module.root, literal_module, tag });
             return error.SurfaceUnreadable;
         }
     }
     const text = try (Revision{ .c = c, .name = tag }).read(c.a, "build.zig") orelse return .{ .then = &.{}, .now = now };
-    const then = try surface.declaredModules(c.a, text) orelse {
-        c.fail("build.zig at {s}: an `addModule` names its module or its root through other than a literal ({s}), so what {s} exported cannot be read", .{ tag, literal, tag });
-        return error.SurfaceUnreadable;
-    };
+    // A tag whose `build.zig` names a module through other than a literal (strand-schema's
+    // v0.1.0, through a helper) can never be read, and each release after it is compared with
+    // it: failing here would refuse every one. Its callers say so (`unread_baseline`).
+    const then = try surface.declaredModules(c.a, text) orelse return error.BaselineUnreadable;
     return .{ .then = then, .now = now };
 }
 
@@ -732,6 +744,37 @@ test "the newest tag in history is the base whatever the headings say, and a CHA
     sample.dir = .of(sample_dir);
     try changelogUnbound(&sample, &package_modules);
     try std.testing.expectEqual(@as(usize, 0), sample.errors);
+}
+
+test "a tag whose build.zig names its module through a helper is no baseline: said once, its changes since compared with nothing; the working tree's still names its modules by literals" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.0");
+    defer f.deinit();
+    // strand-schema's v0.1.0: its module's options from a helper.
+    const helper = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.addModule(\"pkg\", options(b));\n}\nfn options(b: *std.Build) std.Build.Module.CreateOptions {\n    return .{ .root_source_file = b.path(\"src/a.zig\") };\n}\n";
+    try f.write("build.zig", helper);
+    try f.write("src/a.zig", "pub const a = 1;\npub fn run(size: usize) void { _ = size; }\n");
+    try f.commit("Run");
+    try f.git(&.{ "tag", "v0.1.0" });
+    // Its literal build.zig now, and `run` gone with no entry: nothing to compare it with.
+    try f.write("build.zig", "pub fn build(b: *@import(\"std\").Build) void {\n    _ = b.addModule(\"pkg\", .{ .root_source_file = b.path(\"src/a.zig\") });\n}\n");
+    try f.write("src/a.zig", "pub const a = 1;\n");
+    try f.commit("Literal");
+    var c = f.context();
+    try changelogUnbound(&c, &package_modules);
+    if (c.errors != 0) std.debug.print("{s}\n", .{f.held.written()});
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    const said = f.held.written();
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said, "build.zig at v0.1.0 names a module or its root through other than a literal"));
+    try std.testing.expect(std.mem.find(u8, said, "compared with nothing") != null);
+    // The working tree's own build.zig through a helper is still refused.
+    f.held.clearRetainingCapacity();
+    try f.write("build.zig", helper);
+    var helped = f.context();
+    try changelogUnbound(&helped, &package_modules);
+    try std.testing.expectEqual(@as(usize, 1), helped.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "build.zig: an `addModule` names its module or its root through other than a literal") != null);
 }
 
 test "a shallow clone and a failing git are errors, never a surface compared with nothing" {

@@ -16,6 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A release's data (docs/release-data.md): `site.json`, what the package is (name, version, `minimum_zig_version`, license, repository, category, its pins in the manifest's order, its modules and their directories in the docs' archive, the CHANGELOG's date for the version, the commit, its notes' page), beside `api-docs.tar.gz`, and the nightly's `coverage.json` (lines and branches, in total and per file). The source checks job writes `site.json` with the docs, a program's package too, its `docs` absent; the nightly's coverage leg writes `coverage.json`. Each is offered as the run's `release-<file>` artifact, which `bay release` attaches as `<file>`, and the nightly builds the docs as the release run does, so a release proved by either carries them. Each file has a `schema_version`, which grows only when a field is taken away or changes meaning.
 - `site` in `ci/preflight.json`: `description`, `category` and `license` (an SPDX expression, `NOASSERTION` where it names none), each optional and one line, refused by the lint by name otherwise. Nothing is read from the README or the LICENSE file.
+### Fixed
+
+- A release tag whose `build.zig` names a module or its root through other than a literal (strand-schema's v0.1.0, through a helper) no longer refuses every release after it. The release check compares the public surface with the last tag's, and could not read that tag's modules, so the lint failed from the tag on and no release could follow. Such a tag now has no known surface, as a package with no release has: the lint says so once, naming the tag, and compares the changes since with nothing until the next release. The working tree's `build.zig` still names its modules by literals, and `surface -- --since` such a tag still fails: there is nothing to compare with.
 
 ## [0.21.2] - 2026-12-20
 

@@ -58,12 +58,15 @@ pub const Limit = enum {
     /// A file of the package's site (`pages.zig`): an autodoc's sources archive, its docs'
     /// archive whole.
     site,
+    /// One test process's times, a line per test (`times.zig`): relic's largest binary
+    /// holds a few thousand tests, a couple of hundred bytes each.
+    timings,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
             .record, .settings => 1024 * 1024,
             .program => 512 * 1024 * 1024,
-            .coverage => 64 * 1024 * 1024,
+            .coverage, .timings => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,
         });
     }

@@ -761,6 +761,7 @@ fn serve(init: std.process.Init.Minimal) !void {
     try server.serveStringMessage(.zig_version, builtin.zig_version_string);
     progress = .open(io, init.environ, options.artifact);
     defer progress.close(io);
+    defer timed.close(io);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     while (true) {
         const header = try server.receiveMessage();
@@ -1502,6 +1503,8 @@ fn counted(init: std.process.Init.Minimal) !void {
 /// This process's progress file, which a hosted job prints as it lands (`timings.Progress`), and
 /// what it has timed: the tests, the slow ones among them, and the time the rest took.
 var progress: timings.Progress = .{};
+/// This process's file of each test's time, which a hosted job gathers into its timings.
+var timed: timings.Tests = .{};
 var tests_timed: usize = 0;
 var tests_slow: usize = 0;
 var quick_ns: i96 = 0;
@@ -1623,6 +1626,15 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
             fuzz_called = false;
         }
     }
+    timed.record(io, init.environ, .{
+        .test_name = test_fn.name,
+        .seconds = seconds(took),
+        .status = @tagName(status),
+        .root = options.root,
+        .artifact = options.artifact,
+        .shard = "",
+        .part = part,
+    });
     try fence(index);
     const flags: std.zig.Server.Message.TestResults.Flags = .{
         .status = status,

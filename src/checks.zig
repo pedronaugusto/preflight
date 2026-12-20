@@ -32,6 +32,7 @@ pub const input = @import("checks/input.zig");
 pub const phases = @import("checks/phases.zig");
 pub const counts = @import("checks/counts.zig");
 pub const progress = @import("checks/progress.zig");
+pub const times = @import("checks/times.zig");
 pub const coverage = @import("checks/coverage.zig");
 pub const instrument = @import("checks/instrument.zig");
 pub const pages = @import("checks/pages.zig");
@@ -96,6 +97,7 @@ test {
     _ = archive;
     _ = caches;
     _ = progress;
+    _ = times;
     _ = glint;
     _ = fuzz;
     _ = coverage;

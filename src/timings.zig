@@ -122,3 +122,84 @@ pub const Progress = struct {
         progress.file = null;
     }
 };
+
+/// The directory a hosted job's test runners write each test's time into, one file per process
+/// (`Tests`), which `preflight run` empties before each build or replay and gathers after it
+/// into the job's timings (`checks/times.zig`).
+pub const tests_variable = "PREFLIGHT_TIMINGS";
+
+/// One test's time, a line of its process's file: what the job's timings artifact holds.
+pub const Timed = struct {
+    test_name: []const u8,
+    seconds: f64,
+    /// `pass`, `skip` or `fail`.
+    status: []const u8,
+    root: []const u8,
+    artifact: []const u8,
+    /// The run's shard, `PREFLIGHT_SHARD` (`2/5`, empty for all of the tests).
+    shard: []const u8,
+    /// This process's part of its job's run of the binary (`2/4`), empty for the whole.
+    part: []const u8,
+};
+
+/// One process's file of test times, in the directory `tests_variable` names, or none outside
+/// a hosted job: opened at its first test, so a process that runs none (a dispatcher) leaves no
+/// file. A line lost is evidence lost and no test's failure, so a write that fails ends the
+/// file and nothing else. Each line is written as its test ends: a job its deadline ends keeps
+/// the times of what ran.
+pub const Tests = struct {
+    state: enum { unopened, open, none } = .unopened,
+    file: std.Io.File = undefined,
+    shard: []const u8 = "",
+
+    /// Writes `timed`, its shard this process's, opening the file first where none is.
+    pub fn record(tests: *Tests, io: std.Io, environ: std.process.Environ, timed: Timed) void {
+        if (tests.state == .unopened) tests.open(io, environ, timed.artifact);
+        if (tests.state != .open) return;
+        var line = timed;
+        line.shard = tests.shard;
+        var buffer: [4096]u8 = undefined;
+        var fixed: std.Io.Writer = .fixed(&buffer);
+        // std.json, not strand: the test runner imports nothing but std.
+        std.json.Stringify.value(line, .{}, &fixed) catch {
+            // A name longer than the buffer: this test's line is left out, the rest kept.
+            return;
+        };
+        fixed.writeByte('\n') catch return;
+        tests.file.writeStreamingAll(io, fixed.buffered()) catch {
+            tests.file.close(io);
+            tests.state = .none;
+        };
+    }
+
+    fn open(tests: *Tests, io: std.Io, environ: std.process.Environ, artifact: []const u8) void {
+        tests.state = .none;
+        const a = std.heap.page_allocator;
+        var env = environ.createMap(a) catch return;
+        defer env.deinit();
+        const directory = env.get(tests_variable) orelse return;
+        if (directory.len == 0) return;
+        tests.shard = a.dupe(u8, env.get("PREFLIGHT_SHARD") orelse "") catch return;
+        var dir = std.Io.Dir.cwd().openDir(io, directory, .{}) catch return;
+        defer dir.close(io);
+        var name: [256]u8 = undefined;
+        // Several processes of one binary run at once, each worker's and each shard's: the
+        // first name free is this one's.
+        for (0..1000) |n| {
+            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return;
+            if (dir.createFile(io, sub_path, .{ .exclusive = true })) |file| {
+                tests.file = file;
+                tests.state = .open;
+                return;
+            } else |err| switch (err) {
+                error.PathAlreadyExists => continue,
+                else => return,
+            }
+        }
+    }
+
+    pub fn close(tests: *Tests, io: std.Io) void {
+        if (tests.state == .open) tests.file.close(io);
+        tests.state = .none;
+    }
+};

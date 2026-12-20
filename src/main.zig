@@ -1113,6 +1113,9 @@ fn replaySuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     try c.directory().createDirPath(c.io, ".zig-cache/preflight-counts");
     const package = try c.directory().realPathFileAlloc(c.io, ".", c.a);
     try env.put(checks.counts.summary_variable, try std.Io.Dir.path.join(c.a, &.{ package, counted }));
+    // Each test's time, for the job's timings artifact, as a build's are (`times`).
+    try checks.times.prepare(c, env);
+    defer checks.times.gather(c, env, step);
     var at = c;
     at.environ_map = env;
     const coverage = std.mem.eql(u8, step, "ci-coverage");
@@ -1319,6 +1322,9 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
     try c.directory().createDirPath(c.io, ".zig-cache/preflight-counts");
     const package = try c.directory().realPathFileAlloc(c.io, ".", c.a);
     try env.put(checks.counts.summary_variable, try std.Io.Dir.path.join(c.a, &.{ package, counted }));
+    // Each test's time, for the job's timings artifact, whatever the build's end.
+    try checks.times.prepare(c, env);
+    defer checks.times.gather(c, env, step);
     var counting = c;
     counting.environ_map = env;
     {

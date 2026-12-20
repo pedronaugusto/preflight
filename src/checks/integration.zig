@@ -9,6 +9,8 @@ const campaign = @import("campaign.zig");
 const coverage = @import("coverage.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const times = @import("times.zig");
+const strand = @import("strand");
 const linked_cache = @import("../testing/linked_cache.zig");
 const paths = @import("paths.zig");
 const test_order = @import("preflight_order");
@@ -2266,7 +2268,7 @@ test "a sharded job runs each run that holds no test on one shard, and its other
     try std.testing.expect(std.mem.find(u8, refused.stderr, "-Dci-shard=3/2: a shard is i/n") != null);
 }
 
-test "a hosted run's runner writes each slow test and its binary's time to its progress file as they end" {
+test "a hosted run's runner writes each slow test and its binary's time to its progress file as they end, and every test's time to its timings" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2276,9 +2278,11 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     try fixture(a, tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\ntest \"takes its time\" {\n    try std.testing.io.sleep(.fromMilliseconds(1200), .awake);\n}\ntest \"is quick\" {}\n" });
     try tmp.dir.createDirPath(io, "progress");
+    try tmp.dir.createDirPath(io, "timings");
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_PROGRESS", try tmp.dir.realPathFileAlloc(io, "progress", a));
+    try env.put(times.variable, try tmp.dir.realPathFileAlloc(io, "timings", a));
     const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
@@ -2292,6 +2296,24 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     try std.testing.expect(std.mem.find(u8, text.items, "is quick") == null);
     try std.testing.expect(std.mem.find(u8, text.items, ": 2 tests in ") != null);
     try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
+    // Every test's time, the quick one's too, each a line the job's gather takes.
+    var timings_dir = try tmp.dir.openDir(io, "timings", .{ .iterate = true });
+    defer timings_dir.close(io);
+    var timed: std.Io.Writer.Allocating = .init(a);
+    var timing_files = timings_dir.iterate();
+    while (try timing_files.next(io)) |entry| try times.joined(a, &timed.writer, try timings_dir.readFileAlloc(io, entry.name, a, .limited(64 * 1024)), "ci-test", ".");
+    var slow: ?f64 = null;
+    var quick: ?f64 = null;
+    var lines = std.mem.tokenizeScalar(u8, timed.written(), '\n');
+    while (lines.next()) |line| {
+        const each = try strand.json.parseLeaky(times.Line, a, line, .{}, .{});
+        try std.testing.expectEqualStrings("pass", each.status);
+        if (std.mem.endsWith(u8, each.test_name, "takes its time")) slow = each.seconds;
+        if (std.mem.endsWith(u8, each.test_name, "is quick")) quick = each.seconds;
+    }
+    if (slow == null or quick == null) std.debug.print("the timings lack a test; they hold:\n{s}\n", .{timed.written()});
+    try std.testing.expect(slow.? >= 1.2);
+    try std.testing.expect(quick.? < 1.0);
 }
 
 test "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" {
@@ -2696,11 +2718,26 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try carried.dir.createDirPath(io, "empty-global");
     try job.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ cache_root, "empty-global" }));
     try pathWithoutZig(a, &job);
+    // A hosted job's temporary directory, where it gathers each test's time.
+    try carried.dir.createDirPath(io, "runner-temp");
+    try job.put("RUNNER_TEMP", try std.Io.Dir.path.join(a, &.{ cache_root, "runner-temp" }));
     const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
     const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
     const whole = command.succeeded(replayed) and std.mem.find(u8, said, " runs replayed (0 dealt to other shards), ") != null and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
     if (!whole) std.debug.print("{s}\n", .{said});
     try std.testing.expect(whole);
+    // Each replayed test's time, in the job's timings, by the step that replayed it.
+    const job_times = try carried.dir.readFileAlloc(io, "runner-temp/" ++ times.job_directory ++ "/" ++ times.job_file, a, .limited(1024 * 1024));
+    var timed_lines = std.mem.tokenizeScalar(u8, job_times, '\n');
+    var timed_count: usize = 0;
+    while (timed_lines.next()) |timed_line| {
+        const each = try strand.json.parseLeaky(times.Line, a, timed_line, .{}, .{});
+        try std.testing.expectEqualStrings("ci-test", each.step);
+        try std.testing.expect(each.test_name.len != 0);
+        timed_count += 1;
+    }
+    if (timed_count == 0) std.debug.print("the job's timings hold no test:\n{s}\n{s}\n", .{ job_times, said });
+    try std.testing.expect(timed_count != 0);
     // No build ran: the local cache holds the files the unpack left and no other, where a
     // configure or a compile writes its own.
     try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));

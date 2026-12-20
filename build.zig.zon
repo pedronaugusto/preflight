@@ -155,8 +155,8 @@
             .lazy = true,
         },
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.1#7dea5ece04656913aae99db3636be119d0fd68f2",
-            .hash = "hold-0.2.1-jtBieu7_BQBbePRjYbzvsSr2DEB-lyjW6RbaotQSFLFl",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.2#5dd975d22140014d123e1394852889527b8526b4",
+            .hash = "hold-0.2.2-jtBieh8vBgA0BUsv94KsTf3quo07VRj68e1glZ8zwaPc",
             .lazy = true,
         },
     },

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Pins hold 0.2.2, a security release: its extraction no longer leaves a symbolic link leading out of the destination through a hard link. It unpacks a run's compiled archive (`checks/archive.zig`) and now the held git's release tarball.
+
 ### Security
 
 - A toolchain no longer unpacks through a link its archive names. Zig's `std.tar.extract` makes any link a tar holds, `../` ones too, and writes a later entry through it, outside the target. `carry unpack` (the run's toolchain and Makers) and the held toolchain's fetch (a release's asset) read their tar with std alone, as they run before any dependency is fetched. They now write its plain files only, after checking every entry: a link, a directory, a name with a way out, or (for a release's asset) anything but the runner's programs refuses the archive, and nothing of it is written. The held toolchain's fetch wrote a stray entry before refusing it; it now writes nothing.

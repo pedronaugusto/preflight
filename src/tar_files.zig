@@ -4,6 +4,7 @@
 //! tar names, `../` ones too, and writes a later entry through it, outside the target; these
 //! tars hold files alone, so any other entry refuses one.
 const std = @import("std");
+const input = @import("tar_files/input.zig");
 const toolchain_name = @import("toolchain_name.zig");
 
 /// How `files` reads a tar: whether it is a gzip, the one directory every entry sits under
@@ -32,10 +33,10 @@ pub fn files(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const
 }
 
 fn walk(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const u8, target: ?std.Io.Dir, read: Read) !Files {
-    const file = try dir.openFile(io, archive, .{});
-    defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;
-    var reader = file.reader(io, &buffer);
+    var opened = try input.open(io, dir, archive, &buffer);
+    defer opened.close(io);
+    const reader = &opened.reader;
     const window: []u8 = if (read.gzip) try a.alloc(u8, std.compress.flate.max_window_len) else &.{};
     defer a.free(window);
     var gzip: std.compress.flate.Decompress = if (read.gzip) .init(&reader.interface, .gzip, window) else undefined;
@@ -44,7 +45,10 @@ fn walk(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const u8, 
     var entries: std.tar.Iterator = .init(if (read.gzip) &gzip.reader else &reader.interface, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
     var contents: [64 * 1024]u8 = undefined;
     var written: usize = 0;
+    var total: u64 = 0;
     while (try entries.next()) |entry| {
+        total +|= entry.size;
+        if (total > input.limit) return error.ArchiveTooLarge;
         const name = under(entry.name, read.top) orelse return .{ .refused = try a.dupe(u8, entry.name) };
         if (entry.kind != .file or !plainPath(name)) return .{ .refused = try a.dupe(u8, name) };
         if (read.programs_of) |runner| if (!runner.holds(name)) return .{ .refused = try a.dupe(u8, name) };

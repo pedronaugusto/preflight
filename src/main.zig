@@ -73,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
         .pin => |args| {
             try checks.workflow.checkPin(&c, args.manifest, args.config, args.ref);
             // And each git pin is one its remote keeps: a branch or a tag holds it.
-            try checks.heldpins.check(&c, args.manifest, ".zig-cache/preflight-pins");
+            try checks.heldpins.check(&c, args.manifest, ".zig-cache/preflight-pins", args.release);
         },
         .run => try runGate(c, init.environ_map),
         .skip => |args| try skipCommand(&c, init.environ_map, args),

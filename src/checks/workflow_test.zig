@@ -151,7 +151,8 @@ test "a run stops before it builds when the package pins another preflight than 
     const body = try job(workflow, "pinned");
     try contains(body, "needs: toolchain");
     const linux = std.mem.find(u8, body, "toolchain: toolchain-${{ inputs.preflight-ref }}-linux") orelse return error.TestExpectedToolchain;
-    const check = std.mem.find(u8, body, "preflight pin --ref ${{ inputs.preflight-ref }}\n") orelse return error.TestExpectedPinCheck;
+    // A release's run also holds each git pin to a tag (`--release`).
+    const check = std.mem.find(u8, body, "preflight pin --ref ${{ inputs.preflight-ref }} ${{ inputs.tier == 'release' && '--release' || '' }}\n") orelse return error.TestExpectedPinCheck;
     try std.testing.expect(linux < check);
     try contains(try job(workflow, "gate"), "needs: [toolchain, pinned]");
 }

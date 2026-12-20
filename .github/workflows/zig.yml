@@ -342,7 +342,8 @@ jobs:
       # again at a re-pin would run an older preflight than the build calls.
       - name: Check the package pins the preflight this caller runs
         working-directory: ${{ inputs.working-directory }}
-        run: preflight pin --ref ${{ inputs.preflight-ref }}
+        # A release also pins each package at a tag of its own, the pin's commit the tag's.
+        run: preflight pin --ref ${{ inputs.preflight-ref }} ${{ inputs.tier == 'release' && '--release' || '' }}
       # A dispatched ci run compares its branch with main; a push, a pull request, a release and a nightly run keep the whole gate,
       # as does a ci run dispatched on main itself (bay's, which warms the ci tier's caches), whose branch has nothing to compare.
       - name: Filter paths and check documentation when it is the only change

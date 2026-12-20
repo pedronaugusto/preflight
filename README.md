@@ -967,6 +967,10 @@ would run an older preflight than the build calls. So does a git pin of the mani
 dependency's, that no branch or tag of its remote holds: a host serves such a commit only as
 long as it keeps it, so a pin to a deleted branch's commit builds until the host collects it,
 then fails to fetch in every consumer at once. Each remote is fetched once, its commits alone.
+A release run (`--release`) also holds each git pin, `dependencies` and `dev_dependencies`
+alike, to a release of its package: `git+<remote>?ref=<tag>#<commit>`, the tag's commit the
+pin's. A bare commit, a branch, or a tag at another commit is refused by name, with the tag at
+the pinned commit where there is one; an archive's pin is judged by its hash.
 Every action `zig.yml` and its
 composite actions use is pinned by commit, its release in a comment beside it, and the gate
 holds a repository's own workflows to the same: a `uses:` under `.github` that names a tag

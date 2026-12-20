@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- A package publishes a site on GitHub Pages only where `ci/workflow.json` says `"pages": true`: the pages job is `.github/workflows/pages.yml`, which such a package's caller calls once the gate has ended and grants `pages: write` and `id-token: write`, the one job that has them. It was zig.yml's own job, every caller granted both to the whole gate whether or not the package published a site, and a package that publishes none ran it every nightly and release. A caller with none grants neither, and the run keeps no site parts (`preflight-api-docs-<commit>`, `preflight-coverage`); the release's data (`release-*`, which `bay release` attaches) is kept either way.
+  1. A package that publishes its site: add `"pages": true` to `ci/workflow.json`.
+  2. Run `bay generate`.
+
 ### Fixed
 
 - A release tag whose `build.zig` names a module or its root through other than a literal (strand-schema's v0.1.0, through a helper) no longer refuses every release after it. The release check compares the public surface with the last tag's, and could not read that tag's modules, so the lint failed from the tag on and no release could follow. Such a tag now has no known surface, as a package with no release has: the lint says so once, naming the tag, and compares the changes since with nothing until the next release. The working tree's `build.zig` still names its modules by literals, and `surface -- --since` such a tag still fails: there is nothing to compare with.

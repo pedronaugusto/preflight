@@ -1028,6 +1028,18 @@ fn legWeights(a: std.mem.Allocator, labels: []const []const u8, measured: src.Va
     return weights;
 }
 
+/// Whether the package publishes a site on GitHub Pages (`"pages": true` in ci/workflow.json):
+/// its caller then calls pages.yml after the gate, and grants that job alone Pages' permissions.
+/// None by default: a package's releases carry its data (`release/data.zig`) whether or not it
+/// publishes a site.
+pub fn publishesPages(config: src.Value) !bool {
+    const value = src.get(config, "pages");
+    if (value == .null_value) return false;
+    if (value == .boolean) return value.boolean;
+    problem = "pages: true where the package publishes its site on GitHub Pages, false or left out where it does not";
+    return error.InvalidPages;
+}
+
 /// The systems whose links share one job (`links_in_one_job` in ci/workflow.json, `macos`,
 /// `windows`): each target's link is a job of its own otherwise, as a link to a system's SDK runs
 /// minutes (relic's Windows links 12 each, release 49907134409).
@@ -2514,6 +2526,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     _ = try compileMinutes(a, config);
     try checkLegsSeconds(a, config);
     _ = try linksInOneJob(a, config);
+    _ = try publishesPages(config);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
         if (value != .null_value and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;

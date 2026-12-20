@@ -1,0 +1,126 @@
+name: Pages
+# The package's site on GitHub Pages (`preflight pages`), for a package whose ci/workflow.json
+# asks for one (`"pages": true`): the generated caller calls this after the gate (zig.yml), and
+# grants the `pages: write` and `id-token: write` its job takes. A package that asks for none has
+# no such job, and its caller grants neither.
+on:
+  workflow_call:
+    inputs:
+      tier:
+        description: The run's tier, as the caller gave the gate
+        type: string
+        required: true
+      gate:
+        description: The gate's result (zig.yml's run), which says whether the site is published
+        type: string
+        required: true
+      working-directory:
+        type: string
+        default: .
+      zig:
+        description: The Zig the package builds with, as the caller gave the gate
+        type: string
+        required: true
+      preflight-ref:
+        type: string
+        required: true
+      held-toolchain:
+        description: The toolchain the pinned preflight release carries, as the caller gave the gate
+        type: string
+        default: ''
+permissions: {}
+jobs:
+  # The release tier's API docs, built in its run, and the nightly's coverage report, each
+  # published with the other's last (a nightly takes the docs from the latest release's archive,
+  # a release the coverage from the last nightly's artifact). From the default branch alone,
+  # whose runs the `github-pages` environment deploys; the repository's Pages source is GitHub
+  # Actions. A release publishes once its gate is green, a nightly whatever its tests did, as its
+  # report says what ran. The run's toolchain, which the gate built, runs `preflight pages`.
+  pages:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.tier == 'release' && inputs.gate == 'success' || inputs.tier == 'nightly' && (inputs.gate == 'success' || inputs.gate == 'failure'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # The manifest alone, for the package's name and version. A pattern anchored at the
+      # repository's root: git reads a non-cone pattern as .gitignore does, where `./build.zig.zon`,
+      # the default directory's, names nothing, and the job found no manifest (airlock's nightly
+      # 50432227484: `preflight pages` failed FileNotFound reading build.zig.zon).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ (inputs.working-directory == '.' || inputs.working-directory == '') && '/build.zig.zon' || format('/{0}/build.zig.zon', inputs.working-directory) }}
+          sparse-checkout-cone-mode: false
+      # The program that unpacks the checks (src/carry.zig, `zig run`) and the action that runs
+      # it, from the pinned preflight, and the Zig that runs it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pedronaugusto/preflight
+          ref: ${{ inputs.preflight-ref }}
+          path: .preflight
+          persist-credentials: false
+          sparse-checkout: |
+            src/carry.zig
+            src/tar_files.zig
+            src/tar_files/input.zig
+            src/toolchain_name.zig
+            .github/actions/prebuilt
+          sparse-checkout-cone-mode: false
+      - name: Install Zig (attempt 1/3)
+        id: zig1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 2/3)
+        id: zig2
+        if: ${{ !cancelled() && steps.zig1.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - name: Install Zig (attempt 3/3)
+        id: zig3
+        if: ${{ !cancelled() && steps.zig2.outcome == 'failure' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        timeout-minutes: 2
+        with:
+          version: ${{ inputs.zig }}
+          use-cache: false
+      - uses: ./.preflight/.github/actions/prebuilt
+        with:
+          toolchain: toolchain-${{ inputs.preflight-ref }}-linux-zig-${{ inputs.zig }}
+          held: ${{ inputs.held-toolchain }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: ${{ inputs.tier == 'nightly' }}
+        with:
+          name: ${{ inputs.tier == 'release' && format('preflight-api-docs-{0}', github.sha) || 'preflight-coverage' }}
+          path: ${{ runner.temp }}/pages-in
+      # The site is built and uploaded whether or not the repository publishes one; the deploy
+      # runs where its owner has enabled GitHub Pages (`preflight pages`' deploy output).
+      - name: Assemble the site
+        id: site
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: preflight pages --tier ${{ inputs.tier }} --input "$RUNNER_TEMP/pages-in" --out "$RUNNER_TEMP/site" --repository "$GITHUB_REPOSITORY"
+      # None where the package exports no module to document and no nightly reported coverage
+      # yet (the site output false).
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.site.outputs.site == 'true'
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deploy
+        if: steps.site.outputs.deploy == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -135,7 +135,7 @@ test "a release's data is offered file by file: site.json by the source checks, 
 test "the pages job uploads a site only where it assembled one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "pages");
+    const body = try job(try read(arena.allocator(), ".github/workflows/pages.yml"), "pages");
     const start = std.mem.find(u8, body, "actions/upload-pages-artifact@") orelse return error.MissingPagesUpload;
     const step = body[start .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
     // `preflight pages` makes none for a package with no module to document and no coverage yet.
@@ -981,8 +981,9 @@ test "every job takes the toolchain as its tar through the prebuilt action, Zig 
     try std.testing.expect(std.mem.find(u8, zig, "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0\n        with:\n          name: toolchain-") == null);
     try std.testing.expect(std.mem.find(u8, zig, ".preflight-bin/linux/") == null);
     // Each job that takes it has Zig, and preflight's program, before it.
+    const pages = try read(a, ".github/workflows/pages.yml");
     for ([_][]const u8{ "pinned", "master", "pages", "runners" }) |name| {
-        const body = try job(zig, name);
+        const body = try job(if (std.mem.eql(u8, name, "pages")) pages else zig, name);
         const at = std.mem.find(u8, body, "      - uses: ./.preflight/.github/actions/prebuilt\n") orelse {
             std.debug.print("{s} takes no toolchain through the prebuilt action\n", .{name});
             return error.MissingPrebuilt;
@@ -1044,11 +1045,14 @@ test "every job installs Zig in three bounded tries before an action of prefligh
     defer arena.deinit();
     const a = arena.allocator();
     const workflow = try read(a, ".github/workflows/zig.yml");
-    // toolchain, makers, pinned, gate, pages and runners install one each; master the hosted
-    // jobs' Zig and Zig master. The compile and compiled jobs take the gate's steps.
-    try std.testing.expectEqual(8, try zigInstalls(a, workflow));
+    // toolchain, makers, pinned, gate and runners install one each; master the hosted jobs' Zig
+    // and Zig master. The compile and compiled jobs take the gate's steps. pages.yml's one job
+    // installs its own.
+    try std.testing.expectEqual(7, try zigInstalls(a, workflow));
+    const pages = try read(a, ".github/workflows/pages.yml");
+    try std.testing.expectEqual(1, try zigInstalls(a, pages));
     for ([_][]const u8{ "toolchain", "makers", "pinned", "gate", "master", "pages", "runners" }) |name| {
-        const body = try job(workflow, name);
+        const body = try job(if (std.mem.eql(u8, name, "pages")) pages else workflow, name);
         try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, name, "master")) 2 else 1), try zigInstalls(a, body));
         const installed = std.mem.findLast(u8, body, "        id: zig3\n") orelse return error.MissingZig;
         for ([_][]const u8{ "toolchain", "setup", "prebuilt", "maker" }) |action| {
@@ -1277,7 +1281,7 @@ test "the package root the tests are given is resolved: no `..` that a replayed 
 test "the pages job checks out the package's manifest by a pattern anchored at the repository's root" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "pages");
+    const body = try job(try read(arena.allocator(), ".github/workflows/pages.yml"), "pages");
     const key = "          sparse-checkout: ";
     const start = std.mem.find(u8, body, key) orelse return error.MissingManifestCheckout;
     const end = std.mem.findScalarPos(u8, body, start, '\n') orelse body.len;

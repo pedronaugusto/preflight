@@ -535,17 +535,19 @@ fails fails it as any suite's does, after the report of what ran.
 
 ### The package's site
 
-Each package publishes its API docs and its coverage report to its GitHub Pages site, at
-`https://<owner>.github.io/<repo>/`, by one path: the run's `pages` job (`preflight pages`),
-in the release and nightly tiers, from the default branch. The release tier builds the docs in
+A package that says `"pages": true` in `ci/workflow.json` publishes its API docs and its
+coverage report to its GitHub Pages site, at `https://<owner>.github.io/<repo>/`, by one path:
+the `pages` job (`preflight pages`, `.github/workflows/pages.yml`), which its caller runs once
+the gate has ended, in the release and nightly tiers, from the default branch. A package that
+does not has no such job, and its releases still carry their data (below). The release tier builds the docs in
 its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-femit-docs`)
 of each module the package exports (`b.addModule`), gathered into
 `.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
-kept as the run's artifact `preflight-api-docs-<commit>` for its pages job, and the archive alone
+kept as the run's artifact `preflight-api-docs-<commit>` for the pages job where there is one, and the archive alone
 as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. A
 package that exports no module, a program's, has no API docs: the step says so and passes,
 leaving `api-docs.none` in their place, and its release attaches no archive. The nightly's
-coverage leg leaves its summary as the artifact `preflight-coverage`.
+coverage leg leaves its summary as the artifact `preflight-coverage`, again where there is a pages job.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
 latest release's `api-docs.tar.gz` and `site.json`, a release takes the coverage from the last
 nightly's artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
@@ -557,8 +559,9 @@ Release attaches (below), so a package is described one way wherever it is read.
 not the schema fails the pages job, naming it.
 
 The repository's Pages source is GitHub Actions (Settings, Pages, Build and deployment), and
-the `github-pages` environment deploys the default branch, as GitHub sets it; the generated caller grants the gate
-`pages: write` and `id-token: write`, which the pages job alone takes. The pages job counts
+the `github-pages` environment deploys the default branch, as GitHub sets it; the generated caller grants
+`pages: write` and `id-token: write` to the pages job alone, and a caller with none grants
+neither. The pages job counts
 among a run's jobs: a release asks for at most 13 more, a nightly 18.
 
 ### A release's data
@@ -1059,6 +1062,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
 - `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
   fuzz job. A dispatched fuzz run (tier `fuzz`) can give its own.
+- `pages`: `true` where the package publishes its site on GitHub Pages (The package's site,
+  above); none by default, and its caller then grants no Pages permission.
 
 `ci/workflow.json` is the declarative input, and the caller is wholly generated from it:
 both reusable-workflow references, the checkout pin, triggers, concurrency policy, the

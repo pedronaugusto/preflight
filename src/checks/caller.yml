@@ -37,13 +37,10 @@ concurrency:
   # run queues per ref and tier.
   group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || inputs.tier) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-# The gate's pages job publishes the package's site to GitHub Pages (`preflight pages`), which
-# takes these two; every other job of the gate names read-only permissions of its own.
+# Every job of the gate names read-only permissions of its own, within these.
 permissions:
   contents: read
   actions: read
-  pages: write
-  id-token: write
 jobs:
   gate:
     uses: @GATE@
@@ -55,4 +52,4 @@ jobs:
       preflight-ref: @PIN@
 @MATRICES@      fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}
       held-git: @HELD_GIT@
-      held-toolchain: @HELD_TOOLCHAIN@
+      held-toolchain: @HELD_TOOLCHAIN@@PAGES@

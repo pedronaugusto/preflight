@@ -317,8 +317,14 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
         if (parts.compile.len != 0) try matrices.writer.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@" };
-    const values = [_][]const u8{ workflow, gate, try matrix.packageZig(a, config), if (own) "${{ github.sha }}" else pin.commit, try src.writeJson(a, directory, .{}), try nightly(a, seed), try weekly(a, seed), matrices.written(), try heldGit(a, config), try heldToolchain(a, config, if (own) null else pin.tag) };
+    const zig = try matrix.packageZig(a, config);
+    const ref = if (own) "${{ github.sha }}" else pin.commit;
+    const directory_json = try src.writeJson(a, directory, .{});
+    const week = try weekly(a, seed);
+    const held_toolchain = try heldToolchain(a, config, if (own) null else pin.tag);
+    const site = if (try matrix.publishesPages(config)) try pagesJob(a, if (own) "./.github/workflows/pages.yml" else try a.print("pedronaugusto/preflight/.github/workflows/pages.yml@{s}", .{pin.commit}), week, directory_json, zig, ref, held_toolchain) else "";
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@", "@PAGES@" };
+    const values = [_][]const u8{ workflow, gate, zig, ref, directory_json, try nightly(a, seed), week, matrices.written(), try heldGit(a, config), held_toolchain, site };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -338,6 +344,35 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
         }
     }
     return text.toOwnedSlice();
+}
+
+/// What a caller whose package publishes a site (`matrix.publishesPages`) adds after its gate's
+/// inputs: the gate's `pages` input, which keeps the site's parts as the run's artifacts, and the
+/// job that calls pages.yml once the gate has ended, the one job granted Pages' permissions. It
+/// runs whatever the gate's result but a cancelled run's: pages.yml publishes a release once its
+/// gate passed, and a nightly whatever its tests did.
+fn pagesJob(a: std.mem.Allocator, uses: []const u8, week: []const u8, directory: []const u8, zig: []const u8, ref: []const u8, held_toolchain: []const u8) ![]const u8 {
+    return a.print(
+        \\
+        \\      pages: true
+        \\  # The package's site on GitHub Pages (ci/workflow.json's `pages`), once the gate has ended.
+        \\  pages:
+        \\    needs: gate
+        \\    if: ${{{{ !cancelled() }}}}
+        \\    permissions:
+        \\      contents: read
+        \\      actions: read
+        \\      pages: write
+        \\      id-token: write
+        \\    uses: {s}
+        \\    with:
+        \\      tier: ${{{{ github.event_name == 'schedule' && (github.event.schedule == '{s}' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}}}
+        \\      gate: ${{{{ needs.gate.result }}}}
+        \\      working-directory: {s}
+        \\      zig: {s}
+        \\      preflight-ref: {s}
+        \\      held-toolchain: {s}
+    , .{ uses, week, directory, zig, ref, held_toolchain });
 }
 
 /// The caller's `held-git`: the release and its tarball's hash, which the hosted jobs' cache of
@@ -602,6 +637,33 @@ test "every caller runs the ci tier on main weekly, Monday at 03 UTC at its nigh
         try std.testing.expectEqual(2, std.mem.count(u8, text, pick));
         try std.testing.expect(std.mem.find(u8, text, "'schedule' && 'nightly'") == null);
     }
+}
+
+test "a caller calls pages.yml and grants Pages' permissions only where ci/workflow.json asks for a site, and to that job alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
+    // None by default: the caller grants no Pages permission, keeps no site's parts, calls nothing after the gate.
+    for ([_][]const u8{ "{\"zig\":\"0.17.0\"}", "{\"zig\":\"0.17.0\",\"pages\":false}" }) |config| {
+        const plain = try render(a, try src.parseValue(a, config), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
+        for ([_][]const u8{ "pages: write", "id-token: write", "pages.yml", "pages: true" }) |absent| try std.testing.expect(std.mem.find(u8, plain, absent) == null);
+        try std.testing.expect(std.mem.endsWith(u8, plain, "      held-toolchain: ''\n"));
+    }
+    const site = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"pages\":true}"), .{ .commit = pin }, "pkg", false, "ci.yml", 0x1234);
+    const top = site[0..std.mem.find(u8, site, "jobs:\n").?];
+    try std.testing.expect(std.mem.find(u8, top, "pages: write") == null);
+    try std.testing.expect(std.mem.find(u8, top, "id-token: write") == null);
+    try std.testing.expect(std.mem.find(u8, site, "      held-toolchain: ''\n      pages: true\n  # The package's site") != null);
+    const job = site[std.mem.find(u8, site, "\n  pages:\n").?..];
+    try std.testing.expect(std.mem.find(u8, job, "    needs: gate\n    if: ${{ !cancelled() }}\n") != null);
+    try std.testing.expect(std.mem.find(u8, job, "      pages: write\n      id-token: write\n    uses: pedronaugusto/preflight/.github/workflows/pages.yml@" ++ pin ++ "\n") != null);
+    try std.testing.expect(std.mem.find(u8, job, try a.print("      tier: ${{{{ github.event_name == 'schedule' && (github.event.schedule == '{s}' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}}}\n      gate: ${{{{ needs.gate.result }}}}\n      working-directory: \"pkg\"\n      zig: 0.17.0\n      preflight-ref: " ++ pin ++ "\n      held-toolchain: ''\n", .{try weekly(a, 0x1234)})) != null);
+    try std.testing.expect(std.mem.endsWith(u8, site, "      held-toolchain: ''\n"));
+    // preflight's own calls its own.
+    const own = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"pages\":true}"), .{ .commit = "" }, ".", true, "ci.yml", 0x1234);
+    try std.testing.expect(std.mem.find(u8, own, "    uses: ./.github/workflows/pages.yml\n") != null);
+    try std.testing.expectError(error.InvalidPages, matrix.publishesPages(try src.parseValue(a, "{\"pages\":\"yes\"}")));
 }
 
 test "the nightly time is a minute of the day of the package's own, spread over the day" {

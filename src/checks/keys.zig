@@ -24,7 +24,7 @@ const written = [_][]const u8{
     "hardened",     "compile_step",            "setup_step",      "before_tests_step",
     "git",          "fuzz_minutes",            "configurations",  "suite_args",
     "toolchain",    "compile_timeout_minutes", "nightly_suites",  "legs_seconds",
-    "compile_jobs", "links_in_one_job",        "options_seconds",
+    "compile_jobs", "links_in_one_job",        "options_seconds", "pages",
 };
 
 /// Added as the planner reads the file, never written in it.

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-20
+
 ### Changed
 
 - Pins hold 0.2.2, a security release: its extraction no longer leaves a symbolic link leading out of the destination through a hard link. It unpacks a run's compiled archive (`checks/archive.zig`) and now the held git's release tarball.

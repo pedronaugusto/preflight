@@ -1048,7 +1048,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   coverage, the Linux release legs and Zig master's job run on x86_64 Linux: a package
   without it runs none of them, and its hardened profile or fuzz minutes are refused. The
   source checks, compiles and links stay on Linux, where they run none of the package's
-  code. Each release's `site.json` names the systems with the jobs that proved them
+  code. Each release's `site.json` names the systems with the runner each one's suites ran on
   (docs/release-data.md).
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.

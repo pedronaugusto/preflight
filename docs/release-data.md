@@ -52,8 +52,8 @@ A field that is absent means the package does not say it; a reader never sees `n
      "url": "git+https://github.com/pedronaugusto/preflight?ref=v0.21.0", "ref": "6600e60..."}
   ],
   "systems": [
-    {"name": "x86_64-linux", "jobs": ["test (ubuntu-latest, Debug)", "test (ubuntu-latest, ReleaseSafe)"]},
-    {"name": "riscv64-linux", "jobs": ["test (riscv64-linux on its kernel under QEMU, ReleaseSafe)"]}
+    {"name": "x86_64-linux", "runner": "ubuntu-latest"},
+    {"name": "riscv64-linux", "runner": "riscv64 Linux's kernel under QEMU, on ubuntu-latest"}
   ],
   "modules": [{"name": "warp", "docs": "warp/"}],
   "docs": "api-docs.tar.gz",
@@ -74,8 +74,8 @@ A field that is absent means the package does not say it; a reader never sees `n
   `#`; `ref` is what follows the `#`, a commit. A path dependency has `path` in their place.
 - `systems`: each system the package runs on, `<arch>-<os>`, as `systems` in
   `ci/workflow.json` names them (every system preflight proves but x86_64-macos where it names
-  none), with the suite jobs of the ci, release and nightly runs that run its tests there, a
-  sharded suite by its name. A release's runs passed every one.
+  none), with where the release's runs ran its suites: the hosted runner, or the kernel and
+  the runner under it. A release's runs passed every one.
 - `modules`: each module the package exports (`b.addModule`), by name, and its directory in
   the docs' archive. Empty for a package that exports none, a program's.
 - `docs`: the docs' archive, `api-docs.tar.gz`, beside this file in the Release. Absent for a

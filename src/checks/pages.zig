@@ -684,7 +684,7 @@ test "api-docs on a run on GitHub writes site.json beside the docs, naming the m
     try std.testing.expectEqualStrings("https://github.com/o/warp", with_docs.repository);
     try std.testing.expectEqual(@as(usize, 2), with_docs.systems.len);
     try std.testing.expectEqualStrings("aarch64-macos", with_docs.systems[1].name);
-    try std.testing.expect(with_docs.systems[1].jobs.len != 0);
+    try std.testing.expectEqualStrings("macos-latest", with_docs.systems[1].runner);
     try std.testing.expectEqualStrings(docs_archive, with_docs.docs.?);
     try std.testing.expectEqual(@as(usize, 1), with_docs.modules.len);
     try std.testing.expectEqualStrings("warp/", with_docs.modules[0].docs);

@@ -24,7 +24,6 @@ const almanac = @import("almanac");
 const src = @import("../source.zig");
 const zon = @import("../../zon.zig");
 const matrix = @import("../matrix.zig");
-const workflow = @import("../workflow.zig");
 
 /// The schema's version, every file's `schema_version`.
 pub const schema_version: u32 = 1;
@@ -56,9 +55,8 @@ pub const Site = struct {
     category: ?[]const u8 = null,
     /// build.zig.zon's `.dependencies`, then its `.dev_dependencies`, each in the order written.
     dependencies: []const Dependency,
-    /// The systems the package runs on (ci/workflow.json's `systems`), each with the suite jobs
-    /// that run on it, which the release's proving runs passed; empty in a file written before
-    /// they were named.
+    /// The systems the package runs on (ci/workflow.json's `systems`), each with where the
+    /// release's proving runs ran its suites; empty in a file written before they were named.
     systems: []const System = &.{},
     /// The documented modules, by name, each its directory in `docs`.
     modules: []const Module,
@@ -90,8 +88,9 @@ pub const Dependency = struct {
     path: ?[]const u8 = null,
 };
 
-/// A system the package runs on, as `<arch>-<os>`, and the suite jobs that prove it there.
-pub const System = struct { name: []const u8, jobs: []const []const u8 };
+/// A system the package runs on, as `<arch>-<os>`, and where the release's runs ran its suites
+/// there: the hosted runner, or the kernel and the runner it runs on.
+pub const System = struct { name: []const u8, runner: []const u8 };
 
 /// A documented module: its name, and its directory in the docs' archive (`<name>/`).
 pub const Module = struct { name: []const u8, docs: []const u8 };
@@ -341,16 +340,11 @@ pub fn writeSiteFile(c: *src.Context, out: []const u8, modules: []const []const 
     const run: Run = .{ .server = env.get("GITHUB_SERVER_URL") orelse "https://github.com", .repository = repository, .commit = commit };
     const config = try c.options("ci/preflight.json");
     const changelog: ?[]const u8 = if (try c.exists("CHANGELOG.md")) try c.read("CHANGELOG.md") else null;
-    // The systems as the run's own plan has them: the jobs that proved the release.
-    const proved = matrix.proofs(c.a, try workflow.configuration(c.*, "ci/workflow.json")) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        else => {
-            c.fail("api-docs: {s} not written: ci/workflow.json plans no run ({t}{s}{s})", .{ site_file, err, if (matrix.problem.len == 0) "" else ": ", matrix.problem });
-            return;
-        },
-    };
-    const systems = try c.a.alloc(System, proved.len);
-    for (systems, proved) |*system, proof| system.* = .{ .name = proof.system, .jobs = proof.jobs };
+    // The systems the package runs on, as ci/workflow.json names them, each where the plan runs
+    // its suites: no plan is made here, where the build's facts the planner reads are not.
+    const declared = try matrix.supportedSystems(c.a, try c.options("ci/workflow.json"));
+    const systems = try c.a.alloc(System, declared.len);
+    for (systems, declared) |*system, each| system.* = .{ .name = each.name, .runner = each.runner };
     const made = site(c.a, try c.read("build.zig.zon"), config, changelog, modules, systems, run) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.InvalidConfiguration => return check(c, "ci/preflight.json", config),
@@ -387,8 +381,8 @@ const sample_manifest =
 ;
 
 const sample_systems: []const System = &.{
-    .{ .name = "x86_64-linux", .jobs = &.{ "test (ubuntu-latest, Debug)", "test (ubuntu-latest, ReleaseSafe)" } },
-    .{ .name = "aarch64-macos", .jobs = &.{"test (macos-latest, ReleaseSafe)"} },
+    .{ .name = "x86_64-linux", .runner = "ubuntu-latest" },
+    .{ .name = "riscv64-linux", .runner = "riscv64 Linux's kernel under QEMU, on ubuntu-latest" },
 };
 
 const sample_run: Run = .{ .server = "https://github.com/", .repository = "o/knot", .commit = "0123abcd" };
@@ -423,8 +417,8 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     try std.testing.expect(made.dependencies[1].url == null and made.dependencies[1].version == null);
     try std.testing.expect(made.dependencies[2].development and made.dependencies[2].ref == null);
     try std.testing.expectEqualStrings("0.7.0-dev.3", made.dependencies[2].version.?);
-    try std.testing.expectEqualStrings("aarch64-macos", made.systems[1].name);
-    try std.testing.expectEqualStrings("test (ubuntu-latest, ReleaseSafe)", made.systems[0].jobs[1]);
+    try std.testing.expectEqualStrings("riscv64-linux", made.systems[1].name);
+    try std.testing.expectEqualStrings("ubuntu-latest", made.systems[0].runner);
     // Written, it reads back as it was, and strictly: no field the schema does not hold.
     const text = try writeSite(a, made);
     try std.testing.expectEqualDeep(made, try parseSite(a, text));

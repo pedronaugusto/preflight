@@ -97,6 +97,8 @@ const every_host = hosts ++ arm_hosts ++ .{intel_mac_host};
 pub const System = struct {
     name: []const u8,
     leg: []const u8,
+    /// Where its suites run: the hosted runner, or the kernel and the runner it runs on.
+    runner: []const u8,
     /// Whether a package that declares no `systems` runs on it: every system but those whose
     /// runners only a package that needs them should take.
     default: bool = true,
@@ -106,15 +108,15 @@ pub const System = struct {
 /// hosted runner, or a kernel under QEMU or KVM. `systems` in ci/workflow.json names those the
 /// package runs on, and the plan runs its suites on those and no other.
 pub const systems = [_]System{
-    .{ .name = "x86_64-linux", .leg = host_names[0] },
-    .{ .name = "aarch64-macos", .leg = host_names[1] },
-    .{ .name = "x86_64-windows", .leg = host_names[2] },
-    .{ .name = "aarch64-linux", .leg = arm_host_names[0] },
-    .{ .name = "aarch64-windows", .leg = arm_host_names[1] },
-    .{ .name = "riscv64-linux", .leg = emulated_host_name },
-    .{ .name = "x86_64-freebsd", .leg = freebsd_host_name },
+    .{ .name = "x86_64-linux", .leg = host_names[0], .runner = hosts[0] },
+    .{ .name = "aarch64-macos", .leg = host_names[1], .runner = hosts[1] },
+    .{ .name = "x86_64-windows", .leg = host_names[2], .runner = hosts[2] },
+    .{ .name = "aarch64-linux", .leg = arm_host_names[0], .runner = arm_hosts[0] },
+    .{ .name = "aarch64-windows", .leg = arm_host_names[1], .runner = arm_hosts[1] },
+    .{ .name = "riscv64-linux", .leg = emulated_host_name, .runner = "riscv64 Linux's kernel under QEMU, on " ++ hosts[0] },
+    .{ .name = "x86_64-freebsd", .leg = freebsd_host_name, .runner = "FreeBSD's kernel under KVM, on " ++ hosts[0] },
     // A macOS job holds one of the account's five macOS runners: a package takes it by name.
-    .{ .name = "x86_64-macos", .leg = intel_mac_name, .default = false },
+    .{ .name = "x86_64-macos", .leg = intel_mac_name, .runner = intel_mac_host, .default = false },
 };
 
 /// The key of ci/workflow.json that names the systems the package runs on.
@@ -134,42 +136,11 @@ pub fn supports(config: src.Value, leg: []const u8) bool {
     return true;
 }
 
-/// A system the package runs on and the jobs that run its suites there, by name: what the
-/// release data says it was proven on (`site.json`'s `systems`).
-pub const Proof = struct { system: []const u8, jobs: []const []const u8 };
-
-/// Each system the package runs on (`supported`), with the suite jobs of the ci, release and
-/// nightly tiers that run there, each once, a sharded one by the suite's name.
-pub fn proofs(a: std.mem.Allocator, config: src.Value) ![]const Proof {
-    const names = try supported(a, config);
-    const jobs = try a.alloc(std.ArrayList([]const u8), names.len);
-    for (jobs) |*list| list.* = .empty;
-    for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
-        if (job.declared or job.operation != .execute or !std.mem.eql(u8, job.step, "ci-test")) continue;
-        const leg = switch (job.machine) {
-            .riscv64 => emulated_host_name,
-            .freebsd => freebsd_host_name,
-            .none => for (runners) |runner| {
-                if (std.mem.eql(u8, runner.host, job.os)) break runner.name;
-            } else continue,
-        };
-        const index = for (names, 0..) |name, i| {
-            if (std.mem.eql(u8, systemOf(leg), name)) break i;
-        } else continue;
-        const suite = job.name[0 .. std.mem.find(u8, job.name, " shard ") orelse job.name.len];
-        for (jobs[index].items) |known| {
-            if (std.mem.eql(u8, known, suite)) break;
-        } else try jobs[index].append(a, suite);
-    };
-    const listed = try a.alloc(Proof, names.len);
-    for (listed, names, jobs) |*proof, name, list| proof.* = .{ .system = name, .jobs = list.items };
-    return listed;
-}
-
-/// The system whose leg is `leg`.
-fn systemOf(leg: []const u8) []const u8 {
-    for (systems) |system| if (std.mem.eql(u8, system.leg, leg)) return system.name;
-    unreachable; // every leg a suite job runs on is a system's
+/// The systems the package runs on, in `systems`' order.
+pub fn supportedSystems(a: std.mem.Allocator, config: src.Value) ![]const System {
+    var each: std.ArrayList(System) = .empty;
+    for (systems) |system| if (supports(config, system.leg)) try each.append(a, system);
+    return each.items;
 }
 
 /// The systems the package runs on, by name, in `systems`' order.
@@ -5214,13 +5185,11 @@ test "a package runs its suites on the systems it names and no other, and the co
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, nightly, "0.17.0"), "\"macos-intel-zig-0.17.0\"") != null);
     try std.testing.expectEqual(hostCount(nightly, hosts[1]) + 1, heldAtOnce(nightly, .macos));
     for ([_]Tier{ .ci, .release }) |tier| for (try plan(a, config, tier)) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
-    // The proofs name each system with the suites that run there.
-    const proved = try proofs(a, config);
-    try std.testing.expectEqual(@as(usize, 6), proved.len);
-    try std.testing.expectEqualStrings("aarch64-macos", proved[1].system);
-    try std.testing.expectEqualStrings("x86_64-macos", proved[5].system);
-    try std.testing.expectEqualDeep(@as([]const []const u8, &.{"test (macos-26-intel, ReleaseSafe)"}), proved[5].jobs);
-    for (proved) |proof| try std.testing.expect(proof.jobs.len != 0);
+    // Each names where its suites run.
+    const named = try supportedSystems(a, config);
+    try std.testing.expectEqual(@as(usize, 6), named.len);
+    try std.testing.expectEqualStrings("x86_64-macos", named[5].name);
+    try std.testing.expectEqualStrings(intel_mac_host, named[5].runner);
     // musl's suite runs on the Linux runner, a system it names.
     try std.testing.expect(std.mem.find(u8, try include(a, nightly), "test (x86_64-linux-musl on ubuntu-latest, Debug)") != null);
     // A setting of a leg it leaves out is refused by name, as no job would read it.

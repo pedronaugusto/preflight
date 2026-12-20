@@ -101,9 +101,21 @@ test "a release run offers its API docs' archive alone, which bay release attach
     const start = std.mem.find(u8, body, "          name: release-api-docs.tar.gz\n") orelse return error.MissingDocsOffer;
     const from = std.mem.findLast(u8, body[0..start], "      - ") orelse return error.MissingDocsOffer;
     const step = body[from .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
-    try contains(step, "        if: steps.api_docs.outcome == 'success'\n");
+    // Only where the step wrote docs: a package that exports no module has none to offer, and
+    // its release attaches no archive (retrofit 0.1.0's release run 50476958558).
+    try contains(step, "        if: steps.api_docs.outcome == 'success' && steps.api_docs.outputs.docs == 'true'\n");
     try contains(step, "          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/api-docs.tar.gz\n");
     try contains(step, "          if-no-files-found: error\n");
+}
+
+test "the pages job uploads a site only where it assembled one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "pages");
+    const start = std.mem.find(u8, body, "actions/upload-pages-artifact@") orelse return error.MissingPagesUpload;
+    const step = body[start .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
+    // `preflight pages` makes none for a package with no module to document and no coverage yet.
+    try contains(step, "        if: steps.site.outputs.site == 'true'\n");
 }
 
 test "a run stops before it builds when the package pins another preflight than its caller runs" {

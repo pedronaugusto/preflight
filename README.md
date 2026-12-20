@@ -541,11 +541,15 @@ its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-
 of each module the package exports (`b.addModule`), gathered into
 `.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
 kept as the run's artifact `preflight-api-docs-<commit>` for its pages job, and the archive alone
-as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. The nightly's coverage leg leaves its summary as the artifact `preflight-coverage`.
+as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. A
+package that exports no module, a program's, has no API docs: the step says so and passes,
+leaving `api-docs.none` in their place, and its release attaches no archive. The nightly's
+coverage leg leaves its summary as the artifact `preflight-coverage`.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
 latest release's `api-docs.tar.gz`, a release takes the coverage from the last nightly's
 artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
-alone before any nightly, coverage alone before any release). The site is `index.html`,
+alone before any nightly, coverage alone before any release or for a package with no module;
+none, said and not failed, for such a package before any nightly). The site is `index.html`,
 `docs/<module>/`, `coverage/` (the report, and its `coverage.txt`) and `site.json`, which the
 family's catalogue reads:
 
@@ -991,37 +995,46 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
   It runs in the tiers it names alone (a release job of the package's own also runs nightly; one
   run within another does not), and inside whichever job holds the job it names once the Linux
-  legs (`release_legs`) or a system's links (`links_in_one_job`) share jobs: `within`
-  `hardened`, folded in a pair, runs in the ReleaseSafe legs' job, after hardened.
+  legs (`legs_seconds`) or a system's links (`links_in_one_job`) share jobs: `within`
+  `hardened`, folded with another leg, runs in that legs' job, after hardened.
   Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.
-- `suite_args`: flags one tier's standard suite jobs take after `build_args`, keyed by tier
-  (`ci`, `release` or `nightly`), as `{"ci": ["-Dref-formats=files"]}`: a quick form of the
-  suite on every landing, the whole one everywhere else. Only the suite jobs of that tier
-  take them (not the source checks, snippets, compiles, links, hardened runs, the fuzz job or
-  the package's own jobs); another key is refused, and the flags are checked as
-  `build_args`' are. A suite job given them is a record of its own, its arguments being in
-  its key.
+- `suite_args`: flags the standard suite jobs take after `build_args`, keyed by tier (`ci`,
+  `release` or `nightly`) or by leg, the `shards` keys of the suites (`linux`, `macos`,
+  `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`), as
+  `{"ci": ["-Dref-formats=files"], "riscv64": ["-Dsuite=quick"]}`: a quick form of the suite
+  on every landing, the whole one everywhere else, and a leg whose whole suite outruns its jobs
+  where a smaller one proves what the leg is for (relic's riscv64 suite under QEMU ran its
+  whole suite out of two jobs' twenty minutes, its quick one in 9 to 10 in one). A leg's flags
+  reach its suite jobs in every tier it runs in, a tier's its suite jobs of that tier; only
+  suite jobs take them (not the source checks, snippets, compiles, links, hardened runs, the
+  fuzz job or the package's own jobs). Another key is refused, so is an option a leg and a
+  tier it runs in both give, and the flags are checked as `build_args`' are. A suite job given
+  them is a record of its own, its arguments being in its key.
 - `nightly_suites`: the hosts, `macos` or `windows`, whose ci suite runs in the nightly tier
   instead, as `["windows"]`: for a suite that cannot finish in a ci job's 10 minutes from cold
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
   nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
-- `release_legs`: how the Linux release legs (the ReleaseSafe and ReleaseFast suites, the
-  hardened run, and the nightly's coverage) take jobs: `"pairs"`, ReleaseSafe with hardened
-  and ReleaseFast with coverage (the default, which the family's packages fit their nightly
-  in); `"apart"`, each its own, for legs too long to pair; `"one"`, every leg in one job, for
-  legs that take minutes together (preflight's sample's take 4) or a package that compiles
-  apart, whose legs' job only runs them. Four legs compiling in one job ran out of a nightly's
-  twenty minutes cold.
+- `legs_seconds`: each Linux release leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`,
+  `hardened` and `coverage` (the nightly's), what runs within its job (`within`) included, as
+  `{"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250}`. Each tier
+  folds its legs into the fewest jobs whose legs, run one after another, fit the 920 s a job
+  gives them (its 20 minutes less 280 s outside them: the steps before the first leg and the
+  three minutes the watchdog leaves after the tests), dealt the longest first: relic's release
+  tier one job of three legs (677 s), its nightly two of four. A leg with no seconds weighs the
+  mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
+  ReleaseFast with coverage. A leg past 920 s alone is refused: split it with `shards`, and
+  give one shard's seconds. A leg split into shards keeps its jobs.
 - `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
   takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
-- The plan folds nothing to fit the runners: the legs are laid out as `release_legs` says and
-  each link is the job the release tier runs and measures, unless `links_in_one_job` says
-  otherwise, and a tier past its share of the runners is refused by name, naming them.
+- The plan folds nothing to fit the runners: the legs are laid out as their seconds fit
+  (`legs_seconds`) and each link is the job the release tier runs and measures, unless
+  `links_in_one_job` says otherwise, and a tier past its share of the runners is refused by
+  name, naming them.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.

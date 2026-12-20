@@ -66,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .coverage => |args| try coverageCommand(&c, init, args),
         .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.out, args.root),
-        .api_docs => |args| try checks.pages.apiDocs(&c, args.out, args.module),
+        .api_docs => |args| try apiDocsCommand(&c, init.environ_map, args),
         .pages => |args| try pagesCommand(&c, init, args),
         .held_git => |args| try heldGitCommand(&c, init.environ_map, args),
         .held_git_pin => |args| try checks.heldgit.pin(&c, args.config, args.version),
@@ -173,16 +173,29 @@ fn coverageCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Com
 fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "pages")) !void {
     c.environ_map = init.environ_map;
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
-    try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
-    const repository = args.repository orelse return;
-    const outputs = init.environ_map.get("GITHUB_OUTPUT") orelse return;
+    const made = try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
+    const outputs = init.environ_map.get("GITHUB_OUTPUT");
     if (c.errors != 0) return;
+    // A site, or none for the job to upload (`assemble` says why).
+    if (outputs) |to| try append(c.*, to, if (made) "site=true\n" else "site=false\n");
+    if (!made) return;
+    const repository = args.repository orelse return;
+    const path = outputs orelse return;
     const deploys = try checks.pages.deploys(c, repository);
-    try append(c.*, outputs, if (deploys) "deploy=true\n" else "deploy=false\n");
+    try append(c.*, path, if (deploys) "deploy=true\n" else "deploy=false\n");
     if (!deploys and c.errors == 0) {
         try stdout(c.*, try c.a.print("::notice title=GitHub Pages::{s} has not enabled GitHub Pages; the site was built and not deployed\n", .{repository}));
         if (c.summary_path) |summary| try append(c.*, summary, try c.a.print("pages: {s} has not enabled GitHub Pages (Settings, Pages, source GitHub Actions): the site was built and not deployed\n", .{repository}));
     }
+}
+
+/// `api-docs`: the package's API docs gathered for its site (`pages.apiDocs`), and whether there
+/// are any (GITHUB_OUTPUT's docs): a package that exports no module has none, and its release
+/// job offers no archive.
+fn apiDocsCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "api_docs")) !void {
+    const written = try checks.pages.apiDocs(c, args.out, args.module);
+    if (c.errors != 0) return;
+    if (env.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (written) "docs=true\n" else "docs=false\n");
 }
 
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,

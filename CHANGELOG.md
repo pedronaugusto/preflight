@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `legs_seconds` replaces `release_legs`. It gives each Linux release leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened` and `coverage`, including what runs within the leg's job (`within`). Each tier folds its legs into the fewest jobs they fit, dealt the longest first. A job gives its legs 920 s: its 20 minutes less 280 s outside them, the three minutes the watchdog leaves after the tests and the steps before the first leg (96 s in relic's nightly job 155693931323) with a little room. A fixed layout fitted no package's every tier. relic's `"one"` ran out of its nightly's job (50457591628: ReleaseSafe 199 s, ReleaseFast 190, hardened 288, coverage still running past 247 s). By its seconds, relic's release tier now takes one job of three legs and its nightly two. A leg with no seconds weighs the mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and ReleaseFast with coverage. A leg past 920 s alone is refused by name. `release_legs` is refused as an unknown key.
+  1. Read each Linux leg's seconds from the package's latest nightly: the leg's step and what its job ran after it.
+  2. In `ci/workflow.json`, replace `release_legs` with `"legs_seconds": {"ReleaseSafe": <s>, "ReleaseFast": <s>, "hardened": <s>, "coverage": <s>}`, and run `bay generate`.
+
+### Added
+
+- `suite_args` takes a leg's key as well as a tier's: `linux`, `macos`, `windows`, `linux_arm`, `windows_arm`, `riscv64` or `freebsd`, the suites' `shards` keys. A leg's flags reach its suite jobs in every tier it runs in, as `{"riscv64": ["-Dsuite=quick"]}`, for a leg whose whole suite outruns its jobs where a smaller one proves what the leg is for. relic's riscv64 suite under QEMU ran out of two jobs' twenty minutes (both shards cancelled at 1217 s); its quick suite takes 9 to 10 minutes in one. An option that both a leg and a tier it runs in give is refused, naming both.
+
+### Fixed
+
+- A program's package, which exports no module (`b.addModule`), releases: its release tier's API docs step failed, "the package exports no module whose docs to publish" (retrofit 0.1.0's release run 50476958558). `ci-api-docs` now says the package has no API docs and passes. It leaves `api-docs.none` in their place and writes the step's `docs` output false, so the run offers no `release-api-docs.tar.gz` and `bay release` attaches no docs. The pages job publishes the coverage alone. Before any nightly it publishes no site, says why and passes (`site` output false); a run whose docs are missing for any other reason still fails. `site.json`'s `docs` is null for such a package.
+
 ## [0.20.1] - 2026-12-19
 
 ### Fixed

@@ -635,7 +635,9 @@ jobs:
       # (`ci-api-docs`), and the nightly's coverage summary, which its Linux release legs job's
       # coverage leg writes. The docs' archive is also offered alone, `release-api-docs.tar.gz`,
       # which `bay release` attaches to the tag's GitHub Release as `api-docs.tar.gz`: the file
-      # a nightly's pages job takes from the latest release.
+      # a nightly's pages job takes from the latest release. A package that exports no module
+      # has no docs (the step's docs output false): its part says so (`api-docs.none`), and it
+      # offers no archive.
       - name: API docs
         id: api_docs
         if: inputs.tier == 'release' && matrix.step == 'lint' && steps.suite.outcome == 'success'
@@ -659,7 +661,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.api_docs.outcome == 'success'
+        if: steps.api_docs.outcome == 'success' && steps.api_docs.outputs.docs == 'true'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
@@ -1029,7 +1031,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: preflight pages --tier ${{ inputs.tier }} --input "$RUNNER_TEMP/pages-in" --out "$RUNNER_TEMP/site" --repository "$GITHUB_REPOSITORY"
+      # None where the package exports no module to document and no nightly reported coverage
+      # yet (the site output false).
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.site.outputs.site == 'true'
         with:
           path: ${{ runner.temp }}/site
       - id: deploy

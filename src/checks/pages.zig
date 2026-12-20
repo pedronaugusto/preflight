@@ -22,6 +22,9 @@ const manifest = @import("manifest.zig");
 pub const directory = ".zig-cache/preflight-pages";
 pub const docs_tree = "api-docs";
 pub const docs_archive = "api-docs.tar.gz";
+/// What the docs' part holds in place of the tree where the package exports no module: a
+/// program's package has no API to document, and its release publishes no docs, by design.
+pub const no_docs = "api-docs.none";
 pub const coverage_summary = "coverage.txt";
 /// The nightly's artifact holding its coverage summary, which a release's pages job takes.
 pub const coverage_artifact = "preflight-coverage";
@@ -33,7 +36,8 @@ pub const Site = struct {
     /// The commit the run published from.
     commit: []const u8,
     /// The docs' directory under the site, and each module documented there, by name (its
-    /// docs at `docs/<module>/`); null before any release.
+    /// docs at `docs/<module>/`); null before any release, and for a package that exports no
+    /// module.
     docs: ?Docs,
     /// The coverage report's directory and its totals; null before any nightly reported.
     coverage: ?Coverage,
@@ -57,11 +61,27 @@ fn safeName(name: []const u8) bool {
 }
 
 /// `api-docs`: each module's autodoc (`modules`, `NAME=DIR`) copied into `<out>/api-docs/<NAME>`,
-/// with an index naming them, and the tree's archive at `<out>/api-docs.tar.gz`.
-pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !void {
+/// with an index naming them, and the tree's archive at `<out>/api-docs.tar.gz`. With no module,
+/// the package exports none: `<out>/api-docs.none` says so in their place, and there is nothing
+/// for a release to attach. Returns whether it wrote docs.
+pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !bool {
     const a = c.a;
+    const cwd = std.Io.Dir.cwd();
     const tree = try std.Io.Dir.path.join(a, &.{ out, docs_tree });
-    try std.Io.Dir.cwd().deleteTree(c.io, tree);
+    const archive_path = try std.Io.Dir.path.join(a, &.{ out, docs_archive });
+    const none_path = try std.Io.Dir.path.join(a, &.{ out, no_docs });
+    // One part or the other, never an earlier run's beside this one's.
+    try cwd.deleteTree(c.io, tree);
+    for ([_][]const u8{ archive_path, none_path }) |path| cwd.deleteFile(c.io, path) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => |e| return e,
+    };
+    if (modules.len == 0) {
+        try cwd.createDirPath(c.io, out);
+        try cwd.writeFile(c.io, .{ .sub_path = none_path, .data = "the package exports no module (b.addModule): no API docs to publish\n" });
+        c.report("api-docs: the package exports no module (b.addModule): no API docs to publish\n", .{});
+        return false;
+    }
     // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
     // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected: warp's
     // release run 47731935188), though macOS reads it.
@@ -78,12 +98,13 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !v
         try copyTree(c, from, into, module.name);
         try names.append(a, module.name);
     }
-    if (c.errors != 0) return;
+    if (c.errors != 0) return false;
     std.mem.sort([]const u8, names.items, {}, lessThan);
     try into.writeFile(c.io, .{ .sub_path = "index.html", .data = try docsIndex(a, names.items) });
     const archive = try pack(c, into);
-    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ out, docs_archive }), .data = archive });
+    try cwd.writeFile(c.io, .{ .sub_path = archive_path, .data = archive });
     c.report("api-docs: {d} modules in {s}, archived as {s}\n", .{ names.items.len, tree, docs_archive });
+    return true;
 }
 
 fn lessThan(_: void, x: []const u8, y: []const u8) bool {
@@ -170,10 +191,12 @@ const site_limit = 256 * 1024 * 1024;
 pub const Tier = enum { release, nightly };
 
 /// `pages`: the site at `out`, from the parts `input` holds (the run's artifacts: the docs tree
-/// or archive, the coverage summary), the other part's last one fetched through `gh` from
-/// `repository` where `input` lacks it, and the package's manifest here for its name and
-/// version. `commit` is the run's.
-pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8, repository: ?[]const u8, commit: []const u8) !void {
+/// or archive, or `no_docs` where the package exports no module; the coverage summary), the
+/// other part's last one fetched through `gh` from `repository` where `input` lacks it, and the
+/// package's manifest here for its name and version. `commit` is the run's. Returns whether it
+/// made a site: none where a package with no module to document has no coverage yet either,
+/// which is said, not failed; a run with neither part otherwise fails.
+pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8, repository: ?[]const u8, commit: []const u8) !bool {
     const a = c.a;
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(c.io, input);
@@ -216,7 +239,7 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
             error.OutOfMemory => |e| return e,
             error.InvalidSummary => {
                 c.fail("pages: {s} is no summary `preflight coverage` wrote", .{coverage_summary});
-                return;
+                return false;
             },
         };
         try coverage.print(c, site.name, &report);
@@ -228,12 +251,18 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
         site.coverage = .{ .path = "coverage/", .lines = totals.lines, .branches = totals.branches };
     }
     if (site.docs == null and site.coverage == null) {
+        if (try exists(c, given, no_docs)) {
+            c.report("pages: nothing to publish yet: {s} exports no module to document, and no nightly has reported coverage\n", .{site.name});
+            return false;
+        }
         c.fail("pages: nothing to publish: no docs in {s} or from a release, and no coverage summary", .{input});
-        return;
+        return false;
     }
     try site_dir.writeFile(c.io, .{ .sub_path = "site.json", .data = try src.writeJson(a, site, .{}) });
     try site_dir.writeFile(c.io, .{ .sub_path = "index.html", .data = try siteIndex(a, site) });
-    c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, site.version, if (site.docs != null) "published" else "none yet", if (site.coverage != null) "published" else "none yet" });
+    const docs_said = if (site.docs != null) "published" else if (try exists(c, given, no_docs)) "none (it exports no module)" else "none yet";
+    c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, site.version, docs_said, if (site.coverage != null) "published" else "none yet" });
+    return true;
 }
 
 /// Whether a repository publishes a site, as GitHub answers its Pages site: one once its owner
@@ -481,7 +510,7 @@ test "api-docs gathers each module's docs into the tree, an index naming them, a
     const module = try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "1", "docs_warp" })});
     var held: std.Io.Writer.Allocating = .init(a);
     c.held = &held;
-    try apiDocs(&c, out, &.{module});
+    try std.testing.expect(try apiDocs(&c, out, &.{module}));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.startsWith(u8, held.written(), "api-docs: 1 modules in "));
     try std.testing.expectEqualStrings("tar", try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
@@ -536,7 +565,7 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     var package = try tmp.dir.openDir(io, "package", .{});
     defer package.close(io);
     var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
-    try assemble(&c, .nightly, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc");
+    try std.testing.expect(try assemble(&c, .nightly, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc"));
     errdefer std.debug.print("{s}\n", .{held.written()});
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: no docs from the latest release (no assets to download)\n") != null);
@@ -544,4 +573,66 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     const site = try seam.file(io, tmp.dir, "site/site.json", a, .site);
     try std.testing.expect(std.mem.find(u8, site, "\"docs\":null") != null);
     try tmp.dir.access(io, "site/coverage/index.html", .{});
+}
+
+test "api-docs of a package that exports no module writes no docs and says so in their place, an earlier run's docs gone" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = a, .io = std.testing.io };
+    // An earlier run's docs, from when the package exported a module.
+    try tmp.dir.createDirPath(c.io, "pages/" ++ docs_tree ++ "/warp");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "pages/" ++ docs_archive, .data = "old" });
+    const out = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(c.io, ".", a), "pages" });
+    var held: std.Io.Writer.Allocating = .init(a);
+    c.held = &held;
+    try std.testing.expect(!try apiDocs(&c, out, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings("api-docs: the package exports no module (b.addModule): no API docs to publish\n", held.written());
+    try tmp.dir.access(c.io, "pages/" ++ no_docs, .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ docs_archive, .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ docs_tree, .{}));
+    // Run again with a module, the record of none goes.
+    try tmp.dir.createDirPath(c.io, "o/docs_warp");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
+    try std.testing.expect(try apiDocs(&c, out, &.{try a.print("warp={s}", .{try tmp.dir.realPathFileAlloc(c.io, "o/docs_warp", a)})}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ no_docs, .{}));
+}
+
+test "a release of a package that exports no module publishes its coverage alone, or no site and no failure before any nightly" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "package");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .retrofit, .version = \"0.1.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    // The source checks job's part: none, by design (retrofit 0.1.0's release run 50476958558).
+    try tmp.dir.createDirPath(io, "in");
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ no_docs, .data = "none\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .held = &held };
+    const in = try std.Io.Dir.path.join(a, &.{ root, "in" });
+    const out = try std.Io.Dir.path.join(a, &.{ root, "site" });
+    // No nightly has reported: nothing to publish, said, not failed.
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: nothing to publish yet: retrofit exports no module to document, and no nightly has reported coverage\n") != null);
+    // With the nightly's coverage, the site holds it alone.
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ coverage_summary, .data = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n" });
+    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "pages: retrofit 0.1.0: docs none (it exports no module), coverage published\n") != null);
+    try std.testing.expect(std.mem.find(u8, try seam.file(io, tmp.dir, "site/site.json", a, .site), "\"docs\":null") != null);
+    // A run with neither part, and no record that the package exports none, still fails.
+    try tmp.dir.deleteFile(io, "in/" ++ no_docs);
+    try tmp.dir.deleteFile(io, "in/" ++ coverage_summary);
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
 }

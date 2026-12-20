@@ -340,10 +340,10 @@ pub const ApiDocs = struct {
     out: []const u8,
     module: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Gather each exported module's autodoc into the site's api-docs tree, with its archive",
+        .about = "Gather each exported module's autodoc into the site's api-docs tree, with its archive; with no module, record that the package exports none",
         .options = .{
-            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the site's parts go: api-docs/ and api-docs.tar.gz" },
-            .module = .{ .value_name = "NAME=DIR", .help = "A module's name and the directory autodoc wrote for it, repeated" },
+            .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the site's parts go: api-docs/ and api-docs.tar.gz, or api-docs.none" },
+            .module = .{ .value_name = "NAME=DIR", .help = "A module's name and the directory autodoc wrote for it, repeated; none for a package that exports no module" },
         },
     };
 };

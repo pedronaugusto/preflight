@@ -1549,7 +1549,7 @@ test "the lint holds the build to the jobs generate plans: a macOS job of the pa
     // macOS in ci. Planned from the file as written, its macOS links stayed on the Mac's runners
     // and its ci was refused past its two, where generate fitted it.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data =
-        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"], "release_legs": "one",
+        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"], "legs_seconds": {"ReleaseSafe": 60, "ReleaseFast": 60, "hardened": 60, "coverage": 60},
         \\ "jobs": [{"name": "conformance", "step": "ci", "os": ["ubuntu-latest", "macos-latest"], "tiers": ["ci", "nightly"], "args": ["-Dci-lint=false"]}]}
         \\
     });
@@ -6675,4 +6675,45 @@ test "a job that builds the held git says why before it starts, and times the bu
     try std.testing.expect(said < built);
     const summary = try seam.packageFile(io, tmp.dir, "summary", a);
     try std.testing.expect(std.mem.startsWith(u8, summary, try a.print("- phase `{s}`: ", .{why})));
+}
+
+test "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // retrofit 0.1.0's shape: a program, and no module (b.addModule) of its own to export. Its
+    // release run 50476958558 failed at this step.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\const preflight = @import("preflight");
+        \\
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const root = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
+        \\    b.installArtifact(b.addExecutable(.{ .name = "tool", .root_module = root }));
+        \\    const step = b.step("test", "Run the tests");
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
+        \\    preflight.addCi(b, b, .{ .tests = step });
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = "pub fn main() void {}\n\ntest \"runs\" {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "github-output", .data = "" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("GITHUB_OUTPUT", try tmp.dir.realPathFileAlloc(io, "github-output", a));
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-api-docs"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    const said = try std.mem.concat(a, u8, &.{ result.stdout, result.stderr });
+    try std.testing.expect(std.mem.find(u8, said, "api-docs: the package exports no module (b.addModule): no API docs to publish") != null);
+    // The workflow's offer of the archive reads this, and skips: there is none.
+    try std.testing.expectEqualStrings("docs=false\n", try tmp.dir.readFileAlloc(io, "github-output", a, .limited(1024)));
+    try tmp.dir.access(io, ".zig-cache/preflight-pages/api-docs.none", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/preflight-pages/api-docs.tar.gz", .{}));
 }

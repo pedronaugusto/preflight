@@ -281,8 +281,8 @@ fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
 
 /// The coverage leg (`ci-coverage`): the suite built from the package's sources instrumented
 /// with counters, then the package's lines and branches its runs ran, per file
-/// (`coverage.zig`). Nightly, one leg of the Linux release legs' job (`release_legs`), on the
-/// runner those legs hold; its summary is the job's artifact, which the pages job publishes.
+/// (`coverage.zig`). Nightly, one of the Linux release legs (`release_legs`), on the runner
+/// the job that holds it holds; its summary is the job's artifact, which the pages job publishes.
 fn coverageJob(a: std.mem.Allocator, config: src.Value) !Job {
     return single(.nightly, .{
         .os = hosts[0],
@@ -529,16 +529,16 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (try fuzzJob(a, config, tier)) |job| try base.append(a, job);
     } else try tierJobs(a, config, tier, &base);
     try addSuiteArgs(a, config, tier, base.items);
-    // The Linux legs share two jobs in pairs, and each link is a job of its own, as the release
-    // tier runs and measures them, unless the package declares otherwise (`release_legs`,
-    // `links_in_one_job`): a fixed layout, chosen from the package's measured jobs, never one the
-    // plan folds to fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in release
+    // The Linux legs fold into the fewest jobs their measured seconds fit in the tier's
+    // (`legs_seconds`, in pairs where none are measured), and each link is a job of its own, as
+    // the release tier runs and measures them, unless the package declares otherwise
+    // (`links_in_one_job`): fixed by the file, from the package's measured jobs, never folded to
+    // fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in release
     // 49907134409 and out of time in one nightly job (49907767939), and four Linux legs in one
     // job ran out of a nightly's twenty minutes cold in chronicle, cloak and bay.
-    const legs = try legsLayout(a, config) orelse .pairs;
     const together = try linksInOneJob(a, config);
     var jobs = base;
-    if (tier == .release or tier == .nightly) try releaseLegs(a, &jobs, legs);
+    if (tier == .release or tier == .nightly) try releaseLegs(a, config, tier, &jobs);
     if (together.macos) try foldLinks(a, &jobs, "macOS");
     if (together.windows) try foldLinks(a, &jobs, "Windows");
     try kindCpus(a, config, tier, jobs.items);
@@ -555,7 +555,7 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (job.machine != .none and job.replay != true) job.guest_git = true;
     };
     if (tier != .fuzz) bounded(a, tier, jobs.items) catch |err| {
-        if (tier != .ci) problem = try a.print("{s}, or declare jobs that share a runner: the Linux legs' (`release_legs`, \"{t}\") or a system's links (`links_in_one_job`)", .{ problem, legs });
+        if (tier != .ci) problem = try a.print("{s}, or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)", .{problem});
         return err;
     };
     return jobs.toOwnedSlice(a);
@@ -929,33 +929,103 @@ const release_legs = [_]struct { job: []const u8, label: []const u8 }{
     .{ .job = coverage_leg, .label = "coverage" },
 };
 
-/// How the Linux legs share jobs (`release_legs` in ci/workflow.json): two jobs of two (`pairs`,
-/// the default: an optimized suite beside a lighter run, the layout nine of the family's packages
-/// fit their nightly in, where each leg its own job refused them all), each its own job
-/// (`apart`), or one job of all of them, for a package whose legs take minutes together (the sample's take 4) or whose
-/// suites compile apart, which leaves the legs' job their runs alone. Four legs compiling in one
-/// job ran out of a nightly's twenty minutes cold in chronicle (49891448671: 4.7 and 5.8 minutes
-/// for the two suites, then out in coverage), cloak (49892520709: out in hardened at 17 minutes)
-/// and bay (49883230805: its ReleaseSafe suite alone 12.6 minutes). A tier the layout does not
-/// fit is refused by name.
-pub const LegsLayout = enum { apart, pairs, one };
-
-/// The legs of each job a layout folds them into, as indices of `release_legs`.
-fn legGroups(layout: LegsLayout) []const []const usize {
-    return switch (layout) {
-        .apart => &.{},
-        .pairs => &.{ &.{ 0, 2 }, &.{ 1, 3 } },
-        .one => &.{&.{ 0, 1, 2, 3 }},
-    };
+/// The seconds a job of `tier` gives its Linux legs, which run one after another: its minutes
+/// less what the job spends outside them (`legs_job_own_seconds`). A release or nightly job
+/// gives 920.
+pub fn legsBudget(tier: Tier) u64 {
+    return jobMinutes(tier) * 60 - legs_job_own_seconds;
 }
 
-/// The package's declared `release_legs`, or null where it names none.
-fn legsLayout(a: std.mem.Allocator, config: src.Value) !?LegsLayout {
-    const value = src.get(config, "release_legs");
-    if (value == .null_value) return null;
-    if (value == .string) if (std.meta.stringToEnum(LegsLayout, value.string)) |layout| return layout;
-    problem = try a.print("release_legs: \"apart\" (each Linux leg a job), \"pairs\" (ReleaseSafe with hardened, ReleaseFast with coverage) or \"one\" (every leg in one job)", .{});
-    return error.InvalidReleaseLegs;
+/// What a legs job spends outside its legs (`legsBudget`): the 180 s the watchdog leaves the
+/// steps after the tests (`watchdog.after_tests_s`, the caches' save and the steps after it),
+/// and the job's steps before its first leg, 96 s in relic's nightly job 155693931323 (its
+/// suites compiled apart: checkouts, Zig, the setup and the compiles' unpack), a little more for
+/// a run that takes longer. Its four legs, 199, 190, 288 s and a coverage leg past 247, met the
+/// deadline in one job (run 50457591628).
+pub const legs_job_own_seconds = 280;
+
+/// A leg's index in `release_legs` by its label (`legs_seconds`' key), or null.
+fn legNamed(label: []const u8) ?usize {
+    for (release_legs, 0..) |leg, index| if (std.mem.eql(u8, leg.label, label)) return index;
+    return null;
+}
+
+/// Refuses a `legs_seconds` that is not an object of the legs' measured seconds, by label
+/// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`), each a whole number from 1, or that
+/// names a leg past a job's budget alone, which no job holds.
+fn checkLegsSeconds(a: std.mem.Allocator, config: src.Value) !void {
+    const measured = src.get(config, "legs_seconds");
+    if (measured == .null_value) return;
+    if (measured == .object) {
+        // Every member a leg's whole seconds, or the loop breaks to the refusal.
+        for (measured.object) |member| {
+            const seconds = src.integer(member.value) orelse break;
+            if (seconds < 1 or legNamed(member.key) == null) break;
+        } else {
+            const most = legsBudget(.release);
+            for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
+                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), legs_job_own_seconds });
+                return error.LegPastEveryJob;
+            };
+            return;
+        }
+    }
+    problem = try a.print("legs_seconds: an object of each Linux leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened` and `coverage`, each a whole number from 1", .{});
+    return error.InvalidLegsSeconds;
+}
+
+/// The jobs `tier`'s Linux legs fold into, each a list of indices of `release_legs`, in its
+/// order; `present` the legs the tier plans as one job each. With the legs' seconds measured
+/// (`legs_seconds`), the fewest jobs whose legs each take within the tier's budget
+/// (`legsBudget`), dealt the longest first, each to the job with the fewest seconds so far, a
+/// leg with none measured the mean of those measured: relic's release tier one job of its
+/// three (677 s), its nightly two of its four (922). With none measured, two jobs of two,
+/// ReleaseSafe with hardened and ReleaseFast with coverage, the layout nine of the family's
+/// packages fit their nightly in. Fixed by the file, never tuned by a run.
+fn legGroups(a: std.mem.Allocator, config: src.Value, tier: Tier, present: []const usize) ![]const []const usize {
+    const measured = src.get(config, "legs_seconds");
+    if (measured != .object) return &.{ &.{ 0, 2 }, &.{ 1, 3 } };
+    const labels = try a.alloc([]const u8, present.len);
+    for (labels, present) |*label, leg| label.* = release_legs[leg].label;
+    const weights = try legWeights(a, labels, measured);
+    const budget = legsBudget(tier);
+    // Each leg alone fits (`checkLegsSeconds`), so as many jobs as legs always do.
+    for (1..@max(1, present.len) + 1) |count| {
+        const dealt = try dealLongestFirst(a, labels, weights, count);
+        const loads = try a.alloc(u64, count);
+        @memset(loads, 0);
+        for (dealt, weights) |job, weight| loads[job] += weight;
+        if (std.mem.max(u64, loads) > budget) continue;
+        const groups = try a.alloc([]const usize, count);
+        for (groups, 0..) |*group, job| {
+            var legs: std.ArrayList(usize) = .empty;
+            for (present, dealt) |leg, each| if (each == job) try legs.append(a, leg);
+            group.* = legs.items;
+        }
+        return groups;
+    }
+    unreachable;
+}
+
+/// Each leg's measured seconds (`legs_seconds`, by label), a leg with none the mean of those
+/// measured.
+fn legWeights(a: std.mem.Allocator, labels: []const []const u8, measured: src.Value) ![]u64 {
+    const weights = try a.alloc(u64, labels.len);
+    var known: u64 = 0;
+    var total: u64 = 0;
+    for (labels, weights) |label, *weight| {
+        const given = src.get(measured, label);
+        weight.* = 0;
+        if (given == .null_value) continue;
+        weight.* = @intCast(src.integer(given).?); // safe: checkLegsSeconds holds each a whole number from 1
+        known += 1;
+        total += weight.*;
+    }
+    const mean: u64 = if (known == 0) 1 else @max(1, total / known);
+    for (weights) |*weight| if (weight.* == 0) {
+        weight.* = mean;
+    };
+    return weights;
 }
 
 /// The systems whose links share one job (`links_in_one_job` in ci/workflow.json, `macos`,
@@ -983,14 +1053,19 @@ fn linksInOneJob(a: std.mem.Allocator, config: src.Value) !LinksTogether {
 /// What the job of the release tier's Linux legs is named, before the legs it holds.
 pub const release_legs_name = "Linux release legs";
 
-/// The release tier's Linux legs (`release_legs`), each one job, folded as `layout` groups them:
-/// each group's first leg's job, then each other's run after it (`Job.then`) in the package's
-/// directory with its own options, every one run whatever the others did, the job failing if any
-/// did. A group of which the tier plans one leg keeps its job. A leg split into shards keeps its
-/// jobs. A leg's job's own steps (`within`) go with the leg, after it.
-fn releaseLegs(a: std.mem.Allocator, jobs: *std.ArrayList(Job), layout: LegsLayout) !void {
+/// The tier's Linux legs (`release_legs`), each one job, folded as `legGroups` groups them for
+/// `tier`: each group's first leg's job, then each other's run after it (`Job.then`) in the
+/// package's directory with its own options, every one run whatever the others did, the job
+/// failing if any did. A group of which the tier plans one leg keeps its job. A leg split into
+/// shards keeps its jobs, and is no leg the groups deal. A leg's job's own steps (`within`) go
+/// with the leg, after it.
+fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+    var present: std.ArrayList(usize) = .empty;
+    for (release_legs, 0..) |leg, index| for (jobs.items) |job| {
+        if (std.mem.eql(u8, job.name, leg.job)) break try present.append(a, index);
+    };
     var gone: std.ArrayList(usize) = .empty;
-    for (legGroups(layout)) |group| {
+    for (try legGroups(a, config, tier, present.items)) |group| {
         var held: std.ArrayList(usize) = .empty;
         var labels: std.ArrayList([]const u8) = .empty;
         for (group) |leg| for (jobs.items, 0..) |job, i| {
@@ -1021,12 +1096,18 @@ fn releaseLegs(a: std.mem.Allocator, jobs: *std.ArrayList(Job), layout: LegsLayo
 /// The tiers `suite_args` may name: those that run the package's suites.
 const suite_tiers = [_]Tier{ .ci, .release, .nightly };
 
-/// `suite_args`'s arguments for `tier` given to its standard suite jobs (`ci-test`, every
+/// The legs `suite_args` may name, by their `shards` key: each runner's suites, and the
+/// machines' under QEMU and KVM. The hardened runs, ThreadSanitizer's among them, and the
+/// cross job build no standard suite.
+const suite_legs = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name };
+
+/// `suite_args`' arguments for `tier` given to its standard suite jobs (`ci-test`, every
 /// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
-/// runs, the fuzz job or the package's own jobs), after `build_args`: a package's quick form
-/// of its suite in the ci tier, its whole suite everywhere else (relic's
-/// `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its record (`key`), so a suite
-/// job given them is a record of its own, and with none declared every job is as before.
+/// runs, the fuzz job or the package's own jobs), after `build_args` and a leg's own
+/// (`legSuiteArgs`): a package's quick form of its suite in the ci tier, its whole suite
+/// everywhere else (relic's `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its
+/// record (`key`), so a suite job given them is a record of its own, and with none declared
+/// every job is as before.
 fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
     const declared = src.get(config, "suite_args");
     if (declared == .null_value) return;
@@ -1037,26 +1118,62 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
     };
 }
 
-/// `suite_args`, checked: an object of the tiers that run suites, each an array of `-D` flags,
-/// checked as `build_args` is.
+/// `suite_args`' arguments for one leg (`suite_legs`, by its `shards` key), which its suite
+/// jobs take in every tier, after `build_args`: a leg whose whole suite runs past its jobs where
+/// a smaller one proves what the leg is for, as relic's riscv64 suite under QEMU runs its quick
+/// suite (`{"riscv64": ["-Dsuite=quick"]}`), in one job where its whole suite ran out of two.
+/// Empty for a leg it does not name.
+fn legSuiteArgs(a: std.mem.Allocator, config: src.Value, leg: []const u8) ![]const u8 {
+    return buildArgs(a, src.get(src.get(config, "suite_args"), leg));
+}
+
+/// Whether leg `leg` (`suite_legs`) runs suites in `tier`: the hosted runners' in every tier
+/// that runs suites, the ARM runners' and the machines' in the nightly tier alone.
+fn legInTier(leg: []const u8, tier: Tier) bool {
+    for (host_names) |host| if (std.mem.eql(u8, host, leg)) return true;
+    return tier == .nightly;
+}
+
+/// `suite_args`, checked: an object of the tiers that run suites and of legs (`suite_legs`),
+/// each an array of `-D` flags, checked as `build_args` is, no option given by both a leg and a
+/// tier it runs in, which the leg's jobs there would take twice. relic gives `-Dsuite` both
+/// to the ci tier and to riscv64, which runs in the nightly tier alone.
 fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
     const declared = src.get(config, "suite_args");
     if (declared == .null_value) return;
     if (declared != .object) {
-        problem = "suite_args: an object of tiers, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"]}`)";
+        problem = "suite_args: an object of tiers and legs, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"], \"riscv64\": [\"-Dquick=true\"]}`)";
         return error.InvalidSuiteArgs;
     }
     for (declared.object) |member| {
         const name = member.key;
-        const value = member.value;
-        for (suite_tiers) |tier| {
-            if (std.mem.eql(u8, name, @tagName(tier))) break;
-        } else {
-            problem = try a.print("suite_args: `{s}` is no tier that runs the suites: ci, release or nightly", .{name});
+        const tier = for (suite_tiers) |each| {
+            if (std.mem.eql(u8, name, @tagName(each))) break true;
+        } else false;
+        const leg = for (suite_legs) |each| {
+            if (std.mem.eql(u8, name, each)) break true;
+        } else false;
+        if (!tier and !leg) {
+            problem = try a.print("suite_args: `{s}` is no tier that runs the suites (ci, release, nightly) and no leg ({s})", .{ name, try std.mem.join(a, ", ", &suite_legs) });
             return error.InvalidSuiteArgs;
         }
-        _ = try validatedArgs(a, value);
+        const args = validatedArgs(a, member.value) catch |err| {
+            problem = try a.print("suite_args.{s}: an array of -D flags, as build_args", .{name});
+            return err;
+        };
+        if (!leg) continue;
+        for (args) |arg| for (suite_tiers) |each| if (legInTier(name, each)) for (try validatedArgs(a, src.get(declared, @tagName(each)))) |other| {
+            if (!std.mem.eql(u8, optionName(arg), optionName(other))) continue;
+            problem = try a.print("suite_args: `{s}` gives -D{s} and so does `{t}`, a tier {s}'s suites run in, whose jobs would take it twice", .{ name, optionName(arg), each, name });
+            return error.InvalidSuiteArgs;
+        };
     }
+}
+
+/// The option a `-Dname=value` flag gives, `name`.
+fn optionName(arg: []const u8) []const u8 {
+    const named = arg[2..];
+    return named[0 .. std.mem.findScalar(u8, named, '=') orelse named.len];
 }
 
 /// Whether `nightly_suites` moves the ci tier's suite on `host` (its `shards` key) to the nightly
@@ -1519,7 +1636,7 @@ fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
     const fast: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgs(a, src.get(config, "build_args")) }),
+        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_names[0]) }),
         .setup = true,
     };
     try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0], .fast));
@@ -1868,7 +1985,7 @@ fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), t
         const base: Job = .{
             .os = host,
             .name = name,
-            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}", .{ mode, try buildArgs(a, src.get(config, "build_args")) }),
+            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_name) }),
             .setup = true,
         };
         try suiteJobs(a, out, tier, base, name, try shardsOf(a, config, host_name, mode));
@@ -1886,7 +2003,7 @@ fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}", .{try buildArgs(a, src.get(config, "build_args"))}),
+        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}{s}", .{ try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, emulated_host_name) }),
         .setup = true,
         .machine = .riscv64,
     };
@@ -1939,7 +2056,7 @@ fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}", .{try buildArgs(a, src.get(config, "build_args"))}),
+        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}{s}", .{ try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, freebsd_host_name) }),
         .setup = true,
         .machine = .freebsd,
     };
@@ -2310,7 +2427,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     }
     _ = try fuzzMinutes(config);
     _ = try compileMinutes(a, config);
-    _ = try legsLayout(a, config);
+    try checkLegsSeconds(a, config);
     _ = try linksInOneJob(a, config);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
@@ -2771,7 +2888,7 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"family\",\"fuzzed\":true,\"release_legs\":\"apart\"}");
+    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
     const jobs = try plan(a, config, .release);
     try expectNames(a, jobs, &.{
         "source checks",                      "documented snippets",
@@ -2833,7 +2950,7 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"release_legs\":\"apart\"}");
+    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
     const jobs = try plan(a, config, .nightly);
     try expectNames(a, jobs, &.{
         "source checks",
@@ -2998,13 +3115,13 @@ test "every compile's archive is named once in a run, and each suite job takes i
     // coverage suites take the key too: four suites of one key. relic's layout and compile_jobs,
     // and the sample's, the same way.
     const layouts = [_][]const u8{
-        \\{"release_legs":"one","links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
+        \\{"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
         \\"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],"hardened":true,"fuzzed":true}
         ,
-        \\{"release_legs":"apart","links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
+        \\{"legs_seconds":{"ReleaseSafe":500,"ReleaseFast":500,"hardened":500,"coverage":500},"links_in_one_job":["macos"],"compile_step":"check","compile_timeout_minutes":19,"compile_jobs":{"riscv64":{"ReleaseSafe":2}},
         \\"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],"hardened":true,"fuzzed":true}
         ,
-        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,"release_legs":"one","shards":{"macos":2,"windows":2}}
+        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"shards":{"macos":2,"windows":2}}
         ,
         \\{"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2}}}
     };
@@ -3083,26 +3200,51 @@ test "a job run within another runs in the job that holds it once the legs or li
     try std.testing.expect(placed(nightly, "both-check") != null);
 }
 
-test "release_legs and links_in_one_job lay out the legs and links as declared; with none, the legs in pairs and each link a job, and a plan past the runners is refused by name, never folded" {
+test "the Linux legs fold into the fewest jobs their measured seconds fit in each tier, in pairs where none are measured; links_in_one_job lays out the links; a plan past the runners is refused by name, never folded" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // Declared apart, each leg is a job of its own.
-    const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"release_legs\":\"apart\"}"), .nightly);
+    // relic's legs, nightly 50457591628's one job of four (job 155693931323): ReleaseSafe 199 s,
+    // ReleaseFast 190, hardened 288, and coverage cut at the deadline after 243, past 247. The
+    // release tier's three take 677 s, one job; the nightly's four 927, past the 920 a job
+    // gives them, two jobs, dealt the longest first: hardened with ReleaseFast, coverage with
+    // ReleaseSafe.
+    const relic = try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":199,\"ReleaseFast\":190,\"hardened\":288,\"coverage\":250}}");
+    const release = try plan(a, relic, .release);
+    try std.testing.expectEqual(@as(usize, 1), foldedLegs(release));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, release_legs_name ++ " (ReleaseSafe, ReleaseFast, hardened)"));
+    const nightly = try plan(a, relic, .nightly);
+    try std.testing.expectEqual(@as(usize, 2), foldedLegs(nightly));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseFast, hardened)"));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseSafe, coverage)"));
+    try std.testing.expectEqual(@as(u64, 920), legsBudget(.nightly));
+    // Two legs past half a job's budget each take a job of their own; a leg with no seconds
+    // weighs the mean of those measured.
+    const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);
     try std.testing.expectEqual(@as(usize, 0), foldedLegs(roomy));
     for (release_legs) |leg| try std.testing.expectEqual(@as(usize, 1), jobsNamed(roomy, leg.job));
-    // With none declared, two pairs, an optimized suite beside a lighter run each; declared one,
-    // every leg in one job.
+    const partial = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":600,\"ReleaseFast\":600}}"), .release);
+    try std.testing.expectEqual(@as(usize, 0), foldedLegs(partial));
+    // With none measured, two pairs, an optimized suite beside a lighter run each.
     const pairs = try plan(a, try parseJson(a, "{\"hardened\":true}"), .nightly);
     try std.testing.expectEqual(@as(usize, 2), foldedLegs(pairs));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(pairs, release_legs_name ++ " (ReleaseSafe, hardened)"));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(pairs, release_legs_name ++ " (ReleaseFast, coverage)"));
     for (pairs) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) try std.testing.expectEqual(@as(usize, 1), job.then.?.len);
     for ([_]Tier{ .release, .nightly }, [_]usize{ 2, 3 }) |tier, folded| {
-        const one = try plan(a, try parseJson(a, "{\"hardened\":true,\"release_legs\":\"one\"}"), tier);
+        const one = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60}}"), tier);
         try std.testing.expectEqual(@as(usize, 1), foldedLegs(one));
         for (one) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) try std.testing.expectEqual(folded, job.then.?.len);
     }
+    // A leg past a job's budget alone, an unknown leg, a number that is no whole second from 1:
+    // refused by name.
+    try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":921}}"), .nightly));
+    try std.testing.expect(std.mem.find(u8, problem, "legs_seconds: hardened takes 921 s, past the 920 s") != null);
+    for ([_][]const u8{ "{\"ReleaseSmall\":60}", "{\"hardened\":0}", "{\"hardened\":\"60\"}", "[60]", "\"pairs\"" }) |value| {
+        try std.testing.expectError(error.InvalidLegsSeconds, plan(a, try parseJson(a, try a.print("{{\"legs_seconds\":{s}}}", .{value})), .nightly));
+    }
+    // The layout the file once named is no key of it.
+    try std.testing.expectError(error.UnknownWorkflowOption, plan(a, try parseJson(a, "{\"release_legs\":\"one\"}"), .nightly));
     // Each target's link a job in the release tier, its own, unless its system's links are
     // declared to share one.
     const targets = "\"targets\":[\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\"],\"sdk_targets\":[]";
@@ -3120,10 +3262,8 @@ test "release_legs and links_in_one_job lay out the legs and links as declared; 
         \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":16,"cross":2}}
     ;
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, crowded), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "`release_legs`, \"pairs\") or a system's links (`links_in_one_job`)") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)") != null);
     // Any other value is refused by name.
-    try std.testing.expectError(error.InvalidReleaseLegs, plan(a, try parseJson(a, "{\"release_legs\":\"two\"}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "release_legs:") != null);
     for ([_][]const u8{ "\"windows\"", "[\"linux\"]", "[1]" }) |value| {
         try std.testing.expectError(error.InvalidLinksInOneJob, plan(a, try parseJson(a, try a.print("{{\"links_in_one_job\":{s}}}", .{value})), .release));
     }
@@ -3135,7 +3275,7 @@ test "a package that compiles apart takes every suite job's build from a compile
     const a = arena.allocator();
     const config = try parseJson(a,
         \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,
-        \\"release_legs":"one","shards":{"macos":1,"windows":1}}
+        \\"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"shards":{"macos":1,"windows":1}}
     );
     // relic's nightly 49907767939: hardened-fuzz compiled its ReleaseSafe suite in its own job and
     // ran out before its first input; the fuzz job, the machines' suites in one job and the musl
@@ -3199,7 +3339,7 @@ test "compile_jobs compiles a runner's suite in that many jobs, each with its sh
     const a = arena.allocator();
     // relic's two ReleaseSafe suite parts for the Mac, 7.4 GB each at their peak: past a 16 GB
     // runner together beside its programs, about 21 minutes one after the other.
-    const shape = "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"release_legs\":\"one\",\"shards\":{\"macos\":2},\"compile_jobs\":{\"macos\":{\"ReleaseSafe\":2},\"windows\":{\"ReleaseSafe\":COUNT}}}";
+    const shape = "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"macos\":2},\"compile_jobs\":{\"macos\":{\"ReleaseSafe\":2},\"windows\":{\"ReleaseSafe\":COUNT}}}";
     const nightly = try plan(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "2")), .nightly);
     for ([_][]const u8{ hosts[1], hosts[2] }) |host| {
         const suite = try a.print("({s}, ReleaseSafe)", .{host});
@@ -3239,7 +3379,7 @@ test "each suite job compiled apart takes its own compiles and no other's, so a 
     // relic's nightly 50059428287: its hardened-fuzz compile failed, and every suite job of the
     // run was skipped, each waiting on every compile.
     const config = try parseJson(a,
-        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","hardened":true,"fuzzed":true,
+        \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"fuzzed":true,
         \\"shards":{"macos":2,"windows":2,"riscv64":2},"compile_jobs":{"macos":{"ReleaseSafe":2}}}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
@@ -3272,7 +3412,7 @@ test "compile_jobs splits a leg of the Linux legs' job by Linux's key and the le
     // relic's form: its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19
     // minutes (nightly 50059428287), the Mac's two ReleaseSafe parts past one runner's memory.
     const config = try parseJson(a,
-        \\{"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","hardened":true,"shards":{"macos":2,"riscv64":2},
+        \\{"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"shards":{"macos":2,"riscv64":2},
         \\"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2},"riscv64":{"ReleaseSafe":2}}}
     );
     const nightly = try plan(a, config, .nightly);
@@ -3432,7 +3572,7 @@ test "the runner kind's CPU is only a suite's: what a package releases, its cros
     // builds what people download.
     const config = try parseJson(a,
         \\{"compile_step":"install","targets":["x86_64-linux-gnu",{"target":"x86_64-linux-musl","cpu":"znver4"},"x86_64-windows-gnu","x86_64-macos","aarch64-macos"],
-        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","links_in_one_job":["macos"],
+        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":1,"windows":1,"linux_arm":1,"windows_arm":1,"tsan":1},
         \\"jobs":[{"name":"release binaries","step":"dist","args":["-Doptimize=fast"],"tiers":["release","nightly"]}]}
     );
@@ -3527,7 +3667,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
     // Linux suite's first job is its compile (ci job 153945113842), and take the eighth runner.
     const config = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
-        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","links_in_one_job":["macos"],
+        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1},
         \\"suite_args":{"ci":["-Dref-formats=files","-Dsuite=quick"]},
         \\"jobs":[{"name":"Objects past 4 GiB (Linux)","step":"test","args":["-Doptimize=safe","-Dci-lint=false","-Dlarge-objects=true","-Dtest-filter=GiB"],"tiers":["nightly"],"timeout":20}]}
@@ -3543,8 +3683,8 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         };
         try std.testing.expect(compiles > 0);
         // Each Windows link its own job, as two in one outran it (release run 49440296505, nightly
-        // 49907767939): relic compiles apart, so its legs, which then only run, share one job
-        // (`release_legs`), and its macOS links one job (`links_in_one_job`), as it declares. The
+        // 49907767939): relic compiles apart, so its legs, which then only run, share one job as
+        // their seconds fit (`legs_seconds`), and its macOS links one job (`links_in_one_job`), as it declares. The
         // links are the release tier's alone.
         var links: usize = 0;
         for (jobs) |job| if (job.operation == .link) {
@@ -3714,7 +3854,7 @@ test "a tier that compiles apart runs its artifact checks beside its suites, onc
     // checks and 6 suite jobs, 17 at once counted as before.
     const config = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
-        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"release_legs":"one","links_in_one_job":["macos"],
+        \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1,"cross":2},
         \\"compile_jobs":{"macos":{"ReleaseSafe":2},"linux":{"ReleaseFast":2},"windows":{"ReleaseSafe":2}}}
     );
@@ -3787,7 +3927,7 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     // the release tier's own jobs (the release bar's source checks, and Linux's legs in two jobs
     // of two) take three of them.
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":12}}"), .nightly));
-    try std.testing.expectStringEndsWith(problem, ", or declare jobs that share a runner: the Linux legs' (`release_legs`, \"pairs\") or a system's links (`links_in_one_job`)");
+    try std.testing.expectStringEndsWith(problem, ", or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)");
     _ = try plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":11}}"), .nightly);
     try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs at once, more than the 3 a nightly run may of the account's 5") != null);
@@ -3795,8 +3935,8 @@ test "each tier is held to its share of the account's runners, its macOS jobs to
     // A compile apart holds a runner of the tier's share as every job, its wave counted before
     // its shards': with its legs in one job, as such a package declares, the riscv64 machine's
     // 12 shards fit with their compile as they did alone, and 13 are refused by name.
-    _ = try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"release_legs\":\"one\",\"shards\":{\"riscv64\":12}}"), .nightly);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"release_legs\":\"one\",\"shards\":{\"riscv64\":13}}"), .nightly));
+    _ = try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":12}}"), .nightly);
+    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":13}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for ") != null);
     for ((try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19}"), .nightly))) |job| {
         if (job.operation == .compile) break;
@@ -4172,6 +4312,53 @@ test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":[\"-Dx=1\"]}"), .ci));
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":[\"-Dtarget=x86_64-macos\"]}}"), .nightly));
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":\"-Dx=1\"}}"), .ci));
+}
+
+test "a leg's suite_args reach its suite jobs in every tier it runs in, after build_args, and an option a tier it runs in gives too is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's riscv64 suite under QEMU ran its whole suite out of two shards' twenty minutes
+    // (nightly 50457591628); its quick suite takes 9 to 10 in one. The ci tier's suites take
+    // the quick suite too; riscv64 runs in the nightly tier alone, so the two never meet.
+    const relic = try parseJson(a,
+        \\{"build_args":["-Dfeature=true"],"suite_args":{"ci":["-Dref-formats=files","-Dsuite=quick"],"riscv64":["-Dsuite=quick"]}}
+    );
+    var emulated: usize = 0;
+    for (try plan(a, relic, .nightly)) |job| {
+        if (job.machine == .riscv64) {
+            emulated += 1;
+            try std.testing.expect(std.mem.find(u8, job.args, "-Dci-vm -Dfeature=true -Dsuite=quick") != null);
+        } else try std.testing.expect(std.mem.find(u8, job.args, "-Dsuite") == null);
+        for (job.then orelse &.{}) |folded| try std.testing.expect(std.mem.find(u8, folded.args, "-Dsuite") == null);
+    }
+    try std.testing.expectEqual(@as(usize, 1), emulated);
+    // A hosted runner's leg runs in every tier: Linux's own args reach its Debug suite in ci and
+    // in release, which runs ci's jobs, its ReleaseSafe and ReleaseFast legs in release and
+    // nightly, folded or not, and no other host's job.
+    const linux = try parseJson(a, "{\"hardened\":true,\"suite_args\":{\"linux\":[\"-Dslow=false\"]}}");
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        var given: usize = 0;
+        for (try plan(a, linux, tier)) |job| {
+            const takes = std.mem.find(u8, job.args, "-Dslow=false") != null;
+            const suite = std.mem.eql(u8, job.step, "ci-test") and std.mem.eql(u8, job.os, hosts[0]) and job.machine == .none and job.target == null and !job.declared;
+            try std.testing.expectEqual(suite, takes);
+            given += @intFromBool(takes);
+            for (job.then orelse &.{}) |folded| given += @intFromBool(std.mem.find(u8, folded.args, "-Dslow=false") != null);
+        }
+        try std.testing.expectEqual(@as(usize, switch (tier) {
+            .ci => 1,
+            .release => 3,
+            else => 2,
+        }), given);
+    }
+    // An option a leg and a tier it runs in both give is refused, naming both; an unknown leg too.
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":[\"-Dsuite=quick\"],\"linux\":[\"-Dsuite=whole\"]}}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "`linux` gives -Dsuite and so does `ci`") != null);
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"nightly\":[\"-Dsuite=quick\"],\"freebsd\":[\"-Dsuite=whole\"]}}"), .nightly));
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"tsan\":[\"-Dx=1\"]}}"), .nightly));
+    try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly) and no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd)") != null);
+    try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"riscv64\":[\"-Dtarget=riscv64-linux-gnu\"]}}"), .nightly));
 }
 
 test "the macOS links run on Linux when none links a framework, and on a Mac when one does; Windows' on Windows" {

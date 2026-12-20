@@ -11,7 +11,9 @@ const Tool = @import("tool.zig").Tool;
 /// host. A module made again over its file would drop what the package set on it (conduit's
 /// `link_libc`, which its root refuses to compile without; aegis's `sanitize_thread`), and be a
 /// second module over one file wherever an import reaches the first back ("file exists in
-/// modules"). A package that exports none has no docs to publish, and the step says so.
+/// modules"). A package that exports none, a program's, has no docs to publish: the step says so
+/// and passes, recording none in their place (`pages.no_docs`), and its release attaches no
+/// archive (retrofit 0.1.0's release run 50476958558 failed here).
 pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     const run = tool.run(b);
     // In the package's directory, where the site's parts go.
@@ -20,7 +22,6 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     var names: std.ArrayList([]const u8) = .empty;
     for (package.modules.keys()) |name| names.append(b.allocator, name) catch @panic("OOM");
     std.mem.sort([]const u8, names.items, {}, lessThan);
-    var documented: usize = 0;
     for (names.items) |name| {
         const module = package.modules.get(name).?;
         if (module.root_source_file == null) continue;
@@ -34,13 +35,10 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         const object = b.addObject(.{ .name = objectName(b, name), .root_module = docs_root });
         run.addArg("--module");
         run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });
-        documented += 1;
     }
     run.has_side_effects = true;
     const step = configure.claim(b, "ci-api-docs", "The package's API docs, Zig's autodoc of each module it exports, gathered with their archive for its site (.zig-cache/preflight-pages)");
-    if (documented == 0) {
-        step.dependOn(&b.addFail("ci-api-docs: the package exports no module (b.addModule) whose docs to publish").step);
-    } else step.dependOn(&run.step);
+    step.dependOn(&run.step);
 }
 
 fn lessThan(_: void, x: []const u8, y: []const u8) bool {

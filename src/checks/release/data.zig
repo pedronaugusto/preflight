@@ -23,6 +23,8 @@ const strand = @import("strand");
 const almanac = @import("almanac");
 const src = @import("../source.zig");
 const zon = @import("../../zon.zig");
+const matrix = @import("../matrix.zig");
+const workflow = @import("../workflow.zig");
 
 /// The schema's version, every file's `schema_version`.
 pub const schema_version: u32 = 1;
@@ -54,6 +56,10 @@ pub const Site = struct {
     category: ?[]const u8 = null,
     /// build.zig.zon's `.dependencies`, then its `.dev_dependencies`, each in the order written.
     dependencies: []const Dependency,
+    /// The systems the package runs on (ci/workflow.json's `systems`), each with the suite jobs
+    /// that run on it, which the release's proving runs passed; empty in a file written before
+    /// they were named.
+    systems: []const System = &.{},
     /// The documented modules, by name, each its directory in `docs`.
     modules: []const Module,
     /// The docs' archive, `api-docs.tar.gz`; absent for a package that exports no module, which
@@ -83,6 +89,9 @@ pub const Dependency = struct {
     /// The directory it is taken from (`.path`), relative to the package; absent for a URL.
     path: ?[]const u8 = null,
 };
+
+/// A system the package runs on, as `<arch>-<os>`, and the suite jobs that prove it there.
+pub const System = struct { name: []const u8, jobs: []const []const u8 };
 
 /// A documented module: its name, and its directory in the docs' archive (`<name>/`).
 pub const Module = struct { name: []const u8, docs: []const u8 };
@@ -147,8 +156,9 @@ pub const Run = struct {
 };
 
 /// The package's `site.json`: from its manifest's text, its configuration, its CHANGELOG's text
-/// (null where it has none), the modules documented (in order) and the run.
-pub fn site(a: std.mem.Allocator, manifest: []const u8, config: src.Value, changelog: ?[]const u8, modules: []const []const u8, run: Run) !Site {
+/// (null where it has none), the modules documented (in order), the systems it runs on and the
+/// run.
+pub fn site(a: std.mem.Allocator, manifest: []const u8, config: src.Value, changelog: ?[]const u8, modules: []const []const u8, systems: []const System, run: Run) !Site {
     const read = try readManifest(a, manifest);
     var problem: []const u8 = "";
     const described = describedBy(config, &problem) catch return error.InvalidConfiguration;
@@ -165,6 +175,7 @@ pub fn site(a: std.mem.Allocator, manifest: []const u8, config: src.Value, chang
         .repository = repository,
         .category = described.category,
         .dependencies = read.dependencies,
+        .systems = systems,
         .modules = listed,
         .docs = if (modules.len == 0) null else docs_file,
         .released = if (changelog) |text| releasedOn(text, read.version) else null,
@@ -330,7 +341,17 @@ pub fn writeSiteFile(c: *src.Context, out: []const u8, modules: []const []const 
     const run: Run = .{ .server = env.get("GITHUB_SERVER_URL") orelse "https://github.com", .repository = repository, .commit = commit };
     const config = try c.options("ci/preflight.json");
     const changelog: ?[]const u8 = if (try c.exists("CHANGELOG.md")) try c.read("CHANGELOG.md") else null;
-    const made = site(c.a, try c.read("build.zig.zon"), config, changelog, modules, run) catch |err| switch (err) {
+    // The systems as the run's own plan has them: the jobs that proved the release.
+    const proved = matrix.proofs(c.a, try workflow.configuration(c.*, "ci/workflow.json")) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => {
+            c.fail("api-docs: {s} not written: ci/workflow.json plans no run ({t}{s}{s})", .{ site_file, err, if (matrix.problem.len == 0) "" else ": ", matrix.problem });
+            return;
+        },
+    };
+    const systems = try c.a.alloc(System, proved.len);
+    for (systems, proved) |*system, proof| system.* = .{ .name = proof.system, .jobs = proof.jobs };
+    const made = site(c.a, try c.read("build.zig.zon"), config, changelog, modules, systems, run) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.InvalidConfiguration => return check(c, "ci/preflight.json", config),
         else => {
@@ -365,6 +386,11 @@ const sample_manifest =
     \\}
 ;
 
+const sample_systems: []const System = &.{
+    .{ .name = "x86_64-linux", .jobs = &.{ "test (ubuntu-latest, Debug)", "test (ubuntu-latest, ReleaseSafe)" } },
+    .{ .name = "aarch64-macos", .jobs = &.{"test (macos-latest, ReleaseSafe)"} },
+};
+
 const sample_run: Run = .{ .server = "https://github.com/", .repository = "o/knot", .commit = "0123abcd" };
 
 test "site.json names the package from its manifest, its configuration, its CHANGELOG and the run, and reads back as written" {
@@ -375,7 +401,7 @@ test "site.json names the package from its manifest, its configuration, its CHAN
         \\{"policy": "family", "site": {"description": "Knots, tied.", "category": "data", "license": "MIT OR Apache-2.0"}}
     );
     const log = "# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-12-19\n\n### Added\n\n- A knot.\n";
-    const made = try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_run);
+    const made = try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_systems, sample_run);
     try std.testing.expectEqualStrings("knot", made.name);
     try std.testing.expectEqualStrings("1.2.0", made.version);
     try std.testing.expectEqualStrings("0.17.0", made.minimum_zig_version.?);
@@ -397,19 +423,21 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     try std.testing.expect(made.dependencies[1].url == null and made.dependencies[1].version == null);
     try std.testing.expect(made.dependencies[2].development and made.dependencies[2].ref == null);
     try std.testing.expectEqualStrings("0.7.0-dev.3", made.dependencies[2].version.?);
+    try std.testing.expectEqualStrings("aarch64-macos", made.systems[1].name);
+    try std.testing.expectEqualStrings("test (ubuntu-latest, ReleaseSafe)", made.systems[0].jobs[1]);
     // Written, it reads back as it was, and strictly: no field the schema does not hold.
     const text = try writeSite(a, made);
     try std.testing.expectEqualDeep(made, try parseSite(a, text));
     try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(Site, a, text, .{}, .{}));
     // The same package and run, the same bytes.
-    try std.testing.expectEqualStrings(text, try writeSite(a, try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_run)));
+    try std.testing.expectEqualStrings(text, try writeSite(a, try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_systems, sample_run)));
 }
 
 test "site.json leaves out what the package does not say, names its license NOASSERTION, and names no docs for a package that exports no module" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const made = try site(a, sample_manifest, .{ .object = &.{} }, "## [1.1.0] - 2026-01-01\n", &.{}, sample_run);
+    const made = try site(a, sample_manifest, .{ .object = &.{} }, "## [1.1.0] - 2026-01-01\n", &.{}, &.{}, sample_run);
     try std.testing.expectEqualStrings(no_license, made.license);
     try std.testing.expect(made.description == null and made.category == null and made.released == null);
     try std.testing.expect(made.docs == null and made.modules.len == 0);
@@ -422,7 +450,7 @@ test "a reader of this schema reads a site.json that holds a field it does not k
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const made = try site(a, sample_manifest, .{ .object = &.{} }, null, &.{"knot"}, sample_run);
+    const made = try site(a, sample_manifest, .{ .object = &.{} }, null, &.{"knot"}, &.{}, sample_run);
     const text = try writeSite(a, made);
     const later = try std.mem.concat(a, u8, &.{ "{\"added_later\": [1, 2],", text[1..] });
     try std.testing.expectEqualDeep(made, try parseSite(a, later));
@@ -503,7 +531,7 @@ test "fuzz: site.json, whatever its bytes, is refused or reads back as it was re
     const config = try src.parseValue(a,
         \\{"site": {"description": "Knots, tied.", "category": "data", "license": "MIT"}}
     );
-    const example = try writeSite(a, try site(a, sample_manifest, config, "## [1.2.0] - 2026-12-19\n", &.{"knot"}, sample_run));
+    const example = try writeSite(a, try site(a, sample_manifest, config, "## [1.2.0] - 2026-12-19\n", &.{"knot"}, sample_systems, sample_run));
     try shake.check(std.testing.allocator, example, struct {
         fn run(seed: []const u8, case: *shake.Case) !void {
             try readsBackAsRead(Site, parseSite, writeSite, seed, case);

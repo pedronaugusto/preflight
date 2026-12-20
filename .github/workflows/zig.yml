@@ -84,6 +84,10 @@ on:
         description: The toolchain the preflight release the package pins carries, as ci/workflow.json records it (`toolchain`, the release's tag and each runner's asset's package hash), which the toolchain job fetches and refuses where a hash differs; empty under a pin by commit, whose toolchain job builds it
         type: string
         default: ''
+      master:
+        description: Whether the nightly runs Zig master's job, the Linux Debug suite with Zig master; false for a package that runs on no x86_64 Linux (ci/workflow.json's `systems`)
+        type: boolean
+        default: true
       pages:
         description: Whether the package publishes a site (ci/workflow.json's `pages`), whose parts the run then keeps as artifacts for pages.yml, which the caller calls after this
         type: boolean
@@ -210,7 +214,7 @@ jobs:
     if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('["ci","release","nightly"]'), inputs.tier)
     needs: toolchain
     name: Zig's Maker to publish (${{ matrix.runner }}${{ matrix.copy != 1 && format(', copy {0}', matrix.copy) || '' }})
-    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos-intel') && 'macos-26-intel' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
     permissions:
       contents: read
     timeout-minutes: 15
@@ -783,7 +787,7 @@ jobs:
     # `zig build`, and `ZIG`, which the setup sets to the Zig it installed, makes
     # that Zig master for a package bay develops.
     needs: toolchain
-    if: inputs.tier == 'nightly'
+    if: inputs.tier == 'nightly' && inputs.master
     name: Zig master (Linux Debug, non-blocking)
     runs-on: ubuntu-latest
     permissions:

@@ -5,7 +5,7 @@ inputs:
     description: The preflight commit the caller is pinned to, checked out at .preflight
     required: true
   runner:
-    description: The runner to build for (linux, linux-arm, macos, windows or windows-arm, or <runner>-zig-<version> for the jobs that build with that Zig); the toolchain job runs once per runner the tier's jobs run on
+    description: The runner to build for (linux, linux-arm, macos, windows, windows-arm or macos-intel, or <runner>-zig-<version> for the jobs that build with that Zig); the toolchain job runs once per runner the tier's jobs run on
     required: true
   held:
     description: The caller's held-toolchain, the release's tag and each runner's asset's package hash as ci/workflow.json records them, under a pin by tag; empty under a pin by commit

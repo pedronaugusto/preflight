@@ -16,7 +16,7 @@ fn program(a: std.mem.Allocator, built: []const u8) ![]const u8 {
 const runner = switch (@import("builtin").target.os.tag) {
     .linux => if (@import("builtin").target.cpu.arch == .aarch64) "linux-arm" else "linux",
     .windows => if (@import("builtin").target.cpu.arch == .aarch64) "windows-arm" else "windows",
-    else => "macos",
+    else => if (@import("builtin").target.cpu.arch == .x86_64) "macos-intel" else "macos",
 };
 
 /// A toolchain as the toolchain job leaves it: this runner's programs, executable, beside a

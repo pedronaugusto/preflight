@@ -52,4 +52,4 @@ jobs:
       preflight-ref: @PIN@
 @MATRICES@      fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}
       held-git: @HELD_GIT@
-      held-toolchain: @HELD_TOOLCHAIN@@PAGES@
+      held-toolchain: @HELD_TOOLCHAIN@@MASTER@@PAGES@

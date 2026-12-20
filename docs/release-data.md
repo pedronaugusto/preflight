@@ -11,7 +11,7 @@ https://github.com/<owner>/<repo>/releases/latest/download/<file>
 
 | File | What it is | Made by |
 | --- | --- | --- |
-| `site.json` | What the package is: name, version, license, pins, modules | the source checks job (`ci-api-docs`) |
+| `site.json` | What the package is: name, version, license, pins, systems, modules | the source checks job (`ci-api-docs`) |
 | `api-docs.tar.gz` | Each module's API docs, as Zig's autodoc emits them | the same job; none for a package that exports no module |
 | `coverage.json` | Lines and branches the tests ran, in total and per file | the nightly's coverage leg |
 
@@ -51,6 +51,10 @@ A field that is absent means the package does not say it; a reader never sees `n
     {"name": "preflight", "development": true, "version": "0.21.0",
      "url": "git+https://github.com/pedronaugusto/preflight?ref=v0.21.0", "ref": "6600e60..."}
   ],
+  "systems": [
+    {"name": "x86_64-linux", "jobs": ["test (ubuntu-latest, Debug)", "test (ubuntu-latest, ReleaseSafe)"]},
+    {"name": "riscv64-linux", "jobs": ["test (riscv64-linux on its kernel under QEMU, ReleaseSafe)"]}
+  ],
   "modules": [{"name": "warp", "docs": "warp/"}],
   "docs": "api-docs.tar.gz",
   "released": "2026-12-20",
@@ -68,6 +72,10 @@ A field that is absent means the package does not say it; a reader never sees `n
   order written. `development` is true for a dev dependency, which a consumer never fetches.
   `version` is the version its package hash names; `url` is where it is fetched from, up to the
   `#`; `ref` is what follows the `#`, a commit. A path dependency has `path` in their place.
+- `systems`: each system the package runs on, `<arch>-<os>`, as `systems` in
+  `ci/workflow.json` names them (every system preflight proves but x86_64-macos where it names
+  none), with the suite jobs of the ci, release and nightly runs that run its tests there, a
+  sharded suite by its name. A release's runs passed every one.
 - `modules`: each module the package exports (`b.addModule`), by name, and its directory in
   the docs' archive. Empty for a package that exports none, a program's.
 - `docs`: the docs' archive, `api-docs.tar.gz`, beside this file in the Release. Absent for a

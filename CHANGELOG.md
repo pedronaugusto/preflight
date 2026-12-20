@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `systems` in `ci/workflow.json` names the systems a package runs on: `x86_64-linux`, `aarch64-macos`, `x86_64-windows`, `aarch64-linux`, `aarch64-windows`, `riscv64-linux`, `x86_64-freebsd` and `x86_64-macos`. The plan runs suites on those and no other, and the lint configures no build for a system left out, so a package whose build refuses riscv64 or FreeBSD (an SDL platform layer's) names the ones it supports and passes. A package that names none runs on every system as before but `x86_64-macos`, the Intel Mac (`macos-26-intel`), new: its nightly ReleaseSafe suite, with its own toolchain, runs only for a package that names it, among the macOS runners the plan counts. Refused by name: a system preflight proves nothing on, one named twice, a list whose landing runs no suite, and a setting of a system left out. A package without x86_64 Linux runs no hardened run, fuzz job, coverage, Linux release legs or Zig master job, and its hardened profile and fuzz minutes are refused. The callers of packages that name none are as 0.23.1 generates them.
+- `site.json` names the systems the package runs on, each with the suite jobs that proved it (`systems`).
+
 ## [0.23.1] - 2026-12-20
 
 ### Fixed

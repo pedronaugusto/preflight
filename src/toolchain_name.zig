@@ -14,13 +14,15 @@ pub const Runner = enum {
     macos,
     windows,
     @"windows-arm",
+    /// The Intel Mac, x86_64 macOS, for a package that declares the system.
+    @"macos-intel",
 
-    /// The runner this program runs on: the ARM runners of Linux and Windows have programs of
-    /// their own; the macOS runner is one.
+    /// The runner this program runs on: the ARM runners of Linux and Windows and the Intel Mac
+    /// have programs of their own.
     pub const host: Runner = switch (builtin.target.os.tag) {
         .linux => if (builtin.target.cpu.arch == .aarch64) .@"linux-arm" else .linux,
         .windows => if (builtin.target.cpu.arch == .aarch64) .@"windows-arm" else .windows,
-        .macos => .macos,
+        .macos => if (builtin.target.cpu.arch == .x86_64) .@"macos-intel" else .macos,
         else => @compileError("no hosted runner runs " ++ @tagName(builtin.target.os.tag)),
     };
 
@@ -40,7 +42,7 @@ pub const Runner = enum {
     pub fn programs(runner: Runner) []const []const u8 {
         return switch (runner) {
             .linux, .@"linux-arm" => &.{ "bay", "preflight", vm_host, vm_guests[0], vm_guests[1] },
-            .macos => &.{ "bay", "preflight" },
+            .macos, .@"macos-intel" => &.{ "bay", "preflight" },
             .windows, .@"windows-arm" => &.{ "bay.exe", "preflight.exe" },
         };
     }

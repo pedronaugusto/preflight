@@ -72,6 +72,12 @@ const host_names = [_][]const u8{ "linux", "macos", "windows" };
 /// one already), and their `shards` keys.
 pub const arm_hosts = [_][]const u8{ "ubuntu-24.04-arm", "windows-11-arm" };
 const arm_host_names = [_][]const u8{ "linux_arm", "windows_arm" };
+/// The Intel Mac, x86_64 macOS: macOS 26's Intel image, a standard runner for any repository.
+/// GitHub retires the macOS 15 images in 2027 (runner-images#15456); macOS 26 is its newest.
+/// Its suites run only for a package that declares the system (`systems`).
+pub const intel_mac_host = "macos-26-intel";
+/// Its `shards` key.
+const intel_mac_name = "macos_intel";
 /// The `shards` key of the riscv64 job on its emulated kernel.
 const emulated_host_name = "riscv64";
 /// The `shards` key of the x86_64 FreeBSD job on its kernel under KVM.
@@ -82,9 +88,96 @@ const tsan_name = "tsan";
 /// The `shards` key of the release tier's cross job, whose targets it deals into that many jobs.
 const cross_name = "cross";
 /// Every `shards` key: a host whose suites run in that many jobs.
-pub const shard_hosts = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, tsan_name, cross_name };
+pub const shard_hosts = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, tsan_name, cross_name, intel_mac_name };
 /// Every runner a job may name.
-const every_host = hosts ++ arm_hosts;
+const every_host = hosts ++ arm_hosts ++ .{intel_mac_host};
+
+/// A system a package's suites run on, as `systems` names it (`<arch>-<os>`), and the leg that
+/// runs them there (its `shards` key).
+pub const System = struct {
+    name: []const u8,
+    leg: []const u8,
+    /// Whether a package that declares no `systems` runs on it: every system but those whose
+    /// runners only a package that needs them should take.
+    default: bool = true,
+};
+
+/// The systems preflight proves a package on, each by its suites on a machine of the system: a
+/// hosted runner, or a kernel under QEMU or KVM. `systems` in ci/workflow.json names those the
+/// package runs on, and the plan runs its suites on those and no other.
+pub const systems = [_]System{
+    .{ .name = "x86_64-linux", .leg = host_names[0] },
+    .{ .name = "aarch64-macos", .leg = host_names[1] },
+    .{ .name = "x86_64-windows", .leg = host_names[2] },
+    .{ .name = "aarch64-linux", .leg = arm_host_names[0] },
+    .{ .name = "aarch64-windows", .leg = arm_host_names[1] },
+    .{ .name = "riscv64-linux", .leg = emulated_host_name },
+    .{ .name = "x86_64-freebsd", .leg = freebsd_host_name },
+    // A macOS job holds one of the account's five macOS runners: a package takes it by name.
+    .{ .name = "x86_64-macos", .leg = intel_mac_name, .default = false },
+};
+
+/// The key of ci/workflow.json that names the systems the package runs on.
+pub const systems_key = "systems";
+
+/// Whether the package runs on the system whose leg is `leg` (`systems`), as checked
+/// (`validSystems`). The ThreadSanitizer run is Linux's; the cross job, which runs nothing, is
+/// every package's.
+pub fn supports(config: src.Value, leg: []const u8) bool {
+    if (std.mem.eql(u8, leg, tsan_name)) return supports(config, host_names[0]);
+    const declared = src.get(config, systems_key);
+    for (systems) |system| if (std.mem.eql(u8, system.leg, leg)) {
+        if (declared != .array) return system.default;
+        for (declared.array) |named| if (named == .string and std.mem.eql(u8, named.string, system.name)) return true;
+        return false;
+    };
+    return true;
+}
+
+/// A system the package runs on and the jobs that run its suites there, by name: what the
+/// release data says it was proven on (`site.json`'s `systems`).
+pub const Proof = struct { system: []const u8, jobs: []const []const u8 };
+
+/// Each system the package runs on (`supported`), with the suite jobs of the ci, release and
+/// nightly tiers that run there, each once, a sharded one by the suite's name.
+pub fn proofs(a: std.mem.Allocator, config: src.Value) ![]const Proof {
+    const names = try supported(a, config);
+    const jobs = try a.alloc(std.ArrayList([]const u8), names.len);
+    for (jobs) |*list| list.* = .empty;
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
+        if (job.declared or job.operation != .execute or !std.mem.eql(u8, job.step, "ci-test")) continue;
+        const leg = switch (job.machine) {
+            .riscv64 => emulated_host_name,
+            .freebsd => freebsd_host_name,
+            .none => for (runners) |runner| {
+                if (std.mem.eql(u8, runner.host, job.os)) break runner.name;
+            } else continue,
+        };
+        const index = for (names, 0..) |name, i| {
+            if (std.mem.eql(u8, systemOf(leg), name)) break i;
+        } else continue;
+        const suite = job.name[0 .. std.mem.find(u8, job.name, " shard ") orelse job.name.len];
+        for (jobs[index].items) |known| {
+            if (std.mem.eql(u8, known, suite)) break;
+        } else try jobs[index].append(a, suite);
+    };
+    const listed = try a.alloc(Proof, names.len);
+    for (listed, names, jobs) |*proof, name, list| proof.* = .{ .system = name, .jobs = list.items };
+    return listed;
+}
+
+/// The system whose leg is `leg`.
+fn systemOf(leg: []const u8) []const u8 {
+    for (systems) |system| if (std.mem.eql(u8, system.leg, leg)) return system.name;
+    unreachable; // every leg a suite job runs on is a system's
+}
+
+/// The systems the package runs on, by name, in `systems`' order.
+pub fn supported(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (systems) |system| if (supports(config, system.leg)) try names.append(a, system.name);
+    return names.items;
+}
 
 /// What the last refused configuration got wrong, for the command to print beside the error: the
 /// planner is a library, and a test that expects the refusal must not see it logged as a failure.
@@ -430,6 +523,7 @@ pub const toolchain_names = [_]struct { host: []const u8, name: toolchain_name.R
     .{ .host = hosts[1], .name = .macos },
     .{ .host = hosts[2], .name = .windows },
     .{ .host = arm_hosts[1], .name = .@"windows-arm" },
+    .{ .host = intel_mac_host, .name = .@"macos-intel" },
 };
 
 /// The toolchain's name for `job`'s runner, which every job's is (`every_host`):
@@ -604,7 +698,7 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
 /// Whether `jobs` fit their tier's runners (`limits`), as `bounded` holds them.
 fn fits(tier: Tier, jobs: []const Job) bool {
     const limit = limits(tier);
-    return heldAtOnce(jobs, null) <= limit.jobs and heldAtOnce(jobs, hosts[1]) <= limit.macos;
+    return heldAtOnce(jobs, null) <= limit.jobs and heldAtOnce(jobs, .macos) <= limit.macos;
 }
 
 /// The links of `system` (`linkJobs`, named "(macOS)" or "(Windows)") as one job, its targets
@@ -916,7 +1010,7 @@ fn compileJobsOf(a: std.mem.Allocator, config: src.Value, job: Job, suite: Job.F
     const host = switch (job.machine) {
         .riscv64 => emulated_host_name,
         .freebsd => freebsd_host_name,
-        .none => for (every_host, host_names ++ arm_host_names) |os, name| {
+        .none => for (every_host, host_names ++ arm_host_names ++ .{intel_mac_name}) |os, name| {
             if (std.mem.eql(u8, os, job.os)) break name;
         } else return 1,
     };
@@ -1151,7 +1245,7 @@ const suite_tiers = [_]Tier{ .ci, .release, .nightly };
 /// The legs `suite_args` may name, by their `shards` key: each runner's suites, and the
 /// machines' under QEMU and KVM. The hardened runs, ThreadSanitizer's among them, and the
 /// cross job build no standard suite.
-const suite_legs = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name };
+const suite_legs = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, intel_mac_name };
 
 /// `suite_args`' arguments for `tier` given to its standard suite jobs (`ci-test`, every
 /// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
@@ -1275,6 +1369,14 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
         .family => if (hardened == .null_value or hardened.boolean) true else return error.InvalidHardenedProfile,
         .adapt => hardened == .boolean and hardened.boolean,
     };
+    // The hardened runs, ThreadSanitizer's and the fuzz campaign among them, are Linux's.
+    if (profiled and !supports(config, host_names[0])) {
+        problem = if (policy == .family)
+            "systems: the hardened profile, every package's under the family's policy, runs on x86_64 Linux, which `systems` leaves out"
+        else
+            "systems: `\"hardened\": true` runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or drop the profile";
+        return error.InvalidSystems;
+    }
     switch (tier) {
         .ci => try ciJobs(a, config, out, .ci),
         .release => {
@@ -1296,15 +1398,18 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             try out.append(a, try lintJob(a, config, .nightly, .release));
             try releaseSuites(a, config, out, .nightly);
             if (profiled) try hardenedJobs(a, config, out, .release);
-            for (hosts[1..], host_names[1..]) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
+            for (hosts[1..], host_names[1..]) |host, host_name| if (supports(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
             for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
-            for (arm_hosts, arm_host_names) |host, host_name| try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
+            for (arm_hosts, arm_host_names) |host, host_name| if (supports(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
+            // The Intel Mac's suite, as the ARM runners': an extra runner's, in the nightly
+            // tier, for the package that declares the system.
+            if (supports(config, intel_mac_name)) try hostJobs(a, config, out, .nightly, intel_mac_host, intel_mac_name, &.{suiteMode(intel_mac_host, .nightly)});
             try ownTargetJobs(a, config, out);
-            try emulatedJobs(a, config, out);
-            try freebsdJobs(a, config, out);
+            if (supports(config, emulated_host_name)) try emulatedJobs(a, config, out);
+            if (supports(config, freebsd_host_name)) try freebsdJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .nightly);
             if (try fuzzJob(a, config, tier)) |job| try out.append(a, job);
-            try out.append(a, try coverageJob(a, config));
+            if (supports(config, host_names[0])) try out.append(a, try coverageJob(a, config));
         },
         .fuzz => unreachable,
     }
@@ -1320,6 +1425,7 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     try out.append(a, try lintJob(a, config, tier, tier));
     try out.append(a, try snippetsJob(a, config, tier));
     for (hosts, host_names) |host, host_name| {
+        if (!supports(config, host_name)) continue;
         if (tier == .ci and inNightly(config, host_name)) continue;
         try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
     }
@@ -1768,6 +1874,8 @@ test "the lint holds options_seconds to the option values the build declares: ea
 /// 16.8 of its 19 minutes, its benchmarks' compiles (regressions 4 min, rows 3) beside its
 /// 12-minute suite part on four cores.
 fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
+    // Linux's ReleaseSafe and ReleaseFast suites, for a package that runs there.
+    if (!supports(config, host_names[0])) return;
     for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
     const fast: Job = .{
@@ -1833,7 +1941,7 @@ fn single(tier: Tier, job: Job) Job {
 fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     const limit = limits(tier);
     const all = heldAtOnce(jobs, null);
-    const macos = heldAtOnce(jobs, hosts[1]);
+    const macos = heldAtOnce(jobs, .macos);
     if (all <= limit.jobs and macos <= limit.macos) return;
     problem = if (all > limit.jobs)
         try a.print("the {t} tier asks for {d} jobs at once ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, all, try eachHost(a, jobs), limit.jobs, tier, max_jobs })
@@ -1842,19 +1950,20 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
     return error.TooManyJobs;
 }
 
-/// The runners a tier's jobs hold at once, on `host` or on every one, by phase (`phaseOf`): the
+/// The runners a tier's jobs hold at once, on runners of system `system` (every Mac, Apple
+/// silicon's and Intel's, draws on the account's macOS runners) or on every one, by phase (`phaseOf`): the
 /// compiles apart (`compiledApart`) run beside the gate's jobs, and the jobs that start once every
 /// compile has ended (zig.yml's compile and compiled jobs), the suites and the artifact checks,
 /// replace the compiles, not the gate's jobs, which nothing makes end first: a gate job that
 /// outlasts the compiles holds its runner beside the later phase. So the gate's jobs and the
 /// more of the two phases after them.
-fn heldAtOnce(jobs: []const Job, host: ?[]const u8) usize {
+fn heldAtOnce(jobs: []const Job, system: ?std.Target.Os.Tag) usize {
     const apart = compilesApart(jobs);
     var early: usize = 0;
     var compiles: usize = 0;
     var late: usize = 0;
     for (jobs) |job| {
-        if (host) |name| if (!std.mem.eql(u8, job.os, name)) continue;
+        if (system) |tag| if ((runnerSystem(job.os) orelse continue).os != tag) continue;
         switch (phaseOf(job, apart)) {
             .early => early += 1,
             .compile => compiles += 1,
@@ -1891,7 +2000,7 @@ pub fn report(a: std.mem.Allocator, tier: Tier, jobs: []const Job) ![]const u8 {
     for (jobs) |job| if (job.operation == .compile) {
         compiles += 1;
     };
-    return a.print("{t}: {d} jobs at once of {d} ({s}), {d} of {d} on macOS, {d} of them compiles", .{ tier, heldAtOnce(jobs, null), limit.jobs, try eachHost(a, jobs), heldAtOnce(jobs, hosts[1]), limit.macos, compiles });
+    return a.print("{t}: {d} jobs at once of {d} ({s}), {d} of {d} on macOS, {d} of them compiles", .{ tier, heldAtOnce(jobs, null), limit.jobs, try eachHost(a, jobs), heldAtOnce(jobs, .macos), limit.macos, compiles });
 }
 
 /// The package's own jobs, `jobs` in `ci/workflow.json`: each a build step run on the
@@ -1987,9 +2096,9 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             return error.InvalidJobTimeout;
         };
         const hosted = src.get(entry, "os");
-        const systems: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return error.InvalidDeclaredJob;
-        for (systems) |system| {
-            const os = try src.string(system, "");
+        const runs_on: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return error.InvalidDeclaredJob;
+        for (runs_on) |runner| {
+            const os = try src.string(runner, "");
             for (every_host) |known| {
                 if (std.mem.eql(u8, known, os)) break;
             } else return error.InvalidDeclaredJob;
@@ -1999,7 +2108,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
                 try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
                 continue;
             }
-            const hosted_name = if (systems.len > 1) try a.print("{s} ({s})", .{ name, os }) else name;
+            const hosted_name = if (runs_on.len > 1) try a.print("{s} ({s})", .{ name, os }) else name;
             for (0..count) |i| {
                 const shard = try shardName(a, i, count);
                 const named = if (count > 1) try a.print("{s} shard {s}", .{ hosted_name, shard }) else hosted_name;
@@ -2212,6 +2321,7 @@ const runners = [_]struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, ho
     .{ .os = .windows, .arch = .x86_64, .host = hosts[2], .name = host_names[2] },
     .{ .os = .linux, .arch = .aarch64, .host = arm_hosts[0], .name = arm_host_names[0] },
     .{ .os = .windows, .arch = .aarch64, .host = arm_hosts[1], .name = arm_host_names[1] },
+    .{ .os = .macos, .arch = .x86_64, .host = intel_mac_host, .name = intel_mac_name },
 };
 
 /// The system and CPU of the hosted runner labelled `host`: those of `runners`, and any other of
@@ -2329,6 +2439,8 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
         const runner = for (runners) |runner| {
             if (query.os_tag == runner.os and query.cpu_arch == runner.arch) break runner;
         } else continue;
+        // A target of a system the package does not run on is compiled (the cross job), not run.
+        if (!supports(config, runner.name)) continue;
         if (runner.os == .macos or abi == .gnu) continue;
         var options: std.Io.Writer.Allocating = .init(a);
         defer options.deinit();
@@ -2576,6 +2688,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
         const value = src.get(config, name);
         if (value != .null_value and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;
     }
+    try validSystems(a, config);
     const targets = src.get(config, "targets");
     if (targets != .null_value and targets != .array) return error.InvalidCrossTargets;
     for (try src.items(targets)) |target| _ = try crossOptions(a, config, target);
@@ -2608,15 +2721,79 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
             return error.InvalidShardCount;
         }
         for (compile_jobs.object) |member| {
-            for (host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name }) |known| {
+            for (suite_legs) |known| {
                 if (std.mem.eql(u8, known, member.key)) break;
             } else {
-                problem = try a.print("compile_jobs: `{s}` is no runner's host nor machine: linux, macos, windows, linux_arm, windows_arm, riscv64 or freebsd", .{member.key});
+                problem = try a.print("compile_jobs: `{s}` is no runner's host nor machine: linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd or macos_intel", .{member.key});
                 return error.InvalidShardCount;
             }
             for (std.enums.values(Mode)) |mode| _ = try countOf(a, config, "compile_jobs", member.key, mode);
         }
     }
+}
+
+/// `systems`, checked: a list of the systems preflight proves (`systems`), each once, at least one
+/// whose suite a landing runs (x86_64 Linux's, or macOS's or Windows' where `nightly_suites`
+/// leaves it in the ci tier); and nothing else of the configuration names a leg of a system it
+/// leaves out, which no job would read.
+fn validSystems(a: std.mem.Allocator, config: src.Value) !void {
+    const declared = src.get(config, systems_key);
+    if (declared != .null_value) {
+        const known = try knownSystems(a);
+        if (declared != .array or declared.array.len == 0) {
+            problem = try a.print("systems: a list of the systems the package runs on, each of {s} (`[\"x86_64-linux\", \"aarch64-macos\"]`)", .{known});
+            return error.InvalidSystems;
+        }
+        for (declared.array, 0..) |named, index| {
+            const name = if (named == .string) named.string else "";
+            for (systems) |system| {
+                if (std.mem.eql(u8, system.name, name)) break;
+            } else {
+                problem = try a.print("systems: `{s}` is no system preflight runs a suite on: {s}; a target the package only compiles for is `targets`'", .{ name, known });
+                return error.InvalidSystems;
+            }
+            for (declared.array[0..index]) |earlier| if (std.mem.eql(u8, earlier.string, name)) { // safe: each earlier one was checked a string
+                problem = try a.print("systems: `{s}` is named twice", .{name});
+                return error.InvalidSystems;
+            };
+        }
+        for (host_names) |landed| {
+            if (supports(config, landed) and !inNightly(config, landed)) break;
+        } else {
+            problem = "systems: a landing runs the package's suite on x86_64-linux, aarch64-macos or x86_64-windows, and `systems` (or `nightly_suites`) leaves none of them in the ci tier";
+            return error.InvalidSystems;
+        }
+    }
+    // A leg of a system left out, named elsewhere: settings no job reads.
+    for ([_][]const u8{ "shards", "compile_jobs", "suite_args" }) |section| {
+        const value = src.get(config, section);
+        if (value != .object) continue;
+        for (value.object) |member| if (!supports(config, member.key)) {
+            problem = try a.print("{s}.{s}: a leg of a system `systems` leaves out, which no job runs; drop it", .{ section, member.key });
+            return error.InvalidSystems;
+        };
+    }
+    const moved = src.get(config, "nightly_suites");
+    if (moved == .array) for (moved.array) |named| if (named == .string and !supports(config, named.string)) {
+        problem = try a.print("nightly_suites: `{s}` is a system `systems` leaves out, which no job runs; drop it", .{named.string});
+        return error.InvalidSystems;
+    };
+    if (supports(config, host_names[0])) return;
+    if (src.get(config, "legs_seconds") != .null_value) {
+        problem = "legs_seconds: the Linux release legs' seconds, and `systems` leaves out x86_64-linux, which runs them; drop it";
+        return error.InvalidSystems;
+    }
+    if (try fuzzMinutes(config) > 0 and try declaresFuzzing(config)) {
+        problem = "systems: the fuzz job runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or set `fuzz_minutes` to 0";
+        return error.InvalidSystems;
+    }
+}
+
+/// The systems' names, for a message: "x86_64-linux, ... or x86_64-macos".
+fn knownSystems(a: std.mem.Allocator) ![]const u8 {
+    var names: [systems.len][]const u8 = undefined;
+    for (systems, &names) |system, *name| name.* = system.name;
+    return a.print("{s} or {s}", .{ try std.mem.join(a, ", ", names[0 .. names.len - 1]), names[names.len - 1] });
 }
 
 /// The links of the configured targets that need a system's SDK or linker, one job per target:
@@ -3822,7 +3999,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         };
         try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), links);
         try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
-        try std.testing.expect(heldAtOnce(jobs, hosts[1]) <= limits(tier).macos);
+        try std.testing.expect(heldAtOnce(jobs, .macos) <= limits(tier).macos);
         // Each suite job that runs `ci-test` or another replayed step (hardened-tsan) replays its
         // compile's runs, the Mac's too, with no build (ci 49490306037: Windows shard 2/3
         // compiled Zig's Maker for 107 s and met its watchdog), and each compile serving one
@@ -4486,7 +4663,7 @@ test "a leg's suite_args reach its suite jobs in every tier it runs in, after bu
     try std.testing.expect(std.mem.find(u8, problem, "`linux` gives -Dsuite and so does `ci`") != null);
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"nightly\":[\"-Dsuite=quick\"],\"freebsd\":[\"-Dsuite=whole\"]}}"), .nightly));
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"tsan\":[\"-Dx=1\"]}}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly) and no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd)") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly) and no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd, macos_intel)") != null);
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"riscv64\":[\"-Dtarget=riscv64-linux-gnu\"]}}"), .nightly));
 }
 
@@ -5000,4 +5177,106 @@ test "the ci tier compiles the package's check in each configuration it declares
     for ([_][]const u8{ "{\"configurations\": [{\"name\": \"no http\"}]}", "{\"configurations\": []}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"mode\": \"a b\"}}]}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"f\": 1.5}}]}" }) |text| {
         try std.testing.expectError(error.InvalidConfigurations, plan(a, try parseJson(a, text), .ci));
     }
+}
+
+test "a package that names no systems is planned as one naming every default system, job for job, and x86_64-macos is no default" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "\"policy\":\"family\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"shards\":{\"riscv64\":2}";
+    const named = "[\"x86_64-linux\",\"aarch64-macos\",\"x86_64-windows\",\"aarch64-linux\",\"aarch64-windows\",\"riscv64-linux\",\"x86_64-freebsd\"]";
+    const plain = try parseJson(a, "{" ++ body ++ "}");
+    const listed = try parseJson(a, "{" ++ body ++ ",\"systems\":" ++ named ++ "}");
+    for (std.enums.values(Tier)) |tier| {
+        const before = try plan(a, plain, tier);
+        try std.testing.expectEqualStrings(try include(a, before), try include(a, try plan(a, listed, tier)));
+        for (before) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
+    }
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "x86_64-linux", "aarch64-macos", "x86_64-windows", "aarch64-linux", "aarch64-windows", "riscv64-linux", "x86_64-freebsd" }), try supported(a, plain));
+}
+
+test "a package runs its suites on the systems it names and no other, and the configuration names no leg of one it leaves out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A platform layer that runs on the desktop systems: no riscv64 Linux, no FreeBSD, and the
+    // Intel Mac taken by name.
+    const config = try parseJson(a, "{\"policy\":\"family\",\"targets\":[\"x86_64-linux-musl\"],\"systems\":[\"x86_64-linux\",\"aarch64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\",\"aarch64-windows\"]}");
+    const nightly = try plan(a, config, .nightly);
+    var intel: usize = 0;
+    for (nightly) |job| {
+        try std.testing.expectEqual(Machine.none, job.machine);
+        if (std.mem.eql(u8, job.os, intel_mac_host)) intel += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), intel);
+    try std.testing.expect(std.mem.find(u8, try include(a, nightly), "test (macos-26-intel, ReleaseSafe)") != null);
+    // The Intel Mac takes its own toolchain, and draws on the account's macOS runners.
+    try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, nightly, "0.17.0"), "\"macos-intel-zig-0.17.0\"") != null);
+    try std.testing.expectEqual(hostCount(nightly, hosts[1]) + 1, heldAtOnce(nightly, .macos));
+    for ([_]Tier{ .ci, .release }) |tier| for (try plan(a, config, tier)) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
+    // The proofs name each system with the suites that run there.
+    const proved = try proofs(a, config);
+    try std.testing.expectEqual(@as(usize, 6), proved.len);
+    try std.testing.expectEqualStrings("aarch64-macos", proved[1].system);
+    try std.testing.expectEqualStrings("x86_64-macos", proved[5].system);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{"test (macos-26-intel, ReleaseSafe)"}), proved[5].jobs);
+    for (proved) |proof| try std.testing.expect(proof.jobs.len != 0);
+    // musl's suite runs on the Linux runner, a system it names.
+    try std.testing.expect(std.mem.find(u8, try include(a, nightly), "test (x86_64-linux-musl on ubuntu-latest, Debug)") != null);
+    // A setting of a leg it leaves out is refused by name, as no job would read it.
+    for ([_][]const u8{ "\"shards\":{\"freebsd\":2}", "\"compile_jobs\":{\"riscv64\":2}", "\"suite_args\":{\"riscv64\":[\"-Dx=1\"]}" }) |setting| {
+        problem = "";
+        try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, try a.print("{{\"systems\":[\"x86_64-linux\"],{s}}}", .{setting})), .ci));
+        try std.testing.expect(std.mem.find(u8, problem, "a leg of a system `systems` leaves out") != null);
+    }
+    problem = "";
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"x86_64-linux\"],\"nightly_suites\":[\"windows\"]}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "nightly_suites: `windows` is a system") != null);
+}
+
+test "a package on no x86_64 Linux runs its landing's suite on the systems it names, and the Linux legs, coverage and Zig master go with Linux" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a, "{\"systems\":[\"aarch64-macos\",\"x86_64-macos\"]}");
+    const ci = try plan(a, config, .ci);
+    var suites: usize = 0;
+    for (ci) |job| if (std.mem.eql(u8, job.step, "ci-test")) {
+        suites += 1;
+        try std.testing.expectEqualStrings(hosts[1], job.os);
+    };
+    try std.testing.expectEqual(@as(usize, 1), suites);
+    for ([_]Tier{ .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
+        if (std.mem.eql(u8, job.step, "ci-test")) try std.testing.expect(runnerSystem(job.os).?.os == .macos);
+        try std.testing.expect(!std.mem.eql(u8, job.step, "ci-coverage"));
+    };
+    // The source checks, compiles and links stay on Linux: they run none of the package's code.
+    try std.testing.expectEqualStrings(hosts[0], ci[0].os);
+    // The hardened runs and the fuzz job are Linux's: the profile, or a fuzzed package's
+    // minutes, with no x86_64 Linux is refused by name.
+    problem = "";
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"policy\":\"family\",\"systems\":[\"aarch64-macos\"]}"), .release));
+    try std.testing.expect(std.mem.find(u8, problem, "the hardened profile") != null);
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"hardened\":true,\"systems\":[\"aarch64-macos\"]}"), .release));
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"fuzzed\":true,\"systems\":[\"aarch64-macos\"]}"), .ci));
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"legs_seconds\":{\"ReleaseSafe\":60},\"systems\":[\"aarch64-macos\"]}"), .ci));
+    // A landing runs the suite somewhere: a package of the nightly's systems alone is refused.
+    problem = "";
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"aarch64-linux\",\"riscv64-linux\"]}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "a landing runs the package's suite") != null);
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"aarch64-macos\"],\"nightly_suites\":[\"macos\"]}"), .ci));
+}
+
+test "systems is a list of the systems preflight proves, each once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "[]", "\"x86_64-linux\"", "[\"x86_64-linux\",\"x86_64-linux\"]", "[\"x86_64-linux\",\"sparc64-linux\"]", "[\"x86_64-linux\",1]", "[\"x86_64-linux-gnu\"]" }) |value| {
+        problem = "";
+        try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, try a.print("{{\"systems\":{s}}}", .{value})), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "systems: "));
+    }
+    problem = "";
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"x86_64-netbsd\"]}"), .ci));
+    try std.testing.expect(std.mem.find(u8, problem, "`x86_64-netbsd` is no system preflight runs a suite on: x86_64-linux, aarch64-macos, x86_64-windows, aarch64-linux, aarch64-windows, riscv64-linux, x86_64-freebsd or x86_64-macos") != null);
 }

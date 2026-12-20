@@ -847,7 +847,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // none for macOS or ARM: warp's ci 50091364381), and no job needs that one.
     const makers = try job(zig, "makers");
     try contains(makers, "    if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('[\"ci\",\"release\",\"nightly\"]'), inputs.tier)\n");
-    try contains(makers, "    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}\n");
+    try contains(makers, "    runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos-intel') && 'macos-26-intel' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}\n");
     try contains(makers, "        run: preflight maker carry --into \"$RUNNER_TEMP/zig-maker-carried\"\n");
     // The first under the runner kind's name, which the toolchain carries; the x86_64 Linux
     // copies beside it under `-copy-<n>` (heldtoolchain_test: the six a member keeps by machine).

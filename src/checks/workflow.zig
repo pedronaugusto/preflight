@@ -323,8 +323,11 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
     const week = try weekly(a, seed);
     const held_toolchain = try heldToolchain(a, config, if (own) null else pin.tag);
     const site = if (try matrix.publishesPages(config)) try pagesJob(a, if (own) "./.github/workflows/pages.yml" else try a.print("pedronaugusto/preflight/.github/workflows/pages.yml@{s}", .{pin.commit}), week, directory_json, zig, ref, held_toolchain) else "";
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@", "@PAGES@" };
-    const values = [_][]const u8{ workflow, gate, zig, ref, directory_json, try nightly(a, seed), week, matrices.written(), try heldGit(a, config), held_toolchain, site };
+    // Zig master's job runs the Linux Debug suite: a package that runs on no x86_64 Linux turns
+    // it off. Every other caller says nothing of it.
+    const master = if (matrix.supports(config, "linux")) "" else "\n      master: false";
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@", "@MASTER@", "@PAGES@" };
+    const values = [_][]const u8{ workflow, gate, zig, ref, directory_json, try nightly(a, seed), week, matrices.written(), try heldGit(a, config), held_toolchain, master, site };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;

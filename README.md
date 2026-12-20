@@ -802,7 +802,8 @@ compiles it held 17.
   on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
   Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
-  on FreeBSD's kernel under KVM, the hardened ThreadSanitizer run and the fuzz campaign (in
+  on FreeBSD's kernel under KVM, the Intel Mac's ReleaseSafe suite for a package that names
+  `x86_64-macos` in `systems`, the hardened ThreadSanitizer run and the fuzz campaign (in
   ReleaseSafe), the fuzz job (`fuzz_minutes` of the package's
   properties, where it declares shakedown), the package's own jobs that name the tier, and the
   Debug suite on Linux with Zig master. With them, every suite the release tier runs and the ci
@@ -1029,11 +1030,31 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   `hardened`, folded with another leg, runs in that legs' job, after hardened.
   Work that is not a check, such as a measurement dispatched by hand, belongs in a workflow
   of its own.
+- `systems`: the systems the package runs on, each a machine its suites run on, as
+  `["x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos", "x86_64-windows",
+  "aarch64-windows"]`: `x86_64-linux` (the Linux runner), `aarch64-macos` (the Mac),
+  `x86_64-windows` (the Windows runner), `aarch64-linux` and `aarch64-windows` (the ARM
+  runners), `riscv64-linux` (its kernel under QEMU), `x86_64-freebsd` (its kernel under KVM)
+  and `x86_64-macos` (the Intel Mac, `macos-26-intel`). The plan runs suites on those and no
+  other: a system left out has no job, and the lint configures no build for it, so a package
+  whose build refuses riscv64 or FreeBSD names the systems it supports. A package that names
+  none runs on every one but `x86_64-macos`, which holds one of the account's macOS runners
+  and so runs only for a package that names it, in the nightly tier as the ARM runners do,
+  its jobs counted among the macOS ones. A target the package only compiles for is
+  `targets`'. Refused, by what is wrong: a name of no system here, one named twice, an empty
+  list, a list whose landing would run no suite (none of x86_64-linux, aarch64-macos,
+  x86_64-windows left in the ci tier), and a setting of a system left out (its `shards`,
+  `compile_jobs`, `suite_args` or `nightly_suites` entry). The hardened runs, the fuzz job,
+  coverage, the Linux release legs and Zig master's job run on x86_64 Linux: a package
+  without it runs none of them, and its hardened profile or fuzz minutes are refused. The
+  source checks, compiles and links stay on Linux, where they run none of the package's
+  code. Each release's `site.json` names the systems with the jobs that proved them
+  (docs/release-data.md).
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.
 - `suite_args`: flags the standard suite jobs take after `build_args`, keyed by tier (`ci`,
   `release` or `nightly`) or by leg, the `shards` keys of the suites (`linux`, `macos`,
-  `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`), as
+  `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`, `macos_intel`), as
   `{"ci": ["-Dref-formats=files"], "riscv64": ["-Dsuite=quick"]}`: a quick form of the suite
   on every landing, the whole one everywhere else, and a leg whose whole suite outruns its jobs
   where a smaller one proves what the leg is for (relic's riscv64 suite under QEMU ran its
@@ -1273,7 +1294,7 @@ not, so what a landing passes does not depend on a path filter.
 
 Each host's suites run in the jobs `"shards"` gives it, a number per host, one by default:
 `"shards": {"windows": 2, "macos": 2}` (keys `linux`, `macos`, `windows`, `linux_arm`,
-`windows_arm`, `riscv64`, `freebsd`, and `tsan` for the hardened ThreadSanitizer run), or a
+`windows_arm`, `riscv64`, `freebsd`, `macos_intel`, and `tsan` for the hardened ThreadSanitizer run), or a
 number per mode where a host's modes take their own time: `"shards": {"windows": {"Debug": 2}}`
 gives the Debug suite two jobs and every other mode one (warp's Windows Debug suite takes 411 s
 to ReleaseSafe's 188). Each count is the package's, fixed, never tuned by a run. A

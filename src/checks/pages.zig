@@ -657,8 +657,10 @@ test "api-docs on a run on GitHub writes site.json beside the docs, naming the m
     defer tmp.cleanup();
     const io = std.testing.io;
     try tmp.dir.createDirPath(io, "package/ci");
-    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .warp, .version = \"0.3.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .warp, .version = \"0.3.0\", .fingerprint = 0x1, .minimum_zig_version = \"0.17.1\", .paths = .{\"\"} }\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "package/ci/preflight.json", .data = "{\"site\": {\"license\": \"MIT\"}}\n" });
+    // The systems it runs on: the run's plan proves these and no other.
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/ci/workflow.json", .data = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\"]}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "package/CHANGELOG.md", .data = "## [Unreleased]\n\n## [0.3.0] - 2026-12-20\n" });
     try tmp.dir.createDirPath(io, "o/docs_warp");
     try tmp.dir.writeFile(io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
@@ -680,6 +682,9 @@ test "api-docs on a run on GitHub writes site.json beside the docs, naming the m
     try std.testing.expectEqualStrings("MIT", with_docs.license);
     try std.testing.expectEqualStrings("2026-12-20", with_docs.released.?);
     try std.testing.expectEqualStrings("https://github.com/o/warp", with_docs.repository);
+    try std.testing.expectEqual(@as(usize, 2), with_docs.systems.len);
+    try std.testing.expectEqualStrings("aarch64-macos", with_docs.systems[1].name);
+    try std.testing.expect(with_docs.systems[1].jobs.len != 0);
     try std.testing.expectEqualStrings(docs_archive, with_docs.docs.?);
     try std.testing.expectEqual(@as(usize, 1), with_docs.modules.len);
     try std.testing.expectEqualStrings("warp/", with_docs.modules[0].docs);
@@ -724,7 +729,7 @@ test "a release of a package that exports no module publishes its coverage alone
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: retrofit 0.1.0: docs none (it exports no module), coverage published\n") != null);
     // Its data is the release's, as given: site.json naming no docs, and coverage.json beside it.
     const manifest_text = try seam.file(io, tmp.dir, "package/build.zig.zon", a, .site);
-    const described = try release_data.writeSite(a, try release_data.site(a, manifest_text, .{ .object = &.{} }, null, &.{}, .{ .server = "https://github.com", .repository = "o/retrofit", .commit = "abc" }));
+    const described = try release_data.writeSite(a, try release_data.site(a, manifest_text, .{ .object = &.{} }, null, &.{}, &.{}, .{ .server = "https://github.com", .repository = "o/retrofit", .commit = "abc" }));
     var report: coverage.Report = .{};
     try coverage.merge(a, &report, "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n");
     const measured = try release_data.writeCoverage(a, try coverage.dataOf(a, report, "abc", "2026-12-20"));

@@ -44,7 +44,7 @@ pub fn build(b: *std.Build) void {
     // The runners `toolchain` builds for, which the planner lists beside the tier's matrix
     // (`<tier>-runners` in the caller): declared here for the same reason, as the hosted
     // toolchain job's first pass on an empty package cache ends before `addToolchain`.
-    const toolchain_runners = b.option([]const u8, "toolchain-runners", "The runners to build the checks and bay for, space-separated (linux linux-arm macos windows windows-arm, each also as <runner>-zig-<version>, built only by that Zig); every one when not given") orelse "";
+    const toolchain_runners = b.option([]const u8, "toolchain-runners", "The runners to build the checks and bay for, space-separated (linux linux-arm macos windows windows-arm macos-intel, each also as <runner>-zig-<version>, built only by that Zig); every one when not given") orelse "";
     // A package that depends on preflight builds nothing of it here: its gate
     // installs the tools through addCi.
     if (b.pkg_hash.len != 0) return;
@@ -606,13 +606,14 @@ const runners = [_]struct { name: toolchain_name.Runner, query: std.Target.Query
     .{ .name = .macos, .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .cpu_model = .baseline } },
     .{ .name = .windows, .query = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
     .{ .name = .@"windows-arm", .query = .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline } },
+    .{ .name = .@"macos-intel", .query = .{ .cpu_arch = .x86_64, .os_tag = .macos, .cpu_model = .baseline } },
 };
 
 /// Adds `toolchain`, which builds the checks for every hosted runner under
 /// `<prefix>/<runner>/` (a hosted job builds them into `.preflight-bin`), with no Windows debug
 /// database beside a program, so that one job compiles them and the others take the result. False while a lazy dependency is still to be fetched.
 fn addToolchain(b: *std.Build, wanted: []const u8) bool {
-    const step = b.step("toolchain", "Build the checks and bay for the Linux, macOS and Windows runners, ARM ones included, each under <prefix>/<runner>");
+    const step = b.step("toolchain", "Build the checks and bay for the Linux, macOS and Windows runners, ARM ones and the Intel Mac included, each under <prefix>/<runner>");
     // A run builds the runners its jobs run on (`wanted`, every one when empty): the ci tier has
     // no ARM job, and two ARM builds kept its toolchain past ten minutes.
     var chosen: std.ArrayList(@TypeOf(runners[0])) = .empty;
@@ -623,7 +624,7 @@ fn addToolchain(b: *std.Build, wanted: []const u8) bool {
         // name it (`zig` in ci/workflow.json), which only that Zig builds; its checks go in the
         // runner's directory, and its artifact carries the whole name.
         const label = toolchain_name.parse(name) catch {
-            step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows or windows-arm, each alone or as `<runner>-zig-<version>`", .{name})).step);
+            step.dependOn(&b.addFail(b.fmt("toolchain-runners: `{s}` is no runner: linux, linux-arm, macos, windows, windows-arm or macos-intel, each alone or as `<runner>-zig-<version>`", .{name})).step);
             continue;
         };
         if (label.zig) |version| {

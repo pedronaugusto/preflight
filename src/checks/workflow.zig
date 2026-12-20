@@ -669,6 +669,19 @@ test "a caller calls pages.yml and grants Pages' permissions only where ci/workf
     try std.testing.expectError(error.InvalidPages, matrix.publishesPages(try src.parseValue(a, "{\"pages\":\"yes\"}")));
 }
 
+test "a caller turns Zig master's Linux job off for a package that runs on no x86_64 Linux, and says nothing of it otherwise" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
+    for ([_][]const u8{ "{\"zig\":\"0.17.0\"}", "{\"zig\":\"0.17.0\",\"systems\":[\"x86_64-linux\"]}" }) |config| {
+        const linux = try render(a, try src.parseValue(a, config), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
+        try std.testing.expect(std.mem.find(u8, linux, "master:") == null);
+    }
+    const mac = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"systems\":[\"aarch64-macos\"],\"pages\":true}"), .{ .commit = pin }, ".", false, "ci.yml", 0x1234);
+    try std.testing.expect(std.mem.find(u8, mac, "      held-toolchain: ''\n      master: false\n      pages: true\n") != null);
+}
+
 test "the nightly time is a minute of the day of the package's own, spread over the day" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

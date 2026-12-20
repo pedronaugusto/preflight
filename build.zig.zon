@@ -110,8 +110,8 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.3.1#72fc80569534b6be1440eb9999c8a90405b6141c",
-            .hash = "bay-0.3.1-uwJ5ZxucEQBR3nQ9vybd8JHvA3tJL0nM8heb0oONYSzf",
+            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.3.2#e900f78adc16a8102d485347d9162c39de6949a3",
+            .hash = "bay-0.3.2-uwJ5ZwbZEQC0E3kkBGBJ5F6zKjNkNeXaMf2j-89QH1mN",
             .lazy = true,
         },
 

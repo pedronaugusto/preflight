@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A fuzz input's `std.testing.allocator` records no stack trace, as a hosted run's tests' does not. std records seven frames at each allocation and free, and on macOS Zig 0.17's unwinder keeps what it works out for each in a debug-info arena it never frees; the fuzzer runs inputs without end, so hold's extraction property grew its fuzzer by about 200 MB a minute. It now stays at 5 to 8 MB. Leaks, double frees, writes after free and a damaged footer are still found; an input that leaks still fails its session.
+
 ## [0.21.1] - 2026-12-20
 
 ### Changed

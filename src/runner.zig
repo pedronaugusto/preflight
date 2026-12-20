@@ -136,10 +136,15 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
             abi.fuzzer_start_test();
         }
 
-        /// One input, as the fuzzer calls it: true where the test skipped it.
+        /// One input, as the fuzzer calls it: true where the test skipped it. Its allocator
+        /// records no stack trace (`untraced_options`), wherever it runs: on macOS Zig 0.17's
+        /// unwinder keeps what it works out for each trace in a debug-info arena it never frees,
+        /// and the fuzzer runs inputs without end, so hold's extraction property grew its fuzzer
+        /// by about 200 MB a minute, and stays flat untraced. An input that leaks still fails the
+        /// session, the fuzzer keeping it (`f/crash`); a test run of it records the traces.
         fn one() callconv(.c) bool {
             @disableInstrumentation();
-            testing.allocator_instance = .init(backing, allocator_options);
+            testing.allocator_instance = .init(backing, untraced_options);
             testing.io_instance = .init(testing.allocator, .{ .argv0 = argv0, .environ = testing.environ });
             errors.store(0, .monotonic);
             const outcome = testOne(ctx, @constCast(&testing.Smith{ .in = null }));

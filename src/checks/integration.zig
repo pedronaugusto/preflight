@@ -4077,11 +4077,11 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // to count so. What the runner holds of its supervisor is closed on exec: a child a test starts
     // holds none of it, as conduit's spawn tests and any test of a child's descriptors take it.
     // The bound is 1 s and the counting 5 s, so the watchdog reads forty times, every 125 ms: a
-    // tree is stalled under 50 ms of CPU time in a whole bound (`watchdog.progress_floor`), and a
-    // 300 ms bound asked the counting loop for a sixth of a core in every 300 ms, which a Mac at a
+    // test's tree is stalled under a tenth of its bound in CPU time (`watchdog.testFloor`), 100 ms
+    // here, and at a floor of 50 ms a 300 ms bound asked the counting loop for a sixth of a core in every 300 ms, which a Mac at a
     // load average of 11 once did not give it, the test then ended as stalled. The loop counts
     // half the time, 5 ms on and 5 ms asleep: about 2.5 s of CPU time, half the 5 s a test of a
-    // 1 s bound may use before the watchdog ends it as spinning, and 500 ms in each second, ten
+    // 1 s bound may use before the watchdog ends it as spinning, and 500 ms in each second, five
     // times the floor. Counting the whole 5 s used all 5 s of it, and a musl Debug run whose
     // reading came after that ended it so (nightly 50414008698, "used 5s of CPU time").
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
@@ -4282,7 +4282,7 @@ test "the watchdog ends a test that deadlocks, by name, and lets a test a thrott
         \\
     });
     const deadlocked = try gate(a, tmp.dir, &.{});
-    const named = "preflight: watchdog: sample.test.deadlocks made no progress for 2s: its processes used under 50ms of CPU time in it; phase body";
+    const named = "preflight: watchdog: sample.test.deadlocks made no progress for 2s: its processes used under 200ms of CPU time in it, a tenth of the limit; phase body";
     if (command.succeeded(deadlocked) or std.mem.find(u8, deadlocked.stderr, named) == null) std.debug.print("{s}", .{deadlocked.stderr});
     try std.testing.expect(!command.succeeded(deadlocked));
     try std.testing.expect(std.mem.find(u8, deadlocked.stderr, named) != null);

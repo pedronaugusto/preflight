@@ -423,6 +423,7 @@ const Watchdog = struct {
     fn watch(watchdog: *Watchdog) void {
         var wait = bound.bound(io, test_timeout, job_deadline);
         wait.work = bound.testWork(test_timeout);
+        wait.floor = bound.testFloor(test_timeout);
         // The global single-threaded Io never cancels a wait.
         var reading: Progress = .{ .name = watchdog.name, .started = .now(io, .awake) };
         const ending = bound.watch(io, &watchdog.done, wait, &reading);
@@ -445,7 +446,7 @@ const Watchdog = struct {
             .done => unreachable,
             .not_started => text.print("\npreflight: watchdog: {s} did not start: the job's time had run out before its turn; seed {d}\n", .{ name, testing.random_seed }) catch cut(&text),
             .job_ran_out => text.print("\npreflight: watchdog: {s} was running when the job's time ran out, {f} into it; phase {t}; seed {d}\n", .{ name, wait.job.?, phase, testing.random_seed }) catch cut(&text),
-            .stalled => text.print("\npreflight: watchdog: {s} made no progress for {f}: its processes used under {f} of CPU time in it; phase {t}; seed {d}\n", .{ name, test_timeout, bound.progress_floor, phase, testing.random_seed }) catch cut(&text),
+            .stalled => text.print("\npreflight: watchdog: {s} made no progress for {f}: its processes used under {f} of CPU time in it{s}; phase {t}; seed {d}\n", .{ name, test_timeout, wait.floor, if (wait.floor.nanoseconds > bound.progress_floor.nanoseconds) ", a tenth of the limit" else "", phase, testing.random_seed }) catch cut(&text),
             .spun => text.print("\npreflight: watchdog: {s} spins, or is too much for one test: its processes used {f} of CPU time, five times its limit of {f}; phase {t}; seed {d}\n", .{ name, wait.work.?, test_timeout, phase, testing.random_seed }) catch cut(&text),
             .unread => |err| text.print("\npreflight: watchdog: {s}: its processes' CPU time is unread ({t}), so its progress is unknown; phase {t}; seed {d}\n", .{ name, err, phase, testing.random_seed }) catch cut(&text),
         }

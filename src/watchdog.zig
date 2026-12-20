@@ -26,9 +26,21 @@ pub fn expired(io: std.Io, done: *std.Io.Event, limit: std.Io.Duration) bool {
     return false;
 }
 
-/// Less CPU time than this over a whole limit is no progress: what a hung tree's reading moves
-/// by, the systems counting a process's time in clock ticks (Linux's 10 ms, Windows' 15.6 ms).
+/// Less CPU time than this over a whole limit is no progress for a run that is not a test (a
+/// build, a fetch): what a hung tree's reading moves by, the systems counting a process's time in
+/// clock ticks (Linux's 10 ms, Windows' 15.6 ms). A fetch waiting on a slow network uses little
+/// more, and is live.
 pub const progress_floor: std.Io.Duration = .fromMilliseconds(50);
+
+/// Less CPU time than this over a whole limit is no progress for a test: a tenth of the limit, a
+/// tenth of one core's time through it. A hung test's process can use CPU time at a steady small
+/// rate with nothing of the test running: ThreadSanitizer's runtime thread used 24 ms a second in
+/// relic's hung concurrent tests, 2.4 % of a core, and a floor of 50 ms let that run until the job
+/// was ended. A test a loaded machine slows still gets more than a tenth of a core over a limit:
+/// at a load average of 70 on 13 cores, a runnable thread's share is 18 %.
+pub fn testFloor(limit: std.Io.Duration) std.Io.Duration {
+    return .fromNanoseconds(@max(@divTrunc(limit.nanoseconds, 10), progress_floor.nanoseconds));
+}
 
 /// What one run is given: how long its tree may make no progress, and what is left of its job
 /// when the job's deadline comes sooner, so a job running out of time ends in the run it was
@@ -41,6 +53,9 @@ pub const Bound = struct {
     /// The CPU time the tree may use in all; null for a run whose work has no such bound (a build).
     /// Read only where there is a `limit`, whose samples it is counted over.
     work: ?std.Io.Duration = null,
+    /// The CPU time the tree must use within a limit to make progress: `progress_floor`, or a
+    /// test's `testFloor`.
+    floor: std.Io.Duration = progress_floor,
 };
 
 /// The CPU time a test may use, its processes' together, by how long it may make no progress:
@@ -85,9 +100,11 @@ pub const Ending = union(enum) {
 };
 
 /// Watches a run until `done` is set, its tree makes no progress for `b.limit` or has used
-/// `b.work`, or the job's time in `b` runs out. `reading.cpu()` is the tree's CPU time in nanoseconds, any count that
-/// grows as the tree works; the count falling (a process left the tree with its time) is no
-/// progress, and what it grows by from there is.
+/// `b.work`, or the job's time in `b` runs out. `reading.cpu()` is the tree's CPU time in
+/// nanoseconds, any count that grows as the tree works; the count falling (a process left the
+/// tree with its time) is no progress, and what it grows by from there is. Progress is `b.floor`
+/// of it used since the last progress: a tree using it at a steady rate under `b.floor` a limit
+/// never reaches it within one, and is ended once the limit has passed.
 pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending {
     if (b.job) |left| if (left.nanoseconds == 0) return .not_started;
     const start: std.Io.Clock.Timestamp = .now(io, .awake);
@@ -123,7 +140,7 @@ pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending
         if (b.work) |work| if (used >= work.nanoseconds) return .spun;
         if (cpu < mark) {
             mark = cpu;
-        } else if (cpu - mark >= progress_floor.nanoseconds) {
+        } else if (cpu - mark >= b.floor.nanoseconds) {
             mark = cpu;
             since = now;
             continue;

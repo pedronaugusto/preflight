@@ -95,7 +95,7 @@ test "a tree that uses no CPU time is ended once the whole limit has passed, and
     try std.testing.expectEqual(@as(i96, 800 * std.time.ns_per_ms), start.durationTo(clock.read(.awake)).nanoseconds);
 }
 
-test "a tree that keeps using CPU time, however little in each reading, runs on past any number of limits" {
+test "a build or fetch whose tree keeps using CPU time, however little in each reading, runs on past any number of limits" {
     var clock: Clock = .init(std.testing.io, .{});
     const io = clock.io();
     var tree: Tree = .{};
@@ -105,6 +105,49 @@ test "a tree that keeps using CPU time, however little in each reading, runs on 
     for (0..800) |_| {
         try clock.awaitArmed(1, barrier);
         _ = tree.ns.fetchAdd(7 * std.time.ns_per_ms, .acq_rel);
+        _ = clock.advanceToNext();
+    }
+    try clock.awaitArmed(1, barrier);
+    try std.testing.expectEqual(null, w.ending);
+    w.done.set(io);
+    thread.join();
+    try std.testing.expectEqual(watchdog.Ending.done, w.ending.?);
+}
+
+test "a test whose tree uses CPU time at a steady rate under a tenth of a core is ended once the whole limit has passed, as a sanitizer's runtime thread uses it in a hung test" {
+    var clock: Clock = .init(std.testing.io, .{});
+    const io = clock.io();
+    const start = clock.read(.awake);
+    var tree: Tree = .{};
+    var w: Watched = .{};
+    const limit: std.Io.Duration = .fromMilliseconds(800);
+    try std.testing.expectEqual(@as(i96, 80 * std.time.ns_per_ms), watchdog.testFloor(limit).nanoseconds);
+    const thread = try std.Thread.spawn(.{}, Watched.run, .{ &w, io, watchdog.Bound{ .limit = limit, .job = null, .floor = watchdog.testFloor(limit) }, &tree });
+    // 9 ms a reading, 9 % of a core: past the 50 ms a build's floor asks of a limit, short of the
+    // test's 80 ms. ThreadSanitizer's thread used 2.4 % in relic's hung tests.
+    for (0..8) |_| {
+        try clock.awaitArmed(1, barrier);
+        try std.testing.expectEqual(null, w.ending);
+        _ = tree.ns.fetchAdd(9 * std.time.ns_per_ms, .acq_rel);
+        _ = clock.advanceToNext();
+    }
+    thread.join();
+    try std.testing.expectEqual(watchdog.Ending.stalled, w.ending.?);
+    try std.testing.expectEqual(@as(i96, 800 * std.time.ns_per_ms), start.durationTo(clock.read(.awake)).nanoseconds);
+}
+
+test "a test whose tree uses more than a tenth of a core runs on past any number of limits, and a short limit's floor is a build's" {
+    try std.testing.expectEqual(watchdog.progress_floor.nanoseconds, watchdog.testFloor(.fromMilliseconds(300)).nanoseconds);
+    var clock: Clock = .init(std.testing.io, .{});
+    const io = clock.io();
+    var tree: Tree = .{};
+    var w: Watched = .{};
+    const limit: std.Io.Duration = .fromMilliseconds(800);
+    const thread = try std.Thread.spawn(.{}, Watched.run, .{ &w, io, watchdog.Bound{ .limit = limit, .job = null, .floor = watchdog.testFloor(limit) }, &tree });
+    // 11 ms a reading: 80 ms within each limit.
+    for (0..800) |_| {
+        try clock.awaitArmed(1, barrier);
+        _ = tree.ns.fetchAdd(11 * std.time.ns_per_ms, .acq_rel);
         _ = clock.advanceToNext();
     }
     try clock.awaitArmed(1, barrier);

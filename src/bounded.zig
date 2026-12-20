@@ -400,7 +400,7 @@ fn say(command: Command, ending: watchdog.Ending, wait: watchdog.Bound, line: []
         .done => unreachable, // a run that ended of itself is not named
         .not_started => try w.writeAll("did not start: the job's time had run out before its turn"),
         .job_ran_out => try w.print("was running when the job's time ran out, {f} into it", .{wait.job.?}),
-        .stalled => try w.print("made no progress for {f}: its processes used under {f} of CPU time in it", .{ wait.limit.?, watchdog.progress_floor }),
+        .stalled => try w.print("made no progress for {f}: its processes used under {f} of CPU time in it", .{ wait.limit.?, wait.floor }),
         .spun => try w.print("used {f} of CPU time, all it was given", .{wait.work.?}),
         .unread => |err| try w.print("was ended: its processes' CPU time is unread ({t}), so its progress is unknown", .{err}),
     }

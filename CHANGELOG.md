@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-20
+
 ### Breaking
 
 - A package's Pages site describes it with the release's own data, not a schema of the site's: its root holds the `site.json` its docs came with and the nightly's `coverage.json`, as the Release attaches them, and a file that does not read as their schema fails the pages job. The site's earlier `site.json` (`name`, `version`, `commit`, `docs: {path, modules}`, `coverage: {path, lines, branches}`) is gone; nothing read it.

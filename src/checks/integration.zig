@@ -485,7 +485,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
-test "lint-types decides a tool the host chooses the target of as on x86_64 Linux, on every host; one built for a named other system is no root" {
+test "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -493,32 +493,161 @@ test "lint-types decides a tool the host chooses the target of as on x86_64 Linu
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // A tool for the host, as an arm64 Mac's host resolves it (xenoglyph's generator): a native
-    // query, its result arm64 macOS on every host here. A hosted x86_64 Linux runner builds it
-    // for x86_64 Linux, where its pointer conversion is a site a compiled root decides. Before,
-    // it was a root there and none on a Mac, and the same commit's lint failed on one and
-    // passed on the other.
-    const conversion = "\nfn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/tool.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try kernelSources(a, tmp.dir);
+    // Two tools for the host, each built on the kernel its build picks by the host's
+    // architecture, as warp's are: one as an arm64 Mac's host resolves it (a native query, its
+    // result arm64 macOS on every host here), one as a hosted x86_64 Linux runner's does.
+    // 0.23.1 made the Mac's graph again for x86_64 Linux, which imports the arm kernel into x86
+    // code: "no module named 'kernel_x86'", on every host here.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/mac_tool.zig", .data = try std.mem.concat(a, u8, &.{ kernel_import, "\npub fn main() void {\n    kernel.run();\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    // A consumer's tool for the Mac's host, built on a dependency whose own build picks its
+    // kernel by the target it is given (ztreesitter's, on warp): the dependency's graph is the
+    // host's as well, and 0.23.1 made it again for x86_64 Linux with the arm kernel in it.
+    try dependencyKernels(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/mac_consumer.zig", .data = try std.mem.concat(a, u8, &.{ "const kernels = @import(\"kernels\");\n\npub fn main() void {\n    kernels.run();\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // A program the build names macOS for, which builds for no other system: no root on any host.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/app.zig", .data = try std.mem.concat(a, u8, &.{ "comptime {\n    if (@import(\"builtin\").target.os.tag != .macos) @compileError(\"the app builds for macOS only\");\n}\n\npub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
         \\    step.dependOn(&b.addRunArtifact(tests).step);
         \\    const mac: std.Build.ResolvedTarget = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
-        \\    const host: std.Build.ResolvedTarget = .{ .query = .{}, .result = mac.result };
-        \\    b.step("tool", "A tool for the host").dependOn(&b.addExecutable(.{ .name = "tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/tool.zig"), .target = host, .optimize = .debug }) }).step);
+        \\    const linux: std.Build.ResolvedTarget = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
+        \\    b.step("mac-tool", "A tool for an arm64 Mac's host").dependOn(&kernelTool(b, "mac-tool", "src/mac_tool.zig", .{ .query = .{}, .result = mac.result }).step);
+        \\    const mac_host: std.Build.ResolvedTarget = .{ .query = .{}, .result = mac.result };
+        \\    const consumer = b.createModule(.{ .root_source_file = b.path("src/mac_consumer.zig"), .target = mac_host, .optimize = .debug });
+        \\    consumer.addImport("kernels", b.dependency("kernels", .{ .target = mac_host }).module("kernels"));
+        \\    b.step("mac-consumer", "A tool for an arm64 Mac's host, on a dependency").dependOn(&b.addExecutable(.{ .name = "mac-consumer", .root_module = consumer }).step);
+        \\    b.step("linux-tool", "A tool for an x86_64 Linux host").dependOn(&kernelTool(b, "linux-tool", "src/tool.zig", .{ .query = .{}, .result = linux.result }).step);
         \\    b.step("app", "An app for macOS").dependOn(&b.addExecutable(.{ .name = "app", .root_module = b.createModule(.{ .root_source_file = b.path("src/app.zig"), .target = mac, .optimize = .debug }) }).step);
         \\
     );
+    try appendKernelTool(a, tmp.dir);
     const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
-    const decided = std.mem.find(u8, types.stderr, "P007: src/tool.zig:") != null;
+    // The x86_64 Linux host's tool is a root on every host: its kernel's site decided.
+    const decided = std.mem.find(u8, types.stderr, "P007: src/kernel_x86.zig:") != null;
+    // The Mac's tool is left out and named, its graph never made again: no site of it decided.
+    const named = std.mem.find(u8, types.stderr, "lint: 2 host-chosen tool roots (mac-consumer, mac-tool) are typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere") != null;
+    const mac_tool = std.mem.find(u8, types.stderr, "P007: src/mac_tool.zig") != null or std.mem.find(u8, types.stderr, "P007: src/mac_consumer.zig") != null or std.mem.find(u8, types.stderr, "no module named") != null;
     // Neither the app's site decided nor its compile refused: no root compiled it.
     const app = std.mem.find(u8, types.stderr, "P007: src/app.zig") != null or std.mem.find(u8, types.stderr, "macOS only") != null;
-    if (!decided or app) std.debug.print("{s}", .{types.stderr});
-    try std.testing.expect(decided and !app);
+    if (!decided or !named or mac_tool or app) std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(decided and named and !mac_tool and !app);
     try std.testing.expect(types.term != .exited or types.term.exited != 0);
+}
+
+test "lint-types decides a tool built for toolTarget on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try kernelSources(a, tmp.dir);
+    // Every configuring but the roots' (`zig build -h` here, the lint's own of the jobs) panics
+    // where toolTarget is anything but the host's own value.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const tool_target = preflight.toolTarget(b);
+        \\    if (!b.user_input_options.contains("ci-roots-target") and !(tool_target.query.eql(b.graph.host.query) and std.mem.eql(u8, std.mem.asBytes(&tool_target.result), std.mem.asBytes(&b.graph.host.result)))) @panic("toolTarget is not the host's without -Dci-roots-target");
+        \\    b.step("tool", "A tool for toolTarget").dependOn(&kernelTool(b, "tool", "src/tool.zig", tool_target).step);
+        \\
+    );
+    try appendKernelTool(a, tmp.dir);
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    const help = try buildFixture(a, tmp.dir, &.{"-h"});
+    if (help.term != .exited or help.term.exited != 0) std.debug.print("{s}", .{help.stderr});
+    try std.testing.expect(help.term == .exited and help.term.exited == 0);
+    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    // The tool's graph is x86_64 Linux's on every host: kernel_x86's site decided, none left out.
+    const decided = std.mem.find(u8, types.stderr, "P007: src/kernel_x86.zig:") != null;
+    const left_out = std.mem.find(u8, types.stderr, "host-chosen tool root") != null or std.mem.find(u8, types.stderr, "no module named") != null;
+    if (!decided or left_out) std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(decided and !left_out);
+    try std.testing.expect(types.term != .exited or types.term.exited != 0);
+    // A generator built for toolTarget, whose output is a module of a program of the package's.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/generator.zig", .data = "const std = @import(\"std\");\n\npub fn main(init: std.process.Init) !void {\n    const args = try init.minimal.args.toSlice(init.arena.allocator());\n    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = \"pub const answer: u32 = 42;\\n\" });\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/uses.zig", .data = try std.mem.concat(a, u8, &.{ "const generated = @import(\"generated\");\n\npub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n    _ = generated.answer;\n}\n", conversion }) });
+    try edit(a, tmp.dir, "build.zig", "    b.step(\"tool\", \"A tool for toolTarget\")",
+        \\    const generator = b.addExecutable(.{ .name = "generator", .root_module = b.createModule(.{ .root_source_file = b.path("src/generator.zig"), .target = tool_target, .optimize = .debug }) });
+        \\    const uses = b.createModule(.{ .root_source_file = b.path("src/uses.zig"), .target = target, .optimize = .debug });
+        \\    uses.addImport("generated", b.createModule(.{ .root_source_file = b.addRunArtifact(generator).addOutputFileArg("generated.zig"), .target = target, .optimize = .debug }));
+        \\    b.step("uses", "A program built on generated source").dependOn(&b.addExecutable(.{ .name = "uses", .root_module = uses }).step);
+        \\    b.step("tool", "A tool for toolTarget")
+    );
+    const generating = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    const used = std.mem.find(u8, generating.stderr, "P007: src/uses.zig:") != null;
+    const refused = std.mem.find(u8, generating.stderr, "running generator, built for x86_64-linux for the types roots (toolTarget); it can't run on this") != null;
+    const linux_host = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
+    if (linux_host) {
+        // An x86_64 Linux host runs the generator: the root it feeds is compiled and decided.
+        if (!used or refused) std.debug.print("the x86_64-linux host's branch, where the generator runs and its root is decided:\n{s}", .{generating.stderr});
+        try std.testing.expect(used and !refused);
+    } else {
+        // Any other host cannot run it: the roots are refused by name, before anything is decided.
+        if (used or !refused) std.debug.print("the {t}-{t} host's branch, where the generator cannot run and the roots are refused by name:\n{s}", .{ builtin.target.cpu.arch, builtin.target.os.tag, generating.stderr });
+        try std.testing.expect(!used and refused);
+    }
+    try std.testing.expect(generating.term != .exited or generating.term.exited != 0);
+}
+
+/// A pointer conversion glint's P007 decides from a compiled root's types.
+const conversion = "\nfn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
+
+/// The kernel a tool imports, the one its build picks by the target's architecture.
+const kernel_import = "const kernel = if (@import(\"builtin\").cpu.arch == .x86_64) @import(\"kernel_x86\") else @import(\"kernel_arm\");\n";
+
+/// The kernels a tool's build picks between by architecture (`kernelTool`), the x86 one with a
+/// site a compiled root decides, and a tool built on them.
+fn kernelSources(a: std.mem.Allocator, dir: std.Io.Dir) !void {
+    const io = std.testing.io;
+    try dir.writeFile(io, .{ .sub_path = "src/kernel_x86.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn run() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try dir.writeFile(io, .{ .sub_path = "src/kernel_arm.zig", .data = "pub fn run() void {}\n" });
+    try dir.writeFile(io, .{ .sub_path = "src/tool.zig", .data = try std.mem.concat(a, u8, &.{ kernel_import, "\npub fn main() void {\n    kernel.run();\n}\n" }) });
+}
+
+/// A dependency at `kernels/`, `kernels` in the fixture's manifest, whose build picks the kernel
+/// its module imports by the target it is given, as warp's build does, its x86 kernel with a
+/// site a compiled root decides.
+fn dependencyKernels(a: std.mem.Allocator, dir: std.Io.Dir) !void {
+    const io = std.testing.io;
+    try dir.createDirPath(io, "kernels");
+    try dir.writeFile(io, .{ .sub_path = "kernels/build.zig.zon", .data = ".{ .name = .kernels, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x5a5767f11d2c3b4a, .paths = .{\"\"} }\n" });
+    try dir.writeFile(io, .{ .sub_path = "kernels/build.zig", .data =
+        \\const std = @import("std");
+        \\
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const kernel = if (target.result.cpu.arch == .x86_64) "kernel_x86" else "kernel_arm";
+        \\    const module = b.addModule("kernels", .{ .root_source_file = b.path("kernels.zig"), .target = target, .optimize = .debug });
+        \\    module.addImport(kernel, b.createModule(.{ .root_source_file = b.path(b.fmt("{s}.zig", .{kernel})), .target = target, .optimize = .debug }));
+        \\}
+        \\
+    });
+    try dir.writeFile(io, .{ .sub_path = "kernels/kernels.zig", .data = "const kernel = if (@import(\"builtin\").cpu.arch == .x86_64) @import(\"kernel_x86\") else @import(\"kernel_arm\");\n\npub fn run() void {\n    kernel.run();\n}\n" });
+    try dir.writeFile(io, .{ .sub_path = "kernels/kernel_x86.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn run() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try dir.writeFile(io, .{ .sub_path = "kernels/kernel_arm.zig", .data = "pub fn run() void {}\n" });
+    try edit(a, dir, "build.zig.zon", ".dependencies = .{ ", ".dependencies = .{ .kernels = .{ .path = \"kernels\" }, ");
+}
+
+/// Adds to the fixture's build.zig `kernelTool`: a tool whose module imports the kernel its
+/// build picks by `target`'s architecture, as warp's build picks its kernels.
+fn appendKernelTool(a: std.mem.Allocator, dir: std.Io.Dir) !void {
+    const io = std.testing.io;
+    const text = try seam.packageFile(io, dir, "build.zig", a);
+    try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        text,
+        \\
+        \\fn kernelTool(b: *std.Build, name: []const u8, root: []const u8, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+        \\    const kernel = if (target.result.cpu.arch == .x86_64) "kernel_x86" else "kernel_arm";
+        \\    const module = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = .debug });
+        \\    module.addImport(kernel, b.createModule(.{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{kernel})), .target = target, .optimize = .debug }));
+        \\    return b.addExecutable(.{ .name = name, .root_module = module });
+        \\}
+        \\
+    }) });
 }
 
 test "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" {

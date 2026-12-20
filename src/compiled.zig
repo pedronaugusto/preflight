@@ -10,21 +10,26 @@
 //! or object its modules link, and waits for none to be built (`detached`). A root
 //! of its own for each module the package exports, each test's root module and the root module
 //! of each executable, library or object of the package's own built for x86_64 Linux (its
-//! programs, examples and benchmarks, and a tool the build runs on its host) references every
-//! public declaration of it and of each public container reached through them, at any depth, so a library's API and a program's `main` are decided where no
-//! test calls them. One object more is the build scripts, compiled as Zig's configurer compiles
-//! them. What is built for x86_64 Linux is read the same on every host: a test or artifact
-//! whose target leaves its architecture or OS to the host (`hostChosen`: a tool the build runs,
-//! made for `b.graph.host`), and names no other, is x86_64 Linux on a hosted runner, so on any
-//! other host it is compiled for x86_64 Linux too, its module graph and its dependencies' made
-//! again for it (`detached`). xenoglyph's generator, built for the host, was a root on a hosted
-//! Linux runner and none on an arm64 Mac, and the same commit's lint failed there and passed
-//! here. One the build names another target for (an app for macOS, a program for a board) is
-//! x86_64 Linux on no host and no root: it may not build for Linux at all (a framework, a
-//! system's headers), and glint counts its sites not reached on every host alike, as it does
-//! code for another system (a `builtin.os` branch) and a generic function nothing
-//! instantiates, as a compiler that never analyzes them would. Each is an ordinary compile of
-//! the build graph, cached as any other. Two roots that
+//! programs, examples and benchmarks; a tool the build runs, where the host is x86_64 Linux)
+//! references every public declaration of it and of each public container reached through
+//! them, at any depth, so a library's API and a program's `main` are decided where no test
+//! calls them. One object more is the build scripts, compiled as Zig's configurer compiles
+//! them. Code for another system or architecture, and a generic function nothing
+//! instantiates, no root compiles: glint counts its sites not reached, as a compiler that never
+//! analyzes them would.
+//!
+//! A test or artifact whose target leaves its architecture or OS to the host (`hostChosen`: a
+//! tool the build runs, made for `b.graph.host`) is a root only where the host is x86_64 Linux,
+//! as a hosted runner is: its module graph is what the build made for the host, and a build
+//! may choose the graph's modules by the target (warp's kernels by `cpu.arch`), so that graph
+//! is compiled for no other target than the one it was made for. On another host each is left
+//! out and named (`left_out`), and the lint says so in one line, never silently: an arm64 Mac
+//! decides fewer sites than a hosted runner, and none differently. A package that wants its
+//! tools decided on every host builds them for `toolTarget(b)`, which is x86_64 Linux in the
+//! roots' configuration (`-Dci-roots-target`), so the build makes their graph for it; such a
+//! tool cannot run on another host, and a root whose source it generates is refused by name
+//! there (`unrunnable`). Each is an ordinary compile of the build graph, cached as any other.
+//! Two roots that
 //! would compile the same object are one: a module two tests share, or one a build makes again
 //! alike for each step that builds it (`alike`), compiles once. No root waits on a program the
 //! build makes: an options module naming a path (a test's, of the program it runs) is compiled
@@ -62,6 +67,40 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
     for (b.top_level_steps.values()) |top| roots.artifacts(package, &top.step);
     roots.api(package);
     roots.scripts(package);
+    roots.noteLeftOut();
+}
+
+/// Where under the install prefix the roots' notes are: apart from the roots, which the lint
+/// reads every file of.
+pub const notes_directory = "compiled-roots-notes";
+
+/// The note naming each test or artifact left out on this host (`Roots.left_out`), one a line.
+pub const left_out_name = "left-out";
+
+/// The option the lint configures the roots with that makes `toolTarget` x86_64 Linux, which
+/// no other configuring of the build passes.
+pub const target_option = "ci-roots-target";
+
+/// The target a package builds a tool the build runs for, as against `b.graph.host`: the
+/// package's choice of the target its tool is analyzed for. In every configuration but the
+/// lint's compiled roots it is `b.graph.host`, the same value, so the build is the one it was;
+/// configured for the roots (`-Dci-roots-target`, which only the lint passes) it is x86_64
+/// Linux, so the build makes the tool's module graph for the target glint reads and its sites
+/// are decided on every host, where a tool for the host is decided only where the host is
+/// x86_64 Linux (`hostChosen`). `b` is the build the lint configures, the one that calls
+/// `addCi` (with bay, `dev`'s, not the package's): a package's builder as another's
+/// dependency is configured for no roots. In that configuration the tool runs on no host but
+/// x86_64 Linux, so a root whose source it generates is refused there (`unrunnable`).
+///
+/// Zig 0.17's configurer takes its host from no parent process (lib/compiler/configurer.zig,
+/// `graph.host`'s TODO): once it does, the lint configures the roots with an x86_64 Linux host
+/// and every tool's graph is made for it, and this special case goes.
+pub fn toolTarget(b: *std.Build) std.Build.ResolvedTarget {
+    return if (rootsTarget(b)) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux }) else b.graph.host;
+}
+
+fn lessThan(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.order(u8, left, right) == .lt;
 }
 
 /// A test compiled as a root: its module, the filters it compiles with and its runner.
@@ -99,13 +138,30 @@ const Roots = struct {
     artifact_modules: std.ArrayList(*std.Build.Module) = .empty,
     /// Each module a root compiles in another's place (`detached`), by the module it stands for.
     copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
-    /// x86_64 Linux, which a module whose target the host chose (`foreign`) is made again for.
-    readable_target: ?std.Build.ResolvedTarget = null,
+    /// Each test or artifact whose target the host chose as other than x86_64 Linux (`hostChosen`),
+    /// by its compile's name, each once: a root on an x86_64 Linux host and none here.
+    left_out: std.ArrayList([]const u8) = .empty,
+    /// Each generated source already found `unrunnable` and refused, each once.
+    refused: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
 
-    /// The target a foreign module (`foreign`) is compiled for: x86_64 Linux, resolved once.
-    fn readableTarget(r: *Roots) std.Build.ResolvedTarget {
-        if (r.readable_target == null) r.readable_target = r.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
-        return r.readable_target.?;
+    /// Names `compile`, a test or artifact a root would compile, as left out on this host where
+    /// the host chose its target as other than x86_64 Linux (`hostChosen`); one the build names
+    /// another target for is no root on any host, and left out of nothing.
+    fn leaveOut(r: *Roots, compile: *std.Build.Step.Compile) void {
+        const target = compile.root_module.resolved_target orelse return;
+        if (!hostChosen(target.query)) return;
+        for (r.left_out.items) |known| if (std.mem.eql(u8, known, compile.name)) return;
+        r.left_out.append(r.b.allocator, compile.name) catch @panic("OOM");
+    }
+
+    /// The note of the compiles left out (`left_out`), installed beside the roots as
+    /// `notes_directory/left_out_name` for the lint to print: one per line.
+    fn noteLeftOut(r: *Roots) void {
+        if (r.left_out.items.len == 0) return;
+        std.mem.sort([]const u8, r.left_out.items, {}, lessThan);
+        const text = std.mem.join(r.b.allocator, "\n", r.left_out.items) catch @panic("OOM");
+        const written = r.b.addWriteFiles().add(left_out_name, r.b.fmt("{s}\n", .{text}));
+        r.step.dependOn(&r.b.addInstallFileWithDir(written, .{ .custom = notes_directory }, left_out_name).step);
     }
 
     /// Every test compile `step` reaches, each once, compiled again as a root.
@@ -113,11 +169,12 @@ const Roots = struct {
         const entry = r.visited.getOrPut(r.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
         if (step.cast(std.Build.Step.Compile)) |compile| {
-            // A test that expects its compile to fail makes no object to read. One for a target
-            // the host chose (a helper for the host) is compiled for x86_64 Linux in its place
-            // (`detached`); one for a target the build names, x86_64 Linux on no host, is none.
-            if (!compile.kind.isTest() or compile.expect_errors != null or !rootable(compile.root_module)) return;
-            if (r.target == null and readable(compile.rootModuleTarget())) r.target = compile.root_module.resolved_target;
+            // A test that expects its compile to fail makes no object to read; one built for
+            // another target than x86_64 Linux is none glint reads (a helper for the host other
+            // than x86_64 Linux is left out, and named: `leaveOut`).
+            if (!compile.kind.isTest() or compile.expect_errors != null) return;
+            if (!readable(compile.rootModuleTarget())) return r.leaveOut(compile);
+            if (r.target == null) r.target = compile.root_module.resolved_target;
             if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
             const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
             for (r.tests.items) |known| if (known.alike(test_root)) return;
@@ -130,9 +187,9 @@ const Roots = struct {
 
     /// Every executable, library or object `step` reaches that the package itself declares
     /// (its root file is the package's: a dependency's artifact is that package's to lint) and
-    /// that is built for x86_64 Linux on some host (`rootable`; a tool for the host is compiled
-    /// for it, `detached`): its root module is an API root's, so its `main`, its exports and
-    /// what they call are compiled.
+    /// that is built for x86_64 Linux (a tool for another host is left out, and named:
+    /// `leaveOut`): its root module is an API root's, so its `main`, its exports and what they
+    /// call are compiled.
     fn artifacts(r: *Roots, package: *std.Build, step: *std.Build.Step) void {
         const entry = r.visited_artifacts.getOrPut(r.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
@@ -140,9 +197,11 @@ const Roots = struct {
             const file = compile.root_module.root_source_file;
             const own = file != null and file.? == .src_path and file.?.src_path.owner == package;
             // A compile that expects its errors (a negative fixture) makes no object to read.
-            if (own and !compile.kind.isTest() and compile.expect_errors == null and rootable(compile.root_module)) {
-                if (r.target == null and readable(compile.rootModuleTarget())) r.target = compile.root_module.resolved_target;
-                once(r.b, &r.artifact_modules, compile.root_module);
+            if (own and !compile.kind.isTest() and compile.expect_errors == null) {
+                if (readable(compile.rootModuleTarget())) {
+                    if (r.target == null) r.target = compile.root_module.resolved_target;
+                    once(r.b, &r.artifact_modules, compile.root_module);
+                } else r.leaveOut(compile);
             }
         }
         for (step.dependencies.items) |dependency| r.artifacts(package, dependency);
@@ -169,8 +228,7 @@ const Roots = struct {
     /// `module`, or where it reaches an options module that names a path (`pathOptions`) or a
     /// module that links built code (`linksBuilt`), a copy of it, and of each module it imports
     /// at any depth that reaches one, in which that options module names a placeholder instead
-    /// and that module links none (`unlink`), and one whose target the host chose as other than
-    /// x86_64 Linux (`foreign`) is built for x86_64 Linux. A path option makes the build of what it names
+    /// and that module links none (`unlink`). A path option makes the build of what it names
     /// (preflight's test options name the programs the tests run) a dependency of every compile
     /// importing it, as a linked library is of every compile its module is in; a root is
     /// compiled for its types, never linked and never run, so neither chooses its code and the
@@ -179,9 +237,10 @@ const Roots = struct {
         const arena = r.b.allocator;
         var reached: std.ArrayList(*std.Build.Module) = .empty;
         imports(r.b, &reached, module);
+        for (reached.items) |each| r.refuseUnrunnable(each);
         // The modules that reach one to change, to a fixed point: imports may form a cycle.
         var reaching: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        for (reached.items) |each| if (r.copies.contains(each) or pathOptions(each) != null or linksBuilt(each) or foreign(each)) reaching.put(arena, each, {}) catch @panic("OOM");
+        for (reached.items) |each| if (r.copies.contains(each) or pathOptions(each) != null or linksBuilt(each)) reaching.put(arena, each, {}) catch @panic("OOM");
         var grew = true;
         while (grew) {
             grew = false;
@@ -203,7 +262,6 @@ const Roots = struct {
             copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
             if (pathOptions(each)) |options| copy.root_source_file = placeheld(options).getOutput();
             if (linksBuilt(each)) unlink(arena, copy);
-            if (foreign(each)) copy.resolved_target = r.readableTarget();
             r.copies.put(arena, each, copy) catch @panic("OOM");
             fresh.append(arena, copy) catch @panic("OOM");
         }
@@ -214,6 +272,22 @@ const Roots = struct {
             copy.import_table = table;
         }
         return r.copies.get(module).?;
+    }
+
+    /// Refuses the roots by name where `module`'s root is generated by running a tool built for
+    /// x86_64 Linux on a host that is not (`unrunnable`): a tool built for `toolTarget` in the
+    /// roots' configuration, which the build makes for the target glint reads and no other host
+    /// runs. The run waits on the refusal, so it never starts. Outside that configuration a tool
+    /// is the build's as it was, and nothing is refused.
+    fn refuseUnrunnable(r: *Roots, module: *std.Build.Module) void {
+        if (!rootsTarget(r.b)) return;
+        const run = unrunnable(module) orelse return;
+        const entry = r.refused.getOrPut(r.b.allocator, &run.step) catch @panic("OOM");
+        if (entry.found_existing) return;
+        const host = r.b.graph.host.result;
+        const refusal = r.b.addFail(r.b.fmt("{s}: a root's source is generated by running {s}, built for x86_64-linux for the types roots (toolTarget); it can't run on this {t}-{t} host: lint the package on an x86_64-linux host, or build {s} for b.graph.host", .{ step_name, run.producer.?.name, host.cpu.arch, host.os.tag, run.producer.?.name }));
+        run.step.dependOn(&refusal.step);
+        r.step.dependOn(&refusal.step);
     }
 
     /// An API root for each module `package` exports (each `b.addModule` whose root is its own
@@ -700,25 +774,35 @@ fn imports(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *s
     for (module.import_table.values()) |imported| imports(b, modules, imported);
 }
 
-/// Whether a root compiles `module`, a test's or an artifact's root module: its target is
-/// x86_64 Linux here (`readable`) or on some host (`hostChosen`).
-fn rootable(module: *const std.Build.Module) bool {
-    const target = module.resolved_target orelse return false;
-    return readable(target.result) or hostChosen(target.query);
+/// The run that generates `module`'s root by running a program built for x86_64 Linux, where
+/// the host is not x86_64 Linux and so cannot run it, else null.
+fn unrunnable(module: *std.Build.Module) ?*std.Build.Step.Run {
+    const file = module.root_source_file orelse return null;
+    if (file != .generated) return null;
+    const graph = module.owner.graph;
+    if (readable(graph.host.result)) return null;
+    const run = graph.generated_files.items[@backingInt(file.generated.index)].cast(std.Build.Step.Run) orelse return null;
+    const producer = run.producer orelse return null;
+    return if (readable(producer.rootModuleTarget())) run else null;
 }
 
-/// Whether `module` is built for a target the host chose as other than x86_64 Linux: a root
-/// compiles a copy of it for x86_64 Linux, as a hosted runner's host chooses. One with no
-/// target of its own takes its compile's; one whose target the build names stays as it is.
-fn foreign(module: *const std.Build.Module) bool {
-    const target = module.resolved_target orelse return false;
-    return !readable(target.result) and hostChosen(target.query);
+/// Whether `b` is configured for the lint's compiled roots with tools for x86_64 Linux
+/// (`target_option`), the configuring `toolTarget` answers x86_64 Linux in.
+fn rootsTarget(b: *std.Build) bool {
+    if (b.pkg_hash.len != 0) return false;
+    const given = b.user_input_options.get(target_option) orelse return false;
+    return switch (given) {
+        .flag => true,
+        .scalar => |text| std.mem.eql(u8, text, "true"),
+        else => false,
+    };
 }
 
 /// Whether `query` is x86_64 Linux on some host: it leaves the CPU's architecture or the OS to
 /// the host (Zig's native: `b.graph.host`, `.{ .cpu_model = .baseline }`), and names neither
 /// another architecture nor another OS nor an object format, so a hosted x86_64 Linux runner
-/// resolves it to x86_64 Linux, an ELF.
+/// resolves it to x86_64 Linux, an ELF. One such a root compiles only on that host: its graph is
+/// the host's (`Roots.leaveOut`).
 fn hostChosen(query: std.Target.Query) bool {
     if (query.cpu_arch != null and query.os_tag != null) return false;
     if (query.cpu_arch) |arch| if (arch != .x86_64) return false;

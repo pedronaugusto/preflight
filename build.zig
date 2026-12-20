@@ -13,6 +13,10 @@ pub const Bench = ci.Bench;
 pub const Hardened = ci.Hardened;
 /// The watchdog's bound on one test: the default, another with its reason, or none.
 pub const TestTimeout = ci.TestTimeout;
+/// The target a package builds a tool its build runs for, in place of `b.graph.host`: the
+/// host's in every configuration but the lint's compiled roots, where it is x86_64 Linux, so the
+/// tool's sites are decided on every host. `b` is the build that calls `addCi`.
+pub const toolTarget = ci.toolTarget;
 /// Builds, tests and runs a repository check program as one step.
 pub const addCheck = ci.addCheck;
 /// Adds `check-consumer`: a project that depends on the package with nothing fetched; and
@@ -109,7 +113,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
     .{ .part = 3, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" },
-    .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of as on x86_64 Linux, on every host; one built for a named other system is no root" },
+    .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },
+    .{ .part = 7, .name = "lint-types decides a tool built for toolTarget on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" },
     .{ .part = 1, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
     .{ .part = 3, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" },
     .{ .part = 1, .name = "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" },

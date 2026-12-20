@@ -101,6 +101,8 @@ pub const Config = struct {
 };
 
 pub const Bench = bench.Bench;
+/// The target a package builds a tool the build runs for (`compiled.toolTarget`).
+pub const toolTarget = compiled.toolTarget;
 pub const Hardened = hardened.Profile;
 pub const Compiles = compiling.Compiles;
 pub const ReleaseFast = struct { artifact: []const u8, reason: []const u8 };
@@ -260,6 +262,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
         .recorded_setup = b.option([]const u8, recording.setup_option, "The planned compile job's: the package's setup step, whose runs it records beside the tests' (-Dci-recorded); not a package's to set"),
         .recorded = b.option([]const u8, recording.option, "The planned compile job's: where under the caches' root it records the runs of the tests, which its suite's jobs replay with no Zig; not a package's to set"),
+        .roots_target = b.option(bool, compiled.target_option, "The lint's compiled roots: toolTarget(b) is x86_64 Linux, so a tool the package builds for it is analyzed as on a hosted runner on every host; the lint's own, not a package's to set") orelse false,
         .roots_together = b.option(bool, compiled.together_option, "The lint's compiled roots: the API roots share a compile where their modules' files are apart, read as the build configures; the lint's own, not a package's to set") orelse false,
     };
 }
@@ -305,6 +308,9 @@ pub const CiOptions = struct {
     shard: ?[]const u8,
     /// Whether the API roots share compiles (`compiled.zig`, the lint's).
     roots_together: bool,
+    /// Whether `toolTarget` is x86_64 Linux (`compiled.zig`, the lint's): read by `toolTarget`
+    /// from the options as given, declared here so the build takes it.
+    roots_target: bool,
     /// Where the compile job records the tests' runs (`recording.zig`); null for every other build.
     recorded: ?[]const u8,
     /// The setup step whose runs it records too.

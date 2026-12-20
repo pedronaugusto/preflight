@@ -449,12 +449,16 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
 /// them (src/compiled.zig's `step_name` and `directory`).
-const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots", .together = "ci-roots-together" };
+const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots", .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out" };
 
 /// The package's compiled roots, what glint takes its types from: the build's
 /// `preflight-compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
-/// package picks its modules for that target itself and every host decides what CI decides. A
-/// build that declares no target option is refused: its graph is this machine's only.
+/// package picks its modules for that target itself and every host decides what CI decides,
+/// and with its tools for that target where it builds them for `toolTarget`
+/// (`-Dci-roots-target`). A tool built for the host is a root only where the host is x86_64
+/// Linux: on another host the roots name each one left out, and the lint says so in one line
+/// (`leftOut`). A build that declares no target option is refused: its graph is this machine's
+/// only.
 fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8) ![]const []const u8 {
     if (!declares(snapshot, "-Dtarget")) {
         c.fail("lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
@@ -469,9 +473,10 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     try argv.append(c.a, compiled_roots.step);
     // The API roots share compiles where their files are apart: one analysis of what they
     // share, where a compile each paid it again (relic's cold lint, 36 API roots).
-    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true" }));
+    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" }));
     try argv.appendSlice(c.a, &.{ "--prefix", prefix });
     try checks.command.execute(c.*, compiled_roots.step, argv.items);
+    try leftOut(c, prefix);
     const installed = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.directory });
     var dir = std.Io.Dir.cwd().openDir(c.io, installed, .{ .iterate = true }) catch |err| switch (err) {
         // A build with no test for x86_64 Linux and no exported module has no root.
@@ -484,6 +489,22 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     while (try entries.next(c.io)) |entry| if (entry.kind == .file) try paths.append(c.a, try std.Io.Dir.path.join(c.a, &.{ installed, entry.name }));
     std.mem.sort([]const u8, paths.items, {}, lessThan);
     return paths.items;
+}
+
+/// Says, in one line, which tests and tools the roots left out on this host: each built for a
+/// target the host chose (`b.graph.host`) that is not x86_64 Linux here, whose sites a hosted
+/// x86_64 Linux runner decides and this host does not.
+fn leftOut(c: *src.Context, prefix: []const u8) !void {
+    const path = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.notes, compiled_roots.left_out });
+    const text = checks.input.packageFile(c.io, std.Io.Dir.cwd(), path, c.a) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| try names.append(c.a, line);
+    if (names.items.len == 0) return;
+    c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.items.len, if (names.items.len == 1) "" else "s", try std.mem.join(c.a, ", ", names.items), if (names.items.len == 1) "is" else "are" });
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {

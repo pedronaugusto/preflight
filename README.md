@@ -1427,6 +1427,7 @@ but a one-element array literal is named, line by line, for a person.
 | `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
+| `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |
 
 A test runner of a package's own can import `preflight_order` and
 `preflight_timings`. `preflight_order.init(io, init, args, tests, announce, unsharded)`

@@ -282,15 +282,50 @@ test "no hosted step makes a path of a runner's label: the programs read its dir
             std.debug.print("{s} makes a toolchain's directory itself: {s}\n", .{ path, made });
             return error.TestExpectedLabel;
         };
-        // A job that checks out only the program that unpacks checks out what it imports.
+        // A job that checks out only the program that unpacks checks out every file it imports.
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
             if (!std.mem.eql(u8, std.mem.trim(u8, line, " "), "src/carry.zig")) continue;
-            try std.testing.expectEqualStrings("src/toolchain_name.zig", std.mem.trim(u8, lines.next() orelse "", " "));
+            var listed: std.ArrayList([]const u8) = .empty;
+            while (lines.next()) |next| {
+                const name = std.mem.trim(u8, next, " ");
+                if (!std.mem.startsWith(u8, name, "src/")) break;
+                try listed.append(a, name);
+            }
+            for ((try importsOf(a, "src/carry.zig"))[1..]) |imported| {
+                for (listed.items) |name| {
+                    if (std.mem.eql(u8, name, imported)) break;
+                } else {
+                    std.debug.print("{s} checks out src/carry.zig without {s}, which it imports\n", .{ path, imported });
+                    return error.TestExpectedImport;
+                }
+            }
         }
     }
-    const carry = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.Io.Dir.path.join(a, &.{ test_options.root, "src/carry.zig" }), a, .limited(1024 * 1024));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, carry, ".zig\")"));
+}
+
+/// `root` and every source it imports, at once or through another, each by its path in the
+/// package: `@import` of a `.zig` file alone, std's and modules' left out.
+fn importsOf(a: std.mem.Allocator, root: []const u8) ![]const []const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    try found.append(a, root);
+    var next: usize = 0;
+    while (next < found.items.len) : (next += 1) {
+        const from = found.items[next];
+        const text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.Io.Dir.path.join(a, &.{ test_options.root, from }), a, .limited(1024 * 1024));
+        var rest = text;
+        while (std.mem.find(u8, rest, "@import(\"")) |at| {
+            rest = rest[at + "@import(\"".len ..];
+            const end = std.mem.findScalar(u8, rest, '"') orelse break;
+            const target = rest[0..end];
+            if (!std.mem.endsWith(u8, target, ".zig")) continue;
+            const path = try std.Io.Dir.path.resolveAllocPosix(a, &.{ std.Io.Dir.path.dirnamePosix(from) orelse ".", target });
+            for (found.items) |known| {
+                if (std.mem.eql(u8, known, path)) break;
+            } else try found.append(a, path);
+        }
+    }
+    return found.items;
 }
 
 test "a job takes its toolchain from the entry the toolchain job keeps, by the artifact's name, the one with the Maker first, and never under a tag pin" {

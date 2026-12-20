@@ -8,18 +8,7 @@ const std = @import("std");
 /// programs and bay, is a few hundred MiB.
 pub const limit: u64 = 4 << 30;
 
-/// An archive open for reading.
-pub const Archive = struct {
-    file: std.Io.File,
-    reader: std.Io.File.Reader,
-
-    pub fn close(archive: *Archive, io: std.Io) void {
-        archive.file.close(io);
-    }
-};
-
-/// The archive at `path` under `dir`, read through `buffer`.
-pub fn open(io: std.Io, dir: std.Io.Dir, path: []const u8, buffer: []u8) !Archive {
-    const file = try dir.openFile(io, path, .{});
-    return .{ .file = file, .reader = file.reader(io, buffer) };
+/// The archive open as `from`, read through `buffer`.
+pub fn archive(io: std.Io, from: std.Io.File, buffer: []u8) std.Io.File.Reader {
+    return from.reader(io, buffer);
 }

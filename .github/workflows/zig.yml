@@ -986,6 +986,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             src/carry.zig
+            src/tar_files.zig
+            src/tar_files/input.zig
             src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false
@@ -1065,6 +1067,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             src/carry.zig
+            src/tar_files.zig
+            src/tar_files/input.zig
             src/toolchain_name.zig
             .github/actions/prebuilt
           sparse-checkout-cone-mode: false

@@ -33,10 +33,10 @@ pub fn files(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const
 }
 
 fn walk(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const u8, target: ?std.Io.Dir, read: Read) !Files {
+    const file = try dir.openFile(io, archive, .{});
+    defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;
-    var opened = try input.open(io, dir, archive, &buffer);
-    defer opened.close(io);
-    const reader = &opened.reader;
+    var reader = input.archive(io, file, &buffer);
     const window: []u8 = if (read.gzip) try a.alloc(u8, std.compress.flate.max_window_len) else &.{};
     defer a.free(window);
     var gzip: std.compress.flate.Decompress = if (read.gzip) .init(&reader.interface, .gzip, window) else undefined;

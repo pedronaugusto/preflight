@@ -363,6 +363,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // own, was refused past its two macOS runners where generate fitted it.
     var workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
     try sdkTargets(c, &workflow, ".");
+    // Each option value the build declares is listed, measured or not, so the plan, which
+    // reads the file alone, compiles it in a job of its own (`matrix.listsOptions`).
+    if (try checks.caller.plansHere(c)) if (try checks.matrix.unlistedOptions(a, try declaredOptionValues(c.*, snapshot, workflow), workflow)) |problem| c.fail("ci/workflow.json: {s}", .{problem});
     if (args.half != .types) {
         // A configure for each set of options the hosted jobs pass: relic's cold source checks
         // spent 81 s here unnamed (run 49436967923).
@@ -1454,12 +1457,36 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, jobs);
 }
 
+/// What each option value's compile builds with beside its value: the package's `build_args`.
+fn optionsBase(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
+    return std.mem.concat(a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(a, config) });
+}
+
+/// Each value of each boolean and enum option the configured build `snapshot` declares that no
+/// configuration of `config` gives it (`matrix.optionValues`), `-D<name>=<value>`.
+fn declaredOptionValues(c: src.Context, snapshot: facts.Snapshot, config: src.Value) ![]const []const u8 {
+    var declared: std.ArrayList(checks.matrix.DeclaredOption) = .empty;
+    for (snapshot.config.available_options) |available| {
+        try declared.append(c.a, .{ .name = available.name.slice(&snapshot.config), .kind = switch (available.type) {
+            .bool => .flag,
+            .@"enum" => .{ .choice = tags: {
+                const names = available.enum_options.slice(&snapshot.config) orelse &.{};
+                const tags = try c.a.alloc([]const u8, names.len);
+                for (names, tags) |name, *tag| tag.* = name.slice(&snapshot.config);
+                break :tags tags;
+            } },
+            else => .other,
+        } });
+    }
+    return checks.matrix.optionValues(c.a, declared.items, config);
+}
+
 /// `zig build check`'s compile of the package's options: each value of each boolean and enum
 /// option the configured build declares that no configuration gives it (`matrix.optionValues`),
 /// one build each of `ci-check` on this machine's target by Zig's analysis alone
 /// (`-Dci-semantic`), side by side as the cross job's builds run, sharing the cores. A value
 /// that does not compile fails it, the build named by its option and value. A planned job
-/// leaves it but for the one the plan gives `-Dci-options` (`--planned`).
+/// leaves it but for the options job the plan gives the package (`ci-options`, `--planned`).
 fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "options")) !void {
     var c = context;
     if (environ.get("PREFLIGHT_PLANNED") != null and !args.planned) return;
@@ -1475,22 +1502,8 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         return error.CheckFailed;
     }) else null;
     const config = try c.options(args.config);
-    const base = try std.mem.concat(c.a, []const u8, &.{ &.{"-Dci-lint=false"}, try checks.matrix.buildArgList(c.a, config) });
-    const snapshot = try facts.read(c, c.zig, base);
-    var declared: std.ArrayList(checks.matrix.DeclaredOption) = .empty;
-    for (snapshot.config.available_options) |available| {
-        try declared.append(c.a, .{ .name = available.name.slice(&snapshot.config), .kind = switch (available.type) {
-            .bool => .flag,
-            .@"enum" => .{ .choice = tags: {
-                const names = available.enum_options.slice(&snapshot.config) orelse &.{};
-                const tags = try c.a.alloc([]const u8, names.len);
-                for (names, tags) |name, *tag| tag.* = name.slice(&snapshot.config);
-                break :tags tags;
-            } },
-            else => .other,
-        } });
-    }
-    const declared_values = try checks.matrix.optionValues(c.a, declared.items, config);
+    const base = try optionsBase(c.a, config);
+    const declared_values = try declaredOptionValues(c, try facts.read(c, c.zig, base), config);
     // A planned options job of a tier that leaves values past its job: the others alone.
     const all = if (tier) |given| try checks.matrix.optionsOfTier(c.a, declared_values, config, given) else declared_values;
     if (tier) |given| if (all.len < declared_values.len) c.report("preflight: options in the {t} tier: {d} of {d} values, the others past its options job alone\n", .{ given, all.len, declared_values.len });

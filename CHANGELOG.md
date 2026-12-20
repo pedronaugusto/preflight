@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A release tag whose `build.zig` names a module or its root through other than a literal (strand-schema's v0.1.0, through a helper) no longer refuses every release after it. The release check compares the public surface with the last tag's, and could not read that tag's modules, so the lint failed from the tag on and no release could follow. Such a tag now has no known surface, as a package with no release has: the lint says so once, naming the tag, and compares the changes since with nothing until the next release. The working tree's `build.zig` still names its modules by literals, and `surface -- --since` such a tag still fails: there is nothing to compare with.
+- The ci options compile runs in jobs of its own, `options`, whatever the package compiles in, never beside a job's own work. A package that did not compile apart compiled its values beside its first configuration's compile or its Linux suite's first job, whose minutes count only that job's own work: glint's four values, 285 to 300 s each at -j1, took its Debug suite's job from 3 minutes to past its ten, and 23 of its tests never started.
+
+### Changed
+
+- `options_seconds` in `ci/workflow.json` lists every option value the build declares, each with its measured seconds or `null` until measured, and the lint names each value it lacks and each it lists that the build does not declare or a configuration gives. The plan reads the file alone: a package that lists values has an options job, one that lists none has none. A package whose build declares option values adds them, `"name=value": null` for each.
+
+### Removed
+
+- `-Dci-options`, the option that had a planned job compile the option values beside its own work: the options job (`ci-options`) compiles them. A caller workflow made by an earlier preflight passes it; `generate` makes it again.
 
 ## [0.22.0] - 2026-12-20
 

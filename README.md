@@ -871,14 +871,20 @@ the fuzzer never ran an input. A fuzz run's compile builds its campaign's tests 
 Zig's `--fuzz` builds them, plain and instrumented for the fuzzer (`-Dci-fuzz-instrumented`), and
 fuzzes nothing, so the campaign compiles no test; the fuzz job's store is then under the caches
 it is handed. A plan where a job would still compile its suite in its own minutes is refused by
-name. Its ci options compile (each value of its options that no configuration gives) runs in a
-job of its own, `options`, as its Linux suite's first job is its compile.
+name.
 
-A package whose option values take more than one job's minutes measures them, `options_seconds`
-by `name=value` (`{"ref-formats=files": 433, "large-objects=false": 436}`, each value's compile
-in its options job, which compiles four side by side at -j1 on a 4-core runner), and each tier
-compiles them in the fewest jobs whose parts fit its job: `options (1/2)` and `options (2/2)`,
-each compiling its part alone (`-Dci-options-part=1/2`, `preflight options --part 1/2`),
+The ci options compile (each value of the package's boolean and enum options that no
+configuration gives) runs in jobs of its own, `options`, in the ci and release tiers, never
+beside a job's own work, whose minutes count only that work: glint's four values, 285 to 300 s
+each, took its Debug suite's job past its ten minutes beside it. `options_seconds` lists each
+value by `name=value`, with its measured seconds or `null` until it is measured
+(`{"ref-formats=files": 433, "large-objects=false": 436, "mode=small": null}`, each value's
+compile in its options job, which compiles four side by side at -j1 on a 4-core runner). The
+plan reads the file alone; the lint, which configures the build, names each value the build
+declares that the list lacks, and each it lists that the build does not declare or a
+configuration gives. A package that lists none has no options job. Each tier compiles them
+in the fewest jobs whose parts fit its job: `options`, or `options (1/2)` and
+`options (2/2)`, each compiling its part alone (`-Dci-options-part=1/2`, `preflight options --part 1/2`),
 whatever the package compiles in. The values are dealt the longest first, each to the part with
 the fewest seconds so far; a value with none measured, a new option's, weighs the mean of those
 measured, so it lands in one part as any other value does. A part fits when its values, run

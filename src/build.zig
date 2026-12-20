@@ -253,7 +253,6 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
         .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
-        .options = b.option(bool, "ci-options", "The planned job that compiles each value of the package's options, which every other planned job leaves: check and ci-test compile them; not a package's to set") orelse false,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
         .options_part = b.option([]const u8, options_part_option, "The planned options job's part of the values, i/n, where its tier deals them into n jobs (`preflight options --part`); not a package's to set"),
         .options_tier = b.option([]const u8, options_tier_option, "The planned options job's tier, whose plan leaves a value past its job alone (`preflight options --tier`); not a package's to set"),
@@ -292,8 +291,6 @@ pub const CiOptions = struct {
     parts: bool,
     /// Whether `ci-check` analyzes its objects without emitting them (`objects.zig`).
     semantic: bool,
-    /// Whether this planned job compiles each option value (`preflight options`).
-    options: bool,
     /// The planned options job's part of the values, `i/n` (`options_part_option`); null for one
     /// job of all of them.
     options_part: ?[]const u8 = null,
@@ -332,7 +329,6 @@ const Steps = struct {
     parts: bool,
     semantic: bool,
     roots_together: bool,
-    options: bool,
     options_part: ?[]const u8,
     options_tier: ?[]const u8,
     compile_only: bool,
@@ -357,7 +353,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options = controls.options, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
@@ -625,21 +621,17 @@ const Steps = struct {
     /// runs side by side, never one after another inside the lint.
     /// `check`'s compile of each value of each boolean and enum option the package declares
     /// that no configuration gives it, once (`preflight options`): a value no build compiled
-    /// rots unseen. Outside a planned job always; of the planned jobs, only the one the plan
-    /// gives `-Dci-options`, whose `check` or `ci-test` runs it.
+    /// rots unseen. Outside a planned job always; a planned job leaves it to the options jobs
+    /// the plan gives it (`ci-options`).
     fn optionsCompile(steps: Steps, b: *std.Build, package: *std.Build, executable: Tool, check: *std.Build.Step) void {
         const run = executable.run(b);
         run.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe });
-        if (steps.options) run.addArg("--planned");
-        if (steps.options) if (steps.options_tier) |tier| run.addArgs(&.{ "--tier", tier });
         run.setCwd(package.path("."));
         run.has_side_effects = true;
         check.dependOn(&run.step);
-        if (steps.options) steps.tests_only.dependOn(&run.step);
-        // The planned options job of a package that compiles apart (`ci-options`): the compile
-        // of each value alone, in a job of its own, where the compile job of its Linux suite
-        // held it beside the suite's compile in a ci job's minutes (relic's ci job 153945113842:
-        // 4 minutes a value, out of time 7 minutes in).
+        // The planned options job (`ci-options`): the compile of each value alone, in a job of
+        // its own; beside a job's work it ran that job out of its minutes (relic's ci job
+        // 153945113842, glint's ci 50605014337).
         const alone = executable.run(b);
         alone.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe, "--planned" });
         // A tier that deals them into parts: this job's part of them; one that leaves values

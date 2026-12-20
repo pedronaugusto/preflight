@@ -223,7 +223,7 @@ pub const Options = struct {
         .options = .{
             .zig_exe = zig_exe,
             .config = workflow_config,
-            .planned = .{ .negatable = false, .help = "Run in a planned job too, the one job the plan gives it (-Dci-options); any other planned job leaves it" },
+            .planned = .{ .negatable = false, .help = "Run in a planned job too, the options job the plan gives it (ci-options); any other planned job leaves it" },
             .part = .{ .value_name = "I/N", .help = "Compile only the I-th of N parts of the values, dealt by their measured seconds (options_seconds in ci/workflow.json), as a tier's planned options jobs do where it deals them into N" },
             .tier = .{ .value_name = "TIER", .help = "Leave the values the tier's plan leaves, each measured past its options job alone (ci, release), as that tier's planned options jobs do; they compile in a tier with room" },
         },

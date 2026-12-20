@@ -313,6 +313,23 @@ fn attributesFor(c: *src.Context, found: Caller) ![]const u8 {
     };
 }
 
+/// Whether the package's jobs are planned from its own directory's ci/workflow.json: true but
+/// where its caller plans them in another, as preflight's own runs its sample's. A package with
+/// no caller yet, or outside git, is planned from its own, as `generate` would make it.
+pub fn plansHere(c: *src.Context) !bool {
+    const inside = git(c, &.{ "rev-parse", "--is-inside-work-tree" }) catch |err| switch (err) {
+        error.FileNotFound => return true,
+        else => return err,
+    };
+    if (!inside.ok) return true;
+    const found = (findCaller(c, null) catch |err| switch (err) {
+        // Reported by the caller's own check.
+        error.CallerRefused => return true,
+        else => return err,
+    }) orelse return true;
+    return std.mem.eql(u8, found.gate, found.directory);
+}
+
 /// `lint`'s look at the caller, so a stale one fails the local gate and the ci tier, not only
 /// a release's gate: in a git work tree, the package's caller, if it has one, is what
 /// `generate` makes now for its pins and configuration. A caller generated from another

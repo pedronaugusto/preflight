@@ -451,7 +451,7 @@ fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
 
 /// The build options that change how a build's steps run and nothing it compiles:
 /// `-Dci-release` passes `--release` to the source checks' run (build.zig).
-const run_only_flags = [_][]const u8{ "-Dci-release", options_flag, compile_only_flag };
+const run_only_flags = [_][]const u8{ "-Dci-release", compile_only_flag };
 
 /// What a compile apart builds with beside its suite job's own arguments (`-Dci-compile-only`,
 /// build.zig): it runs none of them.
@@ -1272,31 +1272,20 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
         try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
     }
     try crossJobs(a, config, out, tier);
-    const first_configuration = out.items.len;
     try configurationJobs(a, config, out, tier);
-    // The compile of each option value (`options`) runs in one job, beside its own work: the
-    // first configuration's compile, else the Linux suite's first job. Its builds compile from
-    // that job's cache, and no job is added for them, as none is for a package's new option.
-    // A package that compiles apart has a job of its own for them (`ci-options`): the Linux
-    // suite's first job is then its compile job, whose minutes are the suite's compile's
-    // (relic's ci job 153945113842 compiled two values, 4 minutes each at -j1, and ran out at 7).
-    // A package that measured its values (`options_seconds`) has the fewest jobs for them whose
-    // parts each fit the tier's job (`optionsTier`); a value past it alone compiles in the tiers
-    // it fits, and the tier's jobs are told to leave it (`-Dci-options-tier`).
+    // The compile of each option value (`options`), of a package that lists any, as the lint
+    // holds it to (`listsOptions`), runs in jobs of its own (`ci-options`), never beside a job's own
+    // work, whose minutes count only that work: beside the Linux suite, glint's four values,
+    // 285 to 300 s each at -j1, ran its Debug job out of its ten minutes (ci 50605014337), and
+    // relic's two beside its suite's compile ran out at 7 (ci job 153945113842). Unmeasured
+    // (null), they compile in one; measured, in the fewest whose parts each fit the
+    // tier's job (`optionsTier`), and a value past it alone compiles in the tiers it fits, the
+    // tier's jobs told to leave it (`-Dci-options-tier`).
     try checkOptionsSeconds(a, config);
+    if (!listsOptions(config)) return;
     const deal = try optionsTier(a, config, tier);
     const leaving: []const u8 = if (deal.left.len > 0) try a.print(" -D{s}={t}", .{ options_tier_option, tier }) else "";
-    if (deal.parts > 1) {
-        for (1..deal.parts + 1) |index| try out.append(a, single(tier, .{
-            .os = hosts[0],
-            .name = try a.print("options ({d}/{d})", .{ index, deal.parts }),
-            .step = "ci-options",
-            .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false -Dci-options-part={d}/{d}{s}", .{ index, deal.parts, leaving }),
-            .setup = true,
-        }));
-        return;
-    }
-    if (try compileMinutes(a, config) != null) {
+    if (deal.parts == 1) {
         try out.append(a, single(tier, .{
             .os = hosts[0],
             .name = "options",
@@ -1306,14 +1295,59 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
         }));
         return;
     }
-    const chosen = if (out.items.len > first_configuration) &out.items[first_configuration] else for (out.items) |*job| {
-        if (std.mem.startsWith(u8, job.name, "test (" ++ hosts[0] ++ ",")) break job;
-    } else return error.NoSuiteJob;
-    chosen.args = std.mem.trimEnd(u8, try a.print("{s}{s} {s}", .{ options_flag, leaving, chosen.args }), " ");
+    for (1..deal.parts + 1) |index| try out.append(a, single(tier, .{
+        .os = hosts[0],
+        .name = try a.print("options ({d}/{d})", .{ index, deal.parts }),
+        .step = "ci-options",
+        .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false -Dci-options-part={d}/{d}{s}", .{ index, deal.parts, leaving }),
+        .setup = true,
+    }));
 }
 
-/// The option that runs the compile of each option value (`options`) in a planned job.
-pub const options_flag = "-Dci-options=true";
+/// Whether the package lists option values (`options_seconds`), which the lint holds to every
+/// value its build declares (`unlistedOptions`): measured or not, they compile in jobs of their own.
+pub fn listsOptions(config: src.Value) bool {
+    const listed = src.get(config, "options_seconds");
+    return listed == .object and listed.object.len != 0;
+}
+
+/// What the lint refuses of `options_seconds` against `values`, the option values the build
+/// declares (`optionValues`, `-D<name>=<value>`): each declared value it does not list, which a
+/// plan would compile in no job, and each it lists that the build no longer declares or a
+/// configuration gives, which no options job compiles. Null where it lists exactly them.
+pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, config: src.Value) !?[]const u8 {
+    const listed = src.get(config, "options_seconds");
+    var missing: std.ArrayList([]const u8) = .empty;
+    for (values) |value| {
+        const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
+        if (listed != .object or !holds(listed, named)) try missing.append(a, named);
+    }
+    var stale: std.ArrayList([]const u8) = .empty;
+    if (listed == .object) for (listed.object) |member| {
+        for (values) |value| {
+            const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
+            if (std.mem.eql(u8, named, member.key)) break;
+        } else try stale.append(a, member.key);
+    };
+    if (missing.items.len == 0 and stale.items.len == 0) return null;
+    var out: std.Io.Writer.Allocating = .init(a);
+    if (missing.items.len != 0) {
+        try out.writer.print("options_seconds lists no entry for these option values the build declares, so no job would compile them: add each, its measured seconds or null until measured (`\"{s}\": null`):", .{missing.items[0]});
+        for (missing.items) |name| try out.writer.print(" {s}", .{name});
+    }
+    if (stale.items.len != 0) {
+        if (missing.items.len != 0) try out.writer.writeAll("; and ");
+        try out.writer.writeAll("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: remove");
+        for (stale.items) |name| try out.writer.print(" {s}", .{name});
+    }
+    return out.written();
+}
+
+/// Whether `object` has a member named `name`, null or not.
+fn holds(object: src.Value, name: []const u8) bool {
+    for (object.object) |member| if (std.mem.eql(u8, member.key, name)) return true;
+    return false;
+}
 
 /// An option the build declares, as the compile of each option value reads it: a boolean, an
 /// enum and its tags, or another kind, which has no values to name.
@@ -1380,7 +1414,8 @@ pub fn optionsTier(a: std.mem.Allocator, config: src.Value, tier: Tier) !struct 
     var kept: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
     for (measured.object) |member| {
-        const seconds: u64 = @intCast(src.integer(member.value).?); // safe: checkOptionsSeconds holds each a whole number from 1
+        // Unmeasured (null), it weighs the mean of those measured (`optionWeights`).
+        const seconds: u64 = if (member.value == .null_value) 0 else @intCast(src.integer(member.value).?); // safe: checkOptionsSeconds holds each null or a whole number from 1
         try (if (seconds > budget) &left else &kept).append(a, member.key);
     }
     const weights = try optionWeights(a, kept.items, config);
@@ -1531,19 +1566,22 @@ pub fn checkOptionsSeconds(a: std.mem.Allocator, config: src.Value) !void {
     if (measured == .object) {
         // Every member a value's whole seconds, or the loop breaks to the refusal.
         for (measured.object) |member| {
+            if (std.mem.findScalar(u8, member.key, '=') == null) break;
+            // Listed, not yet measured.
+            if (member.value == .null_value) continue;
             const seconds = src.integer(member.value) orelse break;
-            if (seconds < 1 or std.mem.findScalar(u8, member.key, '=') == null) break;
+            if (seconds < 1) break;
         } else {
             // A value past every tier's budget alone compiles in no job: refused by name.
             const most = optionsBudget(options_tiers[options_tiers.len - 1]);
-            for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
+            for (measured.object) |member| if (member.value != .null_value and @as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each null or a whole number from 1
                 problem = try a.print("options_seconds: {s} takes {d} s, past every tier's options job ({d} s, the release tier's {d} minutes less the {d} s the job spends outside its values): compile it faster, or give it a configuration of its own", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), options_job_own_seconds });
                 return error.OptionsPastEveryTier;
             };
             return;
         }
     }
-    problem = try a.print("options_seconds: an object of each option value's measured seconds, by `name=value`, each a whole number from 1", .{});
+    problem = try a.print("options_seconds: an object of each option value's measured seconds, by `name=value`, each a whole number from 1, or null for a value not yet measured", .{});
     return error.InvalidOptionsSeconds;
 }
 
@@ -1598,22 +1636,69 @@ test "each value of each boolean and enum option of the package's, less those a 
     try std.testing.expectEqualStrings("-Dmode=broken", some[1]);
 }
 
-test "one ci job compiles each option value: the first configuration's, else the Linux suite's first" {
+test "listed option values compile in jobs of their own, measured or not, whatever the package compiles in; a package that lists none has no options job" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]struct { config: []const u8, job: []const u8 }{
-        .{ .config = "{\"configurations\": [{\"name\": \"plain\"}, {\"name\": \"other\", \"options\": {\"x\": true}}]}", .job = "check (plain)" },
-        .{ .config = "{}", .job = "test (ubuntu-latest, Debug)" },
-        .{ .config = "{\"shards\": {\"linux\": 2}}", .job = "test (ubuntu-latest, Debug) shard 1/2" },
-    }) |case| for ([_]Tier{ .ci, .release }) |tier| {
-        var chosen: usize = 0;
-        for (try plan(a, try parseJson(a, case.config), tier)) |job| if (std.mem.find(u8, job.args, options_flag) != null) {
-            try std.testing.expectEqualStrings(case.job, job.name);
-            chosen += 1;
-        };
-        try std.testing.expectEqual(@as(usize, 1), chosen);
+    // glint's: no configuration, nothing compiled apart, and four values of 285 to 300 s at
+    // -j1, which ran its Debug suite's job out of its ten minutes beside them (ci 50605014337).
+    const glint_shape =
+        \\{"compile_step":"check","hardened":true,"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
+        \\"jobs":[{"name":"soundness","step":"soundness","os":["ubuntu-latest"],"tiers":["nightly"],"shards":3}],
+    ;
+    // Measured, unmeasured (null), partly measured, a configuration's package, a sharded one and
+    // one that compiles apart: the same one job.
+    const shapes = [_][]const u8{
+        glint_shape ++
+            \\"options_seconds":{"soundness-optimize=debug":300,"soundness-optimize=safe":290,"soundness-optimize=fast":285,"soundness-optimize=small":285}}
+        ,
+        glint_shape ++
+            \\"options_seconds":{"soundness-optimize=debug":null,"soundness-optimize=safe":null,"soundness-optimize=fast":null,"soundness-optimize=small":null}}
+        ,
+        glint_shape ++
+            \\"options_seconds":{"soundness-optimize=debug":300,"unit-safe=true":null}}
+        ,
+        "{\"options_seconds\":{\"x=false\":null},\"configurations\":[{\"name\":\"plain\"},{\"name\":\"other\",\"options\":{\"x\":true}}]}",
+        "{\"options_seconds\":{\"x=true\":null},\"shards\":{\"linux\":2}}",
+        "{\"options_seconds\":{\"x=true\":null},\"sdk_targets\":[],\"compile_timeout_minutes\":19}",
     };
+    for (shapes) |shape| {
+        const config = try parseJson(a, shape);
+        // Each tier's plan stays within its limit on jobs (`plan` refuses one past it).
+        for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+            var own: usize = 0;
+            for (try plan(a, config, tier)) |job| {
+                try std.testing.expect(std.mem.find(u8, job.args, "-Dci-options=") == null);
+                if (!std.mem.eql(u8, job.name, "options")) continue;
+                own += 1;
+                try std.testing.expectEqualStrings("ci-options", job.step);
+                try std.testing.expectEqualStrings(hosts[0], job.os);
+                try std.testing.expectEqualStrings("-Dci-lint=false -Dci-bench-smoke=false", job.args);
+            }
+            try std.testing.expectEqual(@as(usize, if (tier == .nightly) 0 else 1), own);
+        }
+    }
+    // A package that lists none: no options job.
+    for ([_][]const u8{ "{\"options_seconds\":{}}", "{}" }) |shape| for ([_]Tier{ .ci, .release }) |tier| {
+        for (try plan(a, try parseJson(a, shape), tier)) |job| try std.testing.expect(!std.mem.startsWith(u8, job.name, "options"));
+    };
+    try std.testing.expectError(error.InvalidOptionsSeconds, plan(a, try parseJson(a, "{\"options_seconds\":{\"x=true\":true}}"), .ci));
+}
+
+test "the lint holds options_seconds to the option values the build declares: each listed, measured or null, and none it does not declare" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const declared: []const []const u8 = &.{ "-Dmode=fast", "-Dmode=small", "-Dhttp=false" };
+    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, declared, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=small\":null,\"http=false\":null}}")));
+    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, &.{}, try parseJson(a, "{}")));
+    // A new option's values, unlisted, each named, the first in the form to add.
+    const unlisted = (try unlistedOptions(a, declared, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40}}"))).?;
+    try std.testing.expect(std.mem.startsWith(u8, unlisted, "options_seconds lists no entry for these option values the build declares, so no job would compile them: add each, its measured seconds or null until measured (`\"mode=small\": null`): mode=small http=false"));
+    try std.testing.expect(std.mem.find(u8, (try unlistedOptions(a, declared, try parseJson(a, "{}"))).?, "mode=fast mode=small http=false") != null);
+    // One the build no longer declares, or a configuration gives (`optionValues` leaves it out).
+    const stale = (try unlistedOptions(a, &.{"-Dmode=fast"}, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=gone\":12}}"))).?;
+    try std.testing.expectEqualStrings("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: remove mode=gone", stale);
 }
 
 /// The suites the release tier adds to the ci tier's, which the nightly runs too: the
@@ -2666,7 +2751,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     // Eight values of 250 s, four at a time: one job takes 500 s, past ci's 420 and within the
     // release tier's 1020, so ci deals them into two jobs of 250 s and the release tier into one.
     var eight: std.ArrayList(u8) = .empty;
-    try eight.appendSlice(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"options_seconds\":{");
+    try eight.appendSlice(a, "{\"sdk_targets\":[],\"options_seconds\":{");
     for (0..8) |at| try eight.print(a, "{s}\"mode=m{d}\":250", .{ if (at == 0) "" else ",", at });
     try eight.appendSlice(a, "}}");
     const even = try parseJson(a, eight.items);
@@ -2674,7 +2759,6 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         try std.testing.expectEqual(parts, (try optionsTier(a, even, tier)).parts);
         var found: usize = 0;
         for (try plan(a, even, tier)) |job| {
-            try std.testing.expect(std.mem.find(u8, job.args, options_flag) == null);
             if (!std.mem.startsWith(u8, job.name, "options")) continue;
             found += 1;
             try std.testing.expectEqualStrings("ci-options", job.step);
@@ -3269,7 +3353,7 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     }
 }
 
-test "a package that compiles apart takes every suite job's build from a compile job, its fuzz runs, its machines' and its targets' suites too, compiles its options in a job of their own, and a job left compiling its suite is refused by name" {
+test "a package that compiles apart takes every suite job's build from a compile job, its fuzz runs, its machines' and its targets' suites too, and a job left compiling its suite is refused by name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -3312,20 +3396,6 @@ test "a package that compiles apart takes every suite job's build from a compile
         }
     }
     try std.testing.expect(machines >= 1);
-    // The ci tier's options compile in a job of their own, never the Linux suite's compile.
-    const ci = try plan(a, config, .ci);
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(ci, "options"));
-    for (ci) |job| {
-        try std.testing.expect(std.mem.find(u8, job.args, options_flag) == null);
-        if (std.mem.eql(u8, job.name, "options")) try std.testing.expectEqualStrings("ci-options", job.step);
-    }
-    // A package that compiles in its jobs keeps its options in the Linux suite's first job.
-    var placed: usize = 0;
-    for (try plan(a, try parseJson(a, "{\"sdk_targets\":[]}"), .ci)) |job| {
-        if (std.mem.find(u8, job.args, options_flag) != null) placed += 1;
-        try std.testing.expect(!std.mem.eql(u8, job.name, "options"));
-    }
-    try std.testing.expectEqual(@as(usize, 1), placed);
     // A job left compiling its suite, as one holding a suite's step after its own, is refused
     // by its name.
     const left: []const Job = &.{.{ .os = hosts[0], .name = "source checks", .step = "lint", .args = "", .then = &.{.{ .directory = "", .step = "hardened-fuzz", .args = "" }} }};

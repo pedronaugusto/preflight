@@ -211,10 +211,12 @@ test "a tree's command lines are its live processes', the root's first" {
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 30; :" }, .stdout = .ignore, .stderr = .ignore });
     defer child.kill(io);
     var lines: []const []const u8 = &.{};
-    // The sleep may not have started yet: read until it has, a few seconds at most.
+    // The sleep may not have started yet: read until it has, a few seconds at most. The shell's
+    // child is the shell's command line until it executes the sleep (nightly 50679133023 read
+    // it forked and not yet the sleep), so two processes are not yet the sleep started.
     for (0..100) |_| {
         lines = try cpu_time.commandLines(io, a, child.id.?, 8);
-        if (lines.len >= 2) break;
+        if (lines.len >= 2 and std.mem.eql(u8, lines[1], "sleep 30")) break;
         try std.Io.sleep(io, .fromMilliseconds(50), .awake);
     }
     try std.testing.expect(lines.len >= 2);

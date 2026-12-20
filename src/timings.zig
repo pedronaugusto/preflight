@@ -143,18 +143,37 @@ pub const Timed = struct {
 };
 
 /// One process's file of test times, in the directory `tests_variable` names, or none outside
-/// a hosted job: opened at its first test, so a process that runs none (a dispatcher) leaves no
-/// file. A line lost is evidence lost and no test's failure, so a write that fails ends the
+/// a hosted job: the directory read at the process's start (`read`), before the runner takes
+/// preflight's controls out of the tests' environment, which on Windows is the process's own
+/// (nightly 50679133023: every Windows runner wrote no time); the file opened at its first
+/// test, so a process that runs none (a dispatcher) leaves no file. A line lost is evidence lost and no test's failure, so a write that fails ends the
 /// file and nothing else. Each line is written as its test ends: a job its deadline ends keeps
 /// the times of what ran.
 pub const Tests = struct {
-    state: enum { unopened, open, none } = .unopened,
+    state: enum { unopened, open, none } = .none,
     file: std.Io.File = undefined,
+    /// Where the file goes, and this process's shard: read at its start.
+    directory: []const u8 = "",
     shard: []const u8 = "",
 
+    /// Where `environ` names the files go, and the process's shard, for `record` to open its
+    /// file in at its first test; none where it names none.
+    pub fn read(environ: std.process.Environ) Tests {
+        const a = std.heap.page_allocator;
+        var env = environ.createMap(a) catch return .{};
+        defer env.deinit();
+        const directory = env.get(tests_variable) orelse return .{};
+        if (directory.len == 0) return .{};
+        return .{
+            .state = .unopened,
+            .directory = a.dupe(u8, directory) catch return .{},
+            .shard = a.dupe(u8, env.get("PREFLIGHT_SHARD") orelse "") catch return .{},
+        };
+    }
+
     /// Writes `timed`, its shard this process's, opening the file first where none is.
-    pub fn record(tests: *Tests, io: std.Io, environ: std.process.Environ, timed: Timed) void {
-        if (tests.state == .unopened) tests.* = opened(io, environ, timed.artifact);
+    pub fn record(tests: *Tests, io: std.Io, timed: Timed) void {
+        if (tests.state == .unopened) tests.opened(io, timed.artifact);
         if (tests.state != .open) return;
         var line = timed;
         line.shard = tests.shard;
@@ -180,30 +199,26 @@ pub const Tests = struct {
         tests.state = .none;
     }
 
-    /// The file of the binary `artifact`'s process in the directory `environ` names; none where
-    /// it names none, or the file cannot be made.
-    fn opened(io: std.Io, environ: std.process.Environ, artifact: []const u8) Tests {
-        const a = std.heap.page_allocator;
-        var env = environ.createMap(a) catch return .{ .state = .none };
-        defer env.deinit();
-        const directory = env.get(tests_variable) orelse return .{ .state = .none };
-        if (directory.len == 0) return .{ .state = .none };
-        const shard = a.dupe(u8, env.get("PREFLIGHT_SHARD") orelse "") catch return .{ .state = .none };
-        var dir = std.Io.Dir.cwd().openDir(io, directory, .{}) catch return .{ .state = .none };
+    /// Opens the file of the binary `artifact`'s process in the directory read at its start;
+    /// none where it cannot be made.
+    fn opened(tests: *Tests, io: std.Io, artifact: []const u8) void {
+        tests.state = .none;
+        var dir = std.Io.Dir.cwd().openDir(io, tests.directory, .{}) catch return;
         defer dir.close(io);
         var name: [256]u8 = undefined;
         // Several processes of one binary run at once, each worker's and each shard's: the
         // first name free is this one's.
         for (0..1000) |n| {
-            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return .{ .state = .none };
+            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return;
             if (dir.createFile(io, sub_path, .{ .exclusive = true })) |file| {
-                return .{ .state = .open, .file = file, .shard = shard };
+                tests.file = file;
+                tests.state = .open;
+                return;
             } else |err| switch (err) {
                 error.PathAlreadyExists => continue,
-                else => return .{ .state = .none },
+                else => return,
             }
         }
-        return .{ .state = .none };
     }
 
     pub fn close(tests: *Tests, io: std.Io) void {

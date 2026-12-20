@@ -761,6 +761,9 @@ fn serve(init: std.process.Init.Minimal) !void {
     try server.serveStringMessage(.zig_version, builtin.zig_version_string);
     progress = .open(io, init.environ, options.artifact);
     defer progress.close(io);
+    // Read before any test runs: on Windows the tests' environment is the process's own, which
+    // the runner takes preflight's controls out of then (`testsEnviron`).
+    timed = .read(init.environ);
     defer timed.close(io);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     while (true) {
@@ -1626,7 +1629,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
             fuzz_called = false;
         }
     }
-    timed.record(io, init.environ, .{
+    timed.record(io, .{
         .test_name = test_fn.name,
         .seconds = seconds(took),
         .status = @tagName(status),

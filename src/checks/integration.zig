@@ -483,6 +483,42 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
+test "lint-types decides a tool the host chooses the target of as on x86_64 Linux, on every host; one built for a named other system is no root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A tool for the host, as an arm64 Mac's host resolves it (xenoglyph's generator): a native
+    // query, its result arm64 macOS on every host here. A hosted x86_64 Linux runner builds it
+    // for x86_64 Linux, where its pointer conversion is a site a compiled root decides. Before,
+    // it was a root there and none on a Mac, and the same commit's lint failed on one and
+    // passed on the other.
+    const conversion = "\nfn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/tool.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    // A program the build names macOS for, which builds for no other system: no root on any host.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/app.zig", .data = try std.mem.concat(a, u8, &.{ "comptime {\n    if (@import(\"builtin\").target.os.tag != .macos) @compileError(\"the app builds for macOS only\");\n}\n\npub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const mac: std.Build.ResolvedTarget = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+        \\    const host: std.Build.ResolvedTarget = .{ .query = .{}, .result = mac.result };
+        \\    b.step("tool", "A tool for the host").dependOn(&b.addExecutable(.{ .name = "tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/tool.zig"), .target = host, .optimize = .debug }) }).step);
+        \\    b.step("app", "An app for macOS").dependOn(&b.addExecutable(.{ .name = "app", .root_module = b.createModule(.{ .root_source_file = b.path("src/app.zig"), .target = mac, .optimize = .debug }) }).step);
+        \\
+    );
+    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    const decided = std.mem.find(u8, types.stderr, "P007: src/tool.zig:") != null;
+    // Neither the app's site decided nor its compile refused: no root compiled it.
+    const app = std.mem.find(u8, types.stderr, "P007: src/app.zig") != null or std.mem.find(u8, types.stderr, "macOS only") != null;
+    if (!decided or app) std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(decided and !app);
+    try std.testing.expect(types.term != .exited or types.term.exited != 0);
+}
+
 test "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

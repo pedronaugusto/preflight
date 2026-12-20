@@ -359,10 +359,12 @@ test "a job takes its toolchain from the entry the toolchain job keeps, by the a
     }
     // Each job that takes a toolchain says whether the caller holds a release's, as the setup
     // action passes on: under a tag pin the release's comes from the artifact alone.
+    // The gate's jobs, and pages.yml's, which a caller that publishes a site runs after it.
+    const workflows = try std.mem.concat(a, u8, &.{ run, try hosted(a, "workflows/pages.yml") });
     var uses: usize = 0;
     var at: usize = 0;
-    while (std.mem.findPos(u8, run, at, "uses: ./.preflight/.github/actions/")) |found| : (at = found + 1) {
-        const step = try stepWith(run[found..], "uses: ");
+    while (std.mem.findPos(u8, workflows, at, "uses: ./.preflight/.github/actions/")) |found| : (at = found + 1) {
+        const step = try stepWith(workflows[found..], "uses: ");
         // The save action names the toolchain for its keys alone, and takes none.
         const takes = std.mem.startsWith(u8, step, "uses: ./.preflight/.github/actions/prebuilt\n") or std.mem.startsWith(u8, step, "uses: ./.preflight/.github/actions/setup\n");
         if (!takes or std.mem.find(u8, step, "          toolchain: toolchain-") == null) continue;

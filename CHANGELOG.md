@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-20
+
 ### Breaking
 
 - A package publishes a site on GitHub Pages only where `ci/workflow.json` says `"pages": true`: the pages job is `.github/workflows/pages.yml`, which such a package's caller calls once the gate has ended and grants `pages: write` and `id-token: write`, the one job that has them. It was zig.yml's own job, every caller granted both to the whole gate whether or not the package published a site, and a package that publishes none ran it every nightly and release. A caller with none grants neither, and the run keeps no site parts (`preflight-api-docs-<commit>`, `preflight-coverage`); the release's data (`release-*`, which `bay release` attaches) is kept either way.

@@ -27,6 +27,16 @@ pub fn packageZig(a: std.mem.Allocator, config: src.Value) ![]const u8 {
     return given.string;
 }
 
+/// `zig_version.releases` as versions, read as preflight compiles: a release that is no version
+/// stops its compile.
+const verified_versions = versions: {
+    var parsed: [zig_version.releases.len]std.SemanticVersion = undefined;
+    for (zig_version.releases, &parsed) |release, *version| {
+        version.* = std.SemanticVersion.parse(release) catch @compileError("zig_version.releases names " ++ release ++ ", no version");
+    }
+    break :versions parsed;
+};
+
 /// The Zig a tool's run builds with: the newest verified release of the package's Zig's minor,
 /// or null where that is the package's own (or its Zig is a master build). A tool's run (the
 /// fuzz campaigns, ThreadSanitizer's run) proves nothing of the oldest Zig the package takes:
@@ -40,8 +50,7 @@ pub fn toolZig(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
     const own = std.SemanticVersion.parse(package) catch return null;
     var newest: ?std.SemanticVersion = null;
     var chosen: ?[]const u8 = null;
-    for (zig_version.releases) |release| {
-        const version = std.SemanticVersion.parse(release) catch continue;
+    for (zig_version.releases, verified_versions) |release, version| {
         if (version.major != own.major or version.minor != own.minor) continue;
         if (newest) |known| if (version.order(known) != .gt) continue;
         newest = version;

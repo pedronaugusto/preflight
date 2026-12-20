@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `systems` in `ci/workflow.json` names the systems a package runs on: `x86_64-linux`, `aarch64-macos`, `x86_64-windows`, `aarch64-linux`, `aarch64-windows`, `riscv64-linux`, `x86_64-freebsd` and `x86_64-macos`. The plan runs suites on those and no other, and the lint configures no build for a system left out, so a package whose build refuses riscv64 or FreeBSD (an SDL platform layer's) names the ones it supports and passes. A package that names none runs on every system as before but `x86_64-macos`, the Intel Mac (`macos-26-intel`), new: its nightly ReleaseSafe suite, with its own toolchain, runs only for a package that names it, among the macOS runners the plan counts. Refused by name: a system preflight proves nothing on, one named twice, a list whose landing runs no suite, and a setting of a system left out. A package without x86_64 Linux runs no hardened run, fuzz job, coverage, Linux release legs or Zig master job, and its hardened profile and fuzz minutes are refused. The callers of packages that name none are as 0.23.1 generates them.
 - `site.json` names the systems the package runs on, each with the suite jobs that proved it (`systems`).
+- Every hosted test job uploads its tests' times, `timings-<tier>-<job>`: a JSON line per test with its name, seconds and status, the step and directory that ran it, its binary's root and artifact, and its shard and part. Passing tests' times were nowhere before (relic's riscv64 log held only run totals), so a shard or a suite could only be sized by guessing. Each test's line is written as it ends, so a job its deadline ends keeps what ran; builds, replayed suites and a machine's runs (`-Dci-vm`) alike. The times are evidence and never fail a job.
 
 ## [0.23.1] - 2026-12-20
 
@@ -17,10 +18,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A tool's run builds with the newest verified release of the package's Zig's minor: the fuzz job, the hardened fuzz campaign and the ThreadSanitizer run of a 0.17.0 package build with 0.17.1, and every other job with 0.17.0, which it proves. 0.17.0's build runner frees its fuzz web server's step names twice (`lib/compiler/Maker/WebServer.zig`), and the campaigns of 0.17.0 packages panicked with "reached unreachable code" on some nights (morse's and visor's, 12-17 and 12-19); 0.17.1 frees them once, and no 0.17.1 campaign has panicked so. Such a package's toolchain record (`toolchain`) gains the Linux toolchain of 0.17.1 at its next `generate`.
 - A release run refuses a git pin that is not at a tag of its package: each pin of `dependencies` and `dev_dependencies` names a tag, `git+<remote>?ref=<tag>#<commit>`, whose commit is the pin's (`preflight pin --release`, the release tier's pinned job), and a bare commit, a branch or a tag at another commit is named, with the tag at the pinned commit where there is one. relic 0.30.0's head passed its release gate pinning parallax at a commit no release named and shakedown by a bare commit, each with a released tag to take. An archive's pin is judged by its hash, as before.
-### Added
-
-- Every hosted test job uploads its tests' times, `timings-<tier>-<job>`: a JSON line per test with its name, seconds and status, the step and directory that ran it, its binary's root and artifact, and its shard and part. Passing tests' times were nowhere before (relic's riscv64 log held only run totals), so a shard or a suite could only be sized by guessing. Each test's line is written as it ends, so a job its deadline ends keeps what ran; builds, replayed suites and a machine's runs (`-Dci-vm`) alike. The times are evidence and never fail a job.
-
 ## [0.23.0] - 2026-12-20
 
 ### Breaking

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-20
+
 ### Breaking
 
 - `legs_seconds` replaces `release_legs`. It gives each Linux release leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened` and `coverage`, including what runs within the leg's job (`within`). Each tier folds its legs into the fewest jobs they fit, dealt the longest first. A job gives its legs 920 s: its 20 minutes less 280 s outside them, the three minutes the watchdog leaves after the tests and the steps before the first leg (96 s in relic's nightly job 155693931323) with a little room. A fixed layout fitted no package's every tier. relic's `"one"` ran out of its nightly's job (50457591628: ReleaseSafe 199 s, ReleaseFast 190, hardened 288, coverage still running past 247 s). By its seconds, relic's release tier now takes one job of three legs and its nightly two. A leg with no seconds weighs the mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and ReleaseFast with coverage. A leg past 920 s alone is refused by name. `release_legs` is refused as an unknown key.

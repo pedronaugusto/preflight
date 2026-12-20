@@ -154,48 +154,56 @@ pub const Tests = struct {
 
     /// Writes `timed`, its shard this process's, opening the file first where none is.
     pub fn record(tests: *Tests, io: std.Io, environ: std.process.Environ, timed: Timed) void {
-        if (tests.state == .unopened) tests.open(io, environ, timed.artifact);
+        if (tests.state == .unopened) tests.* = opened(io, environ, timed.artifact);
         if (tests.state != .open) return;
         var line = timed;
         line.shard = tests.shard;
+        // Written as it is made, so no name is too long for a buffer. Whatever ends a write, a
+        // full disk or a file gone, this process's later lines go with it, the line it cut
+        // left whole-line readers drop: they are evidence, and no test's result.
         var buffer: [4096]u8 = undefined;
-        var fixed: std.Io.Writer = .fixed(&buffer);
+        var writer = tests.file.writerStreaming(io, &buffer);
         // std.json, not strand: the test runner imports nothing but std.
-        std.json.Stringify.value(line, .{}, &fixed) catch {
-            // A name longer than the buffer: this test's line is left out, the rest kept.
-            return;
+        std.json.Stringify.value(line, .{}, &writer.interface) catch |err| switch (err) {
+            error.WriteFailed => return tests.end(io),
         };
-        fixed.writeByte('\n') catch return;
-        tests.file.writeStreamingAll(io, fixed.buffered()) catch {
-            tests.file.close(io);
-            tests.state = .none;
+        writer.interface.writeByte('\n') catch |err| switch (err) {
+            error.WriteFailed => return tests.end(io),
+        };
+        writer.interface.flush() catch |err| switch (err) {
+            error.WriteFailed => return tests.end(io),
         };
     }
 
-    fn open(tests: *Tests, io: std.Io, environ: std.process.Environ, artifact: []const u8) void {
+    fn end(tests: *Tests, io: std.Io) void {
+        tests.file.close(io);
         tests.state = .none;
+    }
+
+    /// The file of the binary `artifact`'s process in the directory `environ` names; none where
+    /// it names none, or the file cannot be made.
+    fn opened(io: std.Io, environ: std.process.Environ, artifact: []const u8) Tests {
         const a = std.heap.page_allocator;
-        var env = environ.createMap(a) catch return;
+        var env = environ.createMap(a) catch return .{ .state = .none };
         defer env.deinit();
-        const directory = env.get(tests_variable) orelse return;
-        if (directory.len == 0) return;
-        tests.shard = a.dupe(u8, env.get("PREFLIGHT_SHARD") orelse "") catch return;
-        var dir = std.Io.Dir.cwd().openDir(io, directory, .{}) catch return;
+        const directory = env.get(tests_variable) orelse return .{ .state = .none };
+        if (directory.len == 0) return .{ .state = .none };
+        const shard = a.dupe(u8, env.get("PREFLIGHT_SHARD") orelse "") catch return .{ .state = .none };
+        var dir = std.Io.Dir.cwd().openDir(io, directory, .{}) catch return .{ .state = .none };
         defer dir.close(io);
         var name: [256]u8 = undefined;
         // Several processes of one binary run at once, each worker's and each shard's: the
         // first name free is this one's.
         for (0..1000) |n| {
-            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return;
+            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return .{ .state = .none };
             if (dir.createFile(io, sub_path, .{ .exclusive = true })) |file| {
-                tests.file = file;
-                tests.state = .open;
-                return;
+                return .{ .state = .open, .file = file, .shard = shard };
             } else |err| switch (err) {
                 error.PathAlreadyExists => continue,
-                else => return,
+                else => return .{ .state = .none },
             }
         }
+        return .{ .state = .none };
     }
 
     pub fn close(tests: *Tests, io: std.Io) void {

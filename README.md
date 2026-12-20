@@ -1016,7 +1016,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   whatever they did, its name says `non-blocking`, and its last step names each outcome in the
   run's summary and warns on the run when its suite did not pass (a package's tests against a
   dependency's unreleased head, such as relic's against git's). Its `timeout` is its run's,
-  at most 245 minutes; its job has that and 115 more for its other steps, and it runs on a
+  at most 232 minutes; its job has that and 128 more for its other steps, and it runs on a
   runner of its own, counted among the run's jobs. `within` names a job of the same tier on
   the job's own runner (one of the planner's, or another declared job), and the job runs inside
   it as a step, after that job's own step, in its directory and with its packages fetched first:

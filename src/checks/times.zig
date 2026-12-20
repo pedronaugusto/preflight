@@ -92,7 +92,10 @@ pub fn joined(a: std.mem.Allocator, out: *std.Io.Writer, text: []const u8, step:
     const whole = if (std.mem.findScalarLast(u8, text, '\n')) |last| text[0 .. last + 1] else return;
     var lines = std.mem.tokenizeScalar(u8, whole, '\n');
     while (lines.next()) |line| {
-        const timed = strand.json.parseLeaky(Timed, a, line, .{}, .{}) catch continue;
+        const timed = strand.json.parseLeaky(Timed, a, line, .{}, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => continue,
+        };
         try strand.json.write(out, Line{
             .step = step,
             .directory = place,

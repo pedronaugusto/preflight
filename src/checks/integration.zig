@@ -929,6 +929,8 @@ test "the lint judges the package and not a run's selection: under -Dsuite=quick
     try tmp.dir.writeFile(io, .{ .sub_path = "src/whole.zig", .data = "const std = @import(\"std\");\nconst sample = @import(\"preflight_sample\");\n\ntest \"the whole suite's sum\" {\n    try std.testing.expectEqual(7, sample.sum(3, 4));\n}\n" });
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/whole.zig\" } }");
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"preflight_sample\" }");
+    // Every option value the build declares is listed, measured or not, as the lint requires.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"options_seconds\": {\"suite=whole\": null, \"suite=quick\": null}}" });
     const whole = try lintFixture(a, tmp.dir);
     if (!command.succeeded(whole)) std.debug.print("{s}", .{whole.stderr});
     try std.testing.expect(command.succeeded(whole));

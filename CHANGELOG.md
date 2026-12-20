@@ -11,6 +11,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A package publishes a site on GitHub Pages only where `ci/workflow.json` says `"pages": true`: the pages job is `.github/workflows/pages.yml`, which such a package's caller calls once the gate has ended and grants `pages: write` and `id-token: write`, the one job that has them. It was zig.yml's own job, every caller granted both to the whole gate whether or not the package published a site, and a package that publishes none ran it every nightly and release. A caller with none grants neither, and the run keeps no site parts (`preflight-api-docs-<commit>`, `preflight-coverage`); the release's data (`release-*`, which `bay release` attaches) is kept either way.
   1. A package that publishes its site: add `"pages": true` to `ci/workflow.json`.
   2. Run `bay generate`.
+- `options_seconds` in `ci/workflow.json` lists every option value the build declares, each with its measured seconds or `null` until measured, and the lint names each value it lacks and each it lists that the build does not declare or a configuration gives. The plan reads the file alone: a package that lists values has an options job, one that lists none has none.
+  1. In `ci/workflow.json`'s `options_seconds`, add `"name=value": null` for each option value the build declares that it does not list, and take out each the lint names as not declared, or as given by a configuration.
+  2. Run `bay generate`.
+- `-Dci-options` is gone, the option that had a planned job compile the option values beside its own work: the options job (`ci-options`) compiles them. A caller workflow made by an earlier preflight passes it, and the build refuses an option it does not declare.
+  1. Run `bay generate`, which makes the caller again without it.
 
 ### Fixed
 
@@ -23,12 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `options_seconds` in `ci/workflow.json` lists every option value the build declares, each with its measured seconds or `null` until measured, and the lint names each value it lacks and each it lists that the build does not declare or a configuration gives. The plan reads the file alone: a package that lists values has an options job, one that lists none has none. A package whose build declares option values adds them, `"name=value": null` for each.
 - Pins bay 0.3.2, which pins hold 0.2.2. bay 0.3.1 kept hold 0.2.1 in preflight's graph beside its own hold 0.2.2, the release whose extraction can leave a symbolic link leading out of the destination through a hard link (0.21.1's advisory). No dependency of preflight's pins hold 0.2.1 now.
-
-### Removed
-
-- `-Dci-options`, the option that had a planned job compile the option values beside its own work: the options job (`ci-options`) compiles them. A caller workflow made by an earlier preflight passes it; `generate` makes it again.
 
 ## [0.22.0] - 2026-12-20
 

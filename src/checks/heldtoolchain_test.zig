@@ -93,8 +93,8 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
             std.debug.print("expected `{s}` in: {s}\n", .{ named, refused.stderr });
             return error.TestExpectedNamed;
         };
-    // An asset that holds anything but the runner's programs is refused by name: none of its
-    // entries gains the executable bit Zig's copy dropped.
+    // An asset that holds anything but the runner's programs is refused by name, and nothing of
+    // it is written: not the stray, nor the program before it.
     try release(tmp.dir, a, "v9.9.8", "linux", &.{ .{ "preflight", "the checks" }, .{ "notes.txt", "notes" } });
     const stray_at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.8", "linux");
     const stray = switch (try held.fetch(std.testing.io, a, try zig(a), stray_at, null, fetch_budget, null)) {
@@ -105,7 +105,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     const strayed = try fetchJob(a, root, "linux", try a.print("{{\"tag\":\"v9.9.8\",\"hashes\":{{\"linux\":\"{s}\"}}}}", .{stray}));
     try std.testing.expectEqual(@as(u8, 1), strayed.term.exited);
     try std.testing.expect(std.mem.find(u8, strayed.stderr, "holds `notes.txt`, which is none of linux's programs (bay, preflight, preflight-vm, preflight-vm-init-riscv64-linux, preflight-vm-init-x86_64-freebsd): refused") != null);
-    if (comptime std.Io.File.Permissions.has_executable_bit) try std.testing.expect((try tmp.dir.statFile(std.testing.io, ".preflight-bin/linux/notes.txt", .{})).permissions.toMode() & 0o111 == 0);
+    for ([_][]const u8{ ".preflight-bin/linux/notes.txt", ".preflight-bin/linux/preflight" }) |written| try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, written, .{}));
     // A runner the record lacks is refused by name, nothing fetched.
     const unrecorded = try fetchJob(a, root, "macos", record);
     try std.testing.expectEqual(@as(u8, 1), unrecorded.term.exited);

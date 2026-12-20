@@ -73,7 +73,14 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
     var buffer: [64 * 1024]u8 = undefined;
     var reader = file.reader(io, &buffer);
     try std.zip.extract(dir, &reader, .{});
-    try carry.unpack(io, cwd, try std.Io.Dir.path.join(a, &.{ held, archive }), into);
+    switch (try carry.unpack(io, a, cwd, try std.Io.Dir.path.join(a, &.{ held, archive }), into)) {
+        .written => {},
+        .refused => |entry| {
+            std.debug.print("published-fetch: {s}'s {s} holds `{s}`, which is no plain file under {s}: refused{s}\n", .{ name, archive, entry, into, otherwise });
+            try cwd.deleteTree(io, held);
+            return false;
+        },
+    }
     try cwd.deleteTree(io, held);
     std.debug.print("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
     return true;

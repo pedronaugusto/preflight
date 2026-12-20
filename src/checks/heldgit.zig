@@ -23,6 +23,8 @@
 //! expat (`http-push` over WebDAV).
 const std = @import("std");
 const aegis = @import("aegis");
+const hold = @import("hold");
+const warp = @import("warp");
 const builtin = @import("builtin");
 const src = @import("source.zig");
 const seam = @import("input.zig");
@@ -638,12 +640,10 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
     const partial = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.partial", .{name}) });
     try std.Io.Dir.cwd().deleteTree(io, work);
     try std.Io.Dir.cwd().deleteTree(io, partial);
-    try std.Io.Dir.cwd().createDirPath(io, try std.Io.Dir.path.join(c.a, &.{ work, "git" }));
+    try std.Io.Dir.cwd().createDirPath(io, work);
     c.report("held git: building {s} (zlib {s}, LibreSSL {s}, nghttp2 {s}, curl {s}, zig cc -target {s})\n", .{ name, sources.zlib, sources.libressl, sources.nghttp2, sources.curl, p.zig });
     const tarball = try fetchChecked(c, try tarballUrl(c.a, held.version), held.sha256);
-    const archive = try std.Io.Dir.path.join(c.a, &.{ work, "git.tar.xz" });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = tarball });
-    try run(c, environ, work, &.{ "tar", "-xf", archive, "-C", "git", "--strip-components=1" });
+    try unpackRelease(c, tarball, held.version, work);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ work, "git", "config.mak" }), .data = git_config });
     // The pinned sources are read-only: each is copied to be built. A build names them as they
     // sit in the package (`./zig-pkg/<hash>`), and the copy runs in the work directory, so each
@@ -695,6 +695,33 @@ fn exists(io: std.Io, path: []const u8) !bool {
         else => |e| return e,
     };
     return true;
+}
+
+/// The largest xz dictionary a release tarball may use: `xz -9`'s, 64 MiB.
+const xz_dictionary_max: u64 = 64 << 20;
+
+/// git's release tarball `tarball` (an xz tar of the one directory `git-<version>`) written under
+/// `work` as `git`, by hold's extraction: each name and link kept inside, no device, each mode
+/// as its `data` mode leaves it, the archive's times kept for make.
+fn unpackRelease(c: *src.Context, tarball: []const u8, version: []const u8, work: []const u8) !void {
+    var input: std.Io.Reader = .fixed(tarball);
+    var xz_buffer: [16 * 1024]u8 = undefined;
+    var xz: warp.xz.Decompress.Reader = .init(c.a, &input, &xz_buffer, warp.xz.Decompress.windowLength(xz_dictionary_max), .{});
+    defer xz.deinit();
+    var buffer: [16 * 1024]u8 = undefined;
+    var tar: hold.tar.Reader = .init(c.a, &xz.interface, &buffer, .{});
+    defer tar.deinit();
+    var dir = try std.Io.Dir.cwd().openDir(c.io, work, .{});
+    defer dir.close(c.io);
+    _ = try hold.extract(c.io, c.a, dir, .{ .tar = &tar }, .{});
+    const top = try c.a.print("git-{s}", .{version});
+    std.Io.Dir.rename(dir, top, dir, "git", c.io) catch |err| switch (err) {
+        error.FileNotFound => {
+            c.fail("held git: git-{s}.tar.xz holds no directory {s} at its top", .{ version, top });
+            return error.CheckFailed;
+        },
+        else => |e| return e,
+    };
 }
 
 fn run(c: *src.Context, environ: *const std.process.Environ.Map, cwd: []const u8, argv: []const []const u8) !void {
@@ -1124,4 +1151,46 @@ test "git's build takes no directory of the host's: its defaults' /usr/local is 
     const vars = try gitMake(arena.allocator(), p, .{ .zig = "zig", .zlib = "", .libressl = "", .nghttp2 = "", .curl = "" }, "/prefix", "/out");
     for (vars) |v| if (std.mem.eql(u8, v, "HOMEBREW_PREFIX=")) return;
     return error.HomebrewPrefixKept;
+}
+
+/// An xz tar of `entries`, each a name, its bytes and its mode.
+fn xzTar(a: std.mem.Allocator, entries: []const struct { []const u8, []const u8, u32 }) ![]const u8 {
+    var tarred: std.Io.Writer.Allocating = .init(a);
+    var tar: std.tar.Writer = .{ .underlying_writer = &tarred.writer };
+    for (entries) |entry| try tar.writeFileBytes(entry[0], entry[1], .{ .mode = entry[2] });
+    try tar.finishPedantically();
+    var compressed: std.Io.Writer.Allocating = .init(a);
+    var state: warp.xz.Compress = try .init(a, .{});
+    defer state.deinit();
+    var buffer: [4096]u8 = undefined;
+    var writer: warp.xz.Compress.Writer = .init(&state, &compressed.writer, &buffer);
+    try writer.interface.writeAll(tarred.written());
+    try writer.finish();
+    return compressed.written();
+}
+
+test "git's release tarball is written by hold as `git` under the work directory, each program executable; one that leads out writes nothing there" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = a, .io = io };
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const work = try std.Io.Dir.path.join(a, &.{ root, "work" });
+    try tmp.dir.createDirPath(io, "work");
+    const tarball = try xzTar(a, &.{
+        .{ "git-9.9.9/configure", "#!/bin/sh\n", 0o755 },
+        .{ "git-9.9.9/t/README", "tests\n", 0o644 },
+    });
+    try unpackRelease(&c, tarball, "9.9.9", work);
+    try std.testing.expectEqualStrings("tests\n", try tmp.dir.readFileAlloc(io, "work/git/t/README", a, .limited(64)));
+    if (comptime std.Io.File.Permissions.has_executable_bit)
+        try std.testing.expect((try tmp.dir.statFile(io, "work/git/configure", .{})).permissions.toMode() & 0o100 != 0);
+    // A name that climbs out of the work directory is refused, and nothing is written outside it.
+    try tmp.dir.createDirPath(io, "work2");
+    const out = try xzTar(a, &.{.{ "git-9.9.9/../../escaped", "out\n", 0o644 }});
+    try std.testing.expectError(error.UnsafeName, unpackRelease(&c, out, "9.9.9", try std.Io.Dir.path.join(a, &.{ root, "work2" })));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "escaped", .{}));
 }

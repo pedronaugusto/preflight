@@ -9,6 +9,7 @@
 //! Std alone: run with `zig run` before any of preflight's programs can be, and before
 //! any of its dependencies is fetched.
 const std = @import("std");
+const tar_files = @import("tar_files.zig");
 const toolchain_name = @import("toolchain_name.zig");
 
 const usage = "carry: usage: pack <dir> <out> | release <bin> <runner> <into> | unpack <tar> <into> [--path]";
@@ -29,7 +30,10 @@ pub fn main(init: std.process.Init) !void {
         const count = packNamed(io, a, cwd, from, out, label.runner.programs()) catch |err| fail("carry: {s}'s programs ({s}) could not be packed into {s}: {t}\n", .{ from, try std.mem.join(a, ", ", label.runner.programs()), out, err });
         try say(io, "carry: {s}: {d} programs of {s}\n", .{ out, count, from });
     } else if (std.mem.eql(u8, args[1], "unpack") and (args.len == 4 or (args.len == 5 and std.mem.eql(u8, args[4], "--path")))) {
-        unpack(io, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be unpacked into {s}: {t}\n", .{ args[2], args[3], err });
+        switch (unpack(io, a, cwd, args[2], args[3]) catch |err| fail("carry: {s} could not be unpacked into {s}: {t}\n", .{ args[2], args[3], err })) {
+            .written => {},
+            .refused => |name| fail("carry: {s} holds `{s}`, which is no plain file under {s}: refused, nothing unpacked\n", .{ args[2], name, args[3] }),
+        }
         if (args.len == 5) {
             const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], toolchain_name.Runner.host.directory() }), a);
             const path = init.environ_map.get("GITHUB_PATH") orelse fail("carry: --path writes GITHUB_PATH, and the job has none\n", .{});
@@ -101,16 +105,13 @@ fn lessThan(_: void, l: []const u8, r: []const u8) bool {
     return std.mem.lessThan(u8, l, r);
 }
 
-/// The tar `archive` unpacked into `into`, each program executable as it was packed.
-pub fn unpack(io: std.Io, dir: std.Io.Dir, archive: []const u8, into: []const u8) !void {
-    const file = try dir.openFile(io, archive, .{});
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var reader = file.reader(io, &buffer);
+/// The tar `archive` (`pack`'s) unpacked into `into`, each program executable as it was
+/// packed; `tar_files.files` says what of it is refused.
+pub fn unpack(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, archive: []const u8, into: []const u8) !tar_files.Files {
     try dir.createDirPath(io, into);
     var target = try dir.openDir(io, into, .{});
     defer target.close(io);
-    try std.tar.extract(io, target, &reader.interface, .{ .mode_mode = .executable_bit_only });
+    return tar_files.files(io, a, dir, archive, target, .{});
 }
 
 fn append(io: std.Io, path: []const u8, text: []const u8) !void {

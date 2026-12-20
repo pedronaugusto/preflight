@@ -9,6 +9,7 @@
 //! preflight's dependencies is fetched, and `generate` records with the same names here.
 const std = @import("std");
 const Io = std.Io;
+const tar_files = @import("../tar_files.zig");
 const input = @import("toolchain/input.zig");
 const toolchain_name = @import("../toolchain_name.zig");
 
@@ -138,28 +139,18 @@ pub const Unpacked = union(enum) { programs, stray: []const u8 };
 /// asset holds each program 0755), so a program taken from it ran as no program at all
 /// (parallax's pinned job 155708443687: `.preflight-bin/linux/preflight: Permission denied`);
 /// the mode is given here, and only to the runner's programs (`toolchain_name.Runner.programs`),
-/// the asset's whole content (`carry release`): an entry that is none of them is refused,
-/// `.stray`, and gains nothing.
+/// the asset's whole content (`carry release`). Each entry is checked before any is written
+/// (`tar_files.files`): one that is none of them, a link or a directory among them, is refused,
+/// `.stray`, and nothing of the asset is written.
 pub fn unpack(io: Io, a: std.mem.Allocator, cache: []const u8, hash: []const u8, into: []const u8, runner: toolchain_name.Runner) !Unpacked {
     const kept = try std.Io.Dir.path.join(a, &.{ cache, "p", try a.print("{s}.tar.gz", .{hash}) });
-    const file = try Io.Dir.cwd().openFile(io, kept, .{});
-    defer file.close(io);
-    var read_buffer: [64 * 1024]u8 = undefined;
-    var reader = file.reader(io, &read_buffer);
-    const window = try a.alloc(u8, std.compress.flate.max_window_len);
-    var gzip: std.compress.flate.Decompress = .init(&reader.interface, .gzip, window);
     try Io.Dir.cwd().createDirPath(io, into);
-    var dir = try Io.Dir.cwd().openDir(io, into, .{ .iterate = true });
+    var dir = try Io.Dir.cwd().openDir(io, into, .{});
     defer dir.close(io);
-    try std.tar.extract(io, dir, &gzip.reader, .{ .strip_components = 1 });
-    var names: std.ArrayList([]const u8) = .empty;
-    var entries = dir.iterate();
-    while (try entries.next(io)) |entry| {
-        if (entry.kind != .file or !runner.holds(entry.name)) return .{ .stray = try a.dupe(u8, entry.name) };
-        try names.append(a, try a.dupe(u8, entry.name));
-    }
-    if (comptime Io.File.Permissions.has_executable_bit) for (names.items) |name| try dir.setFilePermissions(io, name, .executable_file, .{});
-    return .programs;
+    return switch (try tar_files.files(io, a, Io.Dir.cwd(), kept, dir, .{ .gzip = true, .top = hash, .programs_of = runner })) {
+        .written => .programs,
+        .refused => |name| .{ .stray = name },
+    };
 }
 
 test "an asset is named by its runner and found under its release's tag" {

@@ -1119,7 +1119,13 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    configuration, so the hosted runs check the package with the preflight it pins (the
    lint checks this too, in a git work tree, so a stale caller fails the local gate and
    the ci tier before a push, not first at a release);
-2. the manifest's `.version` is the CHANGELOG's newest release;
+2. the manifest's `.version` is the CHANGELOG's newest release, and each release the last
+   `v*` tag recorded is as the tag recorded it: every `## [X.Y.Z]` section of the CHANGELOG at
+   that tag, heading and body, is the one now, so an entry written after a release goes under
+   `[Unreleased]`, never into a section a Release already says (a rebase across a release's cut
+   can move one there). A package with no tag has nothing to compare; where git cannot say (a
+   tag that held no CHANGELOG, git failing) the check compares nothing and reports so, with
+   git's reason;
 3. the CHANGELOG says what the public API changed since the last `v*` tag: a change to the
    surface needs an entry in `[Unreleased]` or in a release made since, and a removed or
    changed public declaration of a module the package exports (`b.addModule`), or of its

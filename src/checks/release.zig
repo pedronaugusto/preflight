@@ -127,6 +127,76 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
     if (added.len != 0) c.fail("CHANGELOG.md: since {s} the package added these public declarations or changed these constants, and [Unreleased] names nothing; say what they are under ### Added or ### Changed:{s}", .{ tag, try listed(c.a, added) });
 }
 
+/// Each release the newest tag recorded is as the tag recorded it: every `## [X.Y.Z]` section
+/// of `CHANGELOG.md` at that tag, heading and body, is the one here. A released section is what
+/// its Release says, so what changes after the tag goes under `[Unreleased]` (a rebase across
+/// preflight's 0.21.1 cut put the next release's entries in 0.21.1's section, and nothing
+/// failed). A package with no tag, or one below the repository's top, has no release to keep.
+/// Where git cannot say (a tag that held no CHANGELOG, git failing), nothing is compared and
+/// the report says so, with what git said: never a pass with nothing said.
+pub fn releasesKept(c: *src.Context) !void {
+    if (!try c.exists("CHANGELOG.md")) return;
+    const prefix = try gitTold(c, &.{ "git", "rev-parse", "--show-prefix" }) orelse return;
+    if (prefix.len != 0) return;
+    const tag = newestOf(try gitTold(c, &.{ "git", "tag", "--list", "--merged", "HEAD", "v*" }) orelse return) orelse return;
+    const then = try gitTold(c, &.{ "git", "show", try c.a.print("{s}:CHANGELOG.md", .{tag.name}) }) orelse return;
+    const now = try c.read("CHANGELOG.md");
+    var releases = releasesOf(then);
+    while (releases.next()) |version| {
+        const was = headingOf(then, version).?;
+        const is = headingOf(now, version) orelse {
+            c.fail("CHANGELOG.md: release {f}'s section, which tag {s} records, is gone; a released section stays as its tag recorded it", .{ version, tag.name });
+            continue;
+        };
+        const same = std.mem.eql(u8, was.text, is.text) and std.mem.eql(u8, changelog.released(then, version).?, changelog.released(now, version).?);
+        if (!same) c.fail("CHANGELOG.md:{d}: release {f}'s section is not the text tag {s} records; a released section is what its Release says, so restore it (`git show {s}:CHANGELOG.md`) and put what changed since under [Unreleased]", .{ is.line, version, tag.name, tag.name });
+    }
+}
+
+/// What git wrote, trimmed, when it succeeded; null otherwise, reported as the released
+/// sections not compared, with what git said.
+fn gitTold(c: *src.Context, argv: []const []const u8) !?[]const u8 {
+    const result = git(c.*, argv) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => {
+            c.report("CHANGELOG.md: released sections not compared with their tag: {s} did not run: {t}\n", .{ try std.mem.join(c.a, " ", argv), err });
+            return null;
+        },
+    };
+    if (succeeded(result)) return std.mem.trim(u8, result.stdout, " \r\n");
+    c.report("CHANGELOG.md: released sections not compared with their tag: {s}: {s}\n", .{ try std.mem.join(c.a, " ", argv), std.mem.trim(u8, result.stderr, " \r\n") });
+    return null;
+}
+
+const Tag = struct { name: []const u8, version: std.SemanticVersion };
+
+/// The newest release tag (`v<version>`) of `names`, one a line, as `git tag --list` writes them.
+fn newestOf(names: []const u8) ?Tag {
+    var newest: ?Tag = null;
+    var tags = std.mem.splitScalar(u8, names, '\n');
+    while (tags.next()) |line| {
+        const name = std.mem.trim(u8, line, " \r");
+        if (!std.mem.startsWith(u8, name, "v")) continue;
+        const version = changelog.parseVersion(name["v".len..]) orelse continue;
+        if (newest == null or version.order(newest.?.version) == .gt) newest = .{ .name = name, .version = version };
+    }
+    return newest;
+}
+
+/// Release `version`'s heading in `text` (`## [X.Y.Z] - <date>`) and its line, from 1.
+fn headingOf(text: []const u8, version: std.SemanticVersion) ?struct { text: []const u8, line: usize } {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    while (lines.next()) |line| {
+        number += 1;
+        if (!std.mem.startsWith(u8, line, "## [")) continue;
+        const end = std.mem.findScalar(u8, line, ']') orelse continue;
+        const found = changelog.parseVersion(line["## [".len..end]) orelse continue;
+        if (found.order(version) == .eq) return .{ .text = std.mem.trimEnd(u8, line, " \t\r"), .line = number };
+    }
+    return null;
+}
+
 /// The entries under `### Breaking` and `### Removed` in `[Unreleased]` and in each release
 /// newer than `since`, as one text.
 fn breakingSince(a: std.mem.Allocator, text: []const u8, since: ?std.SemanticVersion) ![]const u8 {
@@ -279,19 +349,11 @@ pub fn lastTag(c: *src.Context, text: []const u8) !?[]const u8 {
         c.fail("git: this clone is shallow, so the last release tag may be missing from its history: fetch it whole (`git fetch --unshallow`)", .{});
         return error.HistoryUnreadable;
     }
-    var newest: ?struct { name: []const u8, version: std.SemanticVersion } = null;
     // The `v*` tags are the releases of the package at the repository's top: one below it (a
     // sample, a fixture) has none of its own.
     const below = (try must(c, &.{ "git", "rev-parse", "--show-prefix" })).len != 0;
-    var tags = std.mem.splitScalar(u8, if (below) "" else try must(c, &.{ "git", "tag", "--list", "--merged", "HEAD", "v*" }), '\n');
-    while (tags.next()) |line| {
-        const name = std.mem.trim(u8, line, " \r");
-        if (!std.mem.startsWith(u8, name, "v")) continue;
-        const version = changelog.parseVersion(name["v".len..]) orelse continue;
-        if (newest == null or version.order(newest.?.version) == .gt) newest = .{ .name = name, .version = version };
-    }
     var releases = releasesOf(text);
-    const tag = newest orelse {
+    const tag = newestOf(if (below) "" else try must(c, &.{ "git", "tag", "--list", "--merged", "HEAD", "v*" })) orelse {
         const named = releases.next() orelse return null;
         // The commit that makes the first release, before its tag: Unreleased empty, one release.
         var problem: changelog.Problem = .{ .line = 0, .what = "" };
@@ -795,4 +857,51 @@ test "a shallow clone and a failing git are errors, never a surface compared wit
     var unconfigured: Builds = .{};
     try std.testing.expectError(error.HistoryUnreadable, surfaceSince(&c, "v9.9.9", &package_modules, &unconfigured));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
+}
+
+test "a released section stays as its tag recorded it; [Unreleased] and a release cut since may change" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
+    defer f.deinit();
+    const kept = "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-02-01\n\n### Added\n\n- New.\n\n## [0.1.0] - 2026-01-01\n\n- First.\n\n[Unreleased]: https://github.com/o/r/compare/v0.2.0...HEAD\n[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0\n[0.1.0]: https://github.com/o/r/releases/tag/v0.1.0\n";
+    try f.unreleased("### Added\n\n- New.\n");
+    var c = f.context();
+    try releasesKept(&c);
+    try f.write("CHANGELOG.md", kept);
+    try releasesKept(&c);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    // The next release's entries put under the tagged one, as a rebase across its cut did.
+    try f.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- First.\n\n### Added\n\n- New.\n\n[Unreleased]: https://github.com/o/r/compare/v0.1.0...HEAD\n[0.1.0]: https://github.com/o/r/releases/tag/v0.1.0\n");
+    try releasesKept(&c);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "CHANGELOG.md:5: release 0.1.0's section is not the text tag v0.1.0 records") != null);
+    // Its date changed.
+    try f.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-02\n\n- First.\n");
+    try releasesKept(&c);
+    try std.testing.expectEqual(@as(usize, 2), c.errors);
+    // Its section gone.
+    try f.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n");
+    try releasesKept(&c);
+    try std.testing.expectEqual(@as(usize, 3), c.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "release 0.1.0's section, which tag v0.1.0 records, is gone") != null);
+}
+
+test "with no tag nothing is compared, said nothing; a tag that held no CHANGELOG is said, with git's reason" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.0");
+    defer f.deinit();
+    try f.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-09\n\n- Other.\n");
+    var c = f.context();
+    try releasesKept(&c);
+    try std.testing.expectEqualStrings("", f.held.written());
+    try f.git(&.{ "rm", "-q", "-f", "CHANGELOG.md" });
+    try f.commit("No changelog");
+    try f.git(&.{ "tag", "v0.1.0" });
+    try f.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-09\n\n- Other.\n");
+    try releasesKept(&c);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    // Said, with git's reason: nothing passes unsaid.
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "CHANGELOG.md: released sections not compared with their tag: git show v0.1.0:CHANGELOG.md: ") != null);
 }

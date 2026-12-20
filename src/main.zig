@@ -286,6 +286,7 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
     };
     if (checks.release.held(c, src.policy(try c.options("ci/preflight.json")))) {
         try checks.release.versionAgrees(c);
+        try checks.release.releasesKept(c);
         var builds: checks.release.Builds = .{ .c = c, .configure = configuredModules };
         try checks.release.changelogNamesChanges(c, try modules(c.a, args.module), &builds);
     }
@@ -727,6 +728,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text:
         timer.end(c.*, log);
         if (c.errors != 0) return;
         timer = stage(c, "changelog");
+        try checks.release.releasesKept(c);
         var builds: checks.release.Builds = .{ .known = build };
         try checks.release.changelogNamesChanges(c, exported, &builds);
         timer.end(c.*, log);

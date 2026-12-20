@@ -173,7 +173,13 @@ pub const Tests = struct {
 
     /// Writes `timed`, its shard this process's, opening the file first where none is.
     pub fn record(tests: *Tests, io: std.Io, timed: Timed) void {
-        if (tests.state == .unopened) tests.opened(io, timed.artifact);
+        if (tests.state == .unopened) {
+            tests.state = .none;
+            if (opened(io, tests.directory, timed.artifact)) |file| {
+                tests.file = file;
+                tests.state = .open;
+            }
+        }
         if (tests.state != .open) return;
         var line = timed;
         line.shard = tests.shard;
@@ -199,26 +205,24 @@ pub const Tests = struct {
         tests.state = .none;
     }
 
-    /// Opens the file of the binary `artifact`'s process in the directory read at its start;
+    /// The file of the binary `artifact`'s process in `directory`, the one read at its start;
     /// none where it cannot be made.
-    fn opened(tests: *Tests, io: std.Io, artifact: []const u8) void {
-        tests.state = .none;
-        var dir = std.Io.Dir.cwd().openDir(io, tests.directory, .{}) catch return;
+    fn opened(io: std.Io, directory: []const u8, artifact: []const u8) ?std.Io.File {
+        var dir = std.Io.Dir.cwd().openDir(io, directory, .{}) catch return null;
         defer dir.close(io);
         var name: [256]u8 = undefined;
         // Several processes of one binary run at once, each worker's and each shard's: the
         // first name free is this one's.
         for (0..1000) |n| {
-            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return;
+            const sub_path = std.mem.print(&name, "{s}-{d}.jsonl", .{ artifact, n }) catch return null;
             if (dir.createFile(io, sub_path, .{ .exclusive = true })) |file| {
-                tests.file = file;
-                tests.state = .open;
-                return;
+                return file;
             } else |err| switch (err) {
                 error.PathAlreadyExists => continue,
-                else => return,
+                else => return null,
             }
         }
+        return null;
     }
 
     pub fn close(tests: *Tests, io: std.Io) void {

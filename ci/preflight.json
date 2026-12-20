@@ -1,4 +1,5 @@
 {
+  "site": {"description": "Shared CI workflows for Zig packages: cached builds, tiered checks, every OS", "category": "development", "license": "MIT"},
   "policy": "family",
   "sources": [
     "src"

@@ -1515,8 +1515,9 @@ pub fn optionsBudget(tier: Tier) u64 {
 }
 
 /// What an options job spends outside the compile of its values (`optionsBudget`): its steps
-/// before its build, 142 s in glint's scheduled ci job 156706048833 (relic's 95 in
-/// 155131331750), 150 here; the 180 s its watchdog leaves the steps after its build where the
+/// before its build, 142 s in glint's scheduled ci job 156706048833, cold (its Maker, Zig's
+/// products, its compile and its tools restored none; its fetched packages came back), relic's
+/// 95 in 155131331750, 150 here; the 180 s its watchdog leaves the steps after its build where the
 /// job saves its caches (`watchdog.after_tests_s`), as every job of a run on the default branch
 /// does, a push's or a schedule's; and 15 s of the build after its last value (relic's 11).
 /// Sized from relic's job off the default branch, whose watchdog left 56 s, it was 180, and

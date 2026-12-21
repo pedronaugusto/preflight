@@ -142,7 +142,7 @@ pub const Fake = struct {
         try env.put("GITHUB_OUTPUT", output);
         try env.put("GH_TOKEN", "t");
         const api = try gpa.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()});
-        const argv = try std.mem.concat(gpa, []const u8, &.{ &.{ try program(gpa, test_options.published_fetch), name, ".preflight-bin", "--api", api }, extra });
+        const argv = try std.mem.concat(gpa, []const u8, &.{ &.{ try program(gpa, test_options.published_fetch), name, "abc", ".preflight-bin", "--api", api }, extra });
         const ran = try seam.build(gpa, io, .{ .argv = argv, .cwd = .{ .path = root }, .environ_map = &env });
         serving.join();
         return .{ ran, try seam.file(io, std.Io.Dir.cwd(), output, gpa, .record), seen.items };
@@ -166,7 +166,10 @@ test "the toolchain job takes preflight's newest unexpired toolchain of the comm
     var writer: hold.zip.Writer = .init(a, &zip.writer, .{});
     try writer.add(.{ .entry = .{ .name = "toolchain.tar" }, .method = .stored }, try seam.file(io, tmp.dir, "toolchain.tar", a, .program));
     try writer.finish("");
-    const listing = "{\"total_count\":2,\"artifacts\":[{\"id\":5,\"name\":\"toolchain-abc-linux\",\"expired\":true},{\"id\":7,\"name\":\"toolchain-abc-linux\",\"expired\":false}]}";
+    // Listed first and not taken: one of another repository's code, one of another commit, one
+    // that names no run, and an expired one.
+    const refused = "{\"id\":9,\"name\":\"toolchain-abc-linux\",\"expired\":false,\"workflow_run\":{\"id\":2,\"repository_id\":3,\"head_repository_id\":4,\"head_sha\":\"abc\"}},{\"id\":8,\"name\":\"toolchain-abc-linux\",\"expired\":false,\"workflow_run\":{\"id\":3,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abd\"}},{\"id\":6,\"name\":\"toolchain-abc-linux\",\"expired\":false},{\"id\":5,\"name\":\"toolchain-abc-linux\",\"expired\":true,\"workflow_run\":{\"id\":1,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abc\"}}";
+    const listing = "{\"total_count\":5,\"artifacts\":[" ++ refused ++ ",{\"id\":7,\"name\":\"toolchain-abc-linux\",\"expired\":false,\"workflow_run\":{\"id\":1,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abc\"}}]}";
     {
         const ran, const output, const seen = try Fake.take(a, root, &.{
             .{ .status = "200 OK", .body = listing },
@@ -185,9 +188,9 @@ test "the toolchain job takes preflight's newest unexpired toolchain of the comm
         for ([_][]const u8{ "preflight", "bay" }) |name| try std.testing.expect(try executable(tmp.dir, try std.Io.Dir.path.join(a, &.{ ".preflight-bin", runner, name })));
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin/.published", .{}));
     }
-    // None unexpired: nothing taken and nothing left, so the job builds it.
+    // None of its own unexpired: nothing taken and nothing left, so the job builds it.
     {
-        const ran, const output, _ = try Fake.take(a, root, &.{.{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":5,\"expired\":true}]}" }});
+        const ran, const output, _ = try Fake.take(a, root, &.{.{ .status = "200 OK", .body = "{\"total_count\":4,\"artifacts\":[" ++ refused ++ "]}" }});
         try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
         try std.testing.expectEqualStrings("found=false\n", output);
         // Said as what it is, and not as a failure to take one.
@@ -220,7 +223,7 @@ test "a toolchain job joins the Maker preflight's run compiled on its runner kin
     try writer.finish("");
     {
         const ran, const output, _ = try Fake.takeNamed(a, root, &.{
-            .{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":9,\"expired\":false}]}" },
+            .{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":9,\"expired\":false,\"workflow_run\":{\"id\":1,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abc\"}}]}" },
             .{ .status = "302 Found", .body = "", .location = "/blob/9" },
             .{ .status = "200 OK", .body = zip.written() },
         }, "zig-maker-abc-linux", &.{"--keep"});

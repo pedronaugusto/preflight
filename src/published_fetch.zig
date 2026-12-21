@@ -1,8 +1,9 @@
-//! `<name> <into> [--api BASE] [--keep]`: the toolchain job takes the toolchain preflight's own
+//! `<name> <commit> <into> [--api BASE] [--keep]`: the toolchain job takes the toolchain preflight's own
 //! run built for the pinned commit and runner, kept ninety days as the artifact `name`; with
 //! `--keep`, what is published to join a toolchain already in `into` (the Maker preflight's run
 //! compiled on the runner's own kind, `zig-maker-<commit>-<runner>`), which a miss leaves as it was. It asks
-//! GitHub's API for the newest unexpired artifact of that name (GH_TOKEN), downloads its zip,
+//! GitHub's API for the newest unexpired artifact of that name (GH_TOKEN) that a run of
+//! preflight's own code at `commit` uploaded, downloads its zip,
 //! and unpacks the toolchain's tar it holds (`carry.zig`) into `into`, each program
 //! executable. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
 //! else `found=false`: none published, or none readable, which the job then builds. Std
@@ -10,7 +11,7 @@
 const std = @import("std");
 const carry = @import("carry.zig");
 
-const usage = "published-fetch: usage: <name> <into> [--api BASE] [--keep]";
+const usage = "published-fetch: usage: <name> <commit> <into> [--api BASE] [--keep]";
 const repository = "pedronaugusto/preflight";
 /// The archive an artifact of preflight's run holds: the toolchain's, or a Maker's laid out under
 /// the runner's directory as the toolchain is.
@@ -20,12 +21,13 @@ pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(a);
-    if (args.len < 3) fail("{s}\n", .{usage});
+    if (args.len < 4) fail("{s}\n", .{usage});
     const name = args[1];
-    const into = args[2];
+    const commit = args[2];
+    const into = args[3];
     var api: []const u8 = "https://api.github.com";
     var keep = false;
-    var index: usize = 3;
+    var index: usize = 4;
     while (index < args.len) : (index += 1) {
         if (std.mem.eql(u8, args[index], "--keep")) {
             keep = true;
@@ -37,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
     const output = init.environ_map.get("GITHUB_OUTPUT") orelse fail("published-fetch: the step has no GITHUB_OUTPUT\n", .{});
     const token = init.environ_map.get("GH_TOKEN") orelse fail("published-fetch: GH_TOKEN names no token\n", .{});
     const otherwise = if (keep) "; the jobs compile their own" else "; building it";
-    const found = take(io, a, api, token, name, into, otherwise) catch |err| blk: {
+    const found = take(io, a, api, token, name, commit, into, otherwise) catch |err| blk: {
         std.debug.print("published-fetch: {s} could not be taken ({t}){s}\n", .{ name, err, otherwise });
         break :blk false;
     };
@@ -45,10 +47,25 @@ pub fn main(init: std.process.Init) !void {
     try append(io, output, if (found) "found=true\n" else "found=false\n");
 }
 
-const Listing = struct { artifacts: []const struct { id: u64, expired: bool } };
+const Listing = struct { artifacts: []const Artifact };
+const Artifact = struct {
+    id: u64,
+    expired: bool,
+    workflow_run: ?struct { repository_id: ?u64 = null, head_repository_id: ?u64 = null, head_sha: ?[]const u8 = null } = null,
 
-/// Whether the newest unexpired artifact `name` was taken into `into`.
-fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, into: []const u8, otherwise: []const u8) !bool {
+    /// Whether a run of the repository's own code at `commit` uploaded it (checks/github.zig's
+    /// `ownRun`, which this program, std alone, cannot import). A run that does not say is refused.
+    fn own(artifact: Artifact, commit: []const u8) bool {
+        const made = artifact.workflow_run orelse return false;
+        const repository_id = made.repository_id orelse return false;
+        const head = made.head_repository_id orelse return false;
+        return repository_id == head and std.mem.eql(u8, made.head_sha orelse return false, commit);
+    }
+};
+
+/// Whether the newest unexpired artifact `name` of preflight's own run at `commit` was taken into
+/// `into`.
+fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, commit: []const u8, into: []const u8, otherwise: []const u8) !bool {
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
     const authorization = try a.print("Bearer {s}", .{token});
@@ -56,7 +73,7 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
     const body = try get(&client, a, listing_url, authorization);
     const listing = try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true });
     const id = for (listing.artifacts) |artifact| {
-        if (!artifact.expired) break artifact.id;
+        if (!artifact.expired and artifact.own(commit)) break artifact.id;
     } else {
         std.debug.print("published-fetch: no published {s}{s}\n", .{ name, otherwise });
         return false;

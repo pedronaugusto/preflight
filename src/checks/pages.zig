@@ -15,6 +15,7 @@ const hold = @import("hold");
 const warp = @import("warp");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const github = @import("github.zig");
 const coverage = @import("coverage.zig");
 const manifest = @import("manifest.zig");
 const release_data = @import("release/data.zig");
@@ -351,23 +352,19 @@ fn latestDocs(c: *src.Context, repository: []const u8, input: []const u8) !void 
 }
 
 /// The last nightly's coverage summary and its `coverage.json` into `into`: the newest
-/// unexpired `coverage_artifact` of `repository`, through `gh api`; none where no nightly left
-/// one.
+/// unexpired `coverage_artifact` a run of `repository`'s own code uploaded (`github.ownRun`),
+/// through `gh api`; none where no nightly left one.
 fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir) !void {
     const a = c.a;
-    const listed = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=1", .{ repository, coverage_artifact }) }, .environ_map = c.environ_map }, .listing);
+    const listed = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repository, coverage_artifact }) }, .environ_map = c.environ_map }, .listing);
     if (!@import("conduit").succeeded(listed.term)) {
         c.report("pages: no coverage from a nightly ({s})\n", .{std.mem.trim(u8, listed.stderr, " \n")});
         return;
     }
-    const value = try src.parseValue(a, listed.stdout);
-    const artifacts = try src.items(src.get(value, "artifacts"));
-    const expired: src.Value = if (artifacts.len == 0) .null_value else src.get(artifacts[0], "expired");
-    if (artifacts.len == 0 or (expired == .boolean and expired.boolean)) {
+    const id = try newestOwn(try src.parseValue(a, listed.stdout)) orelse {
         c.report("pages: no coverage from a nightly: none kept\n", .{});
         return;
-    }
-    const id = src.integer(src.get(artifacts[0], "id")) orelse return error.InvalidArtifactListing;
+    };
     const zipped = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts/{d}/zip", .{ repository, id }) }, .environ_map = c.environ_map }, .archive);
     if (!@import("conduit").succeeded(zipped.term)) {
         c.report("pages: the last nightly's coverage was not fetched ({s})\n", .{std.mem.trim(u8, zipped.stderr, " \n")});
@@ -389,6 +386,30 @@ fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir) !void
         if (std.mem.eql(u8, name, coverage_summary)) summary = true;
     }
     if (!summary) c.report("pages: the last nightly's coverage artifact holds no {s}\n", .{coverage_summary});
+}
+
+/// The id of the newest artifact in GitHub's answer `listing`, which lists the newest first, that
+/// is kept and that a run of the repository's own code uploaded; null where none is.
+fn newestOwn(listing: src.Value) !?i64 {
+    for (try src.items(src.get(listing, "artifacts"))) |artifact| {
+        const expired = src.get(artifact, "expired");
+        if (expired == .boolean and expired.boolean) continue;
+        if (!github.ownRun(artifact, null)) continue;
+        return src.integer(src.get(artifact, "id")) orelse error.InvalidArtifactListing;
+    }
+    return null;
+}
+
+test "the site's coverage is the newest kept one a run of the repository's own code uploaded" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const foreign = "{\"id\":9,\"expired\":false,\"workflow_run\":{\"id\":90,\"repository_id\":1,\"head_repository_id\":2,\"head_sha\":\"0f1e\"}}";
+    const expired = "{\"id\":8,\"expired\":true,\"workflow_run\":{\"id\":80,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}";
+    const own = "{\"id\":7,\"expired\":false,\"workflow_run\":{\"id\":70,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}";
+    try std.testing.expectEqual(@as(?i64, 7), try newestOwn(try src.parseValue(a, "{\"artifacts\":[" ++ foreign ++ "," ++ expired ++ "," ++ own ++ "]}")));
+    try std.testing.expectEqual(@as(?i64, null), try newestOwn(try src.parseValue(a, "{\"artifacts\":[" ++ foreign ++ "," ++ expired ++ "]}")));
+    try std.testing.expectEqual(@as(?i64, null), try newestOwn(try src.parseValue(a, "{\"artifacts\":[]}")));
 }
 
 // --- The pages ------------------------------------------------------------------------------

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- An artifact is taken only from a run of the repository's own code, at the commit asked: the toolchain and the Makers a member's job takes from preflight's run, at the pinned commit; `preflight attest`'s proof, at the tag's commit; and the last coverage a release's site takes, from the repository's own newest run. A run that does not say where its code came from is refused, and the job goes on as where none was published.
+
 ### Changed
 
 - preflight's own release run alone compiles the Makers it publishes for its members (`zig-maker-<commit>-<runner>` and the `-copy-<n>`), as members pin released preflights. Its ci and nightly runs compiled them too, 13 of a landing's 27 jobs and 15 of a nightly's 42, a macOS runner in each. A package pinned to a preflight commit that had no release run compiles its own Maker in each job, as one pinned past the artifacts' ninety days does.

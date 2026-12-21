@@ -65,7 +65,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         NAME: toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}
-      run: zig run .preflight/src/published_fetch.zig -- "$NAME" .preflight-bin
+        COMMIT: ${{ inputs.preflight-ref }}
+      run: zig run .preflight/src/published_fetch.zig -- "$NAME" "$COMMIT" .preflight-bin
     # The packages that build asks for, fetched first with each try bounded and a failed one made
     # again, so the build never goes to the network: one DNS miss in Zig's own fetch ended
     # shuttle's nightly 49518400517, its four other toolchains cancelled with it.
@@ -97,7 +98,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}
-      run: zig run .preflight/src/published_fetch.zig -- "$NAME" .preflight-bin --keep
+        COMMIT: ${{ inputs.preflight-ref }}
+      run: zig run .preflight/src/published_fetch.zig -- "$NAME" "$COMMIT" .preflight-bin --keep
     # Kept for the run's jobs (the prebuilt action) and the next run of this commit and runner,
     # with the Maker where one was published; and again with it, where this run took the Maker
     # into a toolchain kept without one.
@@ -136,7 +138,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}
-      run: for copy in 2 3 4 5 6; do zig run .preflight/src/published_fetch.zig -- "$NAME-copy-$copy" "$RUNNER_TEMP/preflight-makers/$copy" --keep; done
+        COMMIT: ${{ inputs.preflight-ref }}
+      run: for copy in 2 3 4 5 6; do zig run .preflight/src/published_fetch.zig -- "$NAME-copy-$copy" "$COMMIT" "$RUNNER_TEMP/preflight-makers/$copy" --keep; done
     - uses: ./.preflight/.github/actions/keep-maker
       if: inputs.runner == 'linux' || startsWith(inputs.runner, 'linux-zig-') || inputs.runner == 'windows' || startsWith(inputs.runner, 'windows-zig-')
       with:

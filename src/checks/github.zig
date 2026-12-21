@@ -5,6 +5,7 @@
 //! a private repository. The token goes as the request's authorization header, and the read
 //! follows no redirect, so it never reaches a host it was not given for.
 const std = @import("std");
+const src = @import("source.zig");
 
 /// `url`'s answer, its body written to `body`: GET with `token` as a bearer, asking for
 /// GitHub's JSON.
@@ -20,4 +21,39 @@ pub fn get(a: std.mem.Allocator, client: *std.http.Client, token: []const u8, ur
         .extra_headers = &.{.{ .name = "Accept", .value = "application/vnd.github+json" }},
     });
     return result.status;
+}
+
+/// Whether `artifact`, one GitHub's API lists for a repository, was uploaded by a run of that
+/// repository's own code, at `commit` where one is given: its run's `head_repository_id` is the
+/// `repository_id`, and its `head_sha` the commit. A run that does not say is refused.
+pub fn ownRun(artifact: src.Value, commit: ?[]const u8) bool {
+    const made = src.get(artifact, "workflow_run");
+    const repository = src.integer(src.get(made, "repository_id")) orelse return false;
+    const head = src.integer(src.get(made, "head_repository_id")) orelse return false;
+    if (repository != head) return false;
+    const sha = commit orelse return true;
+    const at = src.get(made, "head_sha");
+    return at == .string and std.mem.eql(u8, at.string, sha);
+}
+
+test "an artifact is the repository's own only where its run says its code is, at the commit asked" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { json: []const u8, own: bool, at_commit: bool };
+    for ([_]Case{
+        .{ .json = "{\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}", .own = true, .at_commit = true },
+        .{ .json = "{\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"beef\"}}", .own = true, .at_commit = false },
+        .{ .json = "{\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1}}", .own = true, .at_commit = false },
+        .{ .json = "{\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":2,\"head_sha\":\"0f1e\"}}", .own = false, .at_commit = false },
+        // A run that names one repository of the two, or neither, and no run at all.
+        .{ .json = "{\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":null,\"head_sha\":\"0f1e\"}}", .own = false, .at_commit = false },
+        .{ .json = "{\"workflow_run\":{\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}", .own = false, .at_commit = false },
+        .{ .json = "{\"workflow_run\":null}", .own = false, .at_commit = false },
+        .{ .json = "{}", .own = false, .at_commit = false },
+    }) |case| {
+        const artifact = try src.parseValue(a, case.json);
+        try std.testing.expectEqual(case.own, ownRun(artifact, null));
+        try std.testing.expectEqual(case.at_commit, ownRun(artifact, "0f1e"));
+    }
 }

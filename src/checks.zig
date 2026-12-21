@@ -57,6 +57,7 @@ test {
     _ = @import("own_options.zig");
     _ = @import("dealt.zig");
     _ = @import("compiling.zig");
+    _ = @import("checks/github.zig");
     _ = @import("checks/counts.zig");
     _ = @import("checks/input.zig");
     _ = @import("vm.zig");

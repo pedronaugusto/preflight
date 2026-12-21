@@ -550,7 +550,8 @@ test "one job builds the checks, and the others take them" {
     const action = try read(arena.allocator(), ".github/actions/toolchain/action.yml");
     try contains(action, "-Dtoolchain-runners=\"$RUNNER\"");
     try contains(action, "key: preflight-toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}");
-    try contains(action, "NAME: toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}");
+    // Taken from preflight's own run at the commit the name carries, and no other's.
+    try contains(action, "        NAME: toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}\n        COMMIT: ${{ inputs.preflight-ref }}\n      run: zig run .preflight/src/published_fetch.zig -- \"$NAME\" \"$COMMIT\" .preflight-bin\n");
     try contains(built, "name: toolchain-${{ inputs.preflight-ref }}-${{ matrix.runner }}");
     // The documentation-only filter runs on the Linux build, in the job after them all.
     try contains(try job(workflow, "pinned"), "preflight skip");
@@ -858,8 +859,8 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // A member's toolchain job joins the published one to the toolchain, before it keeps and
     // packs it, and leaves the toolchain as it is where none is published.
     const toolchain_action = try read(a, ".github/actions/toolchain/action.yml");
-    const joined = std.mem.find(u8, toolchain_action, "      run: zig run .preflight/src/published_fetch.zig -- \"$NAME\" .preflight-bin --keep\n") orelse return error.MissingMakerFetch;
-    try contains(toolchain_action, "        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}\n");
+    const joined = std.mem.find(u8, toolchain_action, "      run: zig run .preflight/src/published_fetch.zig -- \"$NAME\" \"$COMMIT\" .preflight-bin --keep\n") orelse return error.MissingMakerFetch;
+    try contains(toolchain_action, "        NAME: zig-maker-${{ inputs.preflight-ref }}-${{ inputs.runner }}\n        COMMIT: ${{ inputs.preflight-ref }}\n");
     try contains(toolchain_action, "      if: hashFiles('.preflight-bin/*/zig-maker.machine') == ''\n");
     try std.testing.expect(joined < (std.mem.find(u8, toolchain_action, "    - name: Keep the toolchain for the next run of this commit and runner\n") orelse return error.MissingKeep));
     try std.testing.expect(joined < (std.mem.find(u8, toolchain_action, "    - name: Pack the toolchain for the run's jobs\n") orelse return error.MissingPack));

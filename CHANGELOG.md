@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-21
+
 ### Added
 
 - `preflight.toolTarget(b)`: the target a package builds a tool its build runs for, in place of `b.graph.host`, its choice of the target the tool is analyzed for. It is `b.graph.host` in every configuring but the lint's compiled roots, which the lint configures with `-Dci-roots-target` (no other configuring passes it), and there it is x86_64 Linux, so the build makes the tool's module graph for the target glint reads and its sites are decided on every host. There the tool runs only on an x86_64 Linux host: a root whose source it generates is refused by name on any other (`it can't run on this aarch64-macos host`). `b` is the build that calls `addCi` (with bay, `dev`'s). Once Zig's configurer takes its host from the parent process, the lint configures the roots with an x86_64 Linux host and this special case goes.
@@ -13,8 +15,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The lint's types half compiles a test or tool whose target the host chose (`b.graph.host`) only where the host is x86_64 Linux, as before 0.23.0, and makes no module graph again for another target: 0.23.0 compiled it for x86_64 Linux on every host from the graph its build made for the host, and a build that picks its modules by the target failed on an arm64 Mac (warp's tools, whose kernels its build picks by `cpu.arch`: `no module named 'kernels_x86_avx2'`). On any other host the lint names each one it left out in one line, `lint: 1 host-chosen tool root (gen) is typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere`: such a host decides fewer sites than a hosted runner, never others. A package whose tools should be decided on every host (xenoglyph's generator, warp's tools) builds them for `preflight.toolTarget(b)`.
-### Fixed
-
 - An options job's values are planned into the seconds its job leaves them on the default branch: 255 in ci and 855 in the release tier, where 420 and 1020 counted only 180 s outside them. A job of a push or schedule to the default branch saves its caches, and its watchdog leaves the save 180 s, beside the job's 2 to 3 minutes of setup; glint's four 285 to 300 s values, planned into a ci job, met its watchdog 277 s into their build (scheduled ci 50780115901). Values past 255 s now compile in the release tier alone, and `generate` names each.
 
 ## [0.23.2] - 2026-12-20

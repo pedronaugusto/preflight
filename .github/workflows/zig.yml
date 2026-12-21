@@ -194,11 +194,14 @@ jobs:
           retention-days: 90
           overwrite: true
   # Zig's Maker, compiled where it runs: a Maker is native code for the machine that compiles it,
-  # and the toolchain jobs all run on Linux, so preflight's own run compiles one on each runner
-  # kind its tier runs on and keeps it ninety days, `zig-maker-<commit>-<runner>`, beside the
-  # toolchain it publishes. A member's toolchain job takes it into the toolchain (the toolchain
-  # action), and its jobs on the same machine take it from there (the maker action): a macOS
-  # job took the run's Maker 24 times in 24 on e01dad4, an ARM one 17 in 21. No job waits on
+  # and the toolchain jobs all run on Linux, so preflight's own release run compiles one on each
+  # runner kind and keeps it ninety days, `zig-maker-<commit>-<runner>`, beside the toolchain it
+  # publishes. The release run alone: members pin released preflights, and a release's commit has
+  # had one. In the ci and nightly runs too they were 13 of a landing's 27 jobs (50870000632) and
+  # 15 of a nightly's 42 (50697251354), a macOS runner in each, which GitHub gives five of. A
+  # member's toolchain job takes it into the toolchain (the toolchain action), and its jobs on
+  # the same machine take it from there (the maker action): a macOS job took the run's Maker 24
+  # times in 24 on e01dad4, an ARM one 17 in 21. No job waits on
   # this one, a member's least: where none is published, a job compiles its own. The x86_64
   # Linux runners are machines of six CPU models or more (znver4 29%, znver3 23%, graniterapids
   # 23%, znver5 12.5%, emeraldrapids 10%, icelake 2% of 48 jobs in eight member runs of 12-18),
@@ -211,7 +214,7 @@ jobs:
   # six serve about 79%, against 24% for one (3 of 31 took it); a job that misses compiles its
   # own in 99-122 s, and each of the five costs a Windows job of about 2 minutes.
   makers:
-    if: github.repository == 'pedronaugusto/preflight' && contains(fromJSON('["ci","release","nightly"]'), inputs.tier)
+    if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
     needs: toolchain
     name: Zig's Maker to publish (${{ matrix.runner }}${{ matrix.copy != 1 && format(', copy {0}', matrix.copy) || '' }})
     runs-on: ${{ startsWith(matrix.runner, 'linux-arm') && 'ubuntu-24.04-arm' || startsWith(matrix.runner, 'macos-intel') && 'macos-26-intel' || startsWith(matrix.runner, 'macos') && 'macos-latest' || startsWith(matrix.runner, 'windows-arm') && 'windows-11-arm' || startsWith(matrix.runner, 'windows') && 'windows-latest' || 'ubuntu-latest' }}
@@ -220,7 +223,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        runner: ${{ fromJSON(inputs.tier == 'release' && inputs.release-runners || inputs.tier == 'nightly' && inputs.nightly-runners || inputs.ci-runners) }}
+        runner: ${{ fromJSON(inputs.release-runners) }}
         copy: [1]
         # Each a combination of its own: `copy` is the matrix's, so none joins the first.
         include:

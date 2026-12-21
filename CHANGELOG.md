@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- preflight's own release run alone compiles the Makers it publishes for its members (`zig-maker-<commit>-<runner>` and the `-copy-<n>`), as members pin released preflights. Its ci and nightly runs compiled them too, 13 of a landing's 27 jobs and 15 of a nightly's 42, a macOS runner in each. A package pinned to a preflight commit that had no release run compiles its own Maker in each job, as one pinned past the artifacts' ninety days does.
+
 ## [0.23.3] - 2026-12-21
 
 ### Added

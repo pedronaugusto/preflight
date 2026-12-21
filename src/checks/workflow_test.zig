@@ -772,6 +772,11 @@ test "the setup restores the package, product, compile and tool caches, and the 
     try contains(setup, "        key: zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-${{ steps.global.outputs.week }}-${{ steps.maker.outputs.native }}\n        restore-keys: |\n          zig-compiled-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-${{ inputs.compile-key }}-\n");
     try contains(setup, "  compiled-key:\n");
     try contains(setup, "  compiled-hit:\n");
+    // Whether the setup came cold, for its time (`times.Ran.setup_cache`): its Maker compiled
+    // there, and none of the caches it restores back under any key.
+    for ([_][]const u8{ "packages", "products", "compiled", "tools" }) |name| try contains(setup, try a.print("steps.{s}.outputs.cache-matched-key == '' && ", .{name}));
+    try contains(setup, "steps.maker.outputs.compiled == 'true' && ");
+    try contains(try read(a, ".github/workflows/zig.yml"), "          PREFLIGHT_SETUP_CACHE: ${{ steps.setup.outputs.setup-cache }}\n");
     // The compile cache is bounded before its save (`preflight save --compiled`, caches.zig's
     // tests), and only where it did not come back under its own key.
     try contains(save, "        COMPILED: ${{ inputs.compiled-hit != 'true' && inputs.compiled-key || '' }}\n");

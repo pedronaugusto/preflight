@@ -263,7 +263,8 @@ test "a hosted job's deadline is its start and limit, less what it does after it
     try env.put("PREFLIGHT_JOB_TIMEOUT", "20");
     try std.testing.expectEqual(@as(?i64, 1700000000 + 20 * 60 - watchdog.after_tests_s), try watchdog.jobDeadline(&env));
     // What follows the tests holds the caches' save (two minutes) and a minute for the rest:
-    // a job its deadline ended still warms the next run.
+    // a job its deadline ended still warms the next run. The planner sizes every job's work
+    // with it (checks/matrix.zig's `save_seconds`, 180): a change here is one there.
     try std.testing.expectEqual(@as(i64, 180), watchdog.after_tests_s);
     // A job that saves nothing after its tests keeps a minute for its steps' ends.
     try env.put("PREFLIGHT_SAVES", "false");

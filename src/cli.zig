@@ -32,6 +32,7 @@ pub const Cli = struct {
         held_git: HeldGit,
         held_git_pin: HeldGitPin,
         pin: Pin,
+        measured: Measured,
         unsharded: Unsharded,
         test_arguments: TestArguments,
         counts: Counts,
@@ -235,6 +236,20 @@ pub const Skip = struct {
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Whether the change is documentation alone, which a fast run does not test",
         .options = .{ .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose documentation a docs-only change is checked against" } },
+    };
+};
+
+pub const Measured = struct {
+    zig_exe: ?[]const u8 = null,
+    config: []const u8 = "ci/workflow.json",
+    artifacts: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The planner's sizes (setup_seconds, legs_seconds, options_seconds, shards) written into ci/workflow.json from a hosted run's timings artifacts, as gh run download leaves them, from the jobs that ran cold; each change printed, and each step left out named with why",
+        .options = .{
+            .zig_exe = zig_exe,
+            .config = workflow_config,
+            .artifacts = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "Where the run's timings-* artifacts are: gh run download RUN -p 'timings-*' -D DIR" },
+        },
     };
 };
 

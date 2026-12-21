@@ -319,11 +319,35 @@ pub const Job = struct {
     /// in its directory, on this runner: a small job takes no runner of its own. Null, and
     /// absent from the matrix, for the rest.
     then: ?[]const Folded = null,
+    /// The Linux release leg the job's own suite is (`release_legs`' label, `legs_seconds`' key),
+    /// or null. The plan's alone: the matrix holds none (`planless`).
+    leg: ?[]const u8 = null,
+    /// The `shards` entry the job's suite is sized by: its host's key and mode. Null for a job
+    /// `shards` does not size. The plan's alone: the matrix holds none (`planless`).
+    sharded: ?Sharded = null,
 
     /// A job of the package's own run inside another (`within`): its build's step and options,
-    /// where it builds, and whether it installs its external tools first.
-    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true };
+    /// where it builds, and whether it installs its external tools first; or a Linux release
+    /// leg folded into another's job, named by its label (`leg`, the plan's alone).
+    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, leg: ?[]const u8 = null };
+
+    /// A `shards` entry: the host's key (`shards.<host>`) and the mode its count is given for.
+    pub const Sharded = struct { host: []const u8, mode: Mode };
 };
+
+/// `job` as the matrix holds it and its cache is keyed: without what only the plan reads (its
+/// legs' labels, its `shards` entry), so that naming them changes no caller.
+fn planless(a: std.mem.Allocator, job: Job) !Job {
+    var plain = job;
+    plain.leg = null;
+    plain.sharded = null;
+    if (job.then) |then| {
+        const folded = try a.dupe(Job.Folded, then);
+        for (folded) |*each| each.leg = null;
+        plain.then = folded;
+    }
+    return plain;
+}
 
 /// A target no hosted runner is, whose tests run on its own kernel under QEMU.
 pub const Machine = enum {
@@ -482,8 +506,11 @@ fn artifactCheck(job: Job) bool {
 
 /// `jobs` as a hosted caller's matrix, each naming the toolchain its runner takes.
 pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
-    const named = try a.dupe(Job, jobs);
-    for (named) |*job| job.toolchain = try toolchainName(a, job.*);
+    const named = try a.alloc(Job, jobs.len);
+    for (named, jobs) |*job, each| {
+        job.* = try planless(a, each);
+        job.toolchain = try toolchainName(a, job.*);
+    }
     return src.writeJson(a, .{ .include = named }, job_json);
 }
 
@@ -543,7 +570,7 @@ pub fn toolchainRunnerNames(a: std.mem.Allocator, jobs: []const Job, package: []
 
 /// A job's cache scope: everything that changes what it builds and runs.
 fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
-    var plain = job;
+    var plain = try planless(a, job);
     plain.cache_key = "";
     plain.compile_key = null;
     // How many compiles a suite takes changes what it waits for, not what it builds.
@@ -594,7 +621,7 @@ fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
 }
 
 /// The optimize modes the gate runs, spelled as `-Doptimize` takes them.
-const Mode = std.lang.Optimize;
+pub const Mode = std.lang.Optimize;
 
 /// The mode a runner's suite runs in, where a job of `tier` proves the package runs there.
 /// The ci tier's is Debug on every host: a job's shards divide its run between them, never its
@@ -615,7 +642,7 @@ fn suiteMode(host: []const u8, tier: Tier) Mode {
 }
 
 /// The name a job shows for `mode`.
-fn title(mode: Mode) []const u8 {
+pub fn title(mode: Mode) []const u8 {
     return switch (mode) {
         .debug => "Debug",
         .safe => "ReleaseSafe",
@@ -1035,19 +1062,60 @@ const release_legs = [_]struct { job: []const u8, label: []const u8 }{
 };
 
 /// The seconds a job of `tier` gives its Linux legs, which run one after another: its minutes
-/// less what the job spends outside them (`legs_job_own_seconds`). A release or nightly job
-/// gives 920.
-pub fn legsBudget(tier: Tier) u64 {
-    return jobMinutes(tier) * 60 - legs_job_own_seconds;
+/// less what the job spends outside them (`jobOwnSeconds`). A release or nightly job of a
+/// package that measured no setup gives 855.
+pub fn legsBudget(config: src.Value, tier: Tier) u64 {
+    return workSeconds(tier, setupSeconds(config));
 }
 
-/// What a legs job spends outside its legs (`legsBudget`): the 180 s the watchdog leaves the
-/// steps after the tests (`watchdog.after_tests_s`, the caches' save and the steps after it),
-/// and the job's steps before its first leg, 96 s in relic's nightly job 155693931323 (its
-/// suites compiled apart: checkouts, Zig, the setup and the compiles' unpack), a little more for
-/// a run that takes longer. Its four legs, 199, 190, 288 s and a coverage leg past 247, met the
-/// deadline in one job (run 50457591628).
-pub const legs_job_own_seconds = 280;
+/// The seconds a job of `tier` gives its work where its steps before its gate take `setup`.
+pub fn workSeconds(tier: Tier, setup: u64) u64 {
+    return jobMinutes(tier) * 60 -| (setup + save_seconds + build_end_seconds);
+}
+
+/// What a job spends outside its work, the legs or option values it holds: its steps before its
+/// gate (`setupSeconds`), the 180 s its watchdog leaves the caches' save where the job saves them
+/// (`save_seconds`), as every job of a run on the default branch does, a push's or a
+/// schedule's, and its build's end after its work (`build_end_seconds`). A plan is the same on
+/// every branch, so it holds the default branch's. Sized by hand before it was measured, 180 for
+/// an options job from relic's job off the default branch, whose watchdog left 56 s, it let
+/// glint's four 285 to 300 s values into a ci job that met its watchdog 277 s into their build
+/// (scheduled ci 50780115901).
+pub fn jobOwnSeconds(config: src.Value) u64 {
+    return setupSeconds(config) + save_seconds + build_end_seconds;
+}
+
+/// A job's steps before its gate, as the package's cold jobs took them (`setup_seconds`, which
+/// `preflight measured` writes): checkouts, Zig, the setup action's restores and the Maker's
+/// build, and a compile's unpack. Where none is measured, 150: glint's options job 156706048833
+/// took 142 s cold (its Maker, Zig's products, its compile and its tools restored none), relic's
+/// nightly legs job 155693931323 96 s.
+pub fn setupSeconds(config: src.Value) u64 {
+    const given = src.integer(src.get(config, setup_key)) orelse return default_setup_seconds;
+    return @intCast(given); // safe: checkSetupSeconds holds it a whole number from 1
+}
+
+/// What a job's watchdog leaves the steps after its work where the job saves its caches:
+/// watchdog.zig's `after_tests_s`, which the test runner's module holds and the planner does not
+/// import (watchdog_test.zig holds the two alike).
+pub const save_seconds = 180;
+
+pub const setup_key = "setup_seconds";
+pub const default_setup_seconds = 150;
+/// A job's build after its last leg or value: relic's options job's 11 s, 15 here.
+const build_end_seconds = 15;
+/// The most `setup_seconds` may be: a job's steps before its gate past five minutes leave a
+/// ci job less than its tests need, whatever they are.
+pub const most_setup_seconds = 300;
+
+/// Refuses a `setup_seconds` that is not a whole number of seconds from 1 to 300.
+fn checkSetupSeconds(a: std.mem.Allocator, config: src.Value) !void {
+    const given = src.get(config, setup_key);
+    if (given == .null_value) return;
+    if (src.integer(given)) |seconds| if (seconds >= 1 and seconds <= most_setup_seconds) return;
+    problem = try a.print("setup_seconds: a job's steps before its gate, as its cold jobs measured them (`preflight measured`), a whole number of seconds from 1 to {d}", .{most_setup_seconds});
+    return error.InvalidSetupSeconds;
+}
 
 /// A leg's index in `release_legs` by its label (`legs_seconds`' key), or null.
 fn legNamed(label: []const u8) ?usize {
@@ -1067,9 +1135,9 @@ fn checkLegsSeconds(a: std.mem.Allocator, config: src.Value) !void {
             const seconds = src.integer(member.value) orelse break;
             if (seconds < 1 or legNamed(member.key) == null) break;
         } else {
-            const most = legsBudget(.release);
+            const most = legsBudget(config, .release);
             for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
-                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), legs_job_own_seconds });
+                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(config) });
                 return error.LegPastEveryJob;
             };
             return;
@@ -1093,7 +1161,7 @@ fn legGroups(a: std.mem.Allocator, config: src.Value, tier: Tier, present: []con
     const labels = try a.alloc([]const u8, present.len);
     for (labels, present) |*label, leg| label.* = release_legs[leg].label;
     const weights = try legWeights(a, labels, measured);
-    const budget = legsBudget(tier);
+    const budget = legsBudget(config, tier);
     // Each leg alone fits (`checkLegsSeconds`), so as many jobs as legs always do.
     for (1..@max(1, present.len) + 1) |count| {
         const dealt = try dealLongestFirst(a, labels, weights, count);
@@ -1178,8 +1246,10 @@ pub const release_legs_name = "Linux release legs";
 /// with the leg, after it.
 fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
     var present: std.ArrayList(usize) = .empty;
-    for (release_legs, 0..) |leg, index| for (jobs.items) |job| {
-        if (std.mem.eql(u8, job.name, leg.job)) break try present.append(a, index);
+    for (release_legs, 0..) |leg, index| for (jobs.items) |*job| {
+        if (!std.mem.eql(u8, job.name, leg.job)) continue;
+        job.leg = leg.label;
+        break try present.append(a, index);
     };
     var gone: std.ArrayList(usize) = .empty;
     for (try legGroups(a, config, tier, present.items)) |group| {
@@ -1194,7 +1264,7 @@ fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.A
         if (held.items.len < 2) continue;
         var legs: std.ArrayList(Job.Folded) = .empty;
         for (held.items[1..]) |i| {
-            try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false });
+            try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false, .leg = jobs.items[i].leg });
             // What runs within the leg's job (`within`) runs within the job that holds the leg,
             // after it: folded in a pair, aegis's contracts-choices (`within` hardened) went
             // with hardened's job and ran in no tier (67c59be).
@@ -1507,23 +1577,12 @@ pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, conf
     return out.items;
 }
 
-/// The seconds a job of `tier` gives the compile of its option values: its minutes less what an
-/// options job spends outside them (`options_job_own_seconds`). A ci job gives 255 s; a release
-/// job 855.
-pub fn optionsBudget(tier: Tier) u64 {
-    return jobMinutes(tier) * 60 - options_job_own_seconds;
+/// The seconds a job of `tier` gives the compile of its option values: its minutes less what the
+/// job spends outside them (`jobOwnSeconds`). For a package that measured no setup, a ci job
+/// gives 255 s and a release job 855.
+pub fn optionsBudget(config: src.Value, tier: Tier) u64 {
+    return jobMinutes(tier) * 60 - jobOwnSeconds(config);
 }
-
-/// What an options job spends outside the compile of its values (`optionsBudget`): its steps
-/// before its build, 142 s in glint's scheduled ci job 156706048833, cold (its Maker, Zig's
-/// products, its compile and its tools restored none; its fetched packages came back), relic's
-/// 95 in 155131331750, 150 here; the 180 s its watchdog leaves the steps after its build where the
-/// job saves its caches (`watchdog.after_tests_s`), as every job of a run on the default branch
-/// does, a push's or a schedule's; and 15 s of the build after its last value (relic's 11).
-/// Sized from relic's job off the default branch, whose watchdog left 56 s, it was 180, and
-/// glint's four 285 to 300 s values, planned into the 420 s that left a ci job, met its
-/// watchdog 277 s into its build (scheduled ci 50780115901).
-pub const options_job_own_seconds = 150 + 180 + 15;
 
 /// How many values a hosted options job compiles at once: as the cross job's builds share a
 /// runner (`crossShares`), its Linux runner of GitHub's 4 cores and 16 GB runs 4 side by side,
@@ -1543,7 +1602,7 @@ pub const options_tiers = [_]Tier{ .ci, .release };
 pub fn optionsTier(a: std.mem.Allocator, config: src.Value, tier: Tier) !struct { parts: usize, left: []const []const u8 } {
     const measured = src.get(config, "options_seconds");
     if (measured != .object) return .{ .parts = 1, .left = &.{} };
-    const budget = optionsBudget(tier);
+    const budget = optionsBudget(config, tier);
     var kept: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
     for (measured.object) |member| {
@@ -1649,7 +1708,7 @@ pub fn optionsNotes(a: std.mem.Allocator, config: src.Value) ![]const []const u8
     const ci = try optionsTier(a, config, .ci);
     for (ci.left) |name| {
         const seconds = src.integer(src.get(src.get(config, "options_seconds"), name)).?; // safe: a measured value
-        try notes.append(a, try a.print("options: {s} ({d} s) compiles in the release tier alone, past the {d} s a ci job gives its values", .{ name, seconds, optionsBudget(.ci) }));
+        try notes.append(a, try a.print("options: {s} ({d} s) compiles in the release tier alone, past the {d} s a ci job gives its values", .{ name, seconds, optionsBudget(config, .ci) }));
     }
     return notes.items;
 }
@@ -1706,9 +1765,9 @@ pub fn checkOptionsSeconds(a: std.mem.Allocator, config: src.Value) !void {
             if (seconds < 1) break;
         } else {
             // A value past every tier's budget alone compiles in no job: refused by name.
-            const most = optionsBudget(options_tiers[options_tiers.len - 1]);
+            const most = optionsBudget(config, options_tiers[options_tiers.len - 1]);
             for (measured.object) |member| if (member.value != .null_value and @as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each null or a whole number from 1
-                problem = try a.print("options_seconds: {s} takes {d} s, past every tier's options job ({d} s, the release tier's {d} minutes less the {d} s the job spends outside its values): compile it faster, or give it a configuration of its own", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), options_job_own_seconds });
+                problem = try a.print("options_seconds: {s} takes {d} s, past every tier's options job ({d} s, the release tier's {d} minutes less the {d} s the job spends outside its values): compile it faster, or give it a configuration of its own", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(config) });
                 return error.OptionsPastEveryTier;
             };
             return;
@@ -1861,7 +1920,7 @@ fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
         .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_names[0]) }),
         .setup = true,
     };
-    try suiteJobs(a, out, .release, fast, name, try shardsOf(a, config, host_names[0], .fast));
+    try suiteJobs(a, config, out, .release, fast, name, host_names[0], .fast);
 }
 
 /// The hardened profile's runs, each the suite as the Linux test jobs run it: the safety-on run
@@ -1875,14 +1934,14 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     if (tier == .release) {
         var job = base;
         job.step = "hardened";
-        try suiteJobs(a, out, tier, job, "hardened", try shardsOf(a, config, host_names[0], .debug));
+        try suiteJobs(a, config, out, tier, job, "hardened", host_names[0], .debug);
         return;
     }
     // The heavy runs are a tool's (`toolZig`); the release tier's safety-on run is the suite's.
     var tsan = base;
     tsan.zig = try toolZig(a, config);
     tsan.step = "hardened-tsan";
-    try suiteJobs(a, out, tier, tsan, "hardened-tsan", try shardsOf(a, config, tsan_name, .debug));
+    try suiteJobs(a, config, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
     if (!try declaresFuzzing(config)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
@@ -1893,13 +1952,16 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     try out.append(a, single(tier, fuzz));
 }
 
-/// A suite's jobs, `count` of them, each running its share (`PREFLIGHT_SHARD`) of `base`.
-fn suiteJobs(a: std.mem.Allocator, out: *std.ArrayList(Job), tier: Tier, base: Job, name: []const u8, count: usize) !void {
+/// A suite's jobs, as many as `shards` gives its host and mode (`shardsOf`), each running its
+/// share (`PREFLIGHT_SHARD`) of `base`, each naming that entry (`Job.sharded`).
+fn suiteJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, base: Job, name: []const u8, host: []const u8, mode: Mode) !void {
+    const count = try shardsOf(a, config, host, mode);
     for (0..count) |i| {
         const shard = try shardName(a, i, count);
         var job = base;
         job.name = try a.print("{s}{s}{s}", .{ name, if (count > 1) " shard " else "", shard });
         job.shard = shard;
+        job.sharded = .{ .host = host, .mode = mode };
         job.job_timeout = jobMinutes(tier);
         try out.append(a, job);
     }
@@ -2216,7 +2278,7 @@ fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), t
             .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_name) }),
             .setup = true,
         };
-        try suiteJobs(a, out, tier, base, name, try shardsOf(a, config, host_name, mode));
+        try suiteJobs(a, config, out, tier, base, name, host_name, mode);
     }
 }
 
@@ -2235,7 +2297,7 @@ fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
         .setup = true,
         .machine = .riscv64,
     };
-    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, emulated_host_name, .safe));
+    try suiteJobs(a, config, out, .nightly, base, name, emulated_host_name, .safe);
 }
 
 /// The jobs a host's suite in `mode` runs in: `shards.<host>`, a count for every mode, or the
@@ -2243,7 +2305,7 @@ fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
 /// package says none. A mode's suite takes its own time (warp's Windows Debug 411 s, its
 /// ReleaseSafe 188 s), so its jobs are its own. The cross job's builds have no one mode
 /// (`mode` null): its count is a number.
-fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8, mode: ?Mode) !usize {
+pub fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8, mode: ?Mode) !usize {
     return countOf(a, config, "shards", host, mode);
 }
 
@@ -2288,7 +2350,7 @@ fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
         .setup = true,
         .machine = .freebsd,
     };
-    try suiteJobs(a, out, .nightly, base, name, try shardsOf(a, config, freebsd_host_name, .debug));
+    try suiteJobs(a, config, out, .nightly, base, name, freebsd_host_name, .debug);
 }
 
 /// The hosted runners by the system and architecture each one is, and its `shards` key.
@@ -2430,7 +2492,7 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
             .setup = true,
             .target = name,
         };
-        try suiteJobs(a, out, .nightly, base, suite, try shardsOf(a, config, runner.name, .debug));
+        try suiteJobs(a, config, out, .nightly, base, suite, runner.name, .debug);
     }
 }
 
@@ -2658,6 +2720,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     }
     _ = try fuzzMinutes(config);
     _ = try compileMinutes(a, config);
+    try checkSetupSeconds(a, config);
     try checkLegsSeconds(a, config);
     _ = try linksInOneJob(a, config);
     _ = try publishesPages(config);
@@ -3510,8 +3573,8 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     const a = arena.allocator();
     // relic's legs, nightly 50457591628's one job of four (job 155693931323): ReleaseSafe 199 s,
     // ReleaseFast 190, hardened 288, and coverage cut at the deadline after 243, past 247. The
-    // release tier's three take 677 s, one job; the nightly's four 927, past the 920 a job
-    // gives them, two jobs, dealt the longest first: hardened with ReleaseFast, coverage with
+    // release tier's three take 677 s, one job; the nightly's four 927, past the 855 a job
+    // gives them where the package measured no setup, two jobs, dealt the longest first: hardened with ReleaseFast, coverage with
     // ReleaseSafe.
     const relic = try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":199,\"ReleaseFast\":190,\"hardened\":288,\"coverage\":250}}");
     const release = try plan(a, relic, .release);
@@ -3521,7 +3584,10 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     try std.testing.expectEqual(@as(usize, 2), foldedLegs(nightly));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseFast, hardened)"));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseSafe, coverage)"));
-    try std.testing.expectEqual(@as(u64, 920), legsBudget(.nightly));
+    try std.testing.expectEqual(@as(u64, 855), legsBudget(relic, .nightly));
+    // Its measured setup, 96 s, leaves its legs 909; one past five minutes is refused.
+    try std.testing.expectEqual(@as(u64, 909), legsBudget(try src.with(a, relic, setup_key, .{ .number = "96" }), .nightly));
+    try std.testing.expectError(error.InvalidSetupSeconds, plan(a, try src.with(a, relic, setup_key, .{ .number = "301" }), .ci));
     // Two legs past half a job's budget each take a job of their own; a leg with no seconds
     // weighs the mean of those measured.
     const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);
@@ -3542,8 +3608,8 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     }
     // A leg past a job's budget alone, an unknown leg, a number that is no whole second from 1:
     // refused by name.
-    try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":921}}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "legs_seconds: hardened takes 921 s, past the 920 s") != null);
+    try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":856}}"), .nightly));
+    try std.testing.expect(std.mem.find(u8, problem, "legs_seconds: hardened takes 856 s, past the 855 s") != null);
     for ([_][]const u8{ "{\"ReleaseSmall\":60}", "{\"hardened\":0}", "{\"hardened\":\"60\"}", "[60]", "\"pairs\"" }) |value| {
         try std.testing.expectError(error.InvalidLegsSeconds, plan(a, try parseJson(a, try a.print("{{\"legs_seconds\":{s}}}", .{value})), .nightly));
     }

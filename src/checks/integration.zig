@@ -2430,7 +2430,7 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     defer timings_dir.close(io);
     var timed: std.Io.Writer.Allocating = .init(a);
     var timing_files = timings_dir.iterate();
-    while (try timing_files.next(io)) |entry| try times.joined(a, &timed.writer, try timings_dir.readFileAlloc(io, entry.name, a, .limited(64 * 1024)), "ci-test", ".");
+    while (try timing_files.next(io)) |entry| try times.joined(a, &timed.writer, try timings_dir.readFileAlloc(io, entry.name, a, .limited(64 * 1024)), "ci-test", 0, ".");
     var slow: ?f64 = null;
     var quick: ?f64 = null;
     var lines = std.mem.tokenizeScalar(u8, timed.written(), '\n');
@@ -2850,6 +2850,9 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     // A hosted job's temporary directory, where it gathers each test's time.
     try carried.dir.createDirPath(io, "runner-temp");
     try job.put("RUNNER_TEMP", try std.Io.Dir.path.join(a, &.{ cache_root, "runner-temp" }));
+    // Its first step began 40 s ago, in a job of 20 minutes.
+    try job.put("PREFLIGHT_STARTED", try a.print("{d}", .{@divTrunc(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s) - 40}));
+    try job.put("PREFLIGHT_JOB_TIMEOUT", "20");
     const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
     const said = try std.mem.concat(a, u8, &.{ replayed.stdout, replayed.stderr });
     const whole = command.succeeded(replayed) and std.mem.find(u8, said, " runs replayed (0 dealt to other shards), ") != null and std.mem.find(u8, said, ", 0 runs failed\n") != null and std.mem.find(u8, said, ", 0 tests, ") == null;
@@ -2863,10 +2866,20 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
         const each = try strand.json.parseLeaky(times.Line, a, timed_line, .{}, .{});
         try std.testing.expectEqualStrings("ci-test", each.step);
         try std.testing.expect(each.test_name.len != 0);
+        // Its binary was compiled before the test ran, which the archive's file times keep, both
+        // in seconds since the epoch, the clock the job's steps are on.
+        const built = each.compiled orelse return error.TestUnexpectedResult;
+        const now = @as(f64, @floatFromInt(std.Io.Clock.real.now(io).nanoseconds)) / std.time.ns_per_s;
+        try std.testing.expect(built <= each.ended - each.seconds + 1 and each.ended <= now + 1 and built > now / 2);
         timed_count += 1;
     }
     if (timed_count == 0) std.debug.print("the job's timings hold no test:\n{s}\n{s}\n", .{ job_times, said });
     try std.testing.expect(timed_count != 0);
+    // The suite's own line, with the job's steps before it, as a job that builds writes it.
+    const job_steps = try carried.dir.readFileAlloc(io, "runner-temp/" ++ times.job_directory ++ "/" ++ times.steps_file, a, .limited(1024 * 1024));
+    const own_step = try strand.json.parseLeaky(times.Ran, a, std.mem.trimEnd(u8, job_steps, "\n"), .{}, .{});
+    try std.testing.expectEqual(@as(usize, 0), own_step.suite);
+    try std.testing.expect((own_step.setup orelse return error.TestUnexpectedResult) >= 39);
     // No build ran: the local cache holds the files the unpack left and no other, where a
     // configure or a compile writes its own.
     try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));

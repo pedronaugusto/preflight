@@ -62,6 +62,12 @@ outputs:
   compiled-hit:
     description: "'true' when the package's compile cache came back under its own key, not an earlier one of its kind"
     value: ${{ steps.compiled.outputs.cache-hit }}
+  compile-cache:
+    description: "How the job's compile cache came, for its steps' times (`PREFLIGHT_COMPILE_CACHE`): 'apart' for a suite compiled in jobs of its own, 'warm' where any came back, under its key or an earlier one, 'cold' where none did"
+    value: ${{ inputs.compiled != '' && 'apart' || steps.compiled.outputs.cache-matched-key != '' && 'warm' || 'cold' }}
+  setup-cache:
+    description: "How what this setup restores came, for the job's setup's time (`PREFLIGHT_SETUP_CACHE`): 'cold' where it compiled its Maker and restored no package, product, compile or tool, 'warm' where any of them came back or its compile was apart"
+    value: ${{ inputs.compiled == '' && steps.maker.outputs.compiled == 'true' && steps.packages.outputs.cache-matched-key == '' && steps.products.outputs.cache-matched-key == '' && steps.compiled.outputs.cache-matched-key == '' && steps.tools.outputs.cache-matched-key == '' && 'cold' || 'warm' }}
   tools-key:
     description: The key the external tools are restored and saved under
     value: ${{ steps.tools.outputs.cache-primary-key }}

@@ -1596,6 +1596,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     const outcome = test_fn.func();
     const took = started.untilNow(io).raw.nanoseconds;
+    const ended = std.Io.Clock.real.now(io).nanoseconds;
     tests_timed += 1;
     if (took >= timings.slow_ns) {
         tests_slow += 1;
@@ -1632,6 +1633,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     timed.record(io, .{
         .test_name = test_fn.name,
         .seconds = seconds(took),
+        .ended = seconds(ended),
         .status = @tagName(status),
         .root = options.root,
         .artifact = options.artifact,

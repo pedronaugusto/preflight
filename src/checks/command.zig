@@ -38,6 +38,11 @@ pub const SideBySide = struct {
     /// The builds the system killed, by index, `killed` of them: each runs again alone.
     again: []usize = &.{},
     killed: aegis.Atomic(Builds) = .init(.fromRaw(0)),
+    /// Each build's seconds and whether it passed, by index, where the caller asks for them (as
+    /// many as `builds`): a build the system killed, its run alone.
+    ended: []Ended = &.{},
+
+    pub const Ended = struct { seconds: f64 = 0, passed: bool = false };
 
     /// A count of builds, or a build's index.
     pub const Builds = aegis.units.Count(enum { builds }, usize);
@@ -61,7 +66,7 @@ pub const SideBySide = struct {
         };
         try group.await(io);
         for (side.again[0..side.killed.load(.monotonic).raw()]) |index| {
-            if (try side.one(side.c, side.builds[index]) == .done) continue;
+            if (try side.one(side.c, index) == .done) continue;
             _ = taken(&side.failed);
             side.c.report("preflight: {s}: the system killed it alone too\n", .{side.builds[index].label});
         }
@@ -80,7 +85,7 @@ pub const SideBySide = struct {
         while (true) {
             const index = taken(&side.next);
             if (index >= side.builds.len) return;
-            if (try side.one(c, side.builds[index]) == .killed) {
+            if (try side.one(c, index) == .killed) {
                 side.again[taken(&side.killed)] = index;
                 c.report("preflight: {s}: the system killed it beside other builds (out of memory); it runs again alone once they end\n", .{side.builds[index].label});
             }
@@ -95,7 +100,8 @@ pub const SideBySide = struct {
 
     /// Runs `build` as a phase: its failure is counted, but for a kill by the system, which the
     /// caller decides on.
-    fn one(side: *SideBySide, c: src.Context, build: Build) std.Io.Cancelable!enum { done, killed } {
+    fn one(side: *SideBySide, c: src.Context, index: usize) std.Io.Cancelable!enum { done, killed } {
+        const build = side.builds[index];
         // The build's tree at its most, with the jobs it ran at once, in the job's summary.
         var peak: ?src.Peak = null;
         var ended: ?conduit.Term = null;
@@ -112,6 +118,7 @@ pub const SideBySide = struct {
                 return .done;
             },
         };
+        if (side.ended.len != 0) side.ended[index] = .{ .seconds = timer.seconds(c), .passed = passed };
         if (passed) return .done;
         // Windows' runs end by status, never by a signal.
         if (builtin.target.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;

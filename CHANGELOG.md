@@ -6,16 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Security
+### Added
 
-- An artifact is taken only from a run of the repository's own code, at the commit asked: the toolchain and the Makers a member's job takes from preflight's run, at the pinned commit; `preflight attest`'s proof, at the tag's commit; and the last coverage a release's site takes, from the repository's own newest run. A run that does not say where its code came from is refused, and the job goes on as where none was published.
+- `bay measured -- DIR` writes `setup_seconds`, `legs_seconds`, `options_seconds` and `shards` into `ci/workflow.json` from a hosted run's timings artifacts, from the jobs that ran cold: the most a job of Linux legs or option values spent before its gate, each leg's seconds with what runs within it, each option value's compile, and each sharded suite's fewest jobs that hold its compile, what runs within it and its tests' share in its tier's minutes. What a run measured in part raises a size and never lowers it: a setup or a `shards` entry one of whose jobs, in any tier, was not measured cold. It prints each change, writes no size a tier's plan refuses, and names each step it leaves out (warm, failed, or a job another commit planned). Each job's timings now hold its steps too, `steps.jsonl` beside the tests' lines: each step's seconds, its suite's place in the job, an options job's each value, and whether its compile cache and its setup's caches came back (`PREFLIGHT_COMPILE_CACHE`, `PREFLIGHT_SETUP_CACHE`, the setup's `compile-cache` and `setup-cache`). Each test's line gains when it ended and when its binary was compiled (`ended`, `compiled`, seconds since the epoch): a job runs tests side by side, and beside its compiles, so their seconds added up are not the job's.
 
 ### Changed
 
 - preflight's own release run alone compiles the Makers it publishes for its members (`zig-maker-<commit>-<runner>` and the `-copy-<n>`), as members pin released preflights. Its ci and nightly runs compiled them too, 13 of a landing's 27 jobs and 15 of a nightly's 42, a macOS runner in each. A package pinned to a preflight commit that had no release run compiles its own Maker in each job, as one pinned past the artifacts' ninety days does.
+- What a job spends outside its work is one number for its legs and its option values: `setup_seconds` (a job's steps before its gate, as its cold jobs measured them; 150 where none is given), the three minutes its watchdog leaves the caches' save on the default branch, and 15 s of its build's end. A release or nightly job of a package that measured no setup gives its legs 855 s, where it gave 920 from a hand-set 280 s outside them; a package whose legs measured past 855 together folds them into one job more.
 
 ### Fixed
 
+- An artifact is taken only from a run of the repository's own code, at the commit asked: the toolchain and the Makers a member's job takes from preflight's run, at the pinned commit; `preflight attest`'s proof, at the tag's commit; and the last coverage a release's site takes, from the repository's own newest run. A run that does not say where its code came from is refused, and the job goes on as where none was published.
 - A Windows job takes the Maker kept for its machine: the cache refused the path it was kept under, `../../_temp/zig-maker`, with a warning and the step green, so since 0.20.0 no Windows Maker was kept, neither a job's own on main nor the six preflight publishes, and every Windows job compiled its own (84 to 103 s; conduit's main 50788164503). A Maker is kept at `.preflight-maker/zig-maker` under the workspace on every OS, so each machine's is compiled or taken once more after the re-pin.
 
 ## [0.23.3] - 2026-12-21

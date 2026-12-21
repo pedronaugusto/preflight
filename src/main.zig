@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
 const strand = @import("strand");
+const aegis = @import("aegis");
 const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
@@ -75,6 +76,7 @@ pub fn main(init: std.process.Init) !void {
             // And each git pin is one its remote keeps: a branch or a tag holds it.
             try checks.heldpins.check(&c, args.manifest, ".zig-cache/preflight-pins", args.release);
         },
+        .measured => |args| try measuredCommand(&c, args),
         .run => try runGate(c, init.environ_map),
         .skip => |args| try skipCommand(&c, init.environ_map, args),
         .attest => try checks.attest.run(c, init.environ_map),
@@ -304,6 +306,76 @@ fn generateCommand(c: *src.Context, args: @FieldType(Command, "generate")) !void
         else => return err,
     };
     c.report("generate: {s} is current\n", .{path});
+}
+
+/// `measured`: the planner's sizes from a run's timings artifacts, written into the
+/// configuration as the package's plan reads them (`checks.measured`), each change printed.
+fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void {
+    const a = c.a;
+    errdefer if (checks.matrix.problem.len != 0) c.report("{s}: refused: {s}\n", .{ args.config, checks.matrix.problem });
+    if (args.zig_exe) |zig| c.zig = zig;
+    // Planned as the run's caller plans, with the build's facts; written into the file as it is.
+    var config = try checks.workflow.configuration(c.*, args.config);
+    try sdkTargets(c, &config, ".");
+    var plans: std.ArrayList(checks.measured.Plan) = .empty;
+    for ([_]checks.matrix.Tier{ .ci, .release, .nightly }) |tier| try plans.append(a, .{ .tier = tier, .jobs = try checks.matrix.plan(a, config, tier) });
+    var artifacts: std.ArrayList(checks.measured.Artifact) = .empty;
+    var dir = try std.Io.Dir.cwd().openDir(c.io, args.artifacts, .{ .iterate = true });
+    defer dir.close(c.io);
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const given = checks.measured.named(entry.name) orelse continue;
+        try artifacts.append(a, .{
+            .tier = given.tier,
+            .key = try a.dupe(u8, given.key),
+            .steps = try jsonLines(c, dir, entry.name, checks.times.steps_file, checks.times.Ran),
+            .tests = try jsonLines(c, dir, entry.name, checks.times.job_file, checks.times.Line),
+        });
+    }
+    if (artifacts.items.len == 0) {
+        c.fail("measured: {s} holds no timings-<tier>-<key> artifact: gh run download RUN -p 'timings-*' -D {s}", .{ args.artifacts, args.artifacts });
+        return error.CheckFailed;
+    }
+    const sizes = try checks.measured.measure(a, config, plans.items, artifacts.items);
+    for (sizes.left) |why| c.report("measured: left out: {s}\n", .{why});
+    checks.measured.accepted(a, config, plans.items, sizes) catch |err| {
+        c.report("measured: nothing written: a tier's plan refuses the sizes measured\n", .{});
+        return err;
+    };
+    const written = try c.options(args.config);
+    const changed = try checks.measured.apply(a, written, plans.items, sizes);
+    var any = false;
+    for ([_][]const u8{ checks.matrix.setup_key, "legs_seconds", "options_seconds", "shards" }) |key| {
+        const before = try src.writeJson(a, src.get(written, key), .{});
+        const after = try src.writeJson(a, src.get(changed, key), .{});
+        if (std.mem.eql(u8, before, after)) continue;
+        any = true;
+        c.report("measured: {s}: {s} -> {s}\n", .{ key, before, after });
+    }
+    if (!any) return c.report("measured: {s} is current for the {d} jobs measured\n", .{ args.config, artifacts.items.len });
+    const text = try src.writeJson(a, changed, .{ .whitespace = .indent_2 });
+    try c.directory().writeFile(c.io, .{ .sub_path = args.config, .data = try std.mem.concat(a, u8, &.{ text, "\n" }) });
+}
+
+/// Each whole line of `name` in the artifact `artifact` of `dir` that reads as a `T`; none
+/// where the job wrote no such file. A line that does not read is left out: the times are
+/// evidence a job wrote as it ran.
+fn jsonLines(c: *src.Context, dir: std.Io.Dir, artifact: []const u8, name: []const u8, comptime T: type) ![]const T {
+    const text = checks.input.packageFile(c.io, dir, try std.Io.Dir.path.join(c.a, &.{ artifact, name }), c.a) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    var out: std.ArrayList(T) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const parsed = strand.json.parseLeaky(T, c.a, line, .{}, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => continue,
+        };
+        try out.append(c.a, parsed);
+    }
+    return out.items;
 }
 
 /// `plan`: the jobs of a tier as the hosted caller's matrices.
@@ -1061,16 +1133,32 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
     }
     // Every step of the job runs whatever the ones before it did, and the job fails if any did:
     // each kind of job ends here, so that none passes over the steps the plan folded into it.
+    const began = checks.phases.Timer.begin(c, step);
+    const before_gate = setupSeconds(c, env);
     const own = if (std.mem.eql(u8, step, "preflight-cross-release"))
         crossCompile(c, env, config)
     else if (std.mem.eql(u8, step, "preflight-link"))
         linkTargets(c, env, log, config)
     else
         buildStep(c, env, log, step, env.get("BUILD_ARGS") orelse "");
+    checks.times.ran(c, env, .{ .suite = 0, .step = step, .args = env.get("BUILD_ARGS") orelse "", .seconds = began.seconds(c), .passed = if (own) |_| true else |_| false, .setup = before_gate });
     const folded = foldedSteps(c, env, log);
     try own;
     try folded;
 }
+
+/// The seconds from the job's start (`PREFLIGHT_STARTED`, zig.yml's first step's) to now, its
+/// steps before its gate; null outside a hosted job.
+fn setupSeconds(c: src.Context, env: *const std.process.Environ.Map) ?f64 {
+    const started = std.fmt.parseInt(i64, env.get("PREFLIGHT_STARTED") orelse return null, 10) catch return null;
+    const start = JobStart.fromRaw(started).convert(.nanosecond, i96, .exact);
+    const now = Now.fromIoTimestamp(.now(c.io, .real), .exact) catch return null;
+    return start.saturatingDurationTo(now).toSeconds(f64);
+}
+
+/// A job's start as zig.yml writes it (`PREFLIGHT_STARTED`), whole seconds since the epoch.
+const JobStart = aegis.units.Instant(std.Io.Clock.real, .second, i64);
+const Now = aegis.units.Instant(std.Io.Clock.real, .nanosecond, i96);
 
 /// Whether this job replays the runs its suite's compile recorded, the setup step's and the
 /// tests' (`PREFLIGHT_REPLAY`, the plan's `replay`), with no Zig build.
@@ -1111,11 +1199,11 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
         return error.FoldedStepInReplay;
     };
     var failed: usize = 0;
-    replaySuite(c, env, log, 0, env.get("STEP") orelse "ci-test", legs.len != 0) catch |err| {
+    replaySuite(c, env, log, 0, env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", legs.len != 0) catch |err| {
         c.report("preflight: {s} {s} failed ({t})\n", .{ env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", err });
         failed += 1;
     };
-    for (legs, 1..) |leg, suite| replaySuite(c, env, log, suite, leg.step, true) catch |err| {
+    for (legs, 1..) |leg, suite| replaySuite(c, env, log, suite, leg.step, leg.args, true) catch |err| {
         c.report("preflight: {s} {s} failed ({t})\n", .{ leg.step, leg.args, err });
         failed += 1;
     };
@@ -1124,8 +1212,20 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 
 /// One suite of the job replayed (`replayTests`): the coverage leg's under the directory its
 /// runs dump their counters in, then reported as `preflight coverage` reports a build's.
-/// `named`: the job holds several, so each is timed by its step.
-fn replaySuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, suite: usize, step: []const u8, named: bool) !void {
+/// `named`: the job holds several, so each is timed by its step. Its time is added to the job's
+/// steps (`times.ran`), by its place in the job, the first's with the job's steps before it.
+fn replaySuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, suite: usize, step: []const u8, args: []const u8, named: bool) !void {
+    const began = checks.phases.Timer.begin(c, step);
+    const before_gate = if (suite == 0) setupSeconds(c, env) else null;
+    // Its tests' times name it (`times.suite_variable`).
+    try env.put(checks.times.suite_variable, try c.a.print("{d}", .{suite}));
+    defer _ = env.swapRemove(checks.times.suite_variable);
+    const replayed = replayedSuite(c, env, log, suite, step, named);
+    checks.times.ran(c, env, .{ .suite = suite, .step = step, .args = args, .seconds = began.seconds(c), .passed = if (replayed) |_| true else |_| false, .setup = before_gate });
+    return replayed;
+}
+
+fn replayedSuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, suite: usize, step: []const u8, named: bool) !void {
     const counted = counts_summary;
     c.directory().deleteFile(c.io, counted) catch |err| switch (err) {
         error.FileNotFound => {},
@@ -1180,15 +1280,16 @@ fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     if (text.len == 0 or std.mem.eql(u8, text, "null")) return;
     const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}, .{});
     var failed: usize = 0;
-    for (folded) |each| foldedStep(c, env, log, each) catch |err| {
+    for (folded, 1..) |each, suite| foldedStep(c, env, log, each, suite) catch |err| {
         c.report("preflight: {s}{s}{s} failed ({t})\n", .{ each.step, if (each.directory.len == 0) "" else " in ", each.directory, err });
         failed += 1;
     };
     if (failed != 0) return error.FoldedStepFailed;
 }
 
-/// One step folded into the job (`foldedSteps`).
-fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded) !void {
+/// One step folded into the job (`foldedSteps`), its `suite`th, its time added to the job's
+/// steps (`times.ran`): its fetch and setup with its build, as the job spends them.
+fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded, suite: usize) !void {
     var dir: ?src.OwnedDir = if (each.directory.len == 0) null else .init(try c.directory().openDir(c.io, try std.Io.Dir.path.join(c.a, &.{ env.get("GITHUB_WORKSPACE") orelse ".", each.directory }), .{}));
     defer if (dir) |*held| held.deinit(c.io);
     var at = c;
@@ -1197,6 +1298,17 @@ fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.
         // Developed with bay or not on its own account, as the gate's directory is.
         at.bay = at.bayFor(env);
     }
+    const began = checks.phases.Timer.begin(c, each.step);
+    // Its tests' times name it (`times.suite_variable`).
+    try env.put(checks.times.suite_variable, try c.a.print("{d}", .{suite}));
+    defer _ = env.swapRemove(checks.times.suite_variable);
+    const done = foldedBuild(c, at, env, log, each);
+    checks.times.ran(at, env, .{ .suite = suite, .step = each.step, .args = each.args, .seconds = began.seconds(c), .passed = if (done) |_| true else |_| false });
+    return done;
+}
+
+/// A folded step's fetch, setup and build, in its directory (`at`).
+fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded) !void {
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else try c.a.print("{s} in {s}", .{ each.step, each.directory }));
     defer timer.end(c, log);
     for (try checks.command.fetches(c.a, at.buildCommand(), each.args)) |argv| try checks.command.retry(at, "fetch", argv);
@@ -1550,8 +1662,12 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-check"}, given, &.{try c.a.print("-j{d}", .{shares.jobs})} });
         try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
     }
-    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs };
-    try side.run(shares.at_once);
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
+    @memset(side.ended, .{});
+    const built = side.run(shares.at_once);
+    // Each value's compile, by `name=value` as `options_seconds` keys it, among the job's steps.
+    for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = value, .value = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value, .seconds = ended.seconds, .passed = ended.passed });
+    return built;
 }
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.

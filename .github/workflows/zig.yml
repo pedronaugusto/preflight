@@ -560,6 +560,10 @@ jobs:
           PREFLIGHT_FUZZ_MINUTES: ${{ inputs.tier == 'fuzz' && inputs.fuzz-minutes || '' }}
           # The jobs of the package's own run inside this one (`within`), after its step.
           PREFLIGHT_THEN: ${{ matrix.then && toJSON(matrix.then) || '' }}
+          # Whether the job's compile came cold, for its steps' times (`checks/times.zig`).
+          PREFLIGHT_COMPILE_CACHE: ${{ steps.setup.outputs.compile-cache }}
+          # Whether its setup came cold, for the setup's time.
+          PREFLIGHT_SETUP_CACHE: ${{ steps.setup.outputs.setup-cache }}
         run: preflight run
       # What a compile apart made, Zig's caches but their scratch directories, for its suite's
       # jobs; packed first, as an artifact keeps no file's mode and a test binary must run where
@@ -582,8 +586,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       # Each test's time, as the job's runs took it (`checks/times.zig`): test name,
-      # seconds and status by step, directory, binary and shard, a line each, for sizing a
-      # shard or a suite from what its tests took. A job that runs no tests has none.
+      # seconds and status by step, directory, binary and shard, a line each; and each step's,
+      # its suite's place in the job, an options job's each value's, with whether its compile
+      # came cold. `preflight measured` sizes the package's legs, option values and shards from
+      # them. A job that runs nothing has none.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && matrix.operation != 'compile'
         timeout-minutes: 5

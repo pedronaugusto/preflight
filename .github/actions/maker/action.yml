@@ -11,6 +11,9 @@ outputs:
   native:
     description: Zig's own account of the machine, as a key
     value: ${{ steps.native.outputs.native }}
+  compiled:
+    description: "'true' when the job compiled its Maker, having found none for its machine"
+    value: ${{ steps.compile.outcome == 'success' }}
 runs:
   using: composite
   steps:

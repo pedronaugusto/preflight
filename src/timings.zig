@@ -132,6 +132,13 @@ pub const tests_variable = "PREFLIGHT_TIMINGS";
 pub const Timed = struct {
     test_name: []const u8,
     seconds: f64,
+    /// When its body ended, seconds since the epoch: a job's processes run tests side by side,
+    /// so the time they took together is read from when each ran, not from their sum.
+    ended: f64,
+    /// When this process's binary was compiled, its file's time, seconds since the epoch: a
+    /// build runs one binary's tests while it compiles the next, so the compile's end is not
+    /// where the tests start. Null where the file does not say.
+    compiled: ?f64 = null,
     /// `pass`, `skip` or `fail`.
     status: []const u8,
     root: []const u8,
@@ -155,6 +162,8 @@ pub const Tests = struct {
     /// Where the file goes, and this process's shard: read at its start.
     directory: []const u8 = "",
     shard: []const u8 = "",
+    /// This binary's compile's end (`Timed.compiled`), read as the file is opened.
+    compiled: ?f64 = null,
 
     /// Where `environ` names the files go, and the process's shard, for `record` to open its
     /// file in at its first test; none where it names none.
@@ -171,18 +180,20 @@ pub const Tests = struct {
         };
     }
 
-    /// Writes `timed`, its shard this process's, opening the file first where none is.
+    /// Writes `timed`, its shard and its binary's compile this process's, opening the file first where none is.
     pub fn record(tests: *Tests, io: std.Io, timed: Timed) void {
         if (tests.state == .unopened) {
             tests.state = .none;
             if (opened(io, tests.directory, timed.artifact)) |file| {
                 tests.file = file;
+                tests.compiled = ownCompile(io);
                 tests.state = .open;
             }
         }
         if (tests.state != .open) return;
         var line = timed;
         line.shard = tests.shard;
+        line.compiled = tests.compiled;
         // Written as it is made, so no name is too long for a buffer. Whatever ends a write, a
         // full disk or a file gone, this process's later lines go with it, the line it cut
         // left whole-line readers drop: they are evidence, and no test's result.
@@ -198,6 +209,15 @@ pub const Tests = struct {
         writer.interface.flush() catch |err| switch (err) {
             error.WriteFailed => return tests.end(io),
         };
+    }
+
+    /// When this process's binary was last written, which its link does last; none where its
+    /// file cannot be read.
+    fn ownCompile(io: std.Io) ?f64 {
+        const binary = std.process.openExecutable(io, .{}) catch return null;
+        defer binary.close(io);
+        const stat = binary.stat(io) catch return null;
+        return @as(f64, @floatFromInt(stat.mtime.nanoseconds)) / std.time.ns_per_s;
     }
 
     fn end(tests: *Tests, io: std.Io) void {

@@ -894,9 +894,8 @@ whatever the package compiles in. The values are dealt the longest first, each t
 the fewest seconds so far; a value with none measured, a new option's, weighs the mean of those
 measured, so it lands in one part as any other value does. A part fits when its values, run
 four at a time, the longest first, each in the first slot free, take no more than its tier's
-job less the 345 s an options job spends outside them (its setup, the 3 minutes its watchdog
-leaves the caches' save on the default branch, and its build's end): 255 s in ci, 855 in the
-release tier. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
+job less what an options job spends outside them (`setup_seconds`, below): 255 s in ci and 855
+in the release tier for a package that measured no setup. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
 (`-Dci-options-tier=ci`, `preflight options --tier ci`); `generate` names each such value. One
 past every tier's is refused by name. The parts are fixed by the file, never by a run, and each
 job deals them alike. The tier's limit on its jobs counts each of them; a plan past it is
@@ -1070,15 +1069,23 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
   nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
+- `setup_seconds`: the steps before its gate of a job that holds Linux legs or option values,
+  as the package's cold jobs measured them
+  (checkouts, Zig, the setup's restores and the Maker's build, a compile's unpack), from 1 to
+  300; 150 where none is given (glint's cold options job took 142, relic's legs job 96). A job
+  spends that, the three minutes its watchdog leaves the caches' save on the default branch,
+  and 15 s of its build's end outside its work: a release or nightly job gives its legs, and
+  an options job its values, 20 minutes less that, 855 s with none given; a ci options job 10
+  minutes less it, 255 s. A plan is the same on every branch, so it holds the default branch's.
 - `legs_seconds`: each Linux release leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`,
   `hardened` and `coverage` (the nightly's), what runs within its job (`within`) included, as
   `{"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250}`. Each tier
-  folds its legs into the fewest jobs whose legs, run one after another, fit the 920 s a job
-  gives them (its 20 minutes less 280 s outside them: the steps before the first leg and the
-  three minutes the watchdog leaves after the tests), dealt the longest first: relic's release
+  folds its legs into the fewest jobs whose legs, run one after another, fit what a job gives
+  them (its 20 minutes less what it spends outside them, `setup_seconds`), dealt the longest
+  first: relic's release
   tier one job of three legs (677 s), its nightly two of four. A leg with no seconds weighs the
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
-  ReleaseFast with coverage. A leg past 920 s alone is refused: split it with `shards`, and
+  ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
   give one shard's seconds. A leg split into shards keeps its jobs.
 - `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
@@ -1095,6 +1102,25 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   fuzz job. A dispatched fuzz run (tier `fuzz`) can give its own.
 - `pages`: `true` where the package publishes its site on GitHub Pages (The package's site,
   above); none by default, and its caller then grants no Pages permission.
+
+`setup_seconds`, `legs_seconds`, `options_seconds` and `shards` are measured, not guessed:
+`bay measured -- DIR` (`zig build measured -- DIR` without bay) writes them from a hosted run's
+timings, which every job uploads (`timings-<tier>-<job>`;
+`gh run download RUN -p 'timings-*' -D DIR`). Each job records each step it runs, its seconds
+whole (fetch, setup, compile and tests), the seconds before its gate and whether its setup's
+and its compile's caches came back, and each test's seconds, when it ended and when its binary
+was compiled. Only a cold step sizes anything, the most the run's cold jobs took: the steps
+before the gate of a job that holds Linux legs or option values, a leg's seconds with what runs
+within it, an option value's compile, and for each `shards` entry the fewest jobs that hold,
+for each suite it sizes, its compile, what runs within it and an even share of the seconds its
+tests ran in, side by side, in what its tier's job leaves beside its own setup. A step whose
+cache came back, one that failed, and a suite with a job not measured cold are named and left
+out. What a run measured in part raises a size and never lowers it: a setup or an entry one of
+whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
+holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
+and runs beside the tests throughout is counted as theirs. It prints each change and writes the
+file, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
+writes nothing; a run never tunes itself.
 
 `ci/workflow.json` is the declarative input, and the caller is wholly generated from it:
 both reusable-workflow references, the checkout pin, triggers, concurrency policy, the

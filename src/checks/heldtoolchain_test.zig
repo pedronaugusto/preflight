@@ -439,23 +439,33 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     const saved = try stepWith(action, "Keep Zig's Maker for this machine");
     // Kept under the key, and at the path, a job's maker action restores for its machine: its
     // OS, its Zig and the machine `preflight maker machine` names, as the kept Maker's file
-    // names it; the path each names in a step of its own, read from outputs alike.
+    // names it.
     const kept = try stepWith(keep, "Keep it for the jobs on its machine");
     const looked = try stepWith(keep, "Look for this machine's Maker in the cache");
     const as_kept = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, kept, "        key: ", "", ""), "${{ inputs.os }}", "OS"), "${{ steps.lay.outputs.zig }}", "ZIG"), "${{ steps.lay.outputs.native }}", "NATIVE");
     for ([_][]const u8{ restore, saved }) |step| {
         const as_restored = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, step, "        key: ", "", ""), "${{ runner.os }}", "OS"), "${{ inputs.zig-version }}", "ZIG"), "${{ steps.native.outputs.native }}", "NATIVE");
         try std.testing.expectEqualStrings(as_restored, as_kept);
-        try std.testing.expectEqualStrings("${{ steps.native.outputs.path }}", try given(a, step, "        path: ", "", ""));
     }
     try std.testing.expectEqualStrings(try given(a, kept, "        key: ", "", ""), try given(a, looked, "        key: ", "", ""));
-    // A cache entry is its OS's alone but where its path is written alike and both say so.
-    for ([_][]const u8{ kept, looked }) |step| try std.testing.expectEqualStrings("${{ steps.lay.outputs.path }}", try given(a, step, "        path: ", "", ""));
-    for ([_][]const u8{ kept, looked, restore, saved }) |step| try std.testing.expect(std.mem.find(u8, step, "        enableCrossOsArchive: true\n") != null);
+    // A cache entry is its OS's alone but where its path is written alike and both say so. The
+    // path lies in the workspace, no part of it `.` or `..`, which the cache refuses with a
+    // warning alone, the step green: under `../../_temp` every Windows job compiled its own
+    // Maker, 84 to 103 s, and kept none (conduit's main 50788164503).
+    const path = try given(a, kept, "        path: ", "", "");
+    try std.testing.expect(!std.Io.Dir.path.isAbsolute(path) and std.mem.findAny(u8, path, "$~\\") == null);
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| for ([_][]const u8{ "", ".", ".." }) |refused| try std.testing.expect(!std.mem.eql(u8, part, refused));
+    for ([_][]const u8{ kept, looked, restore, saved }) |step| {
+        try std.testing.expectEqualStrings(path, try given(a, step, "        path: ", "", ""));
+        try std.testing.expect(std.mem.find(u8, step, "        enableCrossOsArchive: true\n") != null);
+    }
+    // Where the job takes or compiles one is where it keeps it, and where the setup places it from.
+    for ([_][]const u8{ "take", "compile" }) |verb| try std.testing.expect(std.mem.find(u8, action, try a.print("      run: preflight maker {s} --dir {s}\n", .{ verb, path })) != null);
+    try std.testing.expect(std.mem.find(u8, try hosted(a, "actions/setup/action.yml"), try a.print("      run: preflight maker place --dir {s} --into ", .{path})) != null);
     // A Maker carried from this machine, as preflight's run publishes it and the toolchain job
     // unpacks it: laid where the job's restore puts it, each file with its mode, and named by
-    // the key this machine's job asks for, at the path the job's own step names: on the hosted
-    // runners' layout, the runner's temporary directory, the workspace's grandparent's.
+    // the key this machine's job asks for.
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -466,68 +476,27 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ made, "maker" }), .data = "program" });
     try tmp.dir.setFilePermissions(io, try std.Io.Dir.path.join(a, &.{ made, "maker" }), .fromMode(0o755), .{});
     try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ "from", runner, maker.carried_machine }), .data = try maker.machineFile(a, self) });
-    try tmp.dir.createDirPath(io, "work/_temp");
-    try tmp.dir.createDirPath(io, "work/repo/repo");
-    try tmp.dir.createDirPath(io, "elsewhere/repo/repo");
-    // The job's machine step, its `preflight maker machine` one that writes nothing.
-    try tmp.dir.createDirPath(io, "bin");
-    try tmp.dir.writeFile(io, .{ .sub_path = "bin/preflight", .data = "#!/bin/sh\n" });
-    try tmp.dir.setFilePermissions(io, "bin/preflight", .fromMode(0o755), .{});
     const lay = try script(a, try stepWith(keep, "Lay the Maker where a job on its machine looks"));
-    const native = try script(a, try stepWith(action, "Find the machine Zig builds for"));
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    try env.put("PATH", try a.print("{s}/bin:{s}", .{ root, env.get("PATH") orelse "/usr/bin:/bin" }));
-    try env.put("PREBUILT", "prebuilt");
-    try env.put("RUNNER_TEMP", try std.Io.Dir.path.join(a, &.{ root, "work", "_temp" }));
     try env.put("GITHUB_OUTPUT", try std.Io.Dir.path.join(a, &.{ root, "output" }));
     try env.put("FROM", try std.Io.Dir.path.join(a, &.{ root, "from" }));
-    const Case = struct { os: []const u8, workspace: []const u8, path: ?[]const u8 };
-    const cases = [_]Case{
-        .{ .os = "Linux", .workspace = "work/repo/repo", .path = try std.Io.Dir.path.join(a, &.{ root, "work", "_temp", "zig-maker" }) },
-        .{ .os = "Windows", .workspace = "work/repo/repo", .path = "../../_temp/zig-maker" },
-        // A workspace whose grandparent holds no runner's temporary directory: the job keeps
-        // its own under its own path, and the toolchain job keeps none for it.
-        .{ .os = "Windows", .workspace = "elsewhere/repo/repo", .path = null },
-    };
-    for (cases) |case| {
-        try env.put("OS", case.os);
-        try env.put("RUNNER_OS", case.os);
-        try env.put("GITHUB_WORKSPACE", try std.Io.Dir.path.join(a, &.{ root, case.workspace }));
-        tmp.dir.deleteTree(io, "work/_temp/zig-maker") catch {};
-        tmp.dir.deleteFile(io, "output") catch {};
-        const laid = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = root }, .environ_map = &env });
-        if (laid.term != .exited or laid.term.exited != 0) std.debug.print("{s}", .{laid.stderr});
-        try std.testing.expect(laid.term == .exited and laid.term.exited == 0);
-        // Nothing written where it keeps nothing.
-        const by_keep = tmp.dir.readFileAlloc(io, "output", a, .limited(4096)) catch |err| switch (err) {
-            error.FileNotFound => "",
-            else => return err,
-        };
-        tmp.dir.deleteFile(io, "output") catch {};
-        const found = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", native }, .cwd = .{ .path = root }, .environ_map = &env });
-        if (found.term != .exited or found.term.exited != 0) std.debug.print("{s}", .{found.stderr});
-        try std.testing.expect(found.term == .exited and found.term.exited == 0);
-        const by_job = try tmp.dir.readFileAlloc(io, "output", a, .limited(4096));
-        if (case.path) |path| {
-            const line = try a.print("path={s}\n", .{path});
-            try std.testing.expect(std.mem.find(u8, by_keep, line) != null);
-            try std.testing.expect(std.mem.find(u8, by_job, line) != null);
-            try std.testing.expect(std.mem.find(u8, by_keep, try a.print("native={s}\n", .{self.key})) != null);
-            try std.testing.expect(std.mem.find(u8, by_keep, try a.print("zig={s}\n", .{@import("builtin").zig_version_string})) != null);
-            // The path, read from the workspace as the cache reads it, is where it was laid.
-            var workspace = try tmp.dir.openDir(io, case.workspace, .{});
-            defer workspace.close(io);
-            try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try workspace.statFile(io, try a.print("{s}/o/92b5f5c7/maker", .{path}), .{})).permissions.toMode() & 0o777);
-        } else {
-            try std.testing.expect(std.mem.find(u8, by_keep, "native=") == null and std.mem.find(u8, by_keep, "path=") == null);
-            try std.testing.expect(std.mem.find(u8, by_job, try a.print("path={s}/work/_temp/zig-maker\n", .{root})) != null);
-        }
-    }
+    try tmp.dir.createDirPath(io, "workspace");
+    const workspace = try std.Io.Dir.path.join(a, &.{ root, "workspace" });
+    // What an earlier copy left there is no part of the next.
+    try tmp.dir.createDirPath(io, try a.print("workspace/{s}/o/earlier", .{path}));
+    const laid = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = workspace }, .environ_map = &env });
+    if (laid.term != .exited or laid.term.exited != 0) std.debug.print("{s}", .{laid.stderr});
+    try std.testing.expect(laid.term == .exited and laid.term.exited == 0);
+    const outputs = try tmp.dir.readFileAlloc(io, "output", a, .limited(4096));
+    try std.testing.expect(std.mem.find(u8, outputs, try a.print("native={s}\n", .{self.key})) != null);
+    try std.testing.expect(std.mem.find(u8, outputs, try a.print("zig={s}\n", .{@import("builtin").zig_version_string})) != null);
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, try a.print("workspace/{s}/o/92b5f5c7/maker", .{path}), .{})).permissions.toMode() & 0o777);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print("workspace/{s}/o/earlier", .{path}), .{}));
     // A directory none was published into keeps nothing: no key, so neither cache step runs.
     tmp.dir.deleteFile(io, "output") catch {};
     try env.put("FROM", try std.Io.Dir.path.join(a, &.{ root, "none" }));
-    const none = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = root }, .environ_map = &env });
+    const none = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lay }, .cwd = .{ .path = workspace }, .environ_map = &env });
     try std.testing.expect(none.term == .exited and none.term.exited == 0);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "output", .{}));
     for ([_][]const u8{ kept, looked }) |step| try std.testing.expect(std.mem.find(u8, step, "      if: steps.lay.outputs.native != ''") != null);

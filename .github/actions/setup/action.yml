@@ -227,7 +227,7 @@ runs:
     - name: Put Zig's Maker in its global cache
       if: inputs.zig-version != 'master' && inputs.replay != 'true'
       shell: bash
-      run: preflight maker place --dir "$RUNNER_TEMP/zig-maker" --into "$ZIG_GLOBAL_CACHE_DIR"
+      run: preflight maker place --dir .preflight-maker/zig-maker --into "$ZIG_GLOBAL_CACHE_DIR"
     - name: Restore external tools
       id: tools
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

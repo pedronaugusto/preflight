@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - preflight's own release run alone compiles the Makers it publishes for its members (`zig-maker-<commit>-<runner>` and the `-copy-<n>`), as members pin released preflights. Its ci and nightly runs compiled them too, 13 of a landing's 27 jobs and 15 of a nightly's 42, a macOS runner in each. A package pinned to a preflight commit that had no release run compiles its own Maker in each job, as one pinned past the artifacts' ninety days does.
 
+### Fixed
+
+- A Windows job takes the Maker kept for its machine: the cache refused the path it was kept under, `../../_temp/zig-maker`, with a warning and the step green, so since 0.20.0 no Windows Maker was kept, neither a job's own on main nor the six preflight publishes, and every Windows job compiled its own (84 to 103 s; conduit's main 50788164503). A Maker is kept at `.preflight-maker/zig-maker` under the workspace on every OS, so each machine's is compiled or taken once more after the re-pin.
+
 ## [0.23.3] - 2026-12-21
 
 ### Added

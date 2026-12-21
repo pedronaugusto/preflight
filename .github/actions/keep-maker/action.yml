@@ -20,25 +20,16 @@ runs:
       shell: bash
       env:
         FROM: ${{ inputs.from }}
-        OS: ${{ inputs.os }}
       run: |
         set -- "$FROM"/*/zig-maker.machine
         if [ "$#" != 1 ] || [ ! -f "$1" ]; then
           echo "preflight: no Maker in $FROM"
           exit 0
         fi
-        # The path the maker action names on the jobs' OS (its machine step), resolved here.
-        if [ "$OS" = Windows ]; then
-          if [ "$(cd "$(cygpath -u "$GITHUB_WORKSPACE" 2>/dev/null || echo "$GITHUB_WORKSPACE")/../../_temp" 2>/dev/null && pwd -P)" != "$(cd "$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")" && pwd -P)" ]; then
-            echo "preflight: the workspace's grandparent holds no $RUNNER_TEMP, so a Windows job looks for none of these"
-            exit 0
-          fi
-          echo "path=../../_temp/zig-maker" >> "$GITHUB_OUTPUT"
-        else
-          echo "path=$RUNNER_TEMP/zig-maker" >> "$GITHUB_OUTPUT"
-        fi
-        rm -rf "$RUNNER_TEMP/zig-maker"
-        cp -Rp "${1%.machine}" "$RUNNER_TEMP/zig-maker"
+        # The path the maker action restores on every OS, under the workspace.
+        rm -rf .preflight-maker/zig-maker
+        mkdir -p .preflight-maker
+        cp -Rp "${1%.machine}" .preflight-maker/zig-maker
         { read -r native; read -r machine; } < "$1"
         echo "native=$native" >> "$GITHUB_OUTPUT"
         echo "zig=$(zig version)" >> "$GITHUB_OUTPUT"
@@ -48,7 +39,7 @@ runs:
       if: steps.lay.outputs.native != ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ steps.lay.outputs.path }}
+        path: .preflight-maker/zig-maker
         key: zig-maker-${{ inputs.os }}-${{ runner.arch }}-${{ steps.lay.outputs.zig }}-${{ steps.lay.outputs.native }}
         enableCrossOsArchive: true
         lookup-only: true
@@ -56,6 +47,6 @@ runs:
       if: steps.lay.outputs.native != '' && steps.held.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ steps.lay.outputs.path }}
+        path: .preflight-maker/zig-maker
         key: zig-maker-${{ inputs.os }}-${{ runner.arch }}-${{ steps.lay.outputs.zig }}-${{ steps.lay.outputs.native }}
         enableCrossOsArchive: true

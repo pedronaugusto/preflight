@@ -1,5 +1,5 @@
 name: Zig's Maker
-description: Zig's Maker for the machine the job runs on, in $RUNNER_TEMP/zig-maker laid out as Zig's global cache (the one kept for the machine, else the one the toolchain carries when compiled on the same machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
+description: Zig's Maker for the machine the job runs on, in .preflight-maker/zig-maker under the workspace, laid out as Zig's global cache (the one kept for the machine, else the one the toolchain carries when compiled on the same machine, else compiled here), and Zig's own account of the machine, which keys every Zig cache; each step is preflight's (`preflight maker`)
 inputs:
   zig-version:
     description: The job's Zig, which keys the Maker's cache; master compiles its Maker at the job's first build, as every master build is another Zig
@@ -30,21 +30,15 @@ runs:
           zig run "$GITHUB_WORKSPACE/.preflight/src/packages_fetch.zig" -- -- --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE"
           zig build --build-file "$GITHUB_WORKSPACE/.preflight/build.zig" -Drepo-root="$GITHUB_WORKSPACE" maker -- machine
         fi
-        # Where the Maker's cache entry lies, as the cache names a path: a cache entry is a job's
-        # own OS's but for one whose path is written alike on each, and a Windows job's Makers are
-        # kept by the toolchain job, a Linux one (keep-maker). On the hosted runners the
-        # workspace's grandparent holds the runner's temporary directory on every OS.
-        if [ "$RUNNER_OS" = Windows ] && [ "$(cd "$(cygpath -u "$GITHUB_WORKSPACE" 2>/dev/null || echo "$GITHUB_WORKSPACE")/../../_temp" 2>/dev/null && pwd -P)" = "$(cd "$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")" && pwd -P)" ]; then
-          echo "path=../../_temp/zig-maker" >> "$GITHUB_OUTPUT"
-        else
-          echo "path=$RUNNER_TEMP/zig-maker" >> "$GITHUB_OUTPUT"
-        fi
+    # Kept under the workspace, at one path written alike on every OS: the cache takes no path
+    # with a `..` in it, and an entry is a job's own OS's but where its path is written alike on
+    # each, as a Windows job's Makers are kept by the toolchain job, a Linux one (keep-maker).
     - name: Restore Zig's Maker for this machine
       id: cache
       if: inputs.zig-version != 'master'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ steps.native.outputs.path }}
+        path: .preflight-maker/zig-maker
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
         enableCrossOsArchive: true
     # No job waits on another for its Maker. A run's jobs land on machines of several CPU models
@@ -59,16 +53,16 @@ runs:
       id: take
       if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && inputs.toolchain != ''
       shell: bash
-      run: preflight maker take --dir "$RUNNER_TEMP/zig-maker"
+      run: preflight maker take --dir .preflight-maker/zig-maker
     - name: Compile Zig's Maker for this machine
       id: compile
       if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.take.outputs.taken != 'true'
       shell: bash
-      run: preflight maker compile --dir "$RUNNER_TEMP/zig-maker"
+      run: preflight maker compile --dir .preflight-maker/zig-maker
     - name: Keep Zig's Maker for this machine
       if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (steps.take.outputs.taken == 'true' || steps.compile.outcome == 'success')
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: ${{ steps.native.outputs.path }}
+        path: .preflight-maker/zig-maker
         key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}
         enableCrossOsArchive: true

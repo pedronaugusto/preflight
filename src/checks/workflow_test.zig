@@ -873,9 +873,9 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     // preflight's (`preflight maker`, checks/maker.zig).
     try contains(setup, "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n      if: inputs.replay != 'true'\n      with:\n        zig-version: ${{ inputs.zig-version }}\n        toolchain: ${{ inputs.toolchain }}\n");
     try contains(action, "          preflight maker machine\n");
-    try contains(action, "      run: preflight maker take --dir \"$RUNNER_TEMP/zig-maker\"\n");
-    try contains(action, "      run: preflight maker compile --dir \"$RUNNER_TEMP/zig-maker\"\n");
-    try contains(setup, "      run: preflight maker place --dir \"$RUNNER_TEMP/zig-maker\" --into \"$ZIG_GLOBAL_CACHE_DIR\"\n");
+    try contains(action, "      run: preflight maker take --dir .preflight-maker/zig-maker\n");
+    try contains(action, "      run: preflight maker compile --dir .preflight-maker/zig-maker\n");
+    try contains(setup, "      run: preflight maker place --dir .preflight-maker/zig-maker --into \"$ZIG_GLOBAL_CACHE_DIR\"\n");
     // No shell names the machine or moves the Maker: Zig's account of the machine written into
     // a Git Bash pipe on Windows failed (WriteFailed), and an artifact's own archive keeps no
     // mode (warp's 49393059125).

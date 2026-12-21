@@ -106,6 +106,14 @@ release, the public API's changes named there). Every push to main and to a `lan
 the ci tier, and `bay ci` runs its checks on the machine at hand. The nightly tier also runs
 daily at the package's own minute of the day.
 
+A preflight release needs a release run on the commit it tags, even where the jobs of its ci and
+nightly runs there would prove it. That run alone compiles the Makers preflight publishes
+(`zig-maker-<commit>-<runner>`, and `-copy-<n>`), so a tag without one leaves a member's job
+that has no Maker of its own to compile it, about 90 s on Windows. GitHub keeps them ninety
+days, and a Maker serves only the OS version and CPU it was compiled on. Past either, a job
+takes the Maker its own repository's cache keeps for that machine, or compiles one. Nothing
+fails.
+
 ## Tiers and bounds
 
 The owner's model (2026-11-25, and 11-27): a landing never waits on GitHub at the Mac. It

@@ -1508,18 +1508,21 @@ pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, conf
 }
 
 /// The seconds a job of `tier` gives the compile of its option values: its minutes less what an
-/// options job spends outside them (`options_job_own_seconds`). A ci job gives 420 s, 7 minutes;
-/// a release job 1020.
+/// options job spends outside them (`options_job_own_seconds`). A ci job gives 255 s; a release
+/// job 855.
 pub fn optionsBudget(tier: Tier) u64 {
     return jobMinutes(tier) * 60 - options_job_own_seconds;
 }
 
-/// What an options job spends outside the compile of its values (`optionsBudget`), as relic's ci
-/// job 155131331750 spent it: 95 s of setup before its build, 11 s of the build after its last
-/// value, and the 56 s its watchdog leaves the steps after (it ended the build 449 s in, the job
-/// 544 s into its 600, as its values finished side by side in 438), a little more for a run
-/// whose values take longer than they were measured.
-pub const options_job_own_seconds = 180;
+/// What an options job spends outside the compile of its values (`optionsBudget`): its steps
+/// before its build, 142 s in glint's scheduled ci job 156706048833 (relic's 95 in
+/// 155131331750), 150 here; the 180 s its watchdog leaves the steps after its build where the
+/// job saves its caches (`watchdog.after_tests_s`), as every job of a run on the default branch
+/// does, a push's or a schedule's; and 15 s of the build after its last value (relic's 11).
+/// Sized from relic's job off the default branch, whose watchdog left 56 s, it was 180, and
+/// glint's four 285 to 300 s values, planned into the 420 s that left a ci job, met its
+/// watchdog 277 s into its build (scheduled ci 50780115901).
+pub const options_job_own_seconds = 150 + 180 + 15;
 
 /// How many values a hosted options job compiles at once: as the cross job's builds share a
 /// runner (`crossShares`), its Linux runner of GitHub's 4 cores and 16 GB runs 4 side by side,
@@ -1802,7 +1805,9 @@ test "listed option values compile in jobs of their own, measured or not, whatev
                 own += 1;
                 try std.testing.expectEqualStrings("ci-options", job.step);
                 try std.testing.expectEqualStrings(hosts[0], job.os);
-                try std.testing.expectEqualStrings("-Dci-lint=false -Dci-bench-smoke=false", job.args);
+                // A tier that leaves a value past its job tells its build so.
+                const leaves = (try optionsTier(a, config, tier)).left.len != 0;
+                try std.testing.expectEqualStrings(if (leaves) try a.print("-Dci-lint=false -Dci-bench-smoke=false -D{s}={t}", .{ options_tier_option, tier }) else "-Dci-lint=false -Dci-bench-smoke=false", job.args);
             }
             try std.testing.expectEqual(@as(usize, if (tier == .nightly) 0 else 1), own);
         }
@@ -2954,8 +2959,8 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // Eight values of 250 s, four at a time: one job takes 500 s, past ci's 420 and within the
-    // release tier's 1020, so ci deals them into two jobs of 250 s and the release tier into one.
+    // Eight values of 250 s, four at a time: one job takes 500 s, past ci's 255 and within the
+    // release tier's 855, so ci deals them into two jobs of 250 s and the release tier into one.
     var eight: std.ArrayList(u8) = .empty;
     try eight.appendSlice(a, "{\"sdk_targets\":[],\"options_seconds\":{");
     for (0..8) |at| try eight.print(a, "{s}\"mode=m{d}\":250", .{ if (at == 0) "" else ",", at });
@@ -2980,15 +2985,15 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         try std.testing.expectEqual(parts, found);
     }
     try std.testing.expectEqual(@as(usize, 0), (try optionsNotes(a, even)).len);
-    // relic's six values, each its seconds side by side (ci 50293610370): the two longest are
-    // past ci's 420 alone, and ci compiles the other four in one job, which tells its build to
-    // leave the two; the release tier compiles all six in one, 437 s.
+    // relic's six values, each its seconds side by side (ci 50293610370): the four longest are
+    // past ci's 255 alone, and ci compiles the other two in one job, which tells its build to
+    // leave the four; the release tier compiles all six in one, 437 s.
     const relic = try parseJson(a,
         \\{"sdk_targets":[],"compile_timeout_minutes":19,"options_seconds":{"ref-formats=files":433,"large-objects=false":436,"ref-formats=reftable":389,"large-objects=true":389,"ref-formats=whole":47,"ref-formats=both":48}}
     );
     const ci = try optionsTier(a, relic, .ci);
     try std.testing.expectEqual(@as(usize, 1), ci.parts);
-    try std.testing.expectEqual(@as(usize, 2), ci.left.len);
+    try std.testing.expectEqual(@as(usize, 4), ci.left.len);
     try std.testing.expectEqualStrings("ref-formats=files", ci.left[0]);
     try std.testing.expectEqualStrings("large-objects=false", ci.left[1]);
     const release = try optionsTier(a, relic, .release);
@@ -3005,12 +3010,12 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     }
     const values: []const []const u8 = &.{ "-Dref-formats=files", "-Dref-formats=reftable", "-Dref-formats=whole", "-Dref-formats=both", "-Dlarge-objects=true", "-Dlarge-objects=false" };
     const in_ci = try optionsOfTier(a, values, relic, .ci);
-    try std.testing.expectEqual(@as(usize, 4), in_ci.len);
-    for (in_ci) |value| try std.testing.expect(!std.mem.eql(u8, value, "-Dref-formats=files") and !std.mem.eql(u8, value, "-Dlarge-objects=false"));
+    try std.testing.expectEqual(@as(usize, 2), in_ci.len);
+    for (in_ci) |value| try std.testing.expect(std.mem.eql(u8, value, "-Dref-formats=whole") or std.mem.eql(u8, value, "-Dref-formats=both"));
     try std.testing.expectEqual(values.len, (try optionsOfTier(a, values, relic, .release)).len);
     const notes = try optionsNotes(a, relic);
-    try std.testing.expectEqual(@as(usize, 2), notes.len);
-    try std.testing.expectEqualStrings("options: large-objects=false (436 s) compiles in the release tier alone, past the 420 s a ci job gives its values", notes[1]);
+    try std.testing.expectEqual(@as(usize, 4), notes.len);
+    try std.testing.expectEqualStrings("options: large-objects=false (436 s) compiles in the release tier alone, past the 255 s a ci job gives its values", notes[1]);
     // Each part of two: the longest first, each to the part with fewer seconds, equal seconds by
     // name, 436 + 389 + 47 = 872 against 433 + 389 + 48 = 870; each part longest first, as its
     // builds start side by side.
@@ -3047,10 +3052,17 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     try std.testing.expectEqual(OptionsPart{ .index = 2, .count = 3 }, try OptionsPart.parse("2/3"));
     for ([_][]const u8{ "0/2", "3/2", "2", "a/2", "1/21" }) |text| try std.testing.expectError(error.InvalidOptionsPart, OptionsPart.parse(text));
     for ([_][]const u8{ "[]", "{\"x=y\":0}", "{\"x\":3}", "{\"x=y\":\"3\"}" }) |seconds| try std.testing.expectError(error.InvalidOptionsSeconds, plan(a, try parseJson(a, try a.print("{{\"options_seconds\":{s}}}", .{seconds})), .ci));
-    // A value past every tier's job alone, the release tier's 1020 s, is refused by name.
-    try std.testing.expectError(error.OptionsPastEveryTier, plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":1021,\"fast=true\":3}}"), .ci));
-    try std.testing.expect(std.mem.startsWith(u8, problem, "options_seconds: slow=true takes 1021 s, past every tier's options job (1020 s"));
-    _ = try plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":1020}}"), .release);
+    // A value past every tier's job alone, the release tier's 855 s, is refused by name.
+    try std.testing.expectError(error.OptionsPastEveryTier, plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":856,\"fast=true\":3}}"), .ci));
+    try std.testing.expect(std.mem.startsWith(u8, problem, "options_seconds: slow=true takes 856 s, past every tier's options job (855 s"));
+    _ = try plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":855}}"), .release);
+    // glint's ten values (scheduled ci 50780115901): its four 285 to 300 s compile in the release
+    // tier alone, where a ci job's 255 s holds none of them beside its setup and its save.
+    const glint = try parseJson(a,
+        \\{"sdk_targets":[],"options_seconds":{"soundness-optimize=debug":300,"soundness-optimize=fast":290,"soundness-optimize=safe":285,"soundness-optimize=small":285,"unit-safe=false":19,"unit-shared=false":16,"unit-proof=true":13,"unit-safe=true":1,"unit-shared=true":1,"unit-proof=false":1}}
+    );
+    try std.testing.expectEqual(@as(usize, 4), (try optionsTier(a, glint, .ci)).left.len);
+    try std.testing.expectEqual(@as(usize, 0), (try optionsTier(a, glint, .release)).left.len);
 }
 
 /// How many of `jobs` are named `name` less their shard.

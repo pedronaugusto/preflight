@@ -894,8 +894,9 @@ whatever the package compiles in. The values are dealt the longest first, each t
 the fewest seconds so far; a value with none measured, a new option's, weighs the mean of those
 measured, so it lands in one part as any other value does. A part fits when its values, run
 four at a time, the longest first, each in the first slot free, take no more than its tier's
-job less the 3 minutes an options job spends outside them: 420 s in ci, 1020 in the release
-tier. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
+job less the 345 s an options job spends outside them (its setup, the 3 minutes its watchdog
+leaves the caches' save on the default branch, and its build's end): 255 s in ci, 855 in the
+release tier. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
 (`-Dci-options-tier=ci`, `preflight options --tier ci`); `generate` names each such value. One
 past every tier's is refused by name. The parts are fixed by the file, never by a run, and each
 job deals them alike. The tier's limit on its jobs counts each of them; a plan past it is

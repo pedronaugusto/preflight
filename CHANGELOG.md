@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The fuzz job (`ci-fuzz`) whose minutes end during a session fails on an input the fuzzer kept (`f/crash`), whether or not shakedown-fuzz had written its finding, and fails when the minutes ended before the fuzzer ran an input, its build having taken them. Either passed as `no finding`. A job its minutes end says how many runs it passes on.
 - A hosted job's tests fail on what fails them in one process: a worker that does not exit 0 once its tests are done fails the run, with what it wrote and how it ended. A process a test left holding the tests' output, a race ThreadSanitizer reported in a test that passed, a coverage dump that could not be written and a crash as the tests' process ended were all lost there, the job green.
 - A `run_bounds` entry is taken as naming its run wherever the run is in the build: in the graph the lint reads, which holds no bound program, and on a target the host runs through an emulator. Both refused a correct bound as naming none.
+- A test run that another run of the tests step waits for takes preflight's runner, as `addCi` says of every test it finds there: it has the watchdog, the shards and the count, and runs each time. The lint refused such a package as having added the test after `addCi`, and locally the test ran with no watchdog.
 
 ## [0.23.4] - 2026-12-22
 

@@ -40,9 +40,10 @@ pub fn shardOf(name: []const u8, count: usize) usize {
 /// The runs under `tests` that another shard than `shard` runs, which `ci-test` here leaves out.
 /// Read before any walk of the tests changes their runs (the runner's, the machines'). A run is
 /// dealt when `tests` reaches it through steps that only group others (`b.step`'s), and it runs
-/// no test binary and makes nothing another step reads: a run a test, a compile or an install
-/// reaches is something it needs, and a run that writes a file or captures its output makes
-/// what another step may take.
+/// no test binary, waits for none and makes nothing another step reads: a run a test, a compile
+/// or an install reaches is something it needs, a run that waits for a test's holds that test,
+/// whose tests every shard has a share of, and a run that writes a file or captures its output
+/// makes what another step may take.
 pub fn away(b: *std.Build, tests: *std.Build.Step, shard: ?Shard) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
     var found: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     const job = shard orelse return found;
@@ -57,14 +58,30 @@ fn visit(b: *std.Build, step: *std.Build.Step, job: Shard, found: *std.AutoHashM
         const entry = seen.getOrPut(b.allocator, child) catch @panic("OOM");
         if (entry.found_existing) continue;
         if (child.cast(Run)) |run| {
-            if (runsOnce(run) and shardOf(child.name, job.count) != job.index) found.put(b.allocator, child, {}) catch @panic("OOM");
+            var waited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+            if (runsOnce(run) and shardOf(child.name, job.count) != job.index and !waitsForTests(b, child, &waited)) found.put(b.allocator, child, {}) catch @panic("OOM");
         } else if (child.tag == .top_level) visit(b, child, job, found, seen);
     }
 }
 
+/// Whether `step` reaches a run of a test binary.
+fn waitsForTests(b: *std.Build, step: *std.Build.Step, waited: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) bool {
+    for (step.dependencies.items) |child| {
+        if ((waited.getOrPut(b.allocator, child) catch @panic("OOM")).found_existing) continue;
+        if (child.cast(Run)) |run| if (testRun(run)) return true;
+        if (waitsForTests(b, child, waited)) return true;
+    }
+    return false;
+}
+
+/// Whether `run` runs a test binary.
+pub fn testRun(run: *const Run) bool {
+    return run.argv.items.len != 0 and run.argv.items[0] == .artifact and run.argv.items[0].artifact.artifact.kind == .@"test";
+}
+
 /// Whether `run` holds nothing a job's shards divide, and makes nothing another step reads.
 pub fn runsOnce(run: *const Run) bool {
-    if (run.argv.items.len != 0 and run.argv.items[0] == .artifact and run.argv.items[0].artifact.artifact.kind == .@"test") return false;
+    if (testRun(run)) return false;
     if (run.captured_stdout != null or run.captured_stderr != null) return false;
     for (run.argv.items) |arg| switch (arg) {
         .output_file, .output_directory => return false,

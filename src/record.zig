@@ -99,6 +99,9 @@ const State = struct {
 fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void {
     const entry = state.seen.getOrPut(b.allocator, step) catch @panic("OOM");
     if (entry.found_existing) return;
+    // A run waits for others, a test's among them: each is a run of the step too. Before the
+    // run itself, which `instrument` may give steps of preflight's to wait for.
+    for (step.dependencies.items) |child| visit(b, child, state, tests);
     if (step.cast(std.Build.Step.Run)) |run| {
         if (run.argv.items.len == 0 or run.argv.items[0] != .artifact) return;
         const artifact = run.argv.items[0].artifact.artifact;
@@ -110,9 +113,7 @@ fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void 
             counted.value_ptr.* = @max(counted.value_ptr.*, parts.countOf(run));
             state.runs.append(b.allocator, &run.step) catch @panic("OOM");
         }
-        return;
     }
-    for (step.dependencies.items) |child| visit(b, child, state, tests);
 }
 
 /// The tests counted per root after `counted`'s runs, a step `holder` waits for: a run whose

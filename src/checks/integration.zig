@@ -4456,6 +4456,50 @@ test "the watchdog fails a stalled test by name and phase" {
     try std.testing.expect(command.succeeded(quick));
 }
 
+test "a test run another run of the tests waits for takes preflight's runner, on each of a job's shards" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The sample's tests after another binary's, and a program after both: the step holds the
+    // program's run alone.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    const first = b.addRunArtifact(b.addTest(.{ .name = "first-tests", .root_module = b.createModule(.{ .root_source_file = b.path("src/first.zig"), .target = target, .optimize = optimize }) }));
+        \\    const second = b.addRunArtifact(tests);
+        \\    second.step.dependOn(&first.step);
+        \\    const last = b.addRunArtifact(b.addExecutable(.{ .name = "last", .root_module = b.createModule(.{ .root_source_file = b.path("src/last.zig"), .target = target }) }));
+        \\    last.step.dependOn(&second.step);
+        \\    step.dependOn(&last.step);
+        \\
+    );
+    try edit(a, tmp.dir, "build.zig", ".tests = step,", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } },");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/last.zig", .data = "pub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/first.zig", .data = try markedTests(a, "first", 0, 6) });
+    // Between a job's two shards each of its tests runs once, whichever shard the program is on.
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    var ran: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "1/2", "2/2" }) |shard| {
+        try env.put("PREFLIGHT_SHARD", shard);
+        const args: []const []const u8 = &.{ "ci-test", "-Dci-lint=false", try a.print("-Dci-shard={s}", .{shard}) };
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+        for (try ranOrder(a, result.stderr)) |name| if (std.mem.startsWith(u8, name, "first-")) try ran.append(a, name);
+    }
+    std.mem.sort([]const u8, ran.items, {}, lessThan);
+    try std.testing.expectEqualStrings("first-0,first-1,first-2,first-3,first-4,first-5", try std.mem.join(a, ",", ran.items));
+    // And the watchdog ends one of its tests that stalls.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/first.zig", .data = "const std = @import(\"std\");\ntest \"waited for\" {\n    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);\n}\n" });
+    const stalled = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
+    if (std.mem.find(u8, stalled.stderr, "waited for made no progress for 300ms") == null) std.debug.print("{s}", .{stalled.stderr});
+    try std.testing.expect(!command.succeeded(stalled));
+    try std.testing.expect(std.mem.find(u8, stalled.stderr, "waited for made no progress for 300ms") != null);
+}
+
 test "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

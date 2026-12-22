@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `addNestedBuild` assembles the nested build anew on every run: a file deleted from one of its directories is gone from the build that runs, as from a clean cache. Each run copied over the last one's directory, so an import of a deleted file still compiled there. The nested build's `.zig-cache` and `zig-pkg` are kept from run to run.
 - The shipped bans (P007, P008, P009 and the packages' own) hold every file `.paths` ships, however the manifest writes the path: `vendor/`, `./src` and the package's whole directory (`""`, `.`) are what Zig resolves them to. The function length is checked in each of `sources` so too, and the consumer check reads a package whose `.paths` names its whole directory as `.` where it is, as one naming `""`.
 - Without the family's policy, the lint names a package's rule set below its default (aegis's `A007` set to `off`), as it names one of glint's own.
+- The consumer check names a revision by its package's name and version, `aegis-0.1.5`, whatever characters its hash's digest holds: a digest with a `-` in it is no longer read in part as the version.
 
 ## [0.23.4] - 2026-12-22
 

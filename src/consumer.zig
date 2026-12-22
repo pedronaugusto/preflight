@@ -258,8 +258,8 @@ fn gather(b: *std.Build, closure: *std.array_hash_map.String(void), hash: []cons
 /// its packages: `name-version-digest`, the digest 44 characters. A package reached by path is
 /// keyed by the path, or by its digest when the path is long, and read where it is.
 fn byHash(key: []const u8) bool {
-    if (key.len < 44 or std.mem.findAny(u8, key, "/\\") != null) return false;
-    return std.mem.countScalar(u8, key[0 .. key.len - 44], '-') >= 2;
+    if (key.len < plain.digest_length or std.mem.findAny(u8, key, "/\\") != null) return false;
+    return std.mem.countScalar(u8, key[0 .. key.len - plain.digest_length], '-') >= 2;
 }
 
 /// The global Zig cache every consumer's build shares, under the build's own cache: one of

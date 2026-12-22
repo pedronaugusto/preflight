@@ -149,9 +149,22 @@ fn packageOf(hash: []const u8) []const u8 {
 /// How Zig's hash begins for a package whose manifest names no name and no version.
 const nameless = "N-V-";
 
-/// `name-version`, the hash without its digest.
+/// How long the digest that ends Zig's hash of a package is: 33 bytes as url-safe base64, whose
+/// characters include `-`.
+pub const digest_length = 44;
+
+/// `name-version`, the hash without its digest and the `-` before it.
 fn labelOf(hash: []const u8) []const u8 {
-    return hash[0 .. std.mem.findScalarLast(u8, hash, '-') orelse hash.len];
+    return if (hash.len > digest_length) hash[0 .. hash.len - digest_length - 1] else hash;
+}
+
+test "a revision is named by its package's name and version, whatever characters its digest holds" {
+    for ([_][]const u8{ "rsxouvGhCAD_-g4V2I9sq2lY_uNA5M3zBHIw7uX4WfWt", "-sxouvGhCADDzg4V2I9sq2lYDuNA5M3zBHIw7uX4WfW-", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }) |digest| {
+        var buffer: [128]u8 = undefined;
+        try std.testing.expectEqualStrings("aegis-0.1.5", labelOf(try std.mem.print(&buffer, "aegis-0.1.5-{s}", .{digest})));
+        // A version's own `-` is the version's.
+        try std.testing.expectEqualStrings("aegis-0.2.0-dev.3", labelOf(try std.mem.print(&buffer, "aegis-0.2.0-dev.3-{s}", .{digest})));
+    }
 }
 
 /// Whether no two revisions share a release line: the minor below 1.0, else the major.

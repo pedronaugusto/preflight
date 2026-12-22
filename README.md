@@ -551,7 +551,9 @@ leaving `api-docs.none` in their place, and its release attaches no archive. The
 coverage leg leaves its summary as the artifact `preflight-coverage`, again where there is a pages job.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
 latest release's `api-docs.tar.gz` and `site.json`, a release takes the coverage from the last
-nightly's artifact (90 days), each through `gh` and the run's token, and a site holds what it has (docs
+nightly's artifact (90 days), each through `gh` and the run's token, as a nightly does whose own
+summary did not reach the job. A part GitHub does not answer for (a 5xx, a rate limit) is asked for
+three times, then fails the job, and the site published before it stays; a site holds what there is (docs
 alone before any nightly, coverage alone before any release or for a package with no module;
 none, said and not failed, for such a package before any nightly). The site is `index.html`,
 `docs/<module>/`, `coverage/` (the report, and its `coverage.txt`), and at its root the release's

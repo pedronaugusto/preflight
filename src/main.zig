@@ -177,7 +177,7 @@ fn coverageCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Com
 fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "pages")) !void {
     c.environ_map = init.environ_map;
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
-    const made = try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "");
+    const made = try checks.pages.assemble(c, args.tier, args.input, args.out, args.repository, init.environ_map.get("GITHUB_SHA") orelse "", &checks.command.backoff);
     const outputs = init.environ_map.get("GITHUB_OUTPUT");
     if (c.errors != 0) return;
     // A site, or none for the job to upload (`assemble` says why).

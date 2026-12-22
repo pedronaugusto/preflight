@@ -6,10 +6,12 @@
 //! its artifact, and the run's pages job (`preflight pages`, `assemble`) makes the site of its
 //! own tier's part and the other's last one: a nightly takes the docs from the latest release's
 //! archive, a release the coverage from the last nightly's artifact, each through `gh`, the
-//! run's token. A site holds what it has: docs alone where no nightly reported, coverage alone
-//! before any release. Its root holds the release's own data (release/data.zig): the
-//! `site.json` its docs came with, and the nightly's `coverage.json` beside it, each the file
-//! a release attaches, so a package is described one way wherever it is read.
+//! run's token; so does a nightly whose own summary did not reach the job. A site holds what it
+//! has: docs alone where no nightly reported, coverage alone before any release. What GitHub did
+//! not answer is no absence (`ask`): the job fails, and the site published before it stays. The
+//! site's root holds the release's own data (release/data.zig): the `site.json` its docs came
+//! with, and the nightly's `coverage.json` beside it, each the file a release attaches, so a
+//! package is described one way wherever it is read.
 const std = @import("std");
 const hold = @import("hold");
 const warp = @import("warp");
@@ -204,19 +206,23 @@ pub const Tier = enum { release, nightly };
 /// other part's last one fetched through `gh` from `repository` where `input` lacks it, and the
 /// package's manifest here for its name and version. `commit` is the run's. Returns whether it
 /// made a site: none where a package with no module to document has no coverage yet either,
-/// which is said, not failed; a run with neither part otherwise fails.
-pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8, repository: ?[]const u8, commit: []const u8) !bool {
+/// which is said, not failed; a run with neither part otherwise fails, and so does one whose
+/// other part went unread after a wait of each of `waits`: the site it made would take the
+/// published one's place without that part.
+pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8, repository: ?[]const u8, commit: []const u8, waits: []const std.Io.Duration) !bool {
     const a = c.a;
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(c.io, input);
     var given = try cwd.openDir(c.io, input, .{ .iterate = true });
     defer given.close(c.io);
-    // The other tier's part, its last: a nightly's docs from the latest release, a release's
-    // coverage from the last nightly.
-    if (repository) |repo| switch (tier) {
-        .nightly => if (!try exists(c, given, docs_tree) and !try exists(c, given, docs_archive)) try latestDocs(c, repo, input),
-        .release => if (!try exists(c, given, coverage_summary)) try lastCoverage(c, repo, given),
-    };
+    // The other tier's part, its last: a nightly's docs from the latest release, and the
+    // coverage from the last nightly, where this run's own did not reach the job.
+    if (repository) |repo| {
+        const before = c.errors;
+        if (tier == .nightly and !try exists(c, given, docs_tree) and !try exists(c, given, docs_archive)) try latestDocs(c, repo, input, waits);
+        if (!try exists(c, given, coverage_summary)) try lastCoverage(c, repo, given, waits);
+        if (c.errors != before) return false;
+    }
     try cwd.deleteTree(c.io, out);
     var site_dir = try cwd.createDirPathOpen(c.io, out, .{});
     defer site_dir.close(c.io);
@@ -339,38 +345,72 @@ fn exists(c: *src.Context, dir: std.Io.Dir, path: []const u8) !bool {
     return true;
 }
 
+/// What GitHub answered through `gh`.
+const Answer = union(enum) {
+    /// What `gh` wrote.
+    given: []const u8,
+    /// GitHub has none of what was asked, in gh's words.
+    none: []const u8,
+    /// Neither, on the last try: the run has failed, naming it.
+    unread,
+};
+
+/// `argv`, a `gh` command that reads `what`. A failure whose words hold one of `absences` says
+/// GitHub has none; any other (a 5xx, a rate limit, no connection) says nothing of what GitHub
+/// has, and is asked again after each of `waits`, the last failing the run.
+fn ask(c: *src.Context, what: []const u8, argv: []const []const u8, output: seam.Output, absences: []const []const u8, waits: []const std.Io.Duration) !Answer {
+    for (0..waits.len + 1) |attempt| {
+        if (attempt != 0) try std.Io.sleep(c.io, waits[attempt - 1], .awake);
+        const ran = try seam.run(c.a, c.io, .{ .argv = argv, .environ_map = c.environ_map }, output);
+        if (@import("conduit").succeeded(ran.term)) return .{ .given = ran.stdout };
+        const said = std.mem.trim(u8, ran.stderr, " \n");
+        for (absences) |absence| if (std.mem.find(u8, said, absence) != null) return .{ .none = said };
+        if (attempt < waits.len) {
+            c.report("pages: {s} went unread ({s}); try {d}/{d}\n", .{ what, said, attempt + 2, waits.len + 1 });
+        } else c.fail("pages: {s} went unread, asked {d} times ({s}): no site is made without it, and the published one stays", .{ what, attempt + 1, said });
+    }
+    return .unread;
+}
+
 /// The latest release's docs archive and its `site.json` into `input`, through `gh release
 /// download`; none where the package has no release yet, or its release carries none.
-fn latestDocs(c: *src.Context, repository: []const u8, input: []const u8) !void {
+fn latestDocs(c: *src.Context, repository: []const u8, input: []const u8, waits: []const std.Io.Duration) !void {
     for ([_]struct { file: []const u8, what: []const u8 }{
         .{ .file = docs_archive, .what = "docs" },
         .{ .file = release_data.site_file, .what = release_data.site_file },
     }) |asset| {
-        const ran = try seam.run(c.a, c.io, .{ .argv = &.{ "gh", "release", "download", "--repo", repository, "--pattern", asset.file, "--dir", input }, .environ_map = c.environ_map }, .line);
-        if (!@import("conduit").succeeded(ran.term)) c.report("pages: no {s} from the latest release ({s})\n", .{ asset.what, std.mem.trim(u8, ran.stderr, " \n") });
+        // A try cut short may leave a part of the file, which the next writes over (--clobber).
+        switch (try ask(c, try c.a.print("the latest release's {s}", .{asset.what}), &.{ "gh", "release", "download", "--repo", repository, "--pattern", asset.file, "--dir", input, "--clobber" }, .line, &.{ "release not found", "no assets to download", "no assets match the file pattern" }, waits)) {
+            .given => {},
+            .none => |said| c.report("pages: no {s} from the latest release ({s})\n", .{ asset.what, said }),
+            .unread => return,
+        }
     }
 }
 
 /// The last nightly's coverage summary and its `coverage.json` into `into`: the newest
 /// unexpired `coverage_artifact` a run of `repository`'s own code uploaded (`github.ownRun`),
 /// through `gh api`; none where no nightly left one.
-fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir) !void {
+fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir, waits: []const std.Io.Duration) !void {
     const a = c.a;
-    const listed = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repository, coverage_artifact }) }, .environ_map = c.environ_map }, .listing);
-    if (!@import("conduit").succeeded(listed.term)) {
-        c.report("pages: no coverage from a nightly ({s})\n", .{std.mem.trim(u8, listed.stderr, " \n")});
-        return;
-    }
-    const id = try newestOwn(try src.parseValue(a, listed.stdout)) orelse {
+    const listed = switch (try ask(c, "the listing of the nightlies' coverage", &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repository, coverage_artifact }) }, .listing, &.{}, waits)) {
+        .given => |text| text,
+        .none, .unread => return,
+    };
+    const id = try newestOwn(try src.parseValue(a, listed)) orelse {
         c.report("pages: no coverage from a nightly: none kept\n", .{});
         return;
     };
-    const zipped = try seam.run(a, c.io, .{ .argv = &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts/{d}/zip", .{ repository, id }) }, .environ_map = c.environ_map }, .archive);
-    if (!@import("conduit").succeeded(zipped.term)) {
-        c.report("pages: the last nightly's coverage was not fetched ({s})\n", .{std.mem.trim(u8, zipped.stderr, " \n")});
-        return;
-    }
-    var input: std.Io.Reader = .fixed(zipped.stdout);
+    // One deleted or expired since the listing is gone (404, 410).
+    const zipped = switch (try ask(c, "the last nightly's coverage", &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts/{d}/zip", .{ repository, id }) }, .archive, &.{ "(HTTP 404)", "(HTTP 410)" }, waits)) {
+        .given => |bytes| bytes,
+        .none => |said| {
+            c.report("pages: no coverage from a nightly ({s})\n", .{said});
+            return;
+        },
+        .unread => return,
+    };
+    var input: std.Io.Reader = .fixed(zipped);
     var buffer: [4096]u8 = undefined;
     var stream: hold.zip.Stream = .init(a, &input, &buffer, .{});
     defer stream.deinit();
@@ -630,7 +670,7 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     var package = try tmp.dir.openDir(io, "package", .{});
     defer package.close(io);
     var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
-    try std.testing.expect(try assemble(&c, .nightly, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc"));
+    try std.testing.expect(try assemble(&c, .nightly, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc", &.{}));
     errdefer std.debug.print("{s}\n", .{held.written()});
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: no docs from the latest release (no assets to download)\n") != null);
@@ -640,6 +680,60 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: no site.json to publish: no run or release gave one\n") != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site/site.json", .{}));
     try tmp.dir.access(io, "site/coverage/index.html", .{});
+}
+
+test "a part GitHub does not answer is asked again, then fails the run with no site made, so the published one stays" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for gh is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const summary = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n";
+    const down = "echo 'HTTP 502: Server Error (https://api.github.com/)' >&2; exit 1\n";
+    const Case = struct {
+        tier: Tier,
+        /// The run's own part.
+        part: []const u8,
+        /// What the stand-in for gh does, after it has noted that it was asked.
+        gh: []const u8,
+        made: bool,
+        asked: usize,
+        said: []const u8,
+    };
+    for ([_]Case{
+        .{ .tier = .nightly, .part = coverage_summary, .gh = down, .made = false, .asked = 3, .said = "pages: the latest release's docs went unread, asked 3 times (HTTP 502: Server Error (https://api.github.com/)): no site is made without it, and the published one stays\n" },
+        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
+        // The listing answered, and the artifact's zip not.
+        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = "case \"$*\" in *'/zip') " ++ down ++ ";; esac\necho '{\"total_count\":1,\"artifacts\":[{\"id\":7,\"expired\":false,\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1}}]}'\n", .made = false, .asked = 4, .said = "pages: the last nightly's coverage went unread, asked 3 times" },
+        // A nightly whose own summary did not reach the job reads the last one kept.
+        .{ .tier = .nightly, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
+        // Answered on the second try: the release carries none, which the site says.
+        .{ .tier = .nightly, .part = coverage_summary, .gh = "if [ \"$(wc -l < \"$0.asked\")\" -eq 1 ]; then " ++ down ++ "fi\necho 'no assets match the file pattern' >&2\nexit 1\n", .made = true, .asked = 3, .said = "pages: no docs from the latest release (no assets match the file pattern)\n" },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io, "bin");
+        try tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data = try std.mem.concat(a, u8, &.{ "#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n", case.gh }), .flags = .{ .permissions = .fromMode(0o755) } });
+        try tmp.dir.createDirPath(io, "package");
+        try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .airlock, .version = \"0.3.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+        const part = try std.Io.Dir.path.join(a, &.{ "in", case.part });
+        try tmp.dir.createDirPath(io, std.Io.Dir.path.dirname(part).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = part, .data = summary });
+        const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("PATH", try a.print("{s}/bin:/usr/bin:/bin", .{root}));
+        var held: std.Io.Writer.Allocating = .init(a);
+        var package = try tmp.dir.openDir(io, "package", .{});
+        defer package.close(io);
+        var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
+        errdefer std.debug.print("{s}\n", .{held.written()});
+        const made = try assemble(&c, case.tier, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc", &.{ .zero, .zero });
+        try std.testing.expectEqual(case.made, made);
+        try std.testing.expectEqual(@as(usize, @intFromBool(!case.made)), c.errors);
+        try std.testing.expect(std.mem.find(u8, held.written(), case.said) != null);
+        try std.testing.expectEqual(case.asked, std.mem.count(u8, try seam.file(io, tmp.dir, "bin/gh.asked", a, .record), "\n"));
+        if (!case.made) try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site", .{}));
+    }
 }
 
 test "api-docs of a package that exports no module writes no docs and says so in their place, an earlier run's docs gone" {
@@ -740,12 +834,12 @@ test "a release of a package that exports no module publishes its coverage alone
     const in = try std.Io.Dir.path.join(a, &.{ root, "in" });
     const out = try std.Io.Dir.path.join(a, &.{ root, "site" });
     // No nightly has reported: nothing to publish, said, not failed.
-    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc", &.{}));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: nothing to publish yet: retrofit exports no module to document, and no nightly has reported coverage\n") != null);
     // With the nightly's coverage, the site holds it alone.
     try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ coverage_summary, .data = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n" });
-    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc", &.{}));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "pages: retrofit 0.1.0: docs none (it exports no module), coverage published\n") != null);
     // Its data is the release's, as given: site.json naming no docs, and coverage.json beside it.
@@ -756,14 +850,14 @@ test "a release of a package that exports no module publishes its coverage alone
     const measured = try release_data.writeCoverage(a, try coverage.dataOf(a, report, "abc", "2026-12-20"));
     try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.site_file, .data = described });
     try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.coverage_file, .data = measured });
-    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expect(try assemble(&c, .release, in, out, null, "abc", &.{}));
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expectEqualStrings(described, try seam.file(io, tmp.dir, "site/" ++ release_data.site_file, a, .site));
     try std.testing.expectEqualStrings(measured, try seam.file(io, tmp.dir, "site/" ++ release_data.coverage_file, a, .site));
     try std.testing.expect((try release_data.parseSite(a, described)).docs == null);
     // A site.json that is not the schema is not published: the run fails, naming it.
     try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.site_file, .data = "{\"name\": \"retrofit\"}" });
-    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc", &.{}));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     c.errors = 0;
     try tmp.dir.deleteFile(io, "in/" ++ release_data.site_file);
@@ -771,6 +865,6 @@ test "a release of a package that exports no module publishes its coverage alone
     // A run with neither part, and no record that the package exports none, still fails.
     try tmp.dir.deleteFile(io, "in/" ++ no_docs);
     try tmp.dir.deleteFile(io, "in/" ++ coverage_summary);
-    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc"));
+    try std.testing.expect(!try assemble(&c, .release, in, out, null, "abc", &.{}));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
 }

@@ -96,7 +96,7 @@ const Arguments = struct {
     };
 };
 
-/// Copies each `--copy` path of the nested build from `nested` into `out`, writes `manifest`
+/// Copies each `--copy` path of the nested build from `nested` into `out` (`assemble`), writes `manifest`
 /// there with every path dependency, written relative to `nested`, made relative to `out`, and
 /// runs `<zig or bay> build` in `out` with the arguments after `--`, exiting as it exits.
 pub fn main(init: std.process.Init) !void {
@@ -108,9 +108,9 @@ pub fn main(init: std.process.Init) !void {
     const nested = try cwd.realPathFileAlloc(io, args.nested, a);
     var source = try cwd.openDir(io, nested, .{ .iterate = true });
     defer source.close(io);
-    var target = try cwd.openDir(io, out, .{});
+    var target = try cwd.openDir(io, out, .{ .iterate = true });
     defer target.close(io);
-    for (args.copy) |path| try copy(io, a, source, target, path);
+    try assemble(io, a, source, target, args.copy);
     const text = try input.file(io, cwd, args.manifest, a, .manifest);
     try target.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try relocate(a, text, nested, out) });
     var argv: std.ArrayList([]const u8) = .empty;
@@ -120,6 +120,25 @@ pub fn main(init: std.process.Init) !void {
     const term = try child.wait(io);
     child.deinit(io);
     std.process.exit(if (conduit.exitCode(term)) |code| std.math.cast(u8, code) orelse 1 else 1);
+}
+
+/// What the nested build's own runs keep in its directory for the next: Zig's cache, and the
+/// packages it unpacked.
+const kept = [_][]const u8{ ".zig-cache", "zig-pkg" };
+
+/// Copies each of `paths` from `from` to `to`, the directory every run assembles the nested build
+/// in, emptied first but for `kept`: it then holds the files the build has now, as a cache that
+/// never held it would, and none an earlier run put there.
+fn assemble(io: std.Io, a: std.mem.Allocator, from: std.Io.Dir, to: std.Io.Dir, paths: []const []const u8) !void {
+    var earlier: std.ArrayList([]const u8) = .empty;
+    var entries = to.iterate();
+    while (try entries.next(io)) |entry| {
+        for (kept) |name| {
+            if (std.mem.eql(u8, entry.name, name)) break;
+        } else try earlier.append(a, try a.dupe(u8, entry.name));
+    }
+    for (earlier.items) |name| try to.deleteTree(io, name);
+    for (paths) |path| try copy(io, a, from, to, path);
 }
 
 /// Copies `path`, a file or a directory, from `from` to `to`.
@@ -371,6 +390,33 @@ test "a nested manifest's path dependencies are made relative to where the build
     const manifest = ".{ .dependencies = .{ .pkg = .{ .path = \"..\" }, .tool = .{ .path = \"../tools/one\" }, .x = .{ .url = \"u\", .hash = \"h\" } } }";
     const moved = try relocate(a, manifest, "/repo/conformance", "/repo/.zig-cache/o/abc/conformance");
     try std.testing.expectEqualStrings(".{ .dependencies = .{ .pkg = .{ .path = \"../../../..\" }, .tool = .{ .path = \"../../../../tools/one\" }, .x = .{ .url = \"u\", .hash = \"h\" } } }", moved);
+}
+
+test "a nested build assembled again holds the files it has now, none it had before, and what its runs cached" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "nested/src/data");
+    for ([_][]const u8{ "nested/build.zig", "nested/src/main.zig", "nested/src/helper.zig", "nested/src/data/case" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "" });
+    var from = try tmp.dir.openDir(io, "nested", .{ .iterate = true });
+    defer from.close(io);
+    var to = try tmp.dir.createDirPathOpen(io, "out", .{ .open_options = .{ .iterate = true } });
+    defer to.close(io);
+    const paths = [_][]const u8{ "build.zig", "src" };
+    try assemble(io, a, from, to, &paths);
+    try to.access(io, "src/helper.zig", .{});
+    for ([_][]const u8{ ".zig-cache", "zig-pkg", "zig-out" }) |name| {
+        try to.createDirPath(io, name);
+        try to.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ name, "made" }), .data = "" });
+    }
+    try from.deleteFile(io, "src/helper.zig");
+    try from.deleteTree(io, "src/data");
+    try assemble(io, a, from, to, &paths);
+    for ([_][]const u8{ "build.zig", "src/main.zig", ".zig-cache/made", "zig-pkg/made" }) |path| try to.access(io, path, .{});
+    for ([_][]const u8{ "src/helper.zig", "src/data", "zig-out" }) |path| try std.testing.expectError(error.FileNotFound, to.access(io, path, .{}));
 }
 
 test "the nested build's program reads what add writes: the paths to copy, then the build's arguments as given" {

@@ -186,7 +186,9 @@ const Scan = struct {
     }
 
     /// Whether `name` leads to one of `refusing` by the aliases, its own or that of a container
-    /// or file it is named through.
+    /// or file it is named through. One that names itself or what is under its own name
+    /// (`foo.zig`'s `pub const bar = @import("foo/bar.zig")` is `foo.bar`, the file's name) is
+    /// not followed from a name its target holds already.
     fn leads(s: *Scan, name: []const u8, refusing: *const std.StringHashMapUnmanaged(void)) !bool {
         var at = name;
         // Each turn follows an alias: more of them than these go round.
@@ -194,13 +196,20 @@ const Scan = struct {
             if (refusing.contains(at)) return true;
             var end = at.len;
             at = while (true) {
-                if (s.aliases.get(at[0..end])) |target| break try std.mem.concat(s.a, u8, &.{ target, at[end..] });
+                if (s.aliases.get(at[0..end])) |target| {
+                    if (!isIn(target, at[0..end]) or !isIn(at, target)) break try std.mem.concat(s.a, u8, &.{ target, at[end..] });
+                }
                 end = std.mem.findScalarLast(u8, at[0..end], '.') orelse return false;
             };
         }
         return false;
     }
 };
+
+/// Whether the full name `name` is `container`'s or that of a declaration in it.
+fn isIn(name: []const u8, container: []const u8) bool {
+    return std.mem.startsWith(u8, name, container) and (name.len == container.len or name[container.len] == '.');
+}
 
 /// `relative`, a file's path from its module root's directory, as `@typeName` names the file:
 /// dotted, without `.zig`.
@@ -445,6 +454,28 @@ test "a declaration that names a refusing one refuses as it does, through any nu
     }
     // An alias of what does not refuse is named.
     try std.testing.expectEqual(refusing.len, found.names.len);
+}
+
+test "an alias of its own name, or of a file under it, is not followed from a name in that file" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Scan = .{ .a = a, .io = std.testing.io, .dir = .of(std.Io.Dir.cwd()), .imports = &.{} };
+    // foo.zig's `bar` is foo/bar.zig, whose name is the alias's own; its `baz` is foo/baz/baz.zig.
+    try s.aliases.put(a, "foo.bar", "foo.bar");
+    try s.aliases.put(a, "foo.baz", "foo.baz.baz");
+    // Its `Self` is foo.zig itself, which holds the name `Self` is reached by.
+    try s.aliases.put(a, "foo.Self", "foo");
+    var refusing: std.StringHashMapUnmanaged(void) = .empty;
+    try refusing.put(a, "foo.no", {});
+    try refusing.put(a, "foo.baz.baz.no", {});
+    try std.testing.expect(try s.leads("foo.Self.no", &refusing));
+    try std.testing.expect(try s.leads("foo.baz.no", &refusing));
+    // Each turn that follows an alias makes a name: these follow none.
+    s.a = std.testing.failing_allocator;
+    try std.testing.expect(!try s.leads("foo.bar", &refusing));
+    try std.testing.expect(!try s.leads("foo.bar.kept", &refusing));
+    try std.testing.expect(!try s.leads("foo.baz.baz.kept", &refusing));
 }
 
 test "an import is two roots' indices and the name, which may hold a colon" {

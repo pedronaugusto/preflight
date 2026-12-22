@@ -2109,7 +2109,8 @@ test "the semantic check compiles each C source of a target once, in Debug, and 
             const result = try buildFixture(a, tmp.dir, try std.mem.concat(a, []const u8, &.{ &base, case.args }));
             errdefer std.debug.print("{s} {s}:\n{s}\n", .{ target, case.args[0], result.stderr });
             try std.testing.expect(command.succeeded(result));
-            for ([_][]const u8{ "one.c", "two.c", "own.c", "beside.c", "heap.c" }) |file| {
+            const files = [_][]const u8{ "one.c", "two.c", "own.c", "beside.c", "heap.c" };
+            for (files) |file| {
                 var compiles: usize = 0;
                 var lines = std.mem.tokenizeScalar(u8, result.stderr, '\n');
                 while (lines.next()) |line| {
@@ -2123,7 +2124,12 @@ test "the semantic check compiles each C source of a target once, in Debug, and 
             var objects: usize = 0;
             var commands = std.mem.tokenizeScalar(u8, result.stderr, '\n');
             while (commands.next()) |line| {
-                if (std.mem.find(u8, line, " build-obj ") != null and std.mem.find(u8, line, ".c ") != null) objects += 1;
+                if (std.mem.find(u8, line, " build-obj ") == null) continue;
+                // By name, as above: Windows quotes each path.
+                for (files) |file| if (std.mem.find(u8, line, file) != null) {
+                    objects += 1;
+                    break;
+                };
             }
             const each: usize = if (std.mem.find(u8, target, "windows") != null) 5 else 3;
             try std.testing.expectEqual(case.compiles * each, objects);

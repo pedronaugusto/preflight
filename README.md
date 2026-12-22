@@ -76,7 +76,8 @@ glint: the packages' lint_rules could not be read (InvalidSelection): two packag
 ```
 
 Pin the revision preflight builds with: aegis's and almanac's are in preflight's
-`build.zig.zon`, and airlock comes with the strand it pins. Or develop with bay and preflight
+`build.zig.zon`, and airlock comes with the strand it pins. shakedown brings aegis too: beside
+this preflight it is 0.8.1 or newer, as 0.8.0 pins aegis 0.5.0. Or develop with bay and preflight
 in `.dev_dependencies`, as above: bay builds one revision of each version line.
 
 In `addCi(b, package, config)`, `b` is the build the steps and their `-D` options belong to,

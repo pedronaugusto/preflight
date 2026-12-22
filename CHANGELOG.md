@@ -17,7 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Pins glint 0.9.3, gantry 0.5.2, bay 0.4.0, ensign 0.4.2, strand 0.16.1, almanac 0.1.1, warp 0.5.2 and hold 0.2.3, each on aegis 0.5.1: a plain `zig build`, which builds every revision a graph pins, builds one of each. glint 0.9.3 brings 0.9.2's P009, which also reads what a `switch` prong or a labeled block gives to the return, and test code: a package can see findings it did not have.
+- Pins glint 0.9.3, gantry 0.5.2, bay 0.4.0, ensign 0.4.2, strand 0.16.1, almanac 0.1.1, warp 0.5.2 and hold 0.2.3, and develops on shakedown 0.8.2, each on aegis 0.5.1: a plain `zig build`, which builds every revision a graph pins, builds one of each. glint 0.9.3 brings 0.9.2's P009, which also reads what a `switch` prong or a labeled block gives to the return, and test code: a package can see findings it did not have.
+- A package that depends on preflight under a plain `zig build` and pins shakedown 0.8.0 moves to 0.8.1 or newer with this release: 0.8.0 pins aegis 0.5.0, and the lint refuses two revisions of aegis.
 - The README says what a plain `zig build` lint does where the package and preflight bring two revisions of a package that declares `lint_rules` (`InvalidSelection`), and what helps.
 - Pins conduit 0.12.0, whose reactor is 0.10.4, and aegis 0.5.1. A package that depends on conduit moves to 0.12 with this release: bay builds one line of a package, and below 1.0 a new minor is a new line.
 

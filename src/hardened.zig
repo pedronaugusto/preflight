@@ -3,6 +3,7 @@
 //! belong to glint.
 const std = @import("std");
 const configure = @import("configure.zig");
+const compiled = @import("compiled.zig");
 const compiling = @import("compiling.zig");
 const builtin = @import("builtin");
 const zig_version = @import("zig_version.zig");
@@ -283,7 +284,7 @@ pub fn fuzzFilters(b: *std.Build, roots: []const *std.Build.Step, names: []const
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     for (roots) |step| filterTests(b, step, &seen, filters);
     var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var first: std.StringHashMapUnmanaged(*std.Build.Step.Compile) = .empty;
+    var first: std.ArrayList(*std.Build.Step.Compile) = .empty;
     // The fuzzed step's binaries are kept: cloak's `parser-fuzz` runs one alike to its tests', and
     // the session runs that step alone.
     var index = roots.len;
@@ -318,16 +319,18 @@ fn filterTests(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnman
 /// Each run under `step` of a test binary alike to one an earlier run took (`alike`) taken out
 /// of the steps that depend on it: relic's two parts, one root module made twice, are one build
 /// once the scan's names are both filters.
-fn collapse(b: *std.Build, step: *std.Build.Step, walked: *std.AutoHashMapUnmanaged(*std.Build.Step, void), first: *std.StringHashMapUnmanaged(*std.Build.Step.Compile)) void {
+fn collapse(b: *std.Build, step: *std.Build.Step, walked: *std.AutoHashMapUnmanaged(*std.Build.Step, void), first: *std.ArrayList(*std.Build.Step.Compile)) void {
     const entry = walked.getOrPut(b.allocator, step) catch @panic("OOM");
     if (entry.found_existing) return;
     var index: usize = 0;
     while (index < step.dependencies.items.len) {
         const dep = step.dependencies.items[index];
         const artifact = if (dep.cast(std.Build.Step.Run)) |run| run.producer else null;
-        if (artifact) |made| if (made.kind.isTest()) if (alike(b, made)) |key| {
-            const kept = first.getOrPut(b.allocator, key) catch @panic("OOM");
-            if (!kept.found_existing) kept.value_ptr.* = made else if (kept.value_ptr.* != made) {
+        if (artifact) |made| if (made.kind.isTest()) {
+            const kept = for (first.items) |known| {
+                if (alike(b, known, made)) break known;
+            } else null;
+            if (kept == null) first.append(b.allocator, made) catch @panic("OOM") else if (kept != made) {
                 _ = step.dependencies.orderedRemove(index);
                 continue;
             }
@@ -337,33 +340,17 @@ fn collapse(b: *std.Build, step: *std.Build.Step, walked: *std.AutoHashMapUnmana
     }
 }
 
-/// What makes two test binaries build the same, under one set of filters: their kind, root source,
-/// target, mode and each import's name and root source. Null for one whose root is no file of a
-/// package's, which is never taken for another.
-fn alike(b: *std.Build, artifact: *std.Build.Step.Compile) ?[]const u8 {
-    const module = artifact.root_module;
-    var key: std.Io.Writer.Allocating = .init(b.allocator);
-    const out = &key.writer;
-    const target = module.resolved_target orelse return null;
-    out.print("{t} {s} {s} {t} {?}\x00", .{ artifact.kind, target.result.zigTriple(b.allocator) catch @panic("OOM"), target.result.cpu.model.name, module.optimize orelse .debug, artifact.use_llvm }) catch @panic("OOM");
-    if (!source(out, module.root_source_file orelse return null)) return null;
-    for (module.import_table.keys(), module.import_table.values()) |name, imported| {
-        out.print("\x00{s}=", .{name}) catch @panic("OOM");
-        if (!source(out, imported.root_source_file orelse return null)) return null;
-    }
-    return key.written();
-}
-
-/// `path` written to `out` as it names one file, where it does: false for a path no file of a
-/// package's names.
-fn source(out: *std.Io.Writer, path: std.Build.LazyPath) bool {
-    switch (path) {
-        .src_path => |given| out.print("src {x} {s}", .{ @intFromPtr(given.owner), given.sub_path }) catch @panic("OOM"),
-        .generated => |given| out.print("generated {d} {d} {s}", .{ @backingInt(given.index), given.up, given.sub_path }) catch @panic("OOM"),
-        .dependency => |given| out.print("dependency {x} {s}", .{ @intFromPtr(given.dependency), given.sub_path }) catch @panic("OOM"),
-        else => return false,
-    }
-    return true;
+/// Whether two test binaries build the same: one kind, target and backend, and their roots alike
+/// (`compiled.TestRoot`), every module they reach by its files, its flags and its options' values.
+fn alike(b: *std.Build, x: *std.Build.Step.Compile, y: *std.Build.Step.Compile) bool {
+    if (x == y) return true;
+    if (x.kind != y.kind or !std.meta.eql(x.use_llvm, y.use_llvm) or !std.meta.eql(x.use_lld, y.use_lld) or !std.meta.eql(x.linkage, y.linkage)) return false;
+    // The triple holds the system's and the C library's versions, which `alike` leaves out.
+    const ours = x.root_module.resolved_target orelse return false;
+    const theirs = y.root_module.resolved_target orelse return false;
+    if (!std.mem.eql(u8, ours.result.zigTriple(b.allocator) catch @panic("OOM"), theirs.result.zigTriple(b.allocator) catch @panic("OOM"))) return false;
+    const root: compiled.TestRoot = .{ .module = x.root_module, .filters = x.filters, .runner = x.test_runner };
+    return root.alike(.{ .module = y.root_module, .filters = y.filters, .runner = y.test_runner }, .whole);
 }
 
 /// A fuzzing session's build reaches each test binary through one run under `fuzzed`, the step

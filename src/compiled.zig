@@ -104,18 +104,18 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 }
 
 /// A test compiled as a root: its module, the filters it compiles with and its runner.
-const TestRoot = struct {
+pub const TestRoot = struct {
     module: *std.Build.Module,
     filters: []const []const u8,
     runner: ?std.Build.Step.Compile.TestRunner,
 
-    /// Whether `t` and `u` compile the same object.
-    fn alike(t: TestRoot, u: TestRoot) bool {
+    /// Whether `t` and `u` compile the same object, as `by` compares their options.
+    pub fn alike(t: TestRoot, u: TestRoot, by: OptionsBy) bool {
         if (t.filters.len != u.filters.len) return false;
         for (t.filters, u.filters) |left, right| if (!std.mem.eql(u8, left, right)) return false;
         if ((t.runner == null) != (u.runner == null)) return false;
-        if (t.runner) |runner| if (runner.mode != u.runner.?.mode or !pathAlike(t.module.owner.graph, runner.path, u.runner.?.path)) return false;
-        return modulesAlike(t.module, u.module);
+        if (t.runner) |runner| if (runner.mode != u.runner.?.mode or !pathAlike(t.module.owner.graph, runner.path, u.runner.?.path, by)) return false;
+        return modulesAlike(t.module, u.module, by);
     }
 };
 
@@ -177,7 +177,7 @@ const Roots = struct {
             if (r.target == null) r.target = compile.root_module.resolved_target;
             if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
             const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
-            for (r.tests.items) |known| if (known.alike(test_root)) return;
+            for (r.tests.items) |known| if (known.alike(test_root, .code)) return;
             r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
             r.root(compile.name, compile.step.owner, compile.root_module, .test_obj, compile.filters, compile.test_runner);
             return;
@@ -453,7 +453,7 @@ const Canon = struct {
     fn of(c: *Canon, module: *std.Build.Module) *std.Build.Module {
         if (c.copies.get(module)) |copy| return copy;
         const arena = c.b.allocator;
-        for (c.classes.items) |class| if (modulesAlike(class, module)) {
+        for (c.classes.items) |class| if (modulesAlike(class, module, .code)) {
             const copy = c.of(class);
             c.copies.put(arena, module, copy) catch @panic("OOM");
             return copy;
@@ -578,36 +578,41 @@ fn pathImports(b: *std.Build, path: []const u8, module: *const std.Build.Module)
 
 /// `module` added to `modules` unless one alike to it is there.
 fn once(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *std.Build.Module) void {
-    for (modules.items) |known| if (modulesAlike(known, module)) return;
+    for (modules.items) |known| if (modulesAlike(known, module, .code)) return;
     modules.append(b.allocator, module) catch @panic("OOM");
 }
 
 /// Two modules already taken as alike while their imports are compared: a cycle of imports.
 const Pairs = std.AutoHashMapUnmanaged(struct { *std.Build.Module, *std.Build.Module }, void);
 
+/// What makes two options steps' sources alike: `code`, their values but for their texts and
+/// paths, which choose no code of a root that nothing runs; or `whole`, every value, since a
+/// program that runs acts by each.
+pub const OptionsBy = enum { code, whole };
+
 /// Whether `x` and `y` compile alike: one module, or two a build made alike (a program's module
 /// made again for each step that builds it), whose root file, target, mode and flags agree and
 /// whose imports, by name, are alike in turn; an options module's import is alike where both
-/// generate the same source. A module that links objects, macros or paths of its own is alike
-/// only to itself.
-fn modulesAlike(x: *std.Build.Module, y: *std.Build.Module) bool {
+/// generate the same source, as `by` compares it. A module that links objects, macros or paths
+/// of its own is alike only to itself.
+fn modulesAlike(x: *std.Build.Module, y: *std.Build.Module, by: OptionsBy) bool {
     var assumed: Pairs = .empty;
     defer assumed.deinit(x.owner.allocator);
-    return alikeAssuming(&assumed, x, y);
+    return alikeAssuming(&assumed, x, y, by);
 }
 
-fn alikeAssuming(assumed: *Pairs, x: *std.Build.Module, y: *std.Build.Module) bool {
+fn alikeAssuming(assumed: *Pairs, x: *std.Build.Module, y: *std.Build.Module, by: OptionsBy) bool {
     if (x == y) return true;
     // Already being compared further up: what else differs decides.
     const entry = assumed.getOrPut(x.owner.allocator, .{ x, y }) catch @panic("OOM");
     if (entry.found_existing) return true;
     if (!flagsAlike(x, y) or !targetsAlike(x.resolved_target, y.resolved_target)) return false;
     if ((x.root_source_file == null) != (y.root_source_file == null)) return false;
-    if (x.root_source_file) |file| if (!pathAlike(x.owner.graph, file, y.root_source_file.?)) return false;
+    if (x.root_source_file) |file| if (!pathAlike(x.owner.graph, file, y.root_source_file.?, by)) return false;
     if (x.import_table.count() != y.import_table.count()) return false;
     for (x.import_table.keys(), x.import_table.values()) |name, imported| {
         const other = y.import_table.get(name) orelse return false;
-        if (!alikeAssuming(assumed, imported, other)) return false;
+        if (!alikeAssuming(assumed, imported, other, by)) return false;
     }
     return true;
 }
@@ -646,12 +651,12 @@ fn targetsAlike(x: ?std.Build.ResolvedTarget, y: ?std.Build.ResolvedTarget) bool
 
 /// Whether two paths name one file: the same source file of the same package, or what two
 /// options steps generate alike.
-fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPath) bool {
+fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPath, by: OptionsBy) bool {
     return switch (x) {
         .src_path => |left| y == .src_path and std.mem.eql(u8, left.sub_path, y.src_path.sub_path) and
             left.owner.root.eql(y.src_path.owner.root),
         .generated => |left| y == .generated and left.up == y.generated.up and std.mem.eql(u8, left.sub_path, y.generated.sub_path) and
-            generatedAlike(graph, left.index, y.generated.index),
+            generatedAlike(graph, left.index, y.generated.index, by),
         .cwd_relative => |left| switch (y) {
             .cwd_relative => |right| std.mem.eql(u8, left, right),
             else => false,
@@ -662,19 +667,25 @@ fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPa
 }
 
 /// One generated file, or two options steps' sources alike: the same options, of the same types,
-/// with the same values but for their text and their paths. A text or a path names a file or a
-/// record and chooses no code (preflight's runner options name each test's count record), where
-/// a flag or a number may.
-fn generatedAlike(graph: *std.Build.Graph, x: std.Build.Configuration.GeneratedFileIndex, y: std.Build.Configuration.GeneratedFileIndex) bool {
+/// with the same values, by `code` but for their text and their paths. A text or a path names a
+/// file or a record and chooses no code (preflight's runner options name each test's count
+/// record), where a flag or a number may.
+fn generatedAlike(graph: *std.Build.Graph, x: std.Build.Configuration.GeneratedFileIndex, y: std.Build.Configuration.GeneratedFileIndex, by: OptionsBy) bool {
     if (x == y) return true;
     const left = graph.generated_files.items[@backingInt(x)].cast(std.Build.Step.Options) orelse return false;
     const right = graph.generated_files.items[@backingInt(y)].cast(std.Build.Step.Options) orelse return false;
-    if (!sameButText(left.contents.items, right.contents.items)) return false;
+    if (!switch (by) {
+        .code => sameButText(left.contents.items, right.contents.items),
+        .whole => std.mem.eql(u8, left.contents.items, right.contents.items),
+    }) return false;
     inline for (.{ "files", "directories", "untracked_paths" }) |list| {
         const ours = @field(left, list).items;
         const theirs = @field(right, list).items;
         if (ours.len != theirs.len) return false;
-        for (ours, theirs) |one, other| if (one.name != other.name) return false;
+        for (ours, theirs) |one, other| {
+            if (one.name != other.name) return false;
+            if (by == .whole and !pathAlike(graph, one.path, other.path, by)) return false;
+        }
     }
     return true;
 }

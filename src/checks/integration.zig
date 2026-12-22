@@ -5599,6 +5599,56 @@ test "a fuzz test two test runs of one campaign hold is named before the fuzzers
     try std.testing.expect(std.mem.find(u8, twice.stderr, "is in use by another fuzzer") == null);
 }
 
+test "a fuzzing build runs each binary that compiles otherwise than another of its root: one whose options differ below what the root imports is no copy, and one alike all through is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/pkg.zig", .data = "pub const http = @import(\"build_options\").http;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/configured.zig", .data =
+        \\const std = @import("std");
+        \\const pkg = @import("pkg");
+        \\test "fuzzes as configured" {
+        \\    if (!pkg.http) return error.RanWithoutHttp;
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [8]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    // Two binaries of one root and one import, each made anew, that import's options its own.
+    const run_line = "profile_step.dependOn(&b.addRunArtifact(profile).step);\n";
+    const both = "[_]bool{ true, false }";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++ "    for (" ++ both ++ ", 1..) |http, n| {\n" ++
+        \\        const configured = b.addOptions();
+        \\        configured.addOption(bool, "http", http);
+        \\        const pkg = b.createModule(.{ .root_source_file = b.path("src/testing/pkg.zig") });
+        \\        pkg.addOptions("build_options", configured);
+        \\        const compiled = b.addTest(.{ .name = b.fmt("configured-{d}", .{n}), .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/configured.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "pkg", .module = pkg }} }) });
+        \\        profile_step.dependOn(&b.addRunArtifact(compiled).step);
+        \\    }
+        \\
+    );
+    const argv: []const []const u8 = &.{ "profile-tests", "-Dci-fuzzing=true", "-Dci-lint=false", "--summary", "all" };
+    const apart = try buildFixture(a, tmp.dir, argv);
+    if (std.mem.find(u8, apart.stderr, "RanWithoutHttp") == null) std.debug.print("{s}\n", .{apart.stderr});
+    try std.testing.expect(!command.succeeded(apart));
+    try std.testing.expect(std.mem.find(u8, apart.stderr, "RanWithoutHttp") != null);
+    // Given one option's value, the two are one build, though each has an options step of its own.
+    try edit(a, tmp.dir, "build.zig", both, "[_]bool{ true, true }");
+    const alike = try buildFixture(a, tmp.dir, argv);
+    if (!command.succeeded(alike) or std.mem.find(u8, alike.stderr, "configured-2") != null) std.debug.print("{s}\n", .{alike.stderr});
+    try std.testing.expect(command.succeeded(alike));
+    try std.testing.expect(std.mem.find(u8, alike.stderr, "configured-1") != null);
+    try std.testing.expect(std.mem.find(u8, alike.stderr, "configured-2") == null);
+}
+
 test "a campaign longer than its budget ends before the job's deadline and passes with its run count" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -273,14 +273,15 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
     var input: Io.File = undefined;
     owned_input.take(&input);
     var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path };
-    const watch = try std.Thread.spawn(.{}, Deadline.watch, .{ &deadline, io });
+    var threads: Deadline.Threads = .{ .deadline = &deadline };
+    // Whatever way out of here: the threads read `deadline`, and stop the machine by its child.
+    defer _ = threads.join();
+    threads.watch = try std.Thread.spawn(.{}, Deadline.watch, .{ &deadline, io });
     // The input waits for the first process's ports; the pipe stays open after it, as
     // a port whose host end closes stalls the machine's writes to it.
-    const feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, input, forward });
-    feed.detach();
+    threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, input, forward });
     const term = try machine.child.wait(io);
-    const fired = deadline.finish();
-    watch.join();
+    const fired = threads.join();
 
     const status = seam.file(io, cwd, status_path, gpa, .text) catch "";
     const console = seam.file(io, cwd, console_path, gpa, .console) catch "";
@@ -356,7 +357,36 @@ const Deadline = struct {
     status_path: []const u8,
     state: aegis.Atomic(State) = .init(.booting),
 
-    const State = enum(u8) { booting, started, done, fired };
+    const State = enum(u8) {
+        booting,
+        started,
+        /// The input's thread forwards it, and reads this state no more.
+        forwarding,
+        done,
+        fired,
+    };
+
+    /// The threads of a run that read its deadline.
+    const Threads = struct {
+        deadline: *Deadline,
+        watch: ?std.Thread = null,
+        feed: ?std.Thread = null,
+        fired: bool = false,
+
+        /// Marks the run over and waits for each thread that may still read the deadline;
+        /// whether the deadline had stopped the machine. The input's thread, once it forwards,
+        /// reads the host's input to its end, which may never come: it is left to the end of
+        /// this program. Nothing to wait for the second time.
+        fn join(threads: *Threads) bool {
+            const last = threads.deadline.state.swap(.done, .acq_rel);
+            if (last == .fired) threads.fired = true;
+            if (threads.watch) |thread| thread.join();
+            threads.watch = null;
+            if (threads.feed) |thread| if (last == .forwarding) thread.detach() else thread.join();
+            threads.feed = null;
+            return threads.fired;
+        }
+    };
 
     /// How often the watch reads the status: each a tenth of a second.
     const watch_step: aegis.units.Duration(.millisecond, u32) = .literal("100ms");
@@ -394,16 +424,46 @@ const Deadline = struct {
     fn feed(d: *Deadline, io: Io, to: Io.File, forward: *const fn (Io, Io.File) void) Io.Cancelable!void {
         while (true) switch (d.state.load(.acquire)) {
             .booting => try io.sleep(feed_step.toIoDuration(), .awake),
-            .started => return forward(io, to),
-            .done, .fired => return,
+            // Taken before the forwarding, for `Threads.join` to tell the two apart: a run
+            // over meanwhile forwards nothing.
+            .started => if (d.state.cmpxchgStrong(.started, .forwarding, .acq_rel, .acquire) == null) return forward(io, to),
+            .forwarding, .done, .fired => return,
         };
     }
-
-    /// Marks the run over; whether the deadline had stopped it.
-    fn finish(d: *Deadline) bool {
-        return d.state.swap(.done, .acq_rel) == .fired;
-    }
 };
+
+test "a run's end waits for each thread that reads its deadline, and for no input once it is forwarded" {
+    const io = std.testing.io;
+    const Input = struct {
+        var forwarded: std.Io.Event = .unset;
+        var let_go: std.Io.Event = .unset;
+        fn none(_: Io, _: Io.File) void {
+            @panic("input forwarded to a machine that never started its program");
+        }
+        fn held(on: Io, _: Io.File) void {
+            forwarded.set(on);
+            let_go.waitUncancelable(on);
+        }
+    };
+    // Ended while it boots: the input's thread has returned once the run is over.
+    for ([_]Deadline.State{ .booting, .fired }) |state| {
+        var deadline: Deadline = .{ .child = undefined, .status_path = "", .state = .init(state) };
+        var threads: Deadline.Threads = .{ .deadline = &deadline };
+        threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.none });
+        try std.testing.expectEqual(state == .fired, threads.join());
+        try std.testing.expect(threads.feed == null);
+        // Joined again, as a way out of the run does, it says the same.
+        try std.testing.expectEqual(state == .fired, threads.join());
+    }
+    // Forwarding: the run ends with the input still open, and its thread reads the state no more.
+    var deadline: Deadline = .{ .child = undefined, .status_path = "", .state = .init(.started) };
+    var threads: Deadline.Threads = .{ .deadline = &deadline };
+    threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.held });
+    Input.forwarded.waitUncancelable(io);
+    try std.testing.expectEqual(Deadline.State.forwarding, deadline.state.load(.acquire));
+    try std.testing.expect(!threads.join());
+    Input.let_go.set(io);
+}
 
 test "a layer's members go into the root image as written: a hard link shares its file, a name past ustar's field and a symlink as given, a device refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

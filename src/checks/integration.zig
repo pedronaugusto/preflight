@@ -1995,6 +1995,71 @@ test "the semantic check catches an error only a target's or a mode's analysis r
     }
 }
 
+test "the cross job's checks take the preflight that runs them, and compile none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Each check says, failing, how many compiles of preflight's program its graph holds.
+    const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
+    const end = std.mem.find(u8, script, "\n}\n") orelse return error.TestExpectedBuildEnd;
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        script[0 .. end + 1],
+        \\    const check = &b.top_level_steps.get("ci-check").?.step;
+        \\    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        \\    const said = b.addFail(b.fmt("ci-check compiles {d} preflight", .{preflights(b, &seen, check)}));
+        \\    b.step("preflights", "Say what ci-check compiles of preflight").dependOn(&said.step);
+        \\    check.dependOn(&said.step);
+        \\}
+        \\
+        \\fn preflights(b: *std.Build, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), step: *std.Build.Step) usize {
+        \\    if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return 0;
+        \\    var count: usize = 0;
+        \\    if (step.cast(std.Build.Step.Compile)) |compile| {
+        \\        if (std.mem.eql(u8, compile.name, "preflight-checks")) count += 1;
+        \\        // The build makes a compile wait on its modules' generated files once configured.
+        \\        for (compile.root_module.getGraph().modules) |module| if (module.root_source_file) |file| file.addStepDependencies(step);
+        \\    }
+        \\    for (step.dependencies.items) |needed| count += preflights(b, seen, needed);
+        \\    return count;
+        \\}
+        \\
+        ,
+        script[end + 3 ..],
+    }) });
+    // The count sees a compile where there is one: the same check, given no preflight.
+    const alone = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "preflights", "-Dci-lint=false", "-Dci-semantic=true" }, .cwd = .{ .dir = tmp.dir } });
+    errdefer std.debug.print("{s}\n", .{alone.stderr});
+    try std.testing.expect(std.mem.find(u8, alone.stderr, "ci-check compiles 1 preflight") != null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-linux-gnu\"]}" });
+    const crossed = try crossJob(a, tmp.dir, "x86_64-linux-gnu");
+    errdefer std.debug.print("{s}\n", .{crossed.stderr});
+    // The Debug check and the ReleaseSmall one.
+    try std.testing.expectEqual(0, std.mem.count(u8, crossed.stderr, "ci-check compiles 1 preflight"));
+    for ([_][]const u8{ "check x86_64-linux-gnu", "check ReleaseSmall x86_64-linux-gnu" }) |label| try std.testing.expect(std.mem.find(u8, crossed.stderr, label) != null);
+    try std.testing.expect(std.mem.count(u8, crossed.stderr, "ci-check compiles 0 preflight") >= 2);
+}
+
+/// The release tier's cross job over the package in `dir`, checking `targets`, as its hosted
+/// job runs it.
+fn crossJob(a: std.mem.Allocator, dir: std.Io.Dir, targets: []const u8) !seam.Ran {
+    const io = std.testing.io;
+    const fixture_root = try dir.realPathFileAlloc(io, ".", a);
+    const owner = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("BUILD_ARGS", "");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_TARGETS", targets);
+    try env.put("GITHUB_WORKSPACE", fixture_root);
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    try env.put("STEP", "preflight-cross-release");
+    return seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", try std.Io.Dir.path.join(a, &.{ owner, "build.zig" }), try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = dir }, .environ_map = &env });
+}
+
 test "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -6327,6 +6392,7 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
         \\    _ = b.standardTargetOptions(.{});
         \\    _ = b.standardOptimizeOption(.{});
         \\    for ([_][]const u8{ "ci-lint", "ci-semantic" }) |name| _ = b.option(bool, name, "taken, and nothing to do");
+        \\    _ = b.option([]const u8, "ci-checks", "taken, and nothing to do");
         \\    for ([_][]const u8{ "test", "ci-check", "ci-link" }) |name| _ = b.step(name, "nothing to run");
         \\}
         \\

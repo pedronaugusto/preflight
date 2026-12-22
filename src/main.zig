@@ -1432,7 +1432,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
                 if (try setupStep(c, env)) |setup_step| try argv.append(c.a, try c.a.print("-Dci-recorded-setup={s}", .{setup_step}));
             };
             // This program is the checks the build would compile, built from the same commit.
-            if (std.mem.eql(u8, name, "ci-checks")) try argv.append(c.a, try c.a.print("-Dci-checks={s}", .{try std.process.executablePathAlloc(c.io, c.a)}));
+            if (std.mem.eql(u8, name, "ci-checks")) try argv.append(c.a, try heldChecks(c));
             // And the bay the toolchain built beside it, for a build that would compile one.
             if (std.mem.eql(u8, name, "ci-bay")) if (try heldBay(c)) |bay| try argv.append(c.a, try c.a.print("-Dci-bay={s}", .{bay}));
             // SDK identity is an explicit build option, so Zig configuration caches
@@ -1503,6 +1503,11 @@ fn recording(c: src.Context, env: *const std.process.Environ.Map, build_args: []
     return true;
 }
 
+/// The option that gives a build this program as its checks (`-Dci-checks`), so it compiles none.
+fn heldChecks(c: src.Context) ![]const u8 {
+    return c.a.print("-Dci-checks={s}", .{try std.process.executablePathAlloc(c.io, c.a)});
+}
+
 /// The bay the toolchain put beside this program, where it is there: the hosted runner's.
 fn heldBay(c: src.Context) !?[]const u8 {
     const self = try std.process.executablePathAlloc(c.io, c.a);
@@ -1536,10 +1541,13 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     // Memory unread runs as many at once as the cores; a build the system kills runs again alone.
     const memory = std.process.totalSystemMemory() catch null;
     const shares = checks.matrix.crossShares(cores, memory, kinds.items.len);
+    // The API roots' analysis runs preflight's program, which each build would compile.
+    const held = try heldChecks(c);
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (kinds.items) |each| {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target, "ci-check", each.kind.optimize, shares.jobs));
+        try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
         try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, try checks.matrix.targetName(each.target) }), .argv = argv.items });
     }
@@ -1655,10 +1663,11 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     const cores = (checks.matrix.jobsFrom(environ) catch return error.InvalidJobs) orelse checks.phases.cpus();
     const memory = std.process.totalSystemMemory() catch null;
     const shares = checks.matrix.crossShares(cores, memory, values.len);
+    const held = try heldChecks(c);
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (values) |value| {
         // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
-        const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{"-Dci-semantic=true"} }), &.{value});
+        const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
         const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-check"}, given, &.{try c.a.print("-j{d}", .{shares.jobs})} });
         try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
     }

@@ -516,7 +516,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     };
     try lint(c, init.gpa, config, config_text, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
-    try facts.revisions.check(c, &snapshot.config, snapshot.package, try checks.manifest.name(c), try checks.manifest.coexist(c));
+    // The build names its packages from its root, under bay the development build's.
+    const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";
+    try facts.revisions.check(c, &snapshot.config, snapshot.package, build_root, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
 }

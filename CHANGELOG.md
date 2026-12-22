@@ -55,6 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An x86_64 FreeBSD machine that ends before it starts its program is reported by its console and its cause alone: a thread waiting to forward the input still read the run's deadline once the run was over, and could end preflight-vm before it had named them.
 - An x86_64 FreeBSD machine that does not boot for a test run is stopped after 50 seconds and its console shown: its deadline of 180 was past the minute Zig's build waits for a test binary's answer, which ended the run with no word of the machine. A run that is not of tests keeps the 180.
 - The FreeBSD machine binds every file and directory of the run's directory, and the machines' images hold every kernel module and apk key, where the host's file system lists its entries without their kinds (XFS made without `ftype`): each such entry was left out, unsaid.
+- The lint's check that an artifact links one revision of each package takes a package's name from its manifest where its hash holds none, one taken by path or fetched with no manifest: two of either whose paths began alike (`vendor/zig-foo`, `vendor/zig-bar`) were reported as revisions of one package, and a copy by path beside a fetched one of the same package was not.
 
 ## [0.23.4] - 2026-12-22
 

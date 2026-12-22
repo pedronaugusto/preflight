@@ -21,13 +21,15 @@
 //! checker's tools) link nothing of the package and are not its artifacts.
 const std = @import("std");
 const src = @import("../checks/source.zig");
+const manifest = @import("../checks/manifest.zig");
 const C = std.Build.Configuration;
 
 /// A module of one package linked into an artifact, and the package whose module imports it.
 pub const Link = struct {
-    /// The package's name; the root package's is its manifest's.
+    /// The package's name (`Names`); the root package's is its manifest's.
     name: []const u8,
-    /// The package's content hash, empty for the root package: the revision.
+    /// The package's hash, by its content or, for one taken by path, that path, empty for the
+    /// root package: the revision.
     revision: []const u8,
     /// The dependency path of the importing package, empty for the root package.
     puller: []const u8,
@@ -85,8 +87,7 @@ fn groupOf(a: std.mem.Allocator, link: Link, coexist: []const []const u8) ![]con
 /// The line of a package hash, `name-version-<44 characters>`: the major version, or
 /// below 1.0 `0.minor`. A hash with no version Zig gave (a path's) is a line of its own.
 pub fn line(a: std.mem.Allocator, hash: []const u8) ![]const u8 {
-    const name = packageName(hash);
-    if (hash.len < name.len + 1 + 1 + 1 + 44) return hash;
+    const name = packageName(hash) orelse return hash;
     const version = std.SemanticVersion.parse(hash[name.len + 1 .. hash.len - 45]) catch return hash;
     return if (version.major == 0) a.print("0.{d}", .{version.minor}) else a.print("{d}", .{version.major});
 }
@@ -96,10 +97,37 @@ fn has(list: []const []const u8, item: []const u8) bool {
     return false;
 }
 
-/// The name a package hash starts with: `aegis` of `aegis-0.0.0-AAAA...`.
-pub fn packageName(hash: []const u8) []const u8 {
-    return hash[0 .. std.mem.findScalar(u8, hash, '-') orelse hash.len];
+/// The name a package's hash starts with: `aegis` of `aegis-0.0.0-<44 characters>`. Null for a
+/// hash that names none: a package's path, which Zig takes for the hash of one it did not fetch,
+/// and `N-V-<44 characters>`, a fetched one whose manifest names nothing.
+pub fn packageName(hash: []const u8) ?[]const u8 {
+    const dash = std.mem.findScalar(u8, hash, '-') orelse return null;
+    if (hash.len < dash + 1 + 1 + 1 + 44 or hash[hash.len - 45] != '-') return null;
+    if (std.mem.findAny(u8, hash[0..dash], "/\\") != null) return null;
+    _ = std.SemanticVersion.parse(hash[dash + 1 .. hash.len - 45]) catch return null;
+    return hash[0..dash];
 }
+
+/// The names of the packages a build links.
+const Names = struct {
+    c: *src.Context,
+    /// The directory a package's root is named from: the build's own.
+    build_root: []const u8,
+    /// The names read so far, by hash.
+    known: std.array_hash_map.String([]const u8) = .empty,
+
+    /// The name of the package `hash` at `root`: the hash's, or where it holds none, the one the
+    /// package's manifest gives, so that a copy taken by path and one fetched are one package.
+    /// A package that names itself nowhere is no other's revision: its whole hash is its name.
+    fn of(names: *Names, hash: []const u8, root: []const u8) ![]const u8 {
+        if (packageName(hash)) |name| return name;
+        const a = names.c.a;
+        if (names.known.get(hash)) |name| return name;
+        const name = try manifest.nameAt(names.c, try std.Io.Dir.path.resolveAlloc(a, &.{ names.build_root, root })) orelse hash;
+        try names.known.put(a, try a.dupe(u8, hash), name);
+        return name;
+    }
+};
 
 /// An import between two packages of an artifact, by name: the importer's and the imported's.
 pub const Edge = struct { from: []const u8, to: []const u8 };
@@ -157,24 +185,25 @@ pub const Graph = struct { links: []const Link, edges: []const Edge };
 
 /// The packages an artifact links: `package` is the one checked, the root or, under
 /// bay, the root's dependency at its directory, and is named `root_name`.
-pub fn artifactGraph(a: std.mem.Allocator, config: *const C, package: C.Package.Index, root: C.Module.Index, root_name: []const u8) !Graph {
+fn artifactGraph(names: *Names, config: *const C, package: C.Package.Index, root: C.Module.Index, root_name: []const u8) !Graph {
+    const a = names.c.a;
     var links: std.ArrayList(Link) = .empty;
     var edges: std.ArrayList(Edge) = .empty;
     var seen: std.AutoHashMapUnmanaged(C.Module.Index, void) = .empty;
     var pending: std.ArrayList(C.Module.Index) = .empty;
     try pending.append(a, root);
-    try links.append(a, try linkOf(a, config, package, root.get(config).owner, root_name, ""));
+    try links.append(a, try linkOf(names, config, package, root.get(config).owner, root_name, ""));
     while (pending.pop()) |id| {
         if ((try seen.getOrPut(a, id)).found_existing) continue;
         const module = id.get(config);
         const puller = try label(a, config, module.owner);
-        const from = (try linkOf(a, config, package, module.owner, root_name, "")).name;
+        const from = (try linkOf(names, config, package, module.owner, root_name, "")).name;
         const imports: []const C.Module.Index = module.import_table.get(config).imports.mal.items(.module);
         for (imports) |imported| {
             try pending.append(a, imported);
             const owner = imported.get(config).owner;
             if (owner == module.owner) continue;
-            const link = try linkOf(a, config, package, owner, root_name, puller);
+            const link = try linkOf(names, config, package, owner, root_name, puller);
             try links.append(a, link);
             // A dependency given the package's own module (as bay gives it) holds no second copy.
             // A second revision of the same package is the revision check's to report and except.
@@ -198,11 +227,11 @@ fn checked(config: *const C, owner: C.Package.Index, package: C.Package.Index) b
     return std.mem.eql(u8, mine.root_path.slice(config), theirs.root_path.slice(config));
 }
 
-fn linkOf(a: std.mem.Allocator, config: *const C, checked_package: C.Package.Index, owner: C.Package.Index, root_name: []const u8, puller: []const u8) !Link {
+fn linkOf(names: *Names, config: *const C, checked_package: C.Package.Index, owner: C.Package.Index, root_name: []const u8, puller: []const u8) !Link {
     if (checked(config, owner, checked_package)) return .{ .name = root_name, .revision = "", .puller = puller };
     const package = owner.get(config).?;
-    const hash = try a.dupe(u8, package.hash.slice(config));
-    return .{ .name = packageName(hash), .revision = hash, .puller = puller };
+    const hash = try names.c.a.dupe(u8, package.hash.slice(config));
+    return .{ .name = try names.of(hash, package.root_path.slice(config)), .revision = hash, .puller = puller };
 }
 
 /// Whether the module's root file is the package's own, or generated; a file of a dependency is not.
@@ -214,9 +243,11 @@ fn ownSource(config: *const C, package: C.Package.Index, module: C.Module.Index)
     };
 }
 
-/// Fails the check for each cycle and each package in two revisions in an artifact of the root package.
-pub fn check(c: *src.Context, config: *const C, package: C.Package.Index, root_name: []const u8, coexist: []const []const u8) !void {
+/// Fails the check for each cycle and each package in two revisions in an artifact of the root
+/// package. `build_root` is the directory the build was configured in.
+pub fn check(c: *src.Context, config: *const C, package: C.Package.Index, build_root: []const u8, root_name: []const u8, coexist: []const []const u8) !void {
     if (has(coexist, root_name)) c.fail("build.zig.zon: .coexist names {s} itself; a package builds one line of itself", .{root_name});
+    var linked: Names = .{ .c = c, .build_root = build_root };
     // The same finding in several artifacts is reported once.
     var findings: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty;
     for (config.steps) |step| {
@@ -224,7 +255,7 @@ pub fn check(c: *src.Context, config: *const C, package: C.Package.Index, root_n
         const compile = step.extended.cast(config, C.Step.Compile) orelse continue;
         // A checker's own tools, built in the package's graph from the checker's sources, are not the package's.
         if (!ownSource(config, package, compile.root_module)) continue;
-        const graph = try artifactGraph(c.a, config, package, compile.root_module, root_name);
+        const graph = try artifactGraph(&linked, config, package, compile.root_module, root_name);
         var texts: std.ArrayList([]const u8) = .empty;
         var cyclic: []const []const u8 = &.{};
         if (try cycle(c.a, graph.edges)) |names| {
@@ -351,7 +382,51 @@ test "imports between packages that loop back are a cycle, named along it" {
     try std.testing.expectEqualStrings("core", (try cycle(a, &self)).?[0]);
 }
 
-test "a package name is the start of its hash" {
-    try std.testing.expectEqualStrings("aegis", packageName("aegis-0.0.0-rsxouifgBgBOnC8-wtmFrZSIUjR9aEYPYmZD1G-hASAz"));
-    try std.testing.expectEqualStrings("odd", packageName("odd"));
+test "a package name is the start of its hash, where the hash holds one" {
+    const digest = "-rsxouifgBgBOnC8-wtmFrZSIUjR9aEYPYmZD1G-hASAz";
+    try std.testing.expectEqualStrings("aegis", packageName("aegis-0.0.0" ++ digest).?);
+    try std.testing.expectEqualStrings("dvui", packageName("dvui-0.4.0-dev" ++ digest).?);
+    for ([_][]const u8{ "odd", "vendor/zig-foo", "../zig-foo", "N-V" ++ digest, "../store/aegis-0.0.0" ++ digest }) |hash| {
+        try std.testing.expectEqual(@as(?[]const u8, null), packageName(hash));
+    }
+}
+
+test "packages taken by path are told apart by the names they give themselves, and matched with a fetched copy by them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][2][]const u8{ .{ "vendor/zig-foo", "foo" }, .{ "vendor/zig-bar", "bar" }, .{ "core", "core" } }) |package| {
+        try tmp.dir.createDirPath(io, package[0]);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/build.zig.zon", .{package[0]}), .data = try a.print(".{{ .name = .{s}, .version = \"0.1.0\" }}", .{package[1]}) });
+    }
+    try tmp.dir.createDirPath(io, "app");
+    var app = try tmp.dir.openDir(io, "app", .{});
+    defer app.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(app) };
+    var names: Names = .{ .c = &c, .build_root = "." };
+    const digest = "-" ++ @as([44]u8, @splat('A'));
+    // As the configuration holds them: the hash, and the root from the build's.
+    const packages = [_][2][]const u8{
+        .{ "../vendor/zig-foo", "../vendor/zig-foo" },
+        .{ "../vendor/zig-bar", "../vendor/zig-bar" },
+        .{ "../core", "../core" },
+        .{ "core-0.1.0" ++ digest, "zig-pkg/core-0.1.0" ++ digest },
+        // Two archives with no manifest, and a path with none.
+        .{ "N-V-" ++ @as([44]u8, @splat('A')), "zig-pkg/N-V-A" },
+        .{ "N-V-" ++ @as([44]u8, @splat('B')), "zig-pkg/N-V-B" },
+        .{ "../vendor", "../vendor" },
+    };
+    const wanted = [_][]const u8{ "foo", "bar", "core", "core", packages[4][0], packages[5][0], "../vendor" };
+    var links: [packages.len]Link = undefined;
+    for (&links, packages, wanted) |*link, package, name| {
+        link.* = .{ .name = try names.of(package[0], package[1]), .revision = package[0], .puller = "" };
+        try std.testing.expectEqualStrings(name, link.name);
+    }
+    const found = try conflicts(a, &links, "app", &.{});
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("core", found[0].name);
+    try std.testing.expectEqualStrings("../core", found[0].revisions[0].revision);
 }

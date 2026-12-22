@@ -21,6 +21,17 @@ pub fn name(c: *src.Context) ![]const u8 {
     return try c.a.dupe(u8, value.enum_literal.get(manifest.zoir));
 }
 
+/// The name the package in the directory `root` declares; null where it holds no manifest, or
+/// one that names none, as a package found by its path alone may.
+pub fn nameAt(c: *src.Context, root: []const u8) !?[]const u8 {
+    const path = try std.Io.Dir.path.join(c.a, &.{ root, "build.zig.zon" });
+    if (!try c.exists(path)) return null;
+    const manifest = try parsedAt(c, path);
+    const value = field(manifest, "name") orelse return null;
+    if (value != .enum_literal) return null;
+    return try c.a.dupe(u8, value.enum_literal.get(manifest.zoir));
+}
+
 /// The package's version, as its manifest declares it.
 pub fn version(c: *src.Context) ![]const u8 {
     const manifest = try parsed(c);

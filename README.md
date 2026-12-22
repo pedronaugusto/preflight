@@ -1250,7 +1250,8 @@ for any project:
 
 - **One revision of each package.** Two revisions of a package in one artifact are two sets
   of types that do not unify, and two sets of any state it holds once per program. The message
-  names the package, both revisions and who pulls each:
+  names the package, both revisions and who pulls each. A package taken by path goes by the name
+  its manifest gives it, so its copy and a fetched one are two revisions:
 
   ```
   core is linked in 2 revisions:

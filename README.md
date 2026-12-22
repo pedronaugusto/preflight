@@ -1018,7 +1018,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   share `PREFLIGHT_SHARD` names, as the hosts' own test jobs are split. A declared job has the gate's setup, caches and toolchain, and a landing waits for
   it. `advisory: true` runs it and shows its result without taking it, as the Zig master job
   is run: each of its steps continues on error and has a budget, so the job ends "success"
-  whatever they did, its name says `non-blocking`, and its last step names each outcome in the
+  whatever they did, its name ends in `(non-blocking)`, as no other job's may, and its last step names each outcome in the
   run's summary and warns on the run when its suite did not pass (a package's tests against a
   dependency's unreleased head, such as relic's against git's). Its `timeout` is its run's,
   at most 232 minutes; its job has that and 128 more for its other steps, and it runs on a

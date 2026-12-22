@@ -16,6 +16,7 @@ const src = @import("source.zig");
 const command = @import("command.zig");
 const github = @import("github.zig");
 const transfer = @import("transfer.zig");
+const matrix = @import("matrix.zig");
 
 /// A job GitHub cancelled before any runner took it.
 pub const Unserved = struct {
@@ -47,10 +48,10 @@ pub fn unserved(a: std.mem.Allocator, pages: src.Value) ![]const Unserved {
     return found.items;
 }
 
-/// Whether the run takes a job's result: one named non-blocking (Zig master's, and a declared
-/// job marked `advisory`) shows its result and takes none.
+/// Whether the run takes a job's result: one whose name ends as a non-blocking job's does (Zig
+/// master's, and a declared job marked `advisory`) shows its result and takes none.
 fn blocking(name: []const u8) bool {
-    return std.mem.find(u8, name, "non-blocking") == null;
+    return !std.mem.endsWith(u8, name, matrix.advisory_ending);
 }
 
 /// The run attempt whose jobs the job reads: the API's base, the repository, the run, its
@@ -197,6 +198,15 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     try std.testing.expectEqual(@as(i64, 6), found[2].minutes);
     try std.testing.expect(!found[2].blocking);
     try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try src.parseValue(a, "[{\"jobs\":[]}]"))).len);
+}
+
+test "a job's result is the run's whatever its name says before its end, and an advisory job's is not" {
+    for ([_][]const u8{ "gate / non-blocking sockets", "gate / test (non-blocking) shard 1/2", "gate / test (macos-latest, Debug)" }) |name| {
+        try std.testing.expect(blocking(name));
+    }
+    for ([_][]const u8{ "gate / Zig master (Linux Debug, non-blocking)", "gate / git master shard 1/2 (non-blocking)" }) |name| {
+        try std.testing.expect(!blocking(name));
+    }
 }
 
 test "the jobs read asks a page GitHub answers 5xx again, reads every page with the job's token, and fails named where no retry mends it" {

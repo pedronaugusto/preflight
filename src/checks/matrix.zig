@@ -651,6 +651,10 @@ pub fn title(mode: Mode) []const u8 {
     };
 }
 
+/// How the name of a job whose result the run does not take ends (an `advisory` one's, Zig
+/// master's in zig.yml), and no other's: `runners` knows the job by it.
+pub const advisory_ending = "non-blocking)";
+
 /// The jobs of `tier`, as the hosted caller's matrix, each as it runs, within the run's bounds
 /// (`bounded`).
 pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
@@ -681,6 +685,10 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         if (job.zig == null) job.zig = package;
         job.cache_key = try key(a, job.*);
         job.compile_key = try compileKey(a, job.*);
+        if (job.advisory != true and std.mem.endsWith(u8, job.name, advisory_ending)) {
+            problem = try a.print("{s}: a job's name ends in `{s}` only where the run does not take its result (`advisory`): name it, or the configuration it is of, otherwise", .{ job.name, advisory_ending });
+            return error.AdvisoryJobName;
+        }
     }
     // After the keys, which it leaves as they were: the store is cached apart from Zig's caches.
     if (src.get(config, "git") != .null_value) for (jobs.items) |*job| {
@@ -2166,7 +2174,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
                 const named = if (count > 1) try a.print("{s} shard {s}", .{ hosted_name, shard }) else hosted_name;
                 const job: Job = .{
                     .os = os,
-                    .name = if (advisory) try a.print("{s} (non-blocking)", .{named}) else named,
+                    .name = if (advisory) try a.print("{s} (" ++ advisory_ending, .{named}) else named,
                     .advisory = if (advisory) true else null,
                     .step = step,
                     .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "),
@@ -5154,6 +5162,22 @@ test "every job builds with the package's own Zig, as bay builds it on the machi
         const value = try src.parseValue(a, text);
         try std.testing.expectError(error.InvalidWorkflowConfig, plan(a, value, .ci));
         try std.testing.expect(std.mem.startsWith(u8, problem, "build.zig.zon names"));
+    }
+}
+
+test "a job whose result the run takes is not named as an advisory one, its own or a configuration's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The words are any job's to say; the ending is an advisory job's.
+    const named = try plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"non-blocking sockets\",\"step\":\"t\"}]}"), .ci);
+    try std.testing.expectEqual(1, jobsNamed(named, "non-blocking sockets"));
+    for ([_][]const u8{
+        "{\"jobs\":[{\"name\":\"sockets (non-blocking)\",\"step\":\"t\"}]}",
+        "{\"configurations\":[{\"name\":\"non-blocking\",\"options\":{\"blocking\":false}}]}",
+    }) |json| {
+        try std.testing.expectError(error.AdvisoryJobName, plan(a, try parseJson(a, json), .ci));
+        try std.testing.expect(std.mem.find(u8, problem, "(non-blocking): a job's name ends in `non-blocking)` only where") != null);
     }
 }
 

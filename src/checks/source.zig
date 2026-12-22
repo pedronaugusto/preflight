@@ -136,11 +136,14 @@ pub const Context = struct {
         return beside;
     }
 
-    /// Whether the manifest here declares `.dev_dependencies`.
+    /// Whether the manifest here declares `.dev_dependencies`. One that does not parse declares
+    /// nothing: the command that needs it names its error.
     pub fn developedWithBay(c: Context) bool {
         const text = c.read("build.zig.zon") catch return false;
         const source = c.a.dupeSentinel(u8, text, 0) catch @panic("OOM");
         const tree = std.zig.Ast.parse(c.a, source, .{ .mode = .zon }) catch @panic("OOM");
+        // Of a file that does not parse, the root names no expression.
+        if (tree.errors.len != 0) return false;
         var buffer: [2]std.zig.Ast.Node.Index = undefined;
         const fields = (tree.fullStructInit(&buffer, tree.nodeData(.root).node) orelse return false).ast.fields;
         for (fields) |field| {
@@ -570,6 +573,24 @@ test "a configuration value of the wrong type is refused; only an absent one tak
     try std.testing.expectEqual(@as(usize, 1), try number(get(config, "absent"), 1));
     try std.testing.expectError(error.InvalidConfiguration, items(get(config, "list")));
     try std.testing.expectEqual(@as(usize, 0), (try items(get(config, "absent"))).len);
+}
+
+test "a manifest that does not parse declares no bay, and one that does declares it by its field" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c: Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
+    for ([_]struct { []const u8, bool }{
+        .{ ".{ .name = ", false },
+        .{ ".{ .name = .x, .dev_dependencies = .{}", false },
+        .{ "", false },
+        .{ ".{ .name = .x }\n", false },
+        .{ ".{ .name = .x, .dev_dependencies = .{} }\n", true },
+    }) |case| {
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = case[0] });
+        try std.testing.expectEqual(case[1], c.developedWithBay());
+    }
 }
 
 test "a configuration that is there and cannot be read is the error, not every default" {

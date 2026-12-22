@@ -1247,7 +1247,7 @@ pub const release_legs_name = "Linux release legs";
 fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
     var present: std.ArrayList(usize) = .empty;
     for (release_legs, 0..) |leg, index| for (jobs.items) |*job| {
-        if (!std.mem.eql(u8, job.name, leg.job)) continue;
+        if (!planLeg(job.*, leg.job)) continue;
         job.leg = leg.label;
         break try present.append(a, index);
     };
@@ -1256,7 +1256,7 @@ fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.A
         var held: std.ArrayList(usize) = .empty;
         var labels: std.ArrayList([]const u8) = .empty;
         for (group) |leg| for (jobs.items, 0..) |job, i| {
-            if (!std.mem.eql(u8, job.name, release_legs[leg].job)) continue;
+            if (!planLeg(job, release_legs[leg].job)) continue;
             try held.append(a, i);
             try labels.append(a, release_legs[leg].label);
             break;
@@ -1278,6 +1278,12 @@ fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.A
     // The folded legs' own jobs go, the latest first, so each index still names its job.
     std.mem.sort(usize, gone.items, {}, std.sort.desc(usize));
     for (gone.items) |i| _ = jobs.orderedRemove(i);
+}
+
+/// Whether `job` is the plan's own leg named `leg`. A job of the package's own may have a leg's
+/// name (`coverage`, `hardened`), and runs as it is declared.
+fn planLeg(job: Job, leg: []const u8) bool {
+    return !job.declared and std.mem.eql(u8, job.name, leg);
 }
 
 /// The tiers `suite_args` may name: those that run the package's suites.
@@ -3591,6 +3597,40 @@ test "a job run within another runs in the job that holds it once the legs or li
     try std.testing.expect(placed(nightly, "contracts-choices") == null);
     try std.testing.expect(placed(nightly, "test") == null);
     try std.testing.expect(placed(nightly, "both-check") != null);
+}
+
+test "a job of the package's own runs as declared whatever its name, a Linux leg's among them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"zig":"0.17.1","jobs":[
+        \\ {"name":"coverage","step":"own-coverage","directory":"tools","os":["macos-latest"],"setup":"cov-setup","tiers":["release","nightly"],"timeout":9},
+        \\ {"name":"hardened","step":"own-hardened","tiers":["release","nightly"],"zig":"0.17.0"}]}
+    );
+    for ([_]Tier{ .release, .nightly }) |tier| {
+        var found: usize = 0;
+        for (try plan(a, config, tier)) |job| {
+            for (job.then orelse &.{}) |leg| try std.testing.expect(!std.mem.startsWith(u8, leg.step, "own-"));
+            if (!job.declared) continue;
+            found += 1;
+            try std.testing.expect(job.then == null);
+            if (std.mem.eql(u8, job.name, "coverage")) {
+                try std.testing.expectEqualStrings("own-coverage", job.step);
+                try std.testing.expectEqualStrings(hosts[1], job.os);
+                try std.testing.expectEqualStrings("tools", job.directory);
+                try std.testing.expectEqualStrings("cov-setup", job.prepare);
+                try std.testing.expectEqual(@as(usize, 9), job.job_timeout);
+            } else {
+                try std.testing.expectEqualStrings("hardened", job.name);
+                try std.testing.expectEqualStrings("own-hardened", job.step);
+                try std.testing.expectEqualStrings("0.17.0", job.zig.?);
+            }
+        }
+        try std.testing.expectEqual(@as(usize, 2), found);
+    }
+    // The nightly's own coverage leg still folds beside the ReleaseFast suite.
+    try std.testing.expect(runsStep(try plan(a, config, .nightly), "ci-coverage"));
 }
 
 test "the Linux legs fold into the fewest jobs their measured seconds fit in each tier, in pairs where none are measured; links_in_one_job lays out the links; a plan past the runners is refused by name, never folded" {

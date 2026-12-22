@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Two runs that need one held git to be made in one store (`preflight-git` in Zig's global cache, every package's by default) make it once: the second waits, says so, and takes what the first made. Each deleted the other's work directory, and one failed on missing files.
 - On Windows, a held git's download or unpack that is stopped is made good by the next run: a portable build the store holds part of is fetched again, and Git for Windows is in the store whole or not at all. Part of a download failed every later run by its hash, and an unpack that stopped once `git.exe` was there was used as it was.
 - Every entry of `targets` is checked and linked with its own `cpu` and `args`, several of one triple among them: the release tier's jobs name each entry after a triple's first by its place (`x86_64-linux-musl#2`), where they named the triple alone and built its first entry each time. A configuration that lists each triple once is planned as before.
+- A job of the package's own runs as `ci/workflow.json` declares it whatever its name: one named `coverage` or `hardened` was taken for the Linux release leg of that name and folded into the legs' job, without its runner, directory, setup step, Zig or timeout.
 
 ## [0.23.4] - 2026-12-22
 

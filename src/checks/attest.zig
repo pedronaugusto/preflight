@@ -3,6 +3,7 @@
 const std = @import("std");
 const src = @import("source.zig");
 const github = @import("github.zig");
+const transfer = @import("transfer.zig");
 
 /// The tiers whose successful runs, each with its proof artifact, stand together for a commit a
 /// tag may name: the release tier and the heavy legs.
@@ -37,14 +38,12 @@ pub fn run(c: src.Context, env: *const std.process.Environ.Map) !void {
     const token = env.get("GITHUB_TOKEN") orelse return error.MissingToken;
     // Inside a run, that run's own artifact is no proof; at a tag there is no run.
     const current: ?i64 = if (env.get("GITHUB_RUN_ID")) |id| std.fmt.parseInt(i64, id, 10) catch return error.MissingRun else null;
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
-    defer client.deinit();
     // The proof is named for the commit a tier tested, in whichever workflow file
     // the caller lives: one query per tier, by name.
     var missing: std.ArrayList([]const u8) = .empty;
     for (proof_tiers) |tier| {
         const name = try c.a.print("preflight-{s}-{s}", .{ tier, sha });
-        const found = try get(c, &client, token, try c.a.print("https://api.github.com/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repo, name }));
+        const found = try get(c, token, try c.a.print("https://api.github.com/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repo, name }));
         if (try provingRun(found, tier, sha, current)) |run_id| {
             c.report("{s} passed for {s}: run {d}\n", .{ name, sha, run_id });
         } else try missing.append(c.a, tier);
@@ -54,11 +53,10 @@ pub fn run(c: src.Context, env: *const std.process.Environ.Map) !void {
     return error.NoSuccessfulReleaseRun;
 }
 
-fn get(c: src.Context, client: *std.http.Client, token: []const u8, url: []const u8) !src.Value {
-    var output: std.Io.Writer.Allocating = .init(c.a);
-    defer output.deinit();
-    if (try github.get(c.a, client, token, url, &output.writer) != .ok) return error.GithubRequestFailed;
-    return try src.parseValue(c.a, output.written());
+fn get(c: src.Context, token: []const u8, url: []const u8) !src.Value {
+    const answer = try github.get(&c, token, url, transfer.quiet_limit);
+    if (answer.status != .ok) return error.GithubRequestFailed;
+    return try src.parseValue(c.a, answer.body);
 }
 
 test "a tag requires the release and nightly tiers' proofs, each named for its exact commit" {

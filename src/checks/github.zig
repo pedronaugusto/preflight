@@ -6,21 +6,24 @@
 //! follows no redirect, so it never reaches a host it was not given for.
 const std = @import("std");
 const src = @import("source.zig");
+const transfer = @import("transfer.zig");
 
-/// `url`'s answer, its body written to `body`: GET with `token` as a bearer, asking for
-/// GitHub's JSON.
-pub fn get(a: std.mem.Allocator, client: *std.http.Client, token: []const u8, url: []const u8, body: *std.Io.Writer) !std.http.Status {
-    const result = try client.fetch(.{
-        .location = .{ .url = url },
-        .response_writer = body,
-        .redirect_behavior = .not_allowed,
+/// The most bytes of an answer: a page of a hundred of a run's jobs is a few hundred KB.
+const answer_max = 4 * 1024 * 1024;
+
+/// `url`'s answer: GET with `token` as a bearer, asking for GitHub's JSON; `error.Timeout` once
+/// it has received nothing for `quiet`.
+pub fn get(c: *const src.Context, token: []const u8, url: []const u8, quiet: std.Io.Duration) !transfer.Answer {
+    return transfer.fetch(c, .{
+        .url = url,
+        .most = answer_max,
+        .redirects = .not_allowed,
         .headers = .{
-            .authorization = .{ .override = try a.print("Bearer {s}", .{token}) },
+            .authorization = .{ .override = try c.a.print("Bearer {s}", .{token}) },
             .user_agent = .{ .override = "preflight" },
         },
         .extra_headers = &.{.{ .name = "Accept", .value = "application/vnd.github+json" }},
-    });
-    return result.status;
+    }, quiet);
 }
 
 /// Whether `artifact`, one GitHub's API lists for a repository, was uploaded by a run of that

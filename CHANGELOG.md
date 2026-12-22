@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `generate` makes a damaged `toolchain` record in `ci/workflow.json` again, as the lint that refuses it says, and lets it go under a commit pin. It refused the record with the message that names `generate` as the fix.
 - The check that every file with tests is named in a test block takes the import's own name alone as naming it: a field, an enum's value or a label spelled as the import (`token.eof`'s `.token`) names no file.
 - The lint counts a parser as fuzzed where a fuzzing build's test reaches it: one whose own body calls shakedown's `check` or `std.testing.fuzz`. Any test that called a function named `check` counted, so a parser none of the fuzz tests reaches was passed, under the family's policy too.
+- A read of GitHub's API (`preflight runners`, `preflight attest`) that receives nothing for 30 seconds, or whose connection ends mid-body, is a failed try, asked again where the command asks again, and one longer than 4 MB is refused. A connection accepted and never answered held the job until its own limit.
 
 ## [0.23.4] - 2026-12-22
 

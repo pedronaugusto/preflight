@@ -15,6 +15,7 @@ const almanac = @import("almanac");
 const src = @import("source.zig");
 const command = @import("command.zig");
 const github = @import("github.zig");
+const transfer = @import("transfer.zig");
 
 /// A job GitHub cancelled before any runner took it.
 pub const Unserved = struct {
@@ -83,18 +84,16 @@ pub const Run = struct {
 const per_page = 100;
 
 /// Every page of `run`'s jobs as the Actions API lists them, in one array, as `unserved` reads
-/// them. A page GitHub answers 5xx, or whose transfer fails, is asked again after each of
-/// `waits`. Any other status, or the last try's failure, is the job's own failure, named with
-/// its page; the result is then null.
-pub fn jobPages(c: *src.Context, run: Run, waits: []const std.Io.Duration) !?src.Value {
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
-    defer client.deinit();
+/// them. A page GitHub answers 5xx, or whose transfer fails or receives nothing for `quiet`, is
+/// asked again after each of `waits`. Any other status, or the last try's failure, is the job's
+/// own failure, named with its page; the result is then null.
+pub fn jobPages(c: *src.Context, run: Run, waits: []const std.Io.Duration, quiet: std.Io.Duration) !?src.Value {
     var pages: std.ArrayList(src.Value) = .empty;
     var listed: usize = 0;
     var page: usize = 1;
     while (true) : (page += 1) {
         const url = try c.a.print("{s}/repos/{s}/actions/runs/{s}/attempts/{s}/jobs?per_page={d}&page={d}", .{ run.api, run.repository, run.id, run.attempt, per_page, page });
-        const value = (try pageOf(c, &client, run.token, url, waits)) orelse return null;
+        const value = (try pageOf(c, run.token, url, waits, quiet)) orelse return null;
         try pages.append(c.a, value);
         const jobs = (try src.items(src.get(value, "jobs"))).len;
         listed += jobs;
@@ -105,13 +104,13 @@ pub fn jobPages(c: *src.Context, run: Run, waits: []const std.Io.Duration) !?src
 }
 
 /// One page of the listing at `url`, asked again after each of `waits` while GitHub answers
-/// 5xx or the transfer fails; null, its failure named, on any other status or the last try.
-fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []const u8, waits: []const std.Io.Duration) !?src.Value {
+/// 5xx or the transfer fails, one that receives nothing for `quiet` among them; null, its
+/// failure named, on any other status or the last try.
+fn pageOf(c: *src.Context, token: []const u8, url: []const u8, waits: []const std.Io.Duration, quiet: std.Io.Duration) !?src.Value {
     for (0..waits.len + 1) |attempt| {
         if (attempt != 0) try std.Io.sleep(c.io, waits[attempt - 1], .awake);
         const last = attempt == waits.len;
-        var output: std.Io.Writer.Allocating = .init(c.a);
-        const status = github.get(c.a, client, token, url, &output.writer) catch |err| {
+        const answer = github.get(c, token, url, quiet) catch |err| {
             if (last) {
                 c.fail("runners: {s}: {t}, {d} times", .{ url, err, attempt + 1 });
                 return null;
@@ -119,9 +118,10 @@ fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []c
             c.report("runners: {s}: {t}; try {d}/{d}\n", .{ url, err, attempt + 2, waits.len + 1 });
             continue;
         };
-        if (status == .ok) return try src.parseValue(c.a, output.written());
+        const status = answer.status;
+        if (status == .ok) return try src.parseValue(c.a, answer.body);
         if (status.class() != .server_error) {
-            c.fail("runners: {s} answered {d}: {s}", .{ url, @backingInt(status), output.written() });
+            c.fail("runners: {s} answered {d}: {s}", .{ url, @backingInt(status), answer.body });
             return null;
         }
         if (last) {
@@ -138,7 +138,7 @@ fn pageOf(c: *src.Context, client: *std.http.Client, token: []const u8, url: []c
 /// the summary and a warning.
 pub fn check(c: *src.Context, env: *const std.process.Environ.Map) !void {
     const run = Run.ofJob(c, env) orelse return;
-    const pages = (try jobPages(c, run, &command.backoff)) orelse return;
+    const pages = (try jobPages(c, run, &command.backoff, transfer.quiet_limit)) orelse return;
     const listed = try unserved(c.a, pages);
     for (listed) |job| if (job.blocking) {
         c.fail("runners: {s}: queued {d} min and cancelled before any runner took it; its tests never ran. Dispatch the run again", .{ job.name, job.minutes });
@@ -244,7 +244,7 @@ test "the jobs read asks a page GitHub answers 5xx again, reads every page with 
             const serving = try std.Thread.spawn(.{}, serve, .{ &server, answers, &seen, gpa });
             var c: src.Context = .{ .a = gpa, .io = io };
             const run: Run = .{ .api = try gpa.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()}), .repository = "o/r", .id = "7", .attempt = "2", .token = "t" };
-            const pages = try jobPages(&c, run, &.{ .zero, .zero });
+            const pages = try jobPages(&c, run, &.{ .zero, .zero }, .fromSeconds(30));
             serving.join();
             return .{ pages, seen.items, c.errors };
         }
@@ -287,6 +287,34 @@ test "the jobs read asks a page GitHub answers 5xx again, reads every page with 
         try std.testing.expectEqual(@as(usize, 3), seen.len);
         try std.testing.expectEqual(@as(usize, 1), errors);
     }
+}
+
+test "a listing GitHub accepts the read of and never answers is asked again, each try bounded, and fails named" {
+    const heldpins = @import("heldpins.zig");
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var silent: heldpins.Silent = .{ .server = .init(try address.listen(io, .{})) };
+    defer silent.server.deinit(io);
+    var group: std.Io.Group = .init;
+    try group.concurrent(io, heldpins.Silent.hold, .{ &silent, io });
+    // The test's own deadline: unbounded, a try waits on the server for ever.
+    try group.concurrent(io, heldpins.Silent.cut, .{ &silent, io, .fromSeconds(8) });
+    defer {
+        group.cancel(io);
+        silent.closeHeld(io);
+    }
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &said };
+    const run: Run = .{ .api = try a.print("http://127.0.0.1:{d}", .{silent.server.borrow().socket.address.getPort()}), .repository = "o/r", .id = "7", .attempt = "2", .token = "t" };
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    try std.testing.expect(try jobPages(&c, run, &.{.zero}, .fromMilliseconds(300)) == null);
+    try std.testing.expect(started.durationTo(.now(io, .awake)).raw.nanoseconds < 6 * std.time.ns_per_s);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, said.written(), "per_page=100&page=1: Timeout; try 2/2\n") != null);
+    try std.testing.expect(std.mem.find(u8, said.written(), "per_page=100&page=1: Timeout, 2 times\n") != null);
 }
 
 test "the job's run is read from the variables GitHub sets, and each one missing is named" {

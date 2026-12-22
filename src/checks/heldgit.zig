@@ -22,14 +22,13 @@
 //! svn), Python's, Tcl's, gettext's translations (git speaks English), PCRE (`grep -P`) and
 //! expat (`http-push` over WebDAV).
 const std = @import("std");
-const aegis = @import("aegis");
 const hold = @import("hold");
 const warp = @import("warp");
 const builtin = @import("builtin");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
-const heldpins = @import("heldpins.zig");
+const transfer = @import("transfer.zig");
 
 /// The recipe below, numbered: a change to how git or its libraries are built takes a new
 /// number, and so a new name in the store and in the hosted job's cache. 3: git keeps its
@@ -506,11 +505,11 @@ pub fn linkProblem(a: std.mem.Allocator, p: Platform, libraries: []const []const
 }
 
 /// `url`'s bytes, checked against `sha256`, fetched up to three times. A transfer that fails,
-/// a body cut short among them (`fetch`), is retried; only a whole body whose hash differs is
-/// the pin's refusal, naming how many bytes came.
+/// a body cut short among them (`transfer.fetch`), is retried; only a whole body whose hash
+/// differs is the pin's refusal, naming how many bytes came.
 fn fetchChecked(c: *src.Context, url: []const u8, sha256: []const u8) ![]const u8 {
     for (0..command.backoff.len + 1) |attempt| {
-        const bytes = fetchWithin(c, url, quiet_limit) catch |err| {
+        const bytes = fetch(c, url) catch |err| {
             if (attempt == command.backoff.len) {
                 c.fail("held git: {s} could not be fetched: {t}, {d} times", .{ url, err, attempt + 1 });
                 return error.CheckFailed;
@@ -529,85 +528,13 @@ fn fetchChecked(c: *src.Context, url: []const u8, sha256: []const u8) ![]const u
     unreachable;
 }
 
-/// How long a fetch of the held git's release may receive nothing, its connection and its answer's
-/// head included, before the try is ended: Zig's client bounds neither a connection nor a read,
-/// so one accepted and never answered waits for ever, and one that never completes the
-/// system's connect timeout. A transfer that moves is never ended: PortableGit is 60 MB.
-const quiet_limit = aegis.units.Duration(.second, u32).literal("30s").toIoDuration();
+/// The most bytes a release is read to: a portable build is under 100 MB.
+const release_max = 512 * 1024 * 1024;
 
-/// What a fetch has received so far, which its watcher reads (`watchQuiet`).
-const Received = aegis.units.Count(enum { bytes }, u64);
-
-/// `fetch`, ended with `error.Timeout` once it has received nothing for `quiet`.
-fn fetchWithin(c: *src.Context, url: []const u8, quiet: std.Io.Duration) ![]const u8 {
-    var received_so_far: aegis.Atomic(Received) = .init(.fromRaw(0));
-    const Raced = union(enum) { fetched: anyerror![]const u8, quiet: std.Io.Cancelable!void };
-    var results: [2]Raced = undefined;
-    var race: std.Io.Select(Raced) = .init(c.io, &results);
-    race.concurrent(.fetched, fetch, .{ c, url, &received_so_far }) catch |err| switch (err) {
-        // A run with no second unit of concurrency fetches as before, unwatched.
-        error.ConcurrencyUnavailable => return fetch(c, url, null),
-    };
-    // Its own unit, never run in this one: inline, it would hold a fetch that ended for a quiet.
-    race.concurrent(.quiet, watchQuiet, .{ c.io, &received_so_far, quiet }) catch |err| switch (err) {
-        error.ConcurrencyUnavailable => c.report("held git: {s} is fetched unwatched: no unit of concurrency is free\n", .{url}),
-    };
-    const first = try race.await();
-    race.cancelDiscard();
-    return switch (first) {
-        .fetched => |result| result,
-        .quiet => error.Timeout,
-    };
-}
-
-/// Returns once `count` has not moved for a whole `quiet`.
-fn watchQuiet(io: std.Io, count: *const aegis.Atomic(Received), quiet: std.Io.Duration) std.Io.Cancelable!void {
-    var seen = count.load(.monotonic);
-    while (true) {
-        try std.Io.sleep(io, quiet, .awake);
-        const now = count.load(.monotonic);
-        if (now == seen) return;
-        seen = now;
-    }
-}
-
-/// `url`'s body, whole. Zig 0.17's content-length reader takes the connection's end for the
-/// body's (std/http.zig `contentLengthStream` passes the connection's EndOfStream up, which
-/// `streamRemaining` reads as the end), so a connection cut mid-body came back as a shorter
-/// body, whole to `std.http.Client.fetch`, which its hash then refused as a pin it is not:
-/// relic's release run 44118395187, 3 of 14 Windows shards on one URL and one pin. A body
-/// shorter than its response states is the transfer's failure (`error.ShortBody`), its bytes
-/// named. A chunked body states no length; GitHub's release downloads state theirs.
-fn fetch(c: *src.Context, url: []const u8, received_so_far: ?*aegis.Atomic(Received)) ![]const u8 {
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
-    defer client.deinit();
-    // The bytes as the server keeps them, no encoding between: the length it states is theirs.
-    var request = try client.request(.GET, try std.Uri.parse(url), .{ .headers = .{ .accept_encoding = .{ .override = "identity" } } });
-    defer request.deinit();
-    try request.sendBodiless();
-    var redirects: [8 * 1024]u8 = undefined;
-    var response = try request.receiveHead(&redirects);
-    if (response.head.status != .ok) return error.DownloadFailed;
-    if (response.head.content_encoding != .identity) return error.UnsupportedCompressionMethod;
-    const stated = response.head.content_length;
-    var output: std.Io.Writer.Allocating = .init(c.a);
-    var transfer: [64]u8 = undefined;
-    const body = response.reader(&transfer);
-    // As `streamRemaining`, each read counted, for `fetchWithin` to see the transfer move.
-    while (true) {
-        const read = body.stream(&output.writer, .unlimited) catch |err| switch (err) {
-            error.EndOfStream => break,
-            error.ReadFailed => return response.bodyErr().?,
-            else => |e| return e,
-        };
-        if (received_so_far) |count| _ = count.fetchAdd(.fromRaw(read), .monotonic) catch aegis.assert.never("no fetch receives more bytes than a u64 counts");
-    }
-    const received = output.written();
-    if (stated) |length| if (received.len != length) {
-        c.report("held git: {s}: {d} of the {d} bytes its response states, where the connection ended\n", .{ url, received.len, length });
-        return error.ShortBody;
-    };
-    return received;
+/// A release's bytes at `url`, whole.
+fn fetch(c: *const src.Context, url: []const u8) ![]const u8 {
+    const answer = try transfer.fetch(c, .{ .url = url, .most = release_max }, transfer.quiet_limit);
+    return if (answer.status == .ok) answer.body else error.DownloadFailed;
 }
 
 fn digest(bytes: []const u8) [64]u8 {
@@ -832,7 +759,7 @@ pub fn pin(c: *src.Context, path: []const u8, version: []const u8) !void {
     const urls = [_][]const u8{ try tarballUrl(c.a, version), (try windowsPortable(c.a, version, .x86_64)).url, (try windowsPortable(c.a, version, .aarch64)).url };
     for (urls, &hashes) |url, *hash| {
         c.report("held-git-pin: {s}\n", .{url});
-        hash.* = digest(fetchWithin(c, url, quiet_limit) catch |err| {
+        hash.* = digest(fetch(c, url) catch |err| {
             c.fail("held-git-pin: {s} could not be fetched: {t}", .{ url, err });
             return error.CheckFailed;
         });
@@ -1025,77 +952,6 @@ test "what a Mach-O program links is read from its load commands" {
     try std.testing.expectEqual(2, names.len);
     try std.testing.expectEqualStrings("/usr/lib/libiconv.2.dylib", names[1]);
     try std.testing.expectEqual(0, (try linked(a, "#!/bin/sh\n")).len);
-}
-
-test "a body shorter than its response states is a failed transfer, and a whole one is the body" {
-    const io = std.testing.io;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = io };
-    // Ten bytes stated each time: three sent before the connection ends, then all ten.
-    for ([_]struct { []const u8, ?[]const u8 }{ .{ "abc", null }, .{ "abcdefghij", "abcdefghij" } }) |case| {
-        const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
-        var server = try address.listen(io, .{});
-        defer server.deinit(io);
-        var accepted: ?std.Io.net.Stream = null;
-        const serving = try std.Thread.spawn(.{}, serve, .{ &server, case[0], &accepted });
-        const url = try c.a.print("http://127.0.0.1:{d}/PortableGit.7z.exe", .{server.socket.address.getPort()});
-        const fetched = fetch(&c, url, null);
-        serving.join();
-        // Closed once the client is done: the request it sent is never read, and a close
-        // with it unread would reset the connection under the response.
-        if (accepted) |stream| stream.close(io);
-        if (case[1]) |whole| {
-            try std.testing.expectEqualStrings(whole, try fetched);
-        } else try std.testing.expectError(error.ShortBody, fetched);
-    }
-}
-
-test "a fetch of the held git that receives nothing is ended once it has been quiet for its bound, and a whole one returns as it ends" {
-    const io = std.testing.io;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var c: src.Context = .{ .a = arena.allocator(), .io = io };
-    // A server that accepts and never answers: Zig's client waited on it for ever.
-    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
-    var silent: heldpins.Silent = .{ .server = .init(try address.listen(io, .{})) };
-    defer silent.server.deinit(io);
-    var group: std.Io.Group = .init;
-    try group.concurrent(io, heldpins.Silent.hold, .{ &silent, io });
-    // The test's own deadline: unbounded, the fetch waits on the server for ever.
-    try group.concurrent(io, heldpins.Silent.cut, .{ &silent, io, .fromSeconds(5) });
-    defer {
-        group.cancel(io);
-        silent.closeHeld(io);
-    }
-    const started: std.Io.Clock.Timestamp = .now(io, .awake);
-    const url = try c.a.print("http://127.0.0.1:{d}/git-2.56.1.tar.xz", .{silent.server.borrow().socket.address.getPort()});
-    try std.testing.expectError(error.Timeout, fetchWithin(&c, url, .fromMilliseconds(300)));
-    try std.testing.expect(started.durationTo(.now(io, .awake)).raw.nanoseconds < 3 * std.time.ns_per_s);
-    // A whole body comes back as it ends, not a quiet later.
-    var server = try address.listen(io, .{});
-    defer server.deinit(io);
-    var accepted: ?std.Io.net.Stream = null;
-    const serving = try std.Thread.spawn(.{}, serve, .{ &server, "abcdefghij", &accepted });
-    const whole_started: std.Io.Clock.Timestamp = .now(io, .awake);
-    const whole = fetchWithin(&c, try c.a.print("http://127.0.0.1:{d}/git.tar.xz", .{server.socket.address.getPort()}), .fromSeconds(10));
-    serving.join();
-    if (accepted) |stream| stream.close(io);
-    try std.testing.expectEqualStrings("abcdefghij", try whole);
-    try std.testing.expect(whole_started.durationTo(.now(io, .awake)).raw.nanoseconds < 5 * std.time.ns_per_s);
-}
-
-/// One response that states ten bytes and sends `body`, then ends its side of the connection:
-/// the client reads the body to that end. The connection is `accepted`, for the test to close.
-fn serve(server: *std.Io.net.Server, body: []const u8, accepted: *?std.Io.net.Stream) !void {
-    const io = std.testing.io;
-    const stream = try server.accept(io);
-    accepted.* = stream;
-    var out: [256]u8 = undefined;
-    var writer = stream.writer(io, &out);
-    try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{s}", .{body});
-    try writer.interface.flush();
-    try stream.shutdown(io, .send);
 }
 
 test "git keeps its assert()s, which zig cc's -O2 alone compiles out" {

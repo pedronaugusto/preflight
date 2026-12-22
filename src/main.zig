@@ -585,13 +585,13 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.order(u8, left, right) == .lt;
 }
 
-/// What a hosted run would refuse of each tier's jobs before they ran, met before the push: the
-/// step each job runs of the package's build, configured with the job's options, is the
-/// build's, gives preflight's runner every test it runs, and reaches no refusal the build makes
-/// by name, nor does a step of the same build it builds again (the fuzz job's properties:
-/// ladar's ci-fuzz was refused on its hosted run for properties not written with shakedown,
-/// which no check on the machine had asked). A refusal the configuring machine decides counts
-/// only for a job that runs on a machine of this one's system.
+/// What a hosted run would refuse of each tier's jobs before they ran, met before the push: each
+/// step a job runs of the package's build, its own or one run within it (`then`), configured with
+/// its options, is the build's, gives preflight's runner every test it runs, and reaches no
+/// refusal the build makes by name, nor does a step of the same build it builds again (the fuzz
+/// job's properties: ladar's ci-fuzz was refused on its hosted run for properties not written
+/// with shakedown, which no check on the machine had asked). A refusal the configuring machine
+/// decides counts only for a job that runs on a machine of this one's system.
 fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: src.Value) !void {
     var refusing: Refusing = .{ .c = c, .base = base };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
@@ -599,16 +599,16 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
     // one it takes once that a job passes again.
     var dead: std.array_hash_map.String(void) = .empty;
     var again: std.array_hash_map.String(void) = .empty;
-    for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
-        // A job in a directory of its own runs another build; `preflight-` steps are preflight's commands.
-        if (job.directory.len != 0 or std.mem.startsWith(u8, job.step, "preflight-")) continue;
-        // The job's options alone, as its runner configures the build. One ci/workflow.json hands
+    for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| for (try checks.matrix.packageSteps(c.a, job)) |each| {
+        // `preflight-` steps are preflight's commands, no step of the build.
+        if (std.mem.startsWith(u8, each.step, "preflight-")) continue;
+        // The step's options alone, as its runner configures the build. One ci/workflow.json hands
         // the job that the build does not declare is refused: the job's configure would refuse
         // it, on GitHub and nowhere before. The plan's own (`-Doptimize`, `-Dci-…`) are not the
         // package's to drop: a build without them runs its jobs elsewhere (preflight's, in its
         // sample).
         var declared: std.ArrayList([]const u8) = .empty;
-        var tokens = std.mem.tokenizeAny(u8, job.args, " \t\r\n");
+        var tokens = std.mem.tokenizeAny(u8, each.args, " \t\r\n");
         while (tokens.next()) |token| {
             if (declares(base, token)) {
                 if (!takesList(base, token)) for (declared.items) |given| {
@@ -623,7 +623,7 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
         }
         // A job's CPU is its runner's, which this machine may be another architecture than.
         const options = try checks.matrix.optionsOn(c.a, declared.items, job.os, builtin.target.cpu.arch);
-        try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), job.step);
+        try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), each.step);
     };
 }
 
@@ -731,15 +731,14 @@ const Refusing = struct {
 
 /// The top-level steps CI runs tests under, whose runs make a file a test root: `ci`, which
 /// holds the tests step; those the build names (the steps the fuzzer and the hardened profile
-/// run); the steps of the package's own build that its full and nightly tiers' jobs run; and
-/// the steps the lint's `extra_checks` run.
+/// run); the steps of the package's own build that its full and nightly tiers' jobs run, their
+/// own and those run within them; and the steps the lint's `extra_checks` run.
 fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: src.Value) ![]const []const u8 {
     var steps: std.array_hash_map.String(void) = .empty;
     try steps.put(c.a, "ci", {});
     for (named) |name| try steps.put(c.a, name, {});
     for ([_]checks.matrix.Tier{ .release, .nightly }) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
-        // A job in a directory of its own runs another build's steps.
-        if (job.directory.len == 0) try steps.put(c.a, job.step, {});
+        for (try checks.matrix.packageSteps(c.a, job)) |each| try steps.put(c.a, each.step, {});
     };
     for (try src.items(src.get(config, "extra_checks"))) |command| {
         var building = false;

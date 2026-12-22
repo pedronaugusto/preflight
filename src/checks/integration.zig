@@ -1696,7 +1696,7 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{", "    b.step(\"refused\", \"A step the build refuses\").dependOn(&b.addFail(\"refused: the properties are not written with shakedown\").step);\n    preflight.addCi(b, b, .{") });
     // And options no build declares: one every suite job takes, one a job of the package's own
     // takes (an option the build dropped, its legs left passing it, as strand's `-Dschema`).
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\", \"-Dci-lint=true\", \"-Dci-lint=false\"]}]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\", \"-Dci-lint=true\", \"-Dci-lint=false\"]}, {\"name\": \"sizes\", \"step\": \"chek-sizes\", \"tiers\": [\"release\"], \"within\": \"documented snippets\"}]}\n" });
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(result));
     for ([_][]const u8{
@@ -1704,6 +1704,7 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
         "lint: the ci tier's job `refusing",
         "lint: the nightly tier's job `stepless",
         "runs the step `gone`, which the build",
+        "lint: the release tier's job `documented snippets` runs the step `chek-sizes`, which the build",
         "passes -Ddropped=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's build_args",
         "lint: the release tier's job `legacy` passes -Dschema=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's job legacy's args",
         "lint: the release tier's job `legacy` passes -Dci-lint=true and -Dci-lint=false, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json",
@@ -6853,6 +6854,23 @@ test "lint fails a test artifact compiled and never run, and the files only it r
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/reached.zig: tests are unreachable") != null);
     // src/run.zig's tests are compiled again (again-tests) beside the run that runs them: no refusal.
     try std.testing.expectEqual(null, std.mem.find(u8, result.stderr, "src/run.zig: its tests are compiled"));
+}
+
+test "lint counts the tests a job runs within another as run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // src/compiled.zig's tests run in a step of their own, which a job within another runs.
+    const build = try std.mem.replaceOwned(u8, a, roots_build, "    preflight.addCi(", "    b.step(\"soundness\", \"run the compiled tests\").dependOn(&b.addRunArtifact(b.addTest(.{ .name = \"soundness-tests\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/compiled.zig\"), .target = target, .optimize = optimize }) })).step);\n    preflight.addCi(");
+    try rootsFixture(a, tmp.dir, build, &.{ .{ "src/run.zig", "test \"run\" {}\n" }, .{ "src/compiled.zig", "test \"compiled\" {}\n" } });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"jobs\": [{\"name\": \"soundness\", \"step\": \"soundness\", \"tiers\": [\"release\"], \"within\": \"documented snippets\"}]}\n" });
+    const result = try lintFixture(a, tmp.dir);
+    if (std.mem.find(u8, result.stderr, "and never run") != null) std.debug.print("{s}\n", .{result.stderr});
+    // The roots were read, which the lint says of the same package without the job.
+    try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase the sources") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, result.stderr, "and never run"));
 }
 
 test "lint takes a test root kept beside the package, in ci, without shipping it" {

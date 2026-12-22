@@ -1251,6 +1251,18 @@ fn linksInOneJob(a: std.mem.Allocator, config: src.Value) !LinksTogether {
     return error.InvalidLinksInOneJob;
 }
 
+/// The steps of the package's own build that `job` runs, each with its options: its own, and
+/// each run within it (`Job.then`) in the package's directory. A step in a directory of its own
+/// is another build's.
+pub fn packageSteps(a: std.mem.Allocator, job: Job) ![]const Job.Folded {
+    var steps: std.ArrayList(Job.Folded) = .empty;
+    if (job.directory.len == 0) {
+        try steps.append(a, .{ .directory = "", .step = job.step, .args = job.args, .setup = job.setup });
+        for (job.then orelse &.{}) |each| if (each.directory.len == 0) try steps.append(a, each);
+    }
+    return steps.toOwnedSlice(a);
+}
+
 /// What the job of the release tier's Linux legs is named, before the legs it holds.
 pub const release_legs_name = "Linux release legs";
 
@@ -5102,6 +5114,28 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqual(@as(usize, 1), cross.then.?.len);
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"targets\":[\"riscv64-linux-musl\"],\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"tiers\":[\"nightly\"],\"within\":\"Cross compile\"}]}"), .nightly));
     try std.testing.expectEqualStrings("jobs: x: `within` names `Cross compile`, which is no job of the nightly tier on ubuntu-latest", problem);
+}
+
+test "a job's steps of the package's build are its own and each run within it there, with their options, a leg's and a declared job's alike" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"hardened":true,"jobs":[
+        \\ {"name":"sizes","step":"check-sizes","tiers":["release"],"args":["-Dx=1"],"within":"documented snippets"},
+        \\ {"name":"sample","step":"ci","directory":"sample/bay","tiers":["release"],"within":"documented snippets"},
+        \\ {"name":"away","step":"ci","directory":"sample/zero","tiers":["release"]}]}
+    );
+    var seen: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (try plan(a, config, .release)) |job| for (try packageSteps(a, job)) |each| {
+        try std.testing.expectEqualStrings("", each.directory);
+        try std.testing.expect(!std.mem.eql(u8, each.step, "ci"));
+        try seen.put(a, each.step, each.args);
+    };
+    try std.testing.expectEqualStrings("-Dx=1", seen.get("check-sizes").?);
+    // The hardened leg, wherever the plan folds it.
+    try std.testing.expect(seen.contains("hardened"));
+    try std.testing.expect(seen.contains("ci-test"));
 }
 
 test "a package's own jobs join the tiers they name, on the hosts they name, with the gate's setup" {

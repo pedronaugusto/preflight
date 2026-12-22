@@ -270,14 +270,17 @@ pub fn check(c: *src.Context, sources: []const src.Source, code: []const src.Sou
     // Each file a reached one imports where no test is seen to use it, with that importer.
     var unseen = std.StringHashMap([]const u8).init(c.a);
     var pending: std.ArrayList([]const u8) = .empty;
-    for (roots) |root| try pending.append(c.a, try src.string(root, ""));
+    for (roots) |root| {
+        const path = try src.string(root, "");
+        if (find(sources, path) == null and find(code, path) == null) c.fail("{s}: configured test root is missing", .{path});
+        try pending.append(c.a, path);
+    }
     while (pending.pop()) |path| {
         const entry = try reached.getOrPut(path);
         if (entry.found_existing) continue;
-        const s = find(sources, path) orelse find(code, path) orelse {
-            c.fail("{s}: configured or imported test root is missing", .{path});
-            continue;
-        };
+        // An import no file here answers is a module's whose name ends in `.zig` (gantry's
+        // `gantry.zig`), or one Zig's own compile refuses.
+        const s = find(sources, path) orelse find(code, path) orelse continue;
         const read = try Reader.read(c.a, s);
         for (read.targets) |target| try pending.append(c.a, try resolve(c.a, path, target));
         for (read.imported) |target| try unseen.put(try resolve(c.a, path, target), path);
@@ -375,6 +378,18 @@ test "a file a test uses is reached, through a member, a constant or a function 
     }
     // Two files, one through a member of each kind.
     try std.testing.expectEqual(@as(usize, 0), try refused(a, "const corpus = @import(\"corpus.zig\");\npub const Key = @import(\"event.zig\").Key;\ntest { _ = corpus.seed(); _ = Key.a; }\n"));
+}
+
+test "an import of a module whose name ends in .zig is no missing file, and a configured root that is not there is named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try src.Source.parse(a, "src/root.zig", "const frontend = @import(\"gantry.zig\");\ntest { _ = frontend.scan; }\n");
+    var c: src.Context = .{ .a = a, .io = std.testing.io };
+    try check(&c, &.{root}, &.{}, try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}"));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try check(&c, &.{root}, &.{}, try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\",\"src/gone.zig\"]}"));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
 }
 
 test "a file no test is seen to use is refused: its use gone, only in a function no test calls, or only a name of its spelling" {

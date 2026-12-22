@@ -772,9 +772,11 @@ fn serve(init: std.process.Init.Minimal) !void {
             .exit => {
                 Coverage.write();
                 if (dispatcher) |d| {
-                    d.finish();
+                    const ending = d.finish();
                     try forward(passed_output.items);
+                    try forward(ending.output);
                     progress.line(io, "{d} tests across {d} workers in {d:.1}s", .{ order.len, d.workers.len, seconds(started.untilNow(io).raw.nanoseconds) });
+                    if (!ending.passed) std.process.exit(1);
                     return;
                 }
                 progress.line(io, "{d} tests in {d:.1}s, the {d} under a second taking {d:.1}s of it", .{ tests_timed, seconds(started.untilNow(io).raw.nanoseconds), tests_timed - tests_slow, seconds(quick_ns) });

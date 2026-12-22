@@ -7,11 +7,15 @@
 //! them, and the build is answered in that order, each test with what it wrote. A test's
 //! output is fenced: its worker writes a line naming the test after it, so no output lands on
 //! another test. A worker that ends mid-test, a crash or its watchdog, fails that test with
-//! what it wrote and is started again for the tests after it. Tests that collide when they
+//! what it wrote and is started again for the tests after it. A worker's own ending is the
+//! run's, as the tests' process's is with no workers: one that ends otherwise than by exiting 0
+//! once its tests are done (a process a test left holding their output, a race a sanitizer
+//! reported, coverage it could not write) fails the run. Tests that collide when they
 //! run at once on one machine are isolation bugs of their package's, as across jobs.
 //! Compiled into every package's test binaries: std alone, as the runner.
 const std = @import("std");
 const inbound = @import("input.zig");
+const process_tree = @import("tree.zig");
 const Io = std.Io;
 /// What a worker sends: it is the server of Zig's protocol.
 const FromWorker = std.zig.Server.Message;
@@ -28,6 +32,14 @@ pub const worker_flag = "--preflight-worker=";
 pub const Result = struct {
     flags: FromWorker.TestResults.Flags,
     output: []u8,
+};
+
+/// How the workers ended once every test was answered (`Dispatch.finish`).
+pub const Ending = struct {
+    /// Whether every worker exited 0.
+    passed: bool,
+    /// What each wrote after its last test's output, and how each that did not exit 0 ended.
+    output: []const u8,
 };
 
 /// The workers `wanted` names (`--preflight-workers=n`), or null where none are wanted. A
@@ -118,11 +130,22 @@ pub const Dispatch = struct {
     }
 
     /// Ends the workers once each has finished the test it holds: no test is handed out after.
-    pub fn finish(d: *Dispatch) void {
+    /// How they ended is the run's to report, no test's.
+    pub fn finish(d: *Dispatch) Ending {
         d.mutex.lockUncancelable(d.io);
         d.next = d.names.len;
         d.mutex.unlock(d.io);
-        for (d.workers) |*w| if (w.thread) |thread| thread.join();
+        var passed = true;
+        var output: std.ArrayList(u8) = .empty;
+        for (d.workers) |*w| {
+            if (w.thread) |thread| thread.join();
+            // Its threads have ended: nothing else reads or writes the worker's fields.
+            output.appendSlice(d.gpa, w.output.items) catch @panic("OOM");
+            if (w.status == 0 and w.term == .exited and w.term.exited == 0) continue;
+            passed = false;
+            output.print(d.gpa, "\npreflight: a worker's tests were done and it ended ({any}), not by exiting 0: the run fails\n", .{w.term}) catch @panic("OOM");
+        }
+        return .{ .passed = passed, .output = output.items };
     }
 
     /// Waits, under the lock, for a result or an output to change. The dispatcher's Io is its
@@ -158,6 +181,10 @@ const Worker = struct {
     output: std.ArrayList(u8) = .empty,
     /// Whether the worker's output has ended: it and its supervisor are gone.
     ended: bool = false,
+    /// How the worker ended once its tests were done (`stop`), and its exit status whole, which
+    /// only Windows' is not in the term (`process_tree.waitStatus`).
+    term: std.process.Child.Term = .{ .exited = 0 },
+    status: u32 = 0,
 
     fn spawn(w: *Worker) !void {
         const d = w.dispatch;
@@ -207,7 +234,11 @@ const Worker = struct {
                 return .{ .flags = flags, .output = written };
             }
             // A worker that answered and ended before its fence was read wrote all it will.
-            if (w.ended) return .{ .flags = flags, .output = d.gpa.dupe(u8, w.output.items) catch @panic("OOM") };
+            if (w.ended) {
+                const written = d.gpa.dupe(u8, w.output.items) catch @panic("OOM");
+                w.output.clearRetainingCapacity();
+                return .{ .flags = flags, .output = written };
+            }
             d.wait();
         }
     }
@@ -248,14 +279,15 @@ const Worker = struct {
         return .{ .flags = .{ .status = .fail, .fuzz = false, .log_err_count = 0, .leak_count = 0 }, .output = written };
     }
 
-    /// Tells the worker the tests are done, and waits for it.
+    /// Tells the worker the tests are done, waits for it and keeps how it ended.
     fn stop(w: *Worker) void {
         const d = w.dispatch;
         // A worker that is gone already reads no exit: its end is waited for all the same.
         _ = w.sayExit();
         if (w.draining) |thread| thread.join();
         w.draining = null;
-        _ = w.child.wait(d.io) catch |err| std.debug.panic("preflight test runner: waiting for a worker as the tests end: {t}", .{err});
+        w.status = process_tree.waitStatus(&w.child);
+        w.term = w.child.wait(d.io) catch |err| std.debug.panic("preflight test runner: waiting for a worker as the tests end: {t}", .{err});
     }
 
     /// Whether the worker was told the tests are done.

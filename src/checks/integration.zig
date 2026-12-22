@@ -4613,6 +4613,14 @@ test "a process a test leaves holding the tests' output is named at once, and a 
     try std.testing.expect(std.mem.find(u8, left.stderr, "processes it started still hold its output") != null);
     try std.testing.expect(std.mem.find(u8, left.stderr, ": sleep 12") != null);
     try std.testing.expect(std.mem.find(u8, left.stderr, "failed to respond") == null);
+    // As a hosted job runs them, the tests dispatched to workers: the leftover fails the run,
+    // named, as it does in one process, and a passing test's words still come through.
+    const dispatched = try gate(a, tmp.dir, &.{"-Dci-parts"});
+    if (command.succeeded(dispatched) or std.mem.find(u8, dispatched.stderr, ": sleep 12") == null) std.debug.print("{s}", .{dispatched.stderr});
+    try std.testing.expect(!command.succeeded(dispatched));
+    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "a line on the test's stdout") != null);
+    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "processes it started still hold its output") != null);
+    try std.testing.expect(std.mem.find(u8, dispatched.stderr, ": sleep 12") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\test "leaves a process, then crashes" {
@@ -6515,10 +6523,16 @@ test "toolchain TSan executes a native consumer and detects an intentional race"
         \\    first.join();
         \\    second.join();
         \\}
+        \\test "beside the race" {}
     });
-    const bad = try buildFixture(a, tmp.dir, &.{"hardened-tsan"});
-    try std.testing.expect(!command.succeeded(bad));
-    try std.testing.expect(std.mem.find(u8, bad.stderr, "data race") != null);
+    // In one process, and as a hosted job runs it, each test handed to a worker: ThreadSanitizer
+    // says a race in the exit status of the process that ran it, the test having passed.
+    for ([_][]const []const u8{ &.{"hardened-tsan"}, &.{ "hardened-tsan", "-Dci-parts" } }) |args| {
+        const bad = try buildFixture(a, tmp.dir, args);
+        if (command.succeeded(bad)) std.debug.print("{s}: {s}", .{ args[args.len - 1], bad.stderr });
+        try std.testing.expect(!command.succeeded(bad));
+        try std.testing.expect(std.mem.find(u8, bad.stderr, "data race") != null);
+    }
 }
 
 test "toolchain hosted runner forwards its benchmark control exactly once" {

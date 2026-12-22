@@ -40,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The coverage a release's site shows is its own repository's: the pages job takes the newest unexpired `preflight-coverage` artifact that a run of the repository itself left on its default branch, and passes over every other run's.
 - Renaming a function's parameter is no change of the public API, whatever its type: an `anytype` parameter's name was part of its line, and so was a parameter's wherever another type names it (`fn find(comptime T: type, in: []const T) ?T`, a field `[]T` of the type a function makes), so the lint and the gate asked for a `### Breaking` entry. `surface` writes such a parameter by its place (`#1`, `##1` for a function written inside another).
 - The coverage build takes an arm that never gives a value in parentheses or after `nosuspend` (`o orelse (return error.Missing)`): it was given the block of a value, which Zig refuses as unreachable code, so `zig build ci-coverage` failed on source every other build takes.
+- The coverage build's tree holds what a link under a module's directory leads to, a file or a directory, so an `@embedFile` of a linked file compiles there: links were left out, unsaid, and the build ended with a file not found. One that leads to nothing, or to a directory that holds it, is left out by name.
 
 ## [0.23.4] - 2026-12-22
 

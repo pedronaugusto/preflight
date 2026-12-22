@@ -605,7 +605,7 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
         } else false;
         if (inside) continue;
         try copied.append(a, directory);
-        try copyTree(c, from, into, directory);
+        try copyTree(c, from, into, directory, &.{});
     }
     // The files the roots reach, by relative imports.
     var paths: std.ArrayList([]const u8) = .empty;
@@ -671,8 +671,11 @@ fn shorterFirst(_: void, x: []const u8, y: []const u8) bool {
 }
 
 /// `under` (a directory under the package, "" for its own) copied from `from` into `to`, the
-/// caches and fetched packages at any depth left out.
-fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8) !void {
+/// caches and fetched packages at any depth left out. A link is copied as what it leads to, a file
+/// or a directory, since a link that leads out of the tree would lead nowhere from its copy.
+/// `through`: the directories holding the links that led to `under`, by their real paths. A link to
+/// a directory that holds it, or one of those, has no end to copy, and is left out by name.
+fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8, through: []const []const u8) !void {
     var source = try from.openDir(c.io, if (under.len == 0) "." else under, .{ .iterate = true });
     defer source.close(c.io);
     if (under.len != 0) try to.createDirPath(c.io, under);
@@ -680,19 +683,51 @@ fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8
     defer walker.deinit();
     while (try walker.next(c.io)) |entry| {
         const path = if (under.len == 0) try c.a.dupe(u8, entry.path) else try std.Io.Dir.path.join(c.a, &.{ under, entry.path });
-        switch (entry.kind) {
+        // What a link leads to, or an entry whose directory does not say its kind.
+        const kind = switch (entry.kind) {
+            .sym_link, .unknown => if (entry.dir.statFile(c.io, entry.basename, .{})) |stat| stat.kind else |err| switch (err) {
+                error.FileNotFound, error.NotDir, error.SymLinkLoop => {
+                    c.report("instrument: {s} is left out: it is a link that leads to no file\n", .{path});
+                    continue;
+                },
+                else => |e| return e,
+            },
+            else => |known| known,
+        };
+        switch (kind) {
             .directory => {
                 const skip = for (skipped) |name| {
                     if (std.mem.eql(u8, entry.basename, name)) break true;
                 } else false;
                 if (skip) continue;
-                try to.createDirPath(c.io, path);
-                try walker.enter(c.io, entry);
+                if (entry.kind == .directory) {
+                    try to.createDirPath(c.io, path);
+                    try walker.enter(c.io, entry);
+                    continue;
+                }
+                const target = try entry.dir.realPathFileAlloc(c.io, entry.basename, c.a);
+                const place = try entry.dir.realPathFileAlloc(c.io, ".", c.a);
+                const places = try std.mem.concat(c.a, []const u8, &.{ through, &.{place} });
+                const endless = for (places) |held| {
+                    if (holds(target, held)) break true;
+                } else false;
+                if (endless) {
+                    c.report("instrument: {s} is left out: it is a link to a directory that holds it\n", .{path});
+                    continue;
+                }
+                try copyTree(c, from, to, path, places);
             },
             .file => try entry.dir.copyFile(entry.basename, to, path, c.io, .{}),
             else => {},
         }
     }
+}
+
+/// Whether the directory `outer` is `inner` or holds it, both real paths.
+fn holds(outer: []const u8, inner: []const u8) bool {
+    const rest = std.mem.cutPrefix(u8, inner, outer) orelse return false;
+    // The root directory's path ends with the separator any other's is followed by.
+    return rest.len == 0 or std.Io.Dir.path.isSep(rest[0]) or std.Io.Dir.path.isSep(outer[outer.len - 1]);
 }
 
 /// `source` instrumented as the one file of a project, its counters from 0.
@@ -739,6 +774,42 @@ const probe =
     \\}
     \\
 ;
+
+test "a link under a root's directory is copied as what it leads to, a file or a directory, and one with no end is left out by name" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "package/src/data", "package/assets/more" }) |sub| try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/src/root.zig", .data =
+        \\pub const table = @embedFile("data/table.bin");
+        \\pub const word = @embedFile("data/assets/more/word.txt");
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/assets/table.bin", .data = "table" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/assets/more/word.txt", .data = "word" });
+    try tmp.dir.symLink(io, "../../assets/table.bin", "package/src/data/table.bin", .{});
+    try tmp.dir.symLink(io, "../../assets", "package/src/data/assets", .{ .is_directory = true });
+    // One to a directory that holds it, one back to where a followed link was, one to nothing.
+    try tmp.dir.symLink(io, "..", "package/src/data/up", .{ .is_directory = true });
+    try tmp.dir.symLink(io, "../src/data", "package/assets/back", .{ .is_directory = true });
+    try tmp.dir.symLink(io, "gone.bin", "package/src/data/nothing", .{});
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &said };
+    const out = try std.Io.Dir.path.join(a, &.{ root, "out" });
+    try writeTree(&c, try std.Io.Dir.path.join(a, &.{ root, "package" }), out, &.{"src/root.zig"});
+    try std.testing.expectEqualStrings("table", try tmp.dir.readFileAlloc(io, "out/src/data/table.bin", a, .unlimited));
+    try std.testing.expectEqualStrings("word", try tmp.dir.readFileAlloc(io, "out/src/data/assets/more/word.txt", a, .unlimited));
+    for ([_][]const u8{ "src/data/up", "src/data/assets/back", "src/data/nothing" }) |left| {
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try std.Io.Dir.path.join(a, &.{ "out", left }), .{}));
+        const named = try a.print("instrument: {s} is left out: ", .{left});
+        try std.testing.expect(std.mem.find(u8, said.written(), named) != null);
+    }
+}
 
 test "each arm is counted where it starts, a body's lines by their runs, and no test's or type function's" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

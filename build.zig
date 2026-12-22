@@ -109,6 +109,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" },
     .{ .part = 1, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" },
     .{ .part = 1, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
+    .{ .part = 5, .name = "the lint takes a bound that names a run of the tests, in the graph read with no bound program in it" },
     .{ .part = 5, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
     .{ .part = 6, .name = "the cross job's checks take the preflight that runs them, and compile none" },
     .{ .part = 6, .name = "the semantic check compiles each C source of a target once, in Debug, and none beside a check that does" },

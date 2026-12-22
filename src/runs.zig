@@ -86,29 +86,29 @@ const Walk = struct {
         // A generator's run, which a test's compile waits for, is a run of the step too.
         for (step.dependencies.items) |child| walk.visit(child);
         const run = step.cast(std.Build.Step.Run) orelse return;
-        const bound = program orelse return;
         if (run.argv.items.len == 0) return;
         switch (run.stdio) {
             // A test binary's run, which preflight's runner bounds test by test.
             .zig_test, .protocol => return,
             else => {},
         }
-        var libraries: []const *std.Build.Step.Compile = &.{};
+        var compiled: ?*std.Build.Step.Compile = null;
         var own = walk.own;
         switch (run.argv.items[0]) {
             .artifact => |first| {
                 const artifact = first.artifact;
-                if (artifact == bound) return;
+                if (program) |bound| if (artifact == bound) return;
                 if (artifact.kind == .@"test") return;
                 if (walk.checker == .compiled and walk.checker.compiled == artifact) own = false;
-                if (!native(walk.b, artifact)) return;
-                if (artifact.rootModuleTarget().os.tag == .windows) libraries = artifact.getCompileDependencies(true);
+                compiled = artifact;
             },
             .bytes => |first| if (walk.checker == .prebuilt and std.mem.eql(u8, walk.checker.prebuilt, first)) {
                 own = false;
             },
             else => {},
         }
+        // Before what leaves a run unbounded: a bound names a run of the package's in the graph's
+        // reading and on a target the host emulates too, where nothing is put before it.
         var nanoseconds: u64 = 0;
         if (own) {
             var limit = default_limit;
@@ -116,7 +116,13 @@ const Walk = struct {
                 limit = given.limit;
                 used.* = true;
             };
-            nanoseconds = @intCast(@min(limit.nanoseconds *| walk.slowdown, std.math.maxInt(u64)));
+            nanoseconds = @intCast(std.math.clamp(limit.nanoseconds *| walk.slowdown, 0, std.math.maxInt(u64)));
+        }
+        const bound = program orelse return;
+        var libraries: []const *std.Build.Step.Compile = &.{};
+        if (compiled) |artifact| {
+            if (!native(walk.b, artifact)) return;
+            if (artifact.rootModuleTarget().os.tag == .windows) libraries = artifact.getCompileDependencies(true);
         }
         wrap(walk.b, bound, run, nanoseconds, libraries);
     }

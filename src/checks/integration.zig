@@ -1247,6 +1247,29 @@ test "lint reads the configured graph as the build wrote it: identical to the gr
     try std.testing.expect(std.mem.find(u8, read[2], "preflight-bound") != null);
 }
 
+test "the lint takes a bound that names a run of the tests, in the graph read with no bound program in it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const example = b.addExecutable(.{ .name = "example", .root_module = b.createModule(.{ .root_source_file = b.path("ci/example.zig"), .target = target }) });
+        \\    step.dependOn(&b.addRunArtifact(example).step);
+        \\
+    );
+    try edit(a, tmp.dir, "build.zig", "        .tests = step,\n", "        .tests = step,\n        .run_bounds = &.{.{ .step = \"run exe example\", .limit = .fromSeconds(900), .reason = \"the bound under test\" }},\n");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/example.zig", .data = "pub fn main() void {}\n" });
+    // A job that builds the tests: the lint reads the graph it configures, and what it refuses there.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"jobs\": [{\"name\": \"the tests\", \"step\": \"ci\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"], \"args\": [\"-Dci-lint=false\"]}]}\n" });
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(std.mem.find(u8, result.stderr, "names no run of the tests step") == null);
+    try std.testing.expect(command.succeeded(result));
+}
+
 /// preflight's pins a test machine is made of: its kernel, its image and its own Zig.
 const MachinePins = struct {
     alpine_riscv64: Pin,

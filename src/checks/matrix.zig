@@ -327,9 +327,10 @@ pub const Job = struct {
     sharded: ?Sharded = null,
 
     /// A job of the package's own run inside another (`within`): its build's step and options,
-    /// where it builds, and whether it installs its external tools first; or a Linux release
+    /// where it builds, and whether it installs its external tools first, by the step `prepare`
+    /// where it names one and its directory's `setup_step` where that is null; or a Linux release
     /// leg folded into another's job, named by its label (`leg`, the plan's alone).
-    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, leg: ?[]const u8 = null };
+    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, leg: ?[]const u8 = null };
 
     /// A `shards` entry: the host's key (`shards.<host>`) and the mode its count is given for.
     pub const Sharded = struct { host: []const u8, mode: Mode };
@@ -2192,7 +2193,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             } else return error.InvalidDeclaredJob;
             if (!wanted) continue;
             if (within) |into| {
-                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean };
+                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null };
                 try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
                 continue;
             }
@@ -5076,6 +5077,15 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true}]") != null);
     // The suite's, the macOS job's, and the release legs' two jobs', in pairs.
     try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, written, "\"then\""));
+    // One that names its setup step takes it there.
+    const reports = for (try plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"reports\",\"step\":\"check-reports\",\"setup\":\"reports-setup\",\"tiers\":[\"release\"],\"within\":\"documented snippets\"}]}"), .release)) |job| {
+        if (std.mem.eql(u8, job.name, "documented snippets")) break job;
+    } else return error.TestExpectedSnippets;
+    // After the lint's types half, which the snippets' job runs first.
+    try std.testing.expectEqual(@as(usize, 2), reports.then.?.len);
+    try std.testing.expectEqualStrings("check-reports", reports.then.?[1].step);
+    try std.testing.expectEqualStrings("reports-setup", reports.then.?[1].prepare.?);
+    try std.testing.expect(reports.then.?[1].setup);
     // A tier the job does not name folds nothing.
     for (try plan(a, config, .release)) |job| if (job.then) |folded| for (folded) |each| try std.testing.expect(each.directory.len == 0);
     // A job that names none of the tier on its runner, or keeps shards of its own, is refused by name.

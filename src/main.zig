@@ -1334,9 +1334,11 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     defer timer.end(c, log);
     for (try checks.command.fetches(c.a, at.buildCommand(), each.args)) |argv| try checks.command.retry(at, "fetch", argv);
     if (try checks.graph.read(c.a, try at.options("ci/preflight.json"))) _ = try fetchGraph(at, env);
-    // Its own setup step, its directory's (`setup_step`), not the job's.
-    const own = if (each.setup) src.get(try at.options("ci/workflow.json"), "setup_step") else .null_value;
-    if (own == .string) try checks.command.retry(at, own.string, try std.mem.concat(c.a, []const u8, &.{ at.buildCommand(), &.{own.string} }));
+    // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
+    if (each.setup) {
+        const general = src.get(try at.options("ci/workflow.json"), "setup_step");
+        if (each.prepare orelse if (general == .string) general.string else null) |own| try checks.command.retry(at, own, try std.mem.concat(c.a, []const u8, &.{ at.buildCommand(), &.{own} }));
+    }
     try buildStep(at, env, log, each.step, each.args);
 }
 

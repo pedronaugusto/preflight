@@ -46,6 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A replayed test binary that ends between two tests fails its run by the test it was asked for next, whatever it exits with: one that exited 0 after an answer passed, the tests after it never run.
 - `runners` fails on a job GitHub never gave a runner whose name only holds the words `non-blocking` (`non-blocking sockets`): it took it for an advisory job and passed. A job's name ends in `non-blocking)` only where the job is advisory; any other's that does, a configuration's too, is refused by name.
 - An option that `build_args` gives and so does a configuration, a target's `args` or `suite_args` is passed once, the more specific value: the hosted job was passed both, which Zig refuses of any option but a list, and the lint, which configured the build with the last alone, passed. The lint refuses a job still given one twice by name.
+- A job run `within` another runs the step its `setup` names before its own: the name was dropped, and it ran after its directory's `setup_step`, or after none.
 
 ## [0.23.4] - 2026-12-22
 

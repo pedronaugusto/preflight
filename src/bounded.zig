@@ -218,6 +218,9 @@ const Lifeline = struct {
     /// Lets the tree go, which has ended: one more byte says so.
     fn dismiss(lifeline: *Lifeline, io: std.Io) void {
         if (builtin.target.os.tag == .windows) return;
+        // A cancel the tree's end armed again (`Tree.end`) stays the caller's to meet.
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
         const end = lifeline.holder.stdin.?;
         lifeline.holder.stdin = null;
         // glint-ignore: Z026 -- a holder that is gone, or hears the pipe's end alone, finds a tree that has ended

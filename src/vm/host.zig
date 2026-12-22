@@ -448,6 +448,7 @@ test "what a run's arguments name beneath a scratch directory is the host's, bou
     try tmp.dir.createDirPath(io, ".zig-cache/tmp/0a/sub");
     try tmp.dir.createDirPath(io, ".zig-cache/tmp/0b");
     try tmp.dir.createDirPath(io, ".zig-cache/tmp/0c");
+    try tmp.dir.createDirPath(io, ".zig-cache/tmp/0e/cache");
     try tmp.dir.createDirPath(io, ".zig-cache/o/0d");
     try tmp.dir.writeFile(io, .{ .sub_path = ".zig-cache/tmp/0a/sub/in.txt", .data = "given" });
     const here = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -462,9 +463,11 @@ test "what a run's arguments name beneath a scratch directory is the host's, bou
         // The scratch directory itself, and a name in it nothing made, stay the machine's.
         ".zig-cache/tmp",
         ".zig-cache/tmp/none.txt",
+        // A cache there whose own tmp is a scratch too.
+        "--cache-dir=.zig-cache/tmp/0e/cache",
         "--listen=-",
         "--verbose",
-    }, &.{scratch});
+    }, &.{ scratch, try Io.Dir.path.join(a, &.{ scratch, "0e", "cache", "tmp" }) });
     const want = [_][]const u8{ "0a/sub", "0b", "0c" };
     try std.testing.expectEqual(want.len, places.len);
     for (want, places) |w, p| try std.testing.expectEqualStrings(try Io.Dir.path.join(a, &.{ scratch, w }), p);
@@ -675,14 +678,18 @@ fn bindPlaces(io: Io, gpa: std.mem.Allocator, here: []const u8, program: []const
 /// once the scratch directories are the machine's memory, which hides what the host has there.
 /// Zig makes a run's temporary inputs, and the directory it takes some outputs from, each in a
 /// directory of its own in `.zig-cache/tmp`, and names them from where the program runs (`here`).
-/// A scratch directory itself stays the machine's.
+/// A scratch directory itself stays the machine's, and so does one that holds another scratch
+/// (a cache of the tests' own there), which its bind would hide.
 fn givenPlaces(io: Io, gpa: std.mem.Allocator, here: []const u8, args: []const []const u8, scratch: []const []const u8) ![]const []const u8 {
     var places: std.array_hash_map.String(void) = .empty;
     for (args) |arg| {
         const path = try std.Io.Dir.path.resolveAlloc(gpa, &.{ here, valueOf(arg) orelse continue });
         if (!beneathOne(path, scratch)) continue;
         const place = try placeOf(io, path) orelse continue;
-        if (beneathOne(place, scratch)) try places.put(gpa, place, {});
+        const hides = for (scratch) |each| {
+            if (beneathOne(each, &.{place})) break true;
+        } else false;
+        if (beneathOne(place, scratch) and !hides) try places.put(gpa, place, {});
     }
     return ancestorsFirst(gpa, places.keys());
 }

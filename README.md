@@ -1125,7 +1125,8 @@ within it, an option value's compile, and for each `shards` entry the fewest job
 for each suite it sizes, its compile, what runs within it and an even share of the seconds its
 tests ran in, side by side, in what its tier's job leaves beside its own setup. A step whose
 cache came back, one that failed, and a suite with a job not measured cold are named and left
-out. What a run measured in part raises a size and never lowers it: a setup or an entry one of
+out, but for those that passed: whatever their caches gave them, what a leg's or an option value's
+took together raises a size here it is past. What a run measured in part raises a size and never lowers it: a setup or an entry one of
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
 holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
 and runs beside the tests throughout is counted as theirs. It prints each change and writes the

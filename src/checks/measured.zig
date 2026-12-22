@@ -7,8 +7,8 @@
 //! (`Job.sharded`). Only what a cold job took sizes a leg, a value or a suite: a step whose
 //! compile cache was restored took less than a job must hold, and is named and left out, as a
 //! failed one is. What is measured in part, a setup or a `shards` entry not every job of which,
-//! in any tier, came cold, is the least a job must hold: it can raise a size and never lowers
-//! one.
+//! in any tier, came cold, or the steps that passed of a leg or value not measured cold, is the
+//! least a job must hold: it can raise a size and never lowers one.
 //! A person runs it on a run's artifacts and commits what it writes; no run tunes itself.
 const std = @import("std");
 const src = @import("source.zig");
@@ -67,6 +67,9 @@ pub fn measure(a: std.mem.Allocator, config: src.Value, plans: []const Plan, art
     var setup_took: u64 = 0;
     var legs: std.ArrayList(Entry) = .empty;
     var options: std.ArrayList(Entry) = .empty;
+    // Those a run measured in part: what each took at the least.
+    var legs_least: std.ArrayList(Entry) = .empty;
+    var options_least: std.ArrayList(Entry) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
     var suites: std.ArrayList(Suite) = .empty;
     for (artifacts) |artifact| {
@@ -82,6 +85,7 @@ pub fn measure(a: std.mem.Allocator, config: src.Value, plans: []const Plan, art
             };
             if (!sizes(step)) {
                 try left.append(a, try a.print("{s}: {s}{s}{s}: {s}", .{ job.name, step.step, if (step.value.len == 0) "" else " ", step.value, if (!step.passed) "failed" else if (step.cache.len == 0) "no compile cache named" else "its compile cache restored" }));
+                if (step.passed and step.value.len != 0) try most(a, &options_least, step.value, whole(step.seconds));
                 continue;
             }
             const seconds = whole(step.seconds);
@@ -109,9 +113,14 @@ pub fn measure(a: std.mem.Allocator, config: src.Value, plans: []const Plan, art
             const label = (if (at == 0) job.leg else folded[at - 1].leg) orelse continue;
             if (foldedSeconds(artifact.steps, at, end)) |seconds| {
                 try most(a, &legs, label, whole(seconds));
-            } else try left.append(a, try a.print("{s}: {s}: a step of it, or one run within it, was not measured cold", .{ job.name, label }));
+            } else {
+                try left.append(a, try a.print("{s}: {s}: a step of it, or one run within it, was not measured cold", .{ job.name, label }));
+                try most(a, &legs_least, label, whole(passedSeconds(artifact.steps, at, end)));
+            }
         }
     }
+    try raise(a, &legs, legs_least.items, src.get(config, "legs_seconds"), &left);
+    try raise(a, &options, options_least.items, src.get(config, "options_seconds"), &left);
     const in_force = matrix.setupSeconds(config);
     const took: ?u64 = if (setup_took > in_force or (setup_took != 0 and everySetupCold(plans, artifacts))) setup_took else null;
     if (took == null and setup_took != 0 and setup_took < in_force) try left.append(a, try a.print("setup_seconds: {d} kept, where the setups measured took {d}: a job it sizes was not measured cold", .{ in_force, setup_took }));
@@ -166,6 +175,35 @@ fn foldedSeconds(steps: []const times.Ran, first: usize, end: usize) ?f64 {
         } else return null;
     }
     return total;
+}
+
+/// The seconds of those steps that passed, whatever their compile caches held: the least the leg
+/// they are takes.
+fn passedSeconds(steps: []const times.Ran, first: usize, end: usize) f64 {
+    var total: f64 = 0;
+    for (steps) |step| if (step.passed and step.value.len == 0 and step.suite >= first and step.suite < end) {
+        total += step.seconds;
+    };
+    return total;
+}
+
+/// Raises `entries`, the sizes measured cold, to what a run took at the `least`: a leg or value
+/// measured cold holds that too, and one that was not is written only where the least is past its
+/// committed size, in `section` of the configuration. A restored compile cache makes a step
+/// shorter, so what it took lowers nothing (cloak's nightly 50981713921: ReleaseFast took 437 s
+/// of a restored cache, 298 committed, and its job was cut).
+fn raise(a: std.mem.Allocator, entries: *std.ArrayList(Entry), least: []const Entry, section: src.Value, left: *std.ArrayList([]const u8)) !void {
+    for (least) |took| {
+        const cold = for (entries.items) |entry| {
+            if (std.mem.eql(u8, entry.name, took.name)) break true;
+        } else false;
+        if (!cold) {
+            const committed = src.integer(src.get(section, took.name)) orelse continue;
+            if (took.seconds <= committed) continue;
+            try left.append(a, try a.print("{s}: its steps that passed took {d} s, past the {d} committed: {d} is written, and the whole of it, cold, may take more", .{ took.name, took.seconds, committed, took.seconds }));
+        }
+        try most(a, entries, took.name, took.seconds);
+    }
 }
 
 /// `seconds` in whole ones, rounded up, at least 1.
@@ -621,6 +659,56 @@ test "a leg's seconds are its own and those of what runs within it, and a leg on
     try std.testing.expectEqual(@as(?u64, null), legOf(partly, "hardened"));
     try std.testing.expectEqual(@as(?u64, 200), legOf(partly, "ReleaseSafe"));
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", partly.left), "hardened: a step of it, or one run within it, was not measured cold") != null);
+}
+
+test "what passed of a leg or an option value not measured cold raises a committed size it ran past, and lowers none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { took: f64, cache: []const u8 = "warm", passed: bool = true, written: ?u64 };
+    for ([_]Case{
+        .{ .took = 436.2, .written = 437 },
+        .{ .took = 298, .written = null },
+        .{ .took = 120, .written = null },
+        .{ .took = 436.2, .passed = false, .written = null },
+        // Measured cold, the size is what it took.
+        .{ .took = 120, .cache = "cold", .written = 120 },
+    }) |case| {
+        const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"legs_seconds\":{\"ReleaseSafe\":298},\"options_seconds\":{\"x=true\":298,\"y=true\":null}}");
+        const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+        const legs = for (plan.jobs) |job| {
+            if (job.leg) |leg| if (std.mem.eql(u8, leg, "ReleaseSafe")) break job;
+        } else return error.TestUnexpectedResult;
+        const values = for (plan.jobs) |job| {
+            if (std.mem.eql(u8, job.step, "ci-options")) break job;
+        } else return error.TestUnexpectedResult;
+        const measured = try measure(a, config, &.{plan}, &.{
+            .{ .tier = .release, .key = legs.cache_key, .tests = &.{}, .steps = &.{.{ .suite = 0, .step = "ci-test", .args = legs.args, .seconds = case.took, .passed = case.passed, .cache = case.cache }} },
+            .{
+                .tier = .release,
+                .key = values.cache_key,
+                .tests = &.{},
+                .steps = &.{
+                    .{ .suite = 0, .step = "ci-options", .args = "", .value = "x=true", .seconds = case.took, .passed = case.passed, .cache = case.cache },
+                    // Never measured, a value has no size a restored cache's seconds could be past.
+                    .{ .suite = 0, .step = "ci-options", .args = "", .value = "y=true", .seconds = 500, .passed = true, .cache = "warm" },
+                },
+            },
+        });
+        errdefer std.debug.print("{d} s, {s}: {s}\n", .{ case.took, case.cache, std.mem.join(a, "\n", measured.left) catch "" });
+        for ([_][]const Entry{ measured.legs, measured.options }) |entries| {
+            if (case.written) |seconds| {
+                try std.testing.expectEqual(@as(usize, 1), entries.len);
+                try std.testing.expectEqual(seconds, entries[0].seconds);
+            } else try std.testing.expectEqual(@as(usize, 0), entries.len);
+        }
+    }
+    // A cold run's seconds are raised by a restored one's that took longer.
+    var entries: std.ArrayList(Entry) = .empty;
+    var left: std.ArrayList([]const u8) = .empty;
+    try most(a, &entries, "coverage", 250);
+    try raise(a, &entries, &.{.{ .name = "coverage", .seconds = 280 }}, .null_value, &left);
+    try std.testing.expectEqual(@as(u64, 280), entries.items[0].seconds);
 }
 
 test "a suite's jobs hold its compile and what runs within it, and no other leg of its job" {

@@ -1311,8 +1311,9 @@ const suite_legs = host_names ++ arm_host_names ++ .{ emulated_host_name, freebs
 
 /// `suite_args`' arguments for `tier` given to its standard suite jobs (`ci-test`, every
 /// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
-/// runs, the fuzz job or the package's own jobs), after `build_args` and a leg's own
-/// (`legSuiteArgs`): a package's quick form of its suite in the ci tier, its whole suite
+/// runs, the fuzz job or the package's own jobs), after a leg's own (`legSuiteArgs`) and
+/// `build_args`, whose value of an option they give goes, as a leg's own replace it
+/// (`buildArgsUnder`): a package's quick form of its suite in the ci tier, its whole suite
 /// everywhere else (relic's `{"ci": ["-Dref-formats=files"]}`). A job's arguments are in its
 /// record (`key`), so a suite job given them is a record of its own, and with none declared
 /// every job is as before.
@@ -1321,8 +1322,17 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
     if (declared == .null_value) return;
     const extra = try buildArgs(a, src.get(declared, @tagName(tier)));
     if (extra.len == 0) return;
+    const general = try validatedArgs(a, src.get(config, "build_args"));
     for (jobs) |*job| if (!job.declared and std.mem.eql(u8, job.step, "ci-test")) {
-        job.args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ job.args, extra }), " ");
+        var args: std.Io.Writer.Allocating = .init(a);
+        var words = std.mem.tokenizeAny(u8, job.args, " \t");
+        while (words.next()) |word| {
+            const replaced = for (general) |arg| {
+                if (std.mem.eql(u8, arg, word)) break gives(extra, optionName(arg));
+            } else false;
+            if (!replaced) try args.writer.print("{s} ", .{word});
+        }
+        job.args = try a.print("{s}{s}", .{ args.written(), std.mem.trimStart(u8, extra, " ") });
     };
 }
 
@@ -1382,6 +1392,23 @@ fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
 fn optionName(arg: []const u8) []const u8 {
     const named = arg[2..];
     return named[0 .. std.mem.findScalar(u8, named, '=') orelse named.len];
+}
+
+/// Whether `args`, a job's, give the option `name`.
+fn gives(args: []const u8, name: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, args, " \t");
+    while (words.next()) |word| if (std.mem.startsWith(u8, word, "-D") and std.mem.eql(u8, optionName(word), name)) return true;
+    return false;
+}
+
+/// `build_args`, less each option `over` gives, the arguments declared for the job itself (its
+/// configuration's, its leg's): theirs is the job's value, as Zig reads an option given twice
+/// as a list, which one that is no list refuses.
+fn buildArgsUnder(a: std.mem.Allocator, config: src.Value, over: []const u8) ![]const u8 {
+    var text: std.Io.Writer.Allocating = .init(a);
+    defer text.deinit();
+    for (try validatedArgs(a, src.get(config, "build_args"))) |arg| if (!gives(over, optionName(arg))) try text.writer.print(" {s}", .{arg});
+    return text.toOwnedSlice();
 }
 
 /// Whether `nightly_suites` moves the ci tier's suite on `host` (its `shards` key) to the nightly
@@ -1935,10 +1962,11 @@ fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
     if (!supports(config, host_names[0])) return;
     for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
+    const own = try legSuiteArgs(a, config, host_names[0]);
     const fast: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_names[0]) }),
+        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgsUnder(a, config, own), own }),
         .setup = true,
     };
     try suiteJobs(a, config, out, .release, fast, name, host_names[0], .fast);
@@ -2289,19 +2317,20 @@ fn configurationJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayLis
             .os = hosts[0],
             .name = try a.print("{s} ({s})", .{ compile, name.string }),
             .step = compile,
-            .args = std.mem.trimStart(u8, try a.print("-Dci-lint=false{s}{s}", .{ args.written(), try buildArgs(a, src.get(config, "build_args")) }), " "),
+            .args = std.mem.trimStart(u8, try a.print("-Dci-lint=false{s}{s}", .{ args.written(), try buildArgsUnder(a, config, args.written()) }), " "),
         }));
     }
 }
 
 /// The test jobs of one host: each mode's suite, in the jobs `shards.<host>` gives it.
 fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, host: []const u8, host_name: []const u8, modes: []const Mode) !void {
+    const own = try legSuiteArgs(a, config, host_name);
     for (modes) |mode| {
         const name = try a.print("test ({s}, {s})", .{ host, title(mode) });
         const base: Job = .{
             .os = host,
             .name = name,
-            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, host_name) }),
+            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgsUnder(a, config, own), own }),
             .setup = true,
         };
         try suiteJobs(a, config, out, tier, base, name, host_name, mode);
@@ -2316,10 +2345,11 @@ fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), t
 /// xenoglyph's Debug suites ran out at 16 to 18 minutes (nightly runs 46654453850, 46603428260).
 fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
     const name = "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)";
+    const own = try legSuiteArgs(a, config, emulated_host_name);
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}{s}", .{ try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, emulated_host_name) }),
+        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}{s}", .{ try buildArgsUnder(a, config, own), own }),
         .setup = true,
         .machine = .riscv64,
     };
@@ -2369,10 +2399,11 @@ fn countOf(a: std.mem.Allocator, config: src.Value, comptime section: []const u8
 /// cross-compile's.
 fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
     const name = "test (x86_64-freebsd on its kernel under KVM, Debug)";
+    const own = try legSuiteArgs(a, config, freebsd_host_name);
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}{s}", .{ try buildArgs(a, src.get(config, "build_args")), try legSuiteArgs(a, config, freebsd_host_name) }),
+        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}{s}", .{ try buildArgsUnder(a, config, own), own }),
         .setup = true,
         .machine = .freebsd,
     };
@@ -2975,7 +3006,7 @@ pub fn jobsFrom(environ: *const std.process.Environ.Map) error{InvalidJobs}!?u32
 }
 
 /// The build options that make a build target `target`: lint off, the target
-/// and CPU, and the caller's flags.
+/// and CPU, and the caller's flags, the target's own `args` over `build_args`.
 pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) ![]const []const u8 {
     const name = try targetName(target);
     if (name.len == 0) return error.InvalidCrossTarget;
@@ -2990,9 +3021,13 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
         for (cpu.string) |byte| if (std.ascii.isWhitespace(byte) or byte < 32) return error.InvalidCrossCpu;
         try args.append(a, try a.print("-Dcpu={s}", .{cpu.string}));
     }
-    for ([_]src.Value{ src.get(config, "build_args"), src.get(target, "args") }) |values| {
-        try args.appendSlice(a, try validatedArgs(a, values));
+    const own = try validatedArgs(a, src.get(target, "args"));
+    for (try validatedArgs(a, src.get(config, "build_args"))) |arg| {
+        for (own) |given| {
+            if (std.mem.eql(u8, optionName(given), optionName(arg))) break;
+        } else try args.append(a, arg);
     }
+    try args.appendSlice(a, own);
     return args.toOwnedSlice(a);
 }
 
@@ -4839,6 +4874,37 @@ test "a leg's suite_args reach its suite jobs in every tier it runs in, after bu
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"tsan\":[\"-Dx=1\"]}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly) and no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd, macos_intel)") != null);
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"riscv64\":[\"-Dtarget=riscv64-linux-gnu\"]}}"), .nightly));
+}
+
+test "a job's own value of an option takes the place of build_args', a configuration's, a tier's, a leg's or a target's, and no job is given one twice" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"build_args":["-Dhttp=true","-Dsuite=whole","-Dtag=a","-Dtag=b"],"suite_args":{"ci":["-Dsuite=quick"],"linux":["-Dhttp=false"],"riscv64":["-Dsuite=quick"],"freebsd":["-Dsuite=quick"]},
+        \\"targets":[{"target":"x86_64-linux-musl","args":["-Dhttp=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
+    );
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
+        var given: std.StringHashMapUnmanaged(void) = .empty;
+        var words = std.mem.tokenizeScalar(u8, job.args, ' ');
+        while (words.next()) |word| {
+            // Two of one list in one place are the list's: only the package can say it.
+            if (std.mem.eql(u8, optionName(word), "tag")) continue;
+            if ((try given.getOrPut(a, optionName(word))).found_existing) {
+                std.debug.print("{t}: {s}: {s}\n", .{ tier, job.name, job.args });
+                return error.TestUnexpectedResult;
+            }
+        }
+    };
+    for (try plan(a, config, .ci)) |job| {
+        if (std.mem.eql(u8, job.name, "check (no-http)")) try std.testing.expectEqualStrings("-Dci-lint=false -Dhttp=false -Dsuite=whole -Dtag=a -Dtag=b", job.args);
+        if (!std.mem.eql(u8, job.step, "ci-test")) continue;
+        const linux = std.mem.eql(u8, job.os, hosts[0]);
+        const own = if (linux) "-Dci-lint=false -Dtag=a -Dtag=b -Dhttp=false -Dsuite=quick" else "-Dci-lint=false -Dhttp=true -Dtag=a -Dtag=b -Dsuite=quick";
+        try std.testing.expect(std.mem.find(u8, job.args, own) != null);
+    }
+    const target = (try src.items(src.get(config, "targets")))[0];
+    try std.testing.expectEqualStrings("-Dci-lint=false -Dtarget=x86_64-linux-musl -Dsuite=whole -Dtag=a -Dtag=b -Dhttp=false", try std.mem.join(a, " ", try crossOptions(a, config, target)));
 }
 
 test "the macOS links run on Linux when none links a framework, and on a Mac when one does; Windows' on Windows" {

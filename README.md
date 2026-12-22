@@ -1056,7 +1056,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   (docs/release-data.md).
 - `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
   described below.
-- `suite_args`: flags the standard suite jobs take after `build_args`, keyed by tier (`ci`,
+- `suite_args`: flags the standard suite jobs take over `build_args`, keyed by tier (`ci`,
   `release` or `nightly`) or by leg, the `shards` keys of the suites (`linux`, `macos`,
   `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`, `macos_intel`), as
   `{"ci": ["-Dref-formats=files"], "riscv64": ["-Dsuite=quick"]}`: a quick form of the suite
@@ -1292,7 +1292,8 @@ Targets are strings or objects with `target`, optional `cpu`, and optional
 `args` (an array of `-D` feature flags). A triple may have several entries, each with a CPU
 or `args` of its own: every one is checked and linked, and a job names those after the first by
 their place (`x86_64-linux-musl#2`). `build_args` supplies flags to every
-host and target; target/CPU configuration belongs in its explicit fields.
+host and target, but for an option the job's own flags give (a target's `args`, a configuration's
+`options`, `suite_args`), whose value takes its place; target/CPU configuration belongs in its explicit fields.
 For example:
 
 ```json

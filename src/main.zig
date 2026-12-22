@@ -595,8 +595,10 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: src.Value) !void {
     var refusing: Refusing = .{ .c = c, .base = base };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
-    // Each option the build does not declare, reported at the first job that passes it.
+    // Each option the build does not declare, reported at the first job that passes it, and each
+    // one it takes once that a job passes again.
     var dead: std.array_hash_map.String(void) = .empty;
+    var again: std.array_hash_map.String(void) = .empty;
     for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
         // A job in a directory of its own runs another build; `preflight-` steps are preflight's commands.
         if (job.directory.len != 0 or std.mem.startsWith(u8, job.step, "preflight-")) continue;
@@ -609,6 +611,10 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
         var tokens = std.mem.tokenizeAny(u8, job.args, " \t\r\n");
         while (tokens.next()) |token| {
             if (declares(base, token)) {
+                if (!takesList(base, token)) for (declared.items) |given| {
+                    if (!std.mem.eql(u8, optionName(given), optionName(token)) or (try again.getOrPut(c.a, optionName(token))).found_existing) continue;
+                    c.fail("lint: the {t} tier's job `{s}` passes {s} and {s}, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json", .{ tier, job.name, given, token });
+                };
                 try declared.append(c.a, token);
             } else if (try deadOrigin(c.a, workflow, token)) |origin| {
                 if ((try dead.getOrPut(c.a, optionName(token))).found_existing) continue;
@@ -648,6 +654,19 @@ fn declares(snapshot: facts.Snapshot, token: []const u8) bool {
     if (!std.mem.startsWith(u8, token, "-D")) return false;
     for (snapshot.config.available_options) |available| {
         if (std.mem.eql(u8, available.name.slice(&snapshot.config), optionName(token))) return true;
+    }
+    return false;
+}
+
+/// Whether the configured build reads the option `token` gives as a list, which Zig takes given
+/// more than once, and no other.
+fn takesList(snapshot: facts.Snapshot, token: []const u8) bool {
+    for (snapshot.config.available_options) |available| {
+        if (!std.mem.eql(u8, available.name.slice(&snapshot.config), optionName(token))) continue;
+        return switch (available.type) {
+            .list, .enum_list, .lazy_path_list => true,
+            else => false,
+        };
     }
     return false;
 }

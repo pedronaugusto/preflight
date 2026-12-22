@@ -45,6 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The generated API root leaves unnamed a declaration that names a refusing one through the import itself (`pub const pipe = @import("sys/close_on_exec.zig").pipe`), from a container that holds both, or through a file or container another declaration names, as it did one named through an import's own constant: such a package failed the API compile with its own `@compileError`.
 - A replayed test binary that ends between two tests fails its run by the test it was asked for next, whatever it exits with: one that exited 0 after an answer passed, the tests after it never run.
 - `runners` fails on a job GitHub never gave a runner whose name only holds the words `non-blocking` (`non-blocking sockets`): it took it for an advisory job and passed. A job's name ends in `non-blocking)` only where the job is advisory; any other's that does, a configuration's too, is refused by name.
+- An option that `build_args` gives and so does a configuration, a target's `args` or `suite_args` is passed once, the more specific value: the hosted job was passed both, which Zig refuses of any option but a list, and the lint, which configured the build with the last alone, passed. The lint refuses a job still given one twice by name.
 
 ## [0.23.4] - 2026-12-22
 

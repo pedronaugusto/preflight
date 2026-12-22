@@ -1682,7 +1682,7 @@ test "an extra check's build takes the preflight the lint's was given, and compi
     try std.testing.expect(std.mem.find(u8, held.stderr, " build holds-preflight: ") != null);
 }
 
-test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, and an option it does not declare" {
+test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, an option it does not declare, and one it takes once given twice" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1696,7 +1696,7 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{", "    b.step(\"refused\", \"A step the build refuses\").dependOn(&b.addFail(\"refused: the properties are not written with shakedown\").step);\n    preflight.addCi(b, b, .{") });
     // And options no build declares: one every suite job takes, one a job of the package's own
     // takes (an option the build dropped, its legs left passing it, as strand's `-Dschema`).
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\"]}]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\", \"-Dci-lint=true\", \"-Dci-lint=false\"]}]}\n" });
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(result));
     for ([_][]const u8{
@@ -1706,6 +1706,7 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
         "runs the step `gone`, which the build",
         "passes -Ddropped=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's build_args",
         "lint: the release tier's job `legacy` passes -Dschema=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's job legacy's args",
+        "lint: the release tier's job `legacy` passes -Dci-lint=true and -Dci-lint=false, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json",
     }) |said| if (std.mem.find(u8, result.stderr, said) == null) {
         std.debug.print("expected the lint to say:\n{s}\nstderr:\n{s}\n", .{ said, result.stderr });
         return error.TestUnexpectedResult;

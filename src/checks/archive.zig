@@ -17,7 +17,10 @@ pub const caches_member = ".preflight-caches";
 /// `from`'s files, but each of `caches`' scratch directory (`<cache>/tmp`; relative,
 /// `/`-separated), as the tar `out`, each with its mode and time, in the order of their names,
 /// with `caches` listed (`caches_member`) for `unpack` to make their scratch directories again;
-/// how many files it holds.
+/// how many files and links it holds. A link travels as a link: Zig puts a versioned shared
+/// library's names beside it as links, and a program loads it by one. One that leads out of
+/// `from` (a consumer build's to the machine's own caches) names nothing where the archive is
+/// unpacked: it is left out, and the pack says so.
 pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const []const u8) !usize {
     var leave: std.ArrayList([]const u8) = .empty;
     for (caches) |cache| try leave.append(c.a, try c.a.print("{s}/tmp", .{cache}));
@@ -25,6 +28,9 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const [
     var dir = try cwd.openDir(c.io, from, .{ .iterate = true });
     defer dir.close(c.io);
     var paths: std.ArrayList([]const u8) = .empty;
+    var links: std.ArrayList(Link) = .empty;
+    var outside: usize = 0;
+    var target_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var walker = try dir.walkSelectively(c.a);
     defer walker.deinit();
     while (try walker.next(c.io)) |entry| {
@@ -33,10 +39,20 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const [
         switch (entry.kind) {
             .directory => if (!left(name, leave.items)) try walker.enter(c.io, entry),
             .file => try paths.append(c.a, name),
+            .sym_link => if (!left(name, leave.items)) {
+                const target = try std.mem.replaceOwned(u8, c.a, try seam.link(c.io, dir, entry.path, &target_buffer), std.Io.Dir.path.sep_str, "/");
+                if (hold.name.checkLink(name, target)) |_| try links.append(c.a, .{ .name = name, .target = target }) else |_| {
+                    // The unpacking refuses it (`hold.extract`): what it names is not in the archive.
+                    if (outside == 0) c.report("{s}: left out of the archive, a link to {s}, which leads out of {s}\n", .{ name, target, from });
+                    outside += 1;
+                }
+            },
             else => {},
         }
     }
     std.mem.sort([]const u8, paths.items, {}, lessThan);
+    std.mem.sort(Link, links.items, {}, Link.before);
+    if (outside > 1) c.report("{s}: {d} links in all lead out of it and are left out\n", .{ from, outside });
     if (std.Io.Dir.path.dirname(out)) |parent| try cwd.createDirPath(c.io, parent);
     const file = try cwd.createFile(c.io, out, .{});
     defer file.close(c.io);
@@ -60,10 +76,24 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const [
         reader.interface.streamExact64(tar.contents(), stat.size) catch |err| return tar.failure orelse err;
         try tar.end();
     }
+    for (links.items) |link| {
+        try tar.begin(.{ .entry = .{ .kind = .symlink, .name = link.name, .link = link.target, .mode = 0o777, .uid = 0, .gid = 0, .mtime = .zero } });
+        try tar.end();
+    }
     try tar.finish();
     try writer.interface.flush();
-    return paths.items.len;
+    return paths.items.len + links.items.len;
 }
+
+/// A link `pack` carries, both `/`-separated.
+const Link = struct {
+    name: []const u8,
+    target: []const u8,
+
+    fn before(_: void, l: Link, r: Link) bool {
+        return std.mem.lessThan(u8, l.name, r.name);
+    }
+};
 
 /// Whether `path`, `/`-separated, names a directory under the root it is relative to: no part of
 /// it empty, `.` or `..`, and nothing a system reads as a root or a drive.
@@ -95,8 +125,9 @@ fn lessThan(_: void, l: []const u8, r: []const u8) bool {
     return std.mem.lessThan(u8, l, r);
 }
 
-/// The tar at `archive` unpacked into `into`, each file with its mode and time; a file already
-/// there is replaced, as Zig's caches address each by its content.
+/// The tar at `archive` unpacked into `into`, each file with its mode and time and each link
+/// that stays inside; a file or a link already there is replaced, as Zig's caches address each
+/// by its content.
 pub fn unpack(c: src.Context, archive: []const u8, into: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     var buffer: [64 * 1024]u8 = undefined;
@@ -189,6 +220,39 @@ test "a directory travels as a tar with each file's mode and time, less what it 
         } else try std.testing.expectError(error.InvalidCacheList, unpack(c, forged, try std.Io.Dir.path.join(a, &.{ root, "into" })));
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "escaped", .{}));
     }
+}
+
+test "a versioned library's links travel with it, and one that leads out of the directory is left out, named" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var said: std.Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = io, .held = &said };
+    try tmp.dir.createDirPath(io, "made/local/o/1f");
+    try tmp.dir.writeFile(io, .{ .sub_path = "made/local/o/1f/libfoo.so.1.0.0", .data = "library" });
+    try tmp.dir.symLink(io, "libfoo.so.1.0.0", "made/local/o/1f/libfoo.so.1", .{});
+    try tmp.dir.symLink(io, "libfoo.so.1", "made/local/o/1f/libfoo.so", .{});
+    const made = try std.Io.Dir.path.join(a, &.{ root, "made" });
+    const out = try std.Io.Dir.path.join(a, &.{ root, "compiled.tar" });
+    try std.testing.expectEqual(@as(usize, 3), try pack(c, made, out, &.{"local"}));
+    // Twice: a link already there is replaced, as a file is.
+    for (0..2) |_| {
+        try unpack(c, out, try std.Io.Dir.path.join(a, &.{ root, "root" }));
+        for ([_][]const u8{ "libfoo.so.1", "libfoo.so" }) |name| {
+            const path = try std.Io.Dir.path.join(a, &.{ "root/local/o/1f", name });
+            try std.testing.expectEqualStrings("library", try tmp.dir.readFileAlloc(io, path, a, .limited(64)));
+            try std.testing.expectEqual(std.Io.File.Kind.sym_link, (try tmp.dir.statFile(io, path, .{ .follow_symlinks = false })).kind);
+        }
+    }
+    try tmp.dir.symLink(io, "../../../../beside", "made/local/o/1f/out", .{});
+    try std.testing.expectEqual(@as(usize, 3), try pack(c, made, out, &.{"local"}));
+    try std.testing.expect(std.mem.find(u8, said.written(), "local/o/1f/out: left out of the archive, a link to ../../../../beside, which leads out of ") != null);
+    try unpack(c, out, try std.Io.Dir.path.join(a, &.{ root, "root" }));
 }
 
 test "an archive's bytes, a compile's archive changed or any other, unpack or fail by name, and write nothing outside the directory they unpack into" {

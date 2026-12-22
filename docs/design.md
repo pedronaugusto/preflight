@@ -273,7 +273,8 @@ and gives it its own devfs, `/tmp` and `/var/tmp`. The run's share and the host'
 mounted outside it, at directories of the ISO image (`/preflight/run`,
 `/preflight/host`); the host's directories are made at their host paths in it and bound
 there from the host's share (one inside another already bound is there already: nullfs
-refuses it, `EDEADLK`), and the scratch directory is a tmpfs of its own. Only then does
+refuses it, `EDEADLK`), and the scratch directory is a tmpfs of its own, with what the run's
+arguments name in it (a temporary input of the build's) bound over that. Only then does
 the first process take it as its root, so the program reaches the host's directories
 it names and no other, as on the riscv64 machine, which detaches its share. The
 loopback interface is up with `127.0.0.1/8` (and `::1`, which bringing it up gives), as

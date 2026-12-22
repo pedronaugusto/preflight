@@ -51,6 +51,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Every command names the error of a `build.zig.zon` that does not parse: looking for `.dev_dependencies` read past the end of its syntax tree, and the command crashed first.
 - `generate` replaces a workflow it did not make only once each job in it is let go (`--drop <job>`), whatever the job's name and however the file is written: it read jobs two spaces in alone, and took one named as a trigger (`push`) or as a job of its own (`checks`) for the generated caller's, so a hand-written `ci.yml` was replaced, its jobs gone unsaid. The jobs are read from the file's YAML, and a file that does not read as YAML is left as it is.
 - A test machine ends with the run that booted it (`-Dci-vm`), however that ends: a test past its `--test-timeout`, or one the build stopped waiting for, left its QEMU running with 2 GiB of memory. On a macOS host a run ended by SIGKILL still leaves it.
+- A program run on a test machine reaches what its arguments name in `.zig-cache/tmp` (`b.addTempFiles()`, `b.tmpPath()`, the outputs of a run with a dependency file): the machine's memory was mounted over them, so an input was not found there, and what the program wrote to one never reached the host.
 
 ## [0.23.4] - 2026-12-22
 

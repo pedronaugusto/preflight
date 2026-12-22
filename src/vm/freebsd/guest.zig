@@ -15,7 +15,8 @@
 //!
 //! The run is described by the host (vm/host.zig) in files on the `run` share, as
 //! for the riscv64 machine: `argv`, `environ`, `binds` (each machine path, then the
-//! host's resolved path) and `scratch`, each a list of NUL-terminated strings,
+//! host's resolved path), `scratch` and `given` (as `binds`, over the scratch
+//! directories they lie beneath), each a list of NUL-terminated strings,
 //! `cwd` and `user`. The program's stdin and stdout are the `io` port, its stderr
 //! the `err` port. The `status` port takes `started` once the ports are open, which
 //! is when the host may send input (a FreeBSD port is a terminal, which drops what
@@ -110,6 +111,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const environ = try readList(io, gpa, run_mount ++ "/environ");
     const binds = try readList(io, gpa, run_mount ++ "/binds");
     const scratch = try readList(io, gpa, run_mount ++ "/scratch");
+    const given = try readList(io, gpa, run_mount ++ "/given");
     const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
     const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
     if (argv.len == 0) return error.NoProgram;
@@ -119,11 +121,13 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount("host", host_mount, "p9fs", &.{}, 0);
-    if (binds.len % 2 != 0) return error.UnpairedBind;
+    if (binds.len % 2 != 0 or given.len % 2 != 0) return error.UnpairedBind;
     var pair: usize = 0;
     var split: Splits = .empty;
     while (pair < binds.len) : (pair += 2) try bindAround(io, gpa, .{ .path = binds[pair], .resolved = binds[pair + 1] }, scratch, user, &split);
     for (scratch) |path| try mountScratch(io, gpa, path);
+    pair = 0;
+    while (pair < given.len) : (pair += 2) try bind(io, gpa, given[pair], given[pair + 1]);
     // The host's file system stays open past the program's root, for what the program makes
     // in a split directory: it is carried to the host once the program ends.
     const host = try Io.Dir.cwd().openDir(io, host_mount, .{});

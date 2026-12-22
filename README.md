@@ -642,7 +642,8 @@ it names (where it runs, where it is, what its arguments point to) at their path
 its scratch in the machine's memory (`TMPDIR` is `/tmp`, and `.zig-cache/tmp` and the tmp
 of the cache the build names to the tests are tmpfs: the host's directories reach the
 machine over 9p, which drops a shared mapping's write a read should see, FIFOs and a
-directory's sync), and ends as the program ended: its exit code, or its signal, or 128 +
+directory's sync; what an argument names in there, as a temporary input the build made for the
+run, is the host's), and ends as the program ended: its exit code, or its signal, or 128 +
 a signal no process can catch (SIGKILL, SIGSTOP), named. A run the build ends (a test past
 its `--test-timeout`) ends its machine too. Its standard streams are pipes, as on any host. The watchdog's
 bound is ten times as long there. The nightly tier's riscv64 job runs its ReleaseSafe suite

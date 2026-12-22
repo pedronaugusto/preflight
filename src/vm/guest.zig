@@ -12,7 +12,8 @@
 //!
 //! The run is described by the host (vm/host.zig) in files on the `run` share:
 //! `argv`, `environ`, `binds` (each machine path, then the host's resolved
-//! path) and `scratch`, each a list of NUL-terminated strings, and `cwd`; a
+//! path), `scratch` and `given` (as `binds`, over the scratch directories they lie
+//! beneath), each a list of NUL-terminated strings, and `cwd`; a
 //! `network` file asks for QEMU's user network, which only an install has. The program's stdin and stdout are the `io` port, its
 //! stderr the `err` port, and `status` takes `exited N` or `signal N`.
 const std = @import("std");
@@ -81,6 +82,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const environ = try readList(io, gpa, run_mount ++ "/environ");
     const binds = try readList(io, gpa, run_mount ++ "/binds");
     const scratch = try readList(io, gpa, run_mount ++ "/scratch");
+    const given = try readList(io, gpa, run_mount ++ "/given");
     const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
     const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
     if (argv.len == 0) return error.NoProgram;
@@ -90,10 +92,12 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount9p("host", host_mount);
-    if (binds.len % 2 != 0) return error.UnpairedBind;
+    if (binds.len % 2 != 0 or given.len % 2 != 0) return error.UnpairedBind;
     var pair: usize = 0;
     while (pair < binds.len) : (pair += 2) try bind(io, gpa, binds[pair], binds[pair + 1]);
     for (scratch) |path| try mountScratch(io, gpa, path);
+    pair = 0;
+    while (pair < given.len) : (pair += 2) try bind(io, gpa, given[pair], given[pair + 1]);
     try check(linux.umount2(host_mount, linux.MNT.DETACH), error.UnmountHost);
 
     const ports = try openPorts(io, gpa);

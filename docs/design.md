@@ -309,7 +309,11 @@ KVM open to its user, or whose CPU shows no invariant TSC (the CPU's own CPUID),
 runs. vm/freebsd/probe_test.zig is the machine's own proof: tests in preflight's suite, run
 on FreeBSD through this path by the nightly tier's FreeBSD job, skipped on every other
 system. That job's runner is made ready by `preflight machine freebsd`: QEMU's x86_64
-system emulation, the one package installed, and /dev/kvm opened by a udev rule.
+system emulation, the one package installed, and /dev/kvm opened by a udev rule. What the
+install downloads is cached by the runner image's name and version, and a later job on that image
+installs those archives as they are (`dpkg`), reading no index and no server: an image lacks the
+same packages each time, so another's are never tried. They are saved once the machine is ready,
+before the tests, so a job a slow mirror leaves too few minutes still spares the next one.
 
 Rock Ridge readers disagree on a symbolic link whose SL entries split between two
 components (libarchive starts each entry without a `/`; FreeBSD follows the last

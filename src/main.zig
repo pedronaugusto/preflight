@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, args.cap),
         .maker => |args| try makerCommand(c, init.environ_map, args),
-        .machine => |args| try summarize(c, init.environ_map.get("GITHUB_STEP_SUMMARY"), try checks.machine.prepare(c, init.environ_map, args.kind)),
+        .machine => |args| try machineCommand(c, init.environ_map, args.kind),
         .compiled => |args| try compiledCommand(c, args),
         .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
         .save => |args| try saveCommand(c, init.environ_map, args),
@@ -1123,9 +1123,25 @@ fn setupStep(c: src.Context, env: *const std.process.Environ.Map) !?[]const u8 {
     return if (step == .string) step.string else null;
 }
 
-/// Runs the job `env` describes, as the hosted job runs it.
+/// Makes the job's test machine ready, named in its summary, and gives what it took to the job's
+/// later steps (`checks.machine.seconds_variable`).
+fn machineCommand(c: src.Context, env: *const std.process.Environ.Map, kind: checks.machine.Kind) !void {
+    const ready = try checks.machine.prepare(c, env, kind);
+    if (env.get("GITHUB_ENV")) |path| try append(c, path, try c.a.print("{s}={d}\n", .{ checks.machine.seconds_variable, ready.seconds }));
+    try summarize(c, env.get("GITHUB_STEP_SUMMARY"), ready.said);
+}
+
+/// Runs the job `env` describes, as the hosted job runs it. One that fails once its time ran
+/// out says last where the time went.
 fn runGate(context: src.Context, env: *std.process.Environ.Map) !void {
-    try runJob(context, env);
+    const before_tests = setupSeconds(context, env);
+    runJob(context, env) catch |err| {
+        // The job's runs end at this deadline, each named (`watchdog.innerDeadline`).
+        const deadline = watchdog.innerDeadline(watchdog.parseDeadline(env.get("PREFLIGHT_DEADLINE")) catch return err);
+        const left = watchdog.bound(context.io, null, deadline).job orelse return err;
+        if (left.nanoseconds == 0) if (try checks.machine.outOfTime(context.a, env, before_tests)) |line| try summarize(context, env.get("GITHUB_STEP_SUMMARY"), line);
+        return err;
+    };
 }
 
 /// Where a job's build writes the tests it counted per root, in the package's directory.

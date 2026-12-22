@@ -457,15 +457,35 @@ jobs:
       # riscv64 Linux runs on its own kernel under QEMU's system emulation, x86_64 FreeBSD on its
       # own under KVM (`-Dci-vm`): preflight installs the one package that holds the machine's
       # emulator, named in the job's summary, and opens the runner's /dev/kvm to the job for
-      # FreeBSD (`preflight machine`). apt's own deadlines end a stalled download and retry it;
-      # the step's is a backstop with room for a slow mirror, where 5 minutes ended an install
-      # as apt finished it.
+      # FreeBSD (`preflight machine`). What the install downloaded is kept by the runner's image,
+      # which lacks the same packages each time, so a run on an image a run on main met before
+      # downloads nothing. apt's own deadlines end a stalled download and retry it; the step's is
+      # a backstop with room for a slow mirror, where 5 minutes ended an install as apt finished
+      # it.
+      - name: Restore the test machine's packages
+        id: machine_packages
+        if: matrix.machine != 'none' && steps.setup.outcome == 'success' && steps.setup.outputs.image != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        timeout-minutes: 2
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          path: ${{ runner.temp }}/preflight-machine/*.deb
+          key: preflight-machine-r1-${{ matrix.machine }}-${{ runner.arch }}-${{ steps.setup.outputs.image }}
       - name: Make the test machine ready
         id: machine
         if: matrix.machine != 'none' && steps.setup.outcome == 'success'
         timeout-minutes: 15
         continue-on-error: ${{ matrix.advisory == true }}
         run: preflight machine ${{ matrix.machine }}
+      # Before the tests: a job a slow download leaves too little time still warms the next.
+      - name: Save the test machine's packages
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.machine.outcome == 'success' && steps.setup.outputs.image != '' && steps.machine_packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        timeout-minutes: 2
+        continue-on-error: ${{ matrix.advisory == true }}
+        with:
+          path: ${{ runner.temp }}/preflight-machine/*.deb
+          key: preflight-machine-r1-${{ matrix.machine }}-${{ runner.arch }}-${{ steps.setup.outputs.image }}
       # The job's git: the runner's own where it is the held release or newer, and only where
       # it is not, the held git's build, kept from run to run by its release, preflight's
       # recipe and the machine. A job that makes a machine's image (`guest_git`) builds the

@@ -121,9 +121,9 @@
             .lazy = true,
         },
         // The child processes preflight runs: conduit's Child kills the tree it started, waits
-        // under a deadline and bounds what it collects. Pinned at 0.12.0's commit until its tag.
+        // under a deadline and bounds what it collects.
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit#89ceebda83d025e5fbf951975123fb1c6e4117e6",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.12.0#89ceebda83d025e5fbf951975123fb1c6e4117e6",
             .hash = "conduit-0.12.0-4rIA71-7GACmh3pgUcOZBl4EP6muudVAwZ_W7Bk22h_2",
             .lazy = true,
         },

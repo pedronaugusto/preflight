@@ -31,10 +31,14 @@ pub fn render(a: std.mem.Allocator, binary: []const []const u8, directory: []con
             problem.* = try a.print("binary: `{s}`: {s}", .{ pattern, why });
             return error.InvalidBinary;
         }
+        // Git reads a pattern that holds a `/` from the file's directory, and one that holds
+        // none at any depth below it: what the package wrote keeps its reading from its own.
         const relative = std.mem.trimStart(u8, pattern, "/");
+        const anchored = std.mem.findScalar(u8, std.mem.trimEnd(u8, pattern, "/"), '/') != null;
+        const deep = std.mem.findScalar(u8, std.mem.trimEnd(u8, relative, "/"), '/') != null;
         if (std.mem.eql(u8, directory, ".")) {
-            try w.print("{s} binary\n", .{relative});
-        } else try w.print("{s}/{s} binary\n", .{ directory, relative });
+            try w.print("{s}{s} binary\n", .{ if (anchored and !deep) "/" else "", relative });
+        } else try w.print("{s}/{s}{s} binary\n", .{ directory, if (anchored) "" else "**/", relative });
     }
     try w.writeAll(
         \\
@@ -77,6 +81,22 @@ test "the file holds LF for everything, the package's bytes and CHANGELOG.md's u
     // None declared: no section for them; a package below the top has its patterns from there.
     try std.testing.expect(std.mem.find(u8, try render(a, &.{}, ".", &problem), "binary\n") == null);
     try std.testing.expect(std.mem.find(u8, try render(a, &.{"data/*.bin"}, "sample", &problem), "\nsample/data/*.bin binary\n") != null);
+}
+
+test "a binary pattern matches from the package's directory as it does at the repository's top: at any depth with no slash, there alone with one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+    for ([_][3][]const u8{
+        .{ "*.bin", "\n*.bin binary\n", "\nsample/**/*.bin binary\n" },
+        .{ "/x.bin", "\n/x.bin binary\n", "\nsample/x.bin binary\n" },
+        .{ "data/x.bin", "\ndata/x.bin binary\n", "\nsample/data/x.bin binary\n" },
+        .{ "/data/**", "\ndata/** binary\n", "\nsample/data/** binary\n" },
+    }) |case| {
+        try std.testing.expect(std.mem.find(u8, try render(a, &.{case[0]}, ".", &problem), case[1]) != null);
+        try std.testing.expect(std.mem.find(u8, try render(a, &.{case[0]}, "sample", &problem), case[2]) != null);
+    }
 }
 
 test "a binary pattern the file cannot hold as one is refused by name" {

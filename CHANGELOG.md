@@ -42,6 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The coverage build takes an arm that never gives a value in parentheses or after `nosuspend` (`o orelse (return error.Missing)`): it was given the block of a value, which Zig refuses as unreachable code, so `zig build ci-coverage` failed on source every other build takes.
 - The coverage build's tree holds what a link under a module's directory leads to, a file or a directory, so an `@embedFile` of a linked file compiles there: links were left out, unsaid, and the build ended with a file not found. One that leads to nothing, or to a directory that holds it, is left out by name.
 - A fuzz campaign's and ThreadSanitizer's run compiled apart (`compile_timeout_minutes`) are compiled with the Zig they build with, the newest patch of the package's minor: their compile jobs took the package's own, so a 0.17.0 package's fuzz jobs compiled the suite again in their own minutes, and its ThreadSanitizer's ran what 0.17.0 had built.
+- The generated API root leaves unnamed a declaration that names a refusing one through the import itself (`pub const pipe = @import("sys/close_on_exec.zig").pipe`), from a container that holds both, or through a file or container another declaration names, as it did one named through an import's own constant: such a package failed the API compile with its own `@compileError`.
 
 ## [0.23.4] - 2026-12-22
 

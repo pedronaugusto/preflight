@@ -25,6 +25,7 @@ const strand = @import("strand");
 const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
 const cpu = @import("cpu.zig");
+const Machine = @import("qemu.zig").Machine;
 const Ending = @import("ending.zig").Ending;
 
 /// The machine's QEMU, found on PATH.
@@ -264,23 +265,20 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
         "-device",                                "virtserialport,chardev=status,name=status", "-fsdev",                                   try gpa.print("local,id=run,path={s},security_model=none", .{run_path}),   "-device",
         "virtio-9p-pci,fsdev=run,mount_tag=run",  "-fsdev",                                    "local,id=host,path=/,security_model=none", "-device",                                                                 "virtio-9p-pci,fsdev=host,mount_tag=host",
     };
-    var child = conduit.Child.spawn(gpa, io, .{ .argv = &argv, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .inherit, .stderr = .inherit } } }) catch |err| {
-        try Io.File.stderr().writeStreamingAll(io, try gpa.print("preflight-vm: starting {s}: {t}\n", .{ qemu, err }));
-        return err;
-    };
-    defer child.deinit(io);
+    const machine = try Machine.start(io, gpa, &argv);
+    defer machine.end(io);
     // The input pipe is the feed's to the end of this program, as a port whose host end
     // closes stalls the machine's writes to it.
-    var owned_input = child.takeStdin() orelse return error.MachineInput;
+    var owned_input = machine.child.takeStdin() orelse return error.MachineInput;
     var input: Io.File = undefined;
     owned_input.take(&input);
-    var deadline: Deadline = .{ .child = &child, .status_path = status_path };
+    var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path };
     const watch = try std.Thread.spawn(.{}, Deadline.watch, .{ &deadline, io });
     // The input waits for the first process's ports; the pipe stays open after it, as
     // a port whose host end closes stalls the machine's writes to it.
     const feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, input, forward });
     feed.detach();
-    const term = try child.wait(io);
+    const term = try machine.child.wait(io);
     const fired = deadline.finish();
     watch.join();
 

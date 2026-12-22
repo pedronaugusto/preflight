@@ -123,6 +123,7 @@ test {
     _ = @import("checks/actions.zig");
     _ = @import("checks/gate_test.zig");
     _ = @import("checks/bound_test.zig");
+    _ = @import("checks/qemu_test.zig");
     _ = @import("checks/heldtoolchain_test.zig");
     _ = @import("checks/carry_test.zig");
     _ = @import("toolchain_name.zig");

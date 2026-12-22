@@ -18,13 +18,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
-const conduit = @import("conduit");
 const Io = std.Io;
 const cpio = @import("cpio.zig");
 const seam = @import("input.zig");
 const gzip = @import("gzip.zig");
 const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
+const Machine = @import("qemu.zig").Machine;
 const Ending = @import("ending.zig").Ending;
 
 /// What the build runs preflight-vm with: one command a run.
@@ -573,20 +573,17 @@ fn boot(io: Io, gpa: std.mem.Allocator, kernel: []const u8, initrd: []const u8, 
         .online => &online_argv,
     };
     if (network == .online) try cwd.writeFile(io, .{ .sub_path = try gpa.print("{s}/network", .{run_path}), .data = "" });
-    var child = conduit.Child.spawn(gpa, io, .{ .argv = qemu_argv, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .inherit, .stderr = .inherit } } }) catch |err| {
-        try Io.File.stderr().writeStreamingAll(io, try gpa.print("preflight-vm: starting {s}: {t}\n", .{ qemu, err }));
-        return err;
-    };
-    defer child.deinit(io);
+    const machine = try Machine.start(io, gpa, qemu_argv);
+    defer machine.end(io);
     // The machine's port has no end of input to give: a host that stops writing would
     // stall its writes. The pipe stays open, the forwarding's to the end of this program,
     // and the host's input reaches it as it comes.
-    var owned_input = child.takeStdin() orelse return error.MachineInput;
+    var owned_input = machine.child.takeStdin() orelse return error.MachineInput;
     var input: Io.File = undefined;
     owned_input.take(&input);
     const forward = try std.Thread.spawn(.{}, forwardInput, .{ io, input });
     forward.detach();
-    const term = try child.wait(io);
+    const term = try machine.child.wait(io);
 
     const status = seam.file(io, cwd, status_path, gpa, .text) catch "";
     if (parseStatus(status)) |ending| return ending;

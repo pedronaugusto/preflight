@@ -643,7 +643,8 @@ its scratch in the machine's memory (`TMPDIR` is `/tmp`, and `.zig-cache/tmp` an
 of the cache the build names to the tests are tmpfs: the host's directories reach the
 machine over 9p, which drops a shared mapping's write a read should see, FIFOs and a
 directory's sync), and ends as the program ended: its exit code, or its signal, or 128 +
-a signal no process can catch (SIGKILL, SIGSTOP), named. Its standard streams are pipes, as on any host. The watchdog's
+a signal no process can catch (SIGKILL, SIGSTOP), named. A run the build ends (a test past
+its `--test-timeout`) ends its machine too. Its standard streams are pipes, as on any host. The watchdog's
 bound is ten times as long there. The nightly tier's riscv64 job runs its ReleaseSafe suite
 this way: emulated, warp's and xenoglyph's Debug suites ran out of the job's twenty minutes.
 

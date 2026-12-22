@@ -342,6 +342,9 @@ pub fn dev(b: *std.Build, _: type) void {
     // The bound's tests run its program as the build puts it before a run: Debug, as there.
     const bound = b.addExecutable(.{ .name = "preflight-bound", .root_module = b.createModule(.{ .root_source_file = package.path("src/bound.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("bound", bound.getEmittedBin());
+    // The machines' QEMU's tests run a program that starts it as preflight-vm does.
+    const qemu = b.addExecutable(.{ .name = "preflight-qemu", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/qemu.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "preflight_qemu", .module = b.createModule(.{ .root_source_file = package.path("src/vm/qemu.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "conduit", .module = conduit }} }) }} }) });
+    options.addOptionPath("qemu", qemu.getEmittedBin());
     // The held toolchain's tests run the program the toolchain job runs (`zig run`): Debug, as there.
     const held_fetch = b.addExecutable(.{ .name = "preflight-held-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/held_fetch.zig"), .target = target, .optimize = .debug }) });
     options.addOptionPath("held_fetch", held_fetch.getEmittedBin());

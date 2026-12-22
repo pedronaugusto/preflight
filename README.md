@@ -852,7 +852,9 @@ compiles it held 17.
   suite on Linux, the one cross job, one link job per system whose
   SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
-  target's build links a framework, else `link (macOS)` on Linux), the hardened safety-on run,
+  target's build links a framework, else `link (macOS)` on Linux), one link job on Linux for every
+  other target no suite links (`link (targets no suite runs)`: `x86_64-netbsd`, say; the cross job
+  names a target Zig ships no libc for, which no job links), the hardened safety-on run,
   and the package's own jobs that name the tier.
 - **nightly**: the heavy legs, nightly at the package's own minute and on the head a release
   is cut from: the suites of the ARM runners (Linux

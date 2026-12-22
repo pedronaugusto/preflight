@@ -1376,7 +1376,7 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
 }
 
 /// Links the targets this job covers, `PREFLIGHT_TARGETS` by label, on the runner whose SDK or
-/// linker they need: `ci-link` once per target, configured for it. A name the configuration
+/// linker they need, or on Linux those that need none: `ci-link` once per target, configured for it. A name the configuration
 /// lacks fails the job, since the generated workflow no longer matches `ci/workflow.json`.
 fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, config: src.Value) !void {
     const covered = try namedTargets(c, try src.items(src.get(config, "targets")), env.get("PREFLIGHT_TARGETS") orelse "");
@@ -1572,12 +1572,13 @@ fn heldBay(c: src.Context) !?[]const u8 {
 /// `matrix.crossShares` deals them: as many at once as both hold, each with its share as its
 /// `-j`. A name the configuration lacks fails the job, since the generated workflow no longer
 /// matches `ci/workflow.json`. A build that fails is named and fails the job once every build
-/// has ended.
+/// has ended. A target no job links (`matrix.unlinked`) is named.
 fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
     const cores = c.jobs orelse checks.phases.cpus();
     const targets = try checks.matrix.fastTargets(c.a, config);
     const checked = try namedTargets(c, targets, env.get("PREFLIGHT_TARGETS") orelse "");
     if (checked.len == 0) return error.MissingCrossTargets;
+    for (checked) |each| if (try checks.matrix.unlinked(config, each.target)) c.report("preflight: {s} is compiled here and linked by no job: Zig ships no libc for it\n", .{each.label});
     const built = try namedTargets(c, targets, env.get("PREFLIGHT_BUILT") orelse "");
     var kinds: std.ArrayList(struct { target: NamedTarget, kind: CrossBuild }) = .empty;
     // The builds to objects first, each about four checks' time (`matrix.cross_object_weight`):

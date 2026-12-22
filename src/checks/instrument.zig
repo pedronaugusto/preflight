@@ -429,9 +429,11 @@ fn startsStatement(tree: *const Ast, n: Ast.Node.Index) bool {
 }
 
 /// An expression that never gives a value: `return`, `break`, `continue`, `unreachable`,
-/// `@panic`, `@trap`, `@compileError`.
+/// `@panic`, `@trap`, `@compileError`, one of them in parentheses or after `nosuspend` too.
 fn noreturnish(tree: *const Ast, n: Ast.Node.Index) bool {
     return switch (tree.nodeTag(n)) {
+        .grouped_expression => noreturnish(tree, tree.nodeData(n).node_and_token[0]),
+        .@"nosuspend" => noreturnish(tree, tree.nodeData(n).node),
         .@"return", .@"break", .@"continue", .unreachable_literal => true,
         .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
             const name = tree.tokenSlice(tree.nodeMainToken(n));
@@ -778,6 +780,34 @@ test "a statement's arm takes its `;` into the block it is wrapped in, an arm's 
         "    " ++ hitForTests(9) ++ "return if (c) pfcov_1: { " ++ hitForTests(4) ++ "break :pfcov_1 1; } else pfcov_2: { " ++
         hitForTests(5) ++ "break :pfcov_2 h() catch { " ++ hitForTests(6) ++ "unreachable; }; };\n}";
     try std.testing.expectEqualStrings(want, got.bytes);
+}
+
+test "an arm that never gives a value is one Zig lowers, instrumented, in parentheses or after `nosuspend` too" {
+    for ([_][]const u8{
+        "return error.Missing",             "(return error.Missing)",
+        "((return error.Missing))",         "(unreachable)",
+        "(@panic(\"missing\"))",            "nosuspend return error.Missing",
+        "nosuspend (return error.Missing)", "(nosuspend unreachable)",
+    }) |form| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const got = try instrumentedForTests(a, try a.print(
+            \\fn f(o: ?u32, e: anyerror!u32, c: bool) !u32 {{
+            \\    const x = o orelse {s};
+            \\    const y = e catch {s};
+            \\    const z = if (c) x else {s};
+            \\    return switch (z) {{
+            \\        0 => {s},
+            \\        else => y,
+            \\    }};
+            \\}}
+        , .{ form, form, form, form }));
+        var lowered = try File.init(std.testing.allocator, got.bytes, .{});
+        defer lowered.deinit();
+        if (lowered.status != .parsed) std.debug.print("{t}, instrumented:\n{s}\n", .{ lowered.status, got.bytes });
+        try std.testing.expectEqual(.parsed, lowered.status);
+    }
 }
 
 test "no counter stands where Zig evaluates at compile time by syntax, whatever the syntax, and each does beside it" {

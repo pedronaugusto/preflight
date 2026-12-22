@@ -13,7 +13,8 @@ const attributes = @import("attributes.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const held_toolchain = @import("../held/toolchain.zig");
 
-/// Adds `sdk_targets` and `fuzzed` to a gate configuration, read from the build in the gate's directory.
+/// Adds `sdk_targets` and `fuzzed` to a gate configuration, read from the build in the gate's
+/// directory, given whole.
 pub const Sdk = *const fn (*src.Context, *src.Value, []const u8) anyerror!void;
 
 /// A git command's outcome, its output trimmed.
@@ -332,7 +333,8 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
     // The record is made to follow the pin below, from the file: what plans the jobs before it
     // reads none, one a merge damaged least of all.
     if (releases != null) config = try src.without(c.a, config, heldtoolchain.key);
-    if (sdk) |add| try add(c, &config, found.gate);
+    // The gate's directory is from the repository's top, which the package may be below.
+    if (sdk) |add| try add(c, &config, try std.Io.Dir.path.join(c.a, &.{ found.top, found.gate }));
     return followed(c, config, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
         // Said where it failed.
         if (err == error.CheckFailed) return error.CallerRefused;

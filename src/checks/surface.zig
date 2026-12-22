@@ -7,8 +7,8 @@
 //! the fields a struct literal must name, the expression a public constant aliases, a
 //! constant's value, and an exhaustive enum's tags and a tagged union's fields as one set,
 //! which every exhaustive switch names. A type is written as what it names: a container by the
-//! public path it is listed under, an alias by what it comes to. Whitespace, comments and
-//! parameter names are not part of it. Added lines are additions; a line gone is a removed or
+//! public path it is listed under, an alias by what it comes to, a function's parameter by its
+//! place (`#1`, `Walk.parameter`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
 //! changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
 //!
@@ -774,7 +774,8 @@ const Walk = struct {
 
     /// The name `first..last` of `file` spells (`a`, `a.b.C`, `@This()`), as a signature
     /// means it: a container by the public path it is listed under, a constant by the
-    /// expression it comes to, and anything the package does not declare as it is spelled.
+    /// expression it comes to, a function's parameter by its place, and anything the package
+    /// does not declare as it is spelled.
     fn canonical(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) ![]const u8 {
         const spelled = try w.span(file, t, first, last, &.{}, max_depth + 1);
         if (depth > max_depth) return spelled;
@@ -782,7 +783,12 @@ const Walk = struct {
             const place = w.enclosing(file, first) orelse return spelled;
             return w.names.get(place) orelse spelled;
         }
-        const node = try w.chainNode(file, t, first, last) orelse return spelled;
+        const found = try w.chainNode(file, t, first, last);
+        if (try w.parameter(file, t, first, found != null)) |place| {
+            if (first == last) return place;
+            return w.a.print("{s} {s}", .{ place, try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
+        }
+        const node = found orelse return spelled;
         return switch (w.resolve(file, node, depth)) {
             .container => |place| w.names.get(place) orelse spelled,
             .expression => |place| if (place.file == file and place.node == node) spelled else {
@@ -790,6 +796,38 @@ const Walk = struct {
                 return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
             },
         };
+    }
+
+    /// The function's parameter that `token` of `file` names, by its place: `#1` the first of the
+    /// outermost function around it, `##1` the first of a function written inside that one, so
+    /// that a parameter renamed changes no line, wherever a type names it. Null where it names
+    /// none: a token that is no expression's (`used`) names one only where it declares it.
+    fn parameter(w: *Walk, file: glint.Project.FileId, t: *const Ast, token: Ast.TokenIndex, used: bool) !?[]const u8 {
+        const name = t.tokenSlice(token);
+        const scopes = w.project.scopes(w.handle(file)) catch return null;
+        const declarations = w.project.declarations(w.handle(file)) catch return null;
+        var scope = w.scopeAt(file, token);
+        while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
+            const index = scopes[@backingInt(s)].names.get(name) orelse continue;
+            const declaration = declarations[@backingInt(index)];
+            if (declaration.kind != .parameter or (!used and declaration.token != token)) return null;
+            var buffer: [1]Ast.Node.Index = undefined;
+            const proto = t.fullFnProto(&buffer, scopes[@backingInt(s)].node) orelse return null;
+            var place: usize = 1;
+            var it = proto.iterate(t);
+            while (it.next()) |param| : (place += 1) {
+                if (param.name_token == declaration.token) break;
+            } else return null;
+            var level: usize = 1;
+            var outer = scopes[@backingInt(s)].parent;
+            while (outer) |o| : (outer = scopes[@backingInt(o)].parent) {
+                if (scopes[@backingInt(o)].kind == .function) level += 1;
+            }
+            const marks = try w.a.alloc(u8, level);
+            @memset(marks, '#');
+            return try w.a.print("{s}{d}", .{ marks, place });
+        }
+        return null;
     }
 
     /// The identifier or field access of `file` spanning exactly `first..last`. Each ends at a
@@ -829,7 +867,7 @@ const Walk = struct {
         if (proto.name_token) |token| try skipped.append(w.a, token);
         var it = proto.iterate(t);
         while (it.next()) |param| if (param.name_token) |token| {
-            if (param.type_expr != null and t.tokenTag(token + 1) == .colon) {
+            if (t.tokenTag(token + 1) == .colon) {
                 try skipped.append(w.a, token);
                 try skipped.append(w.a, token + 1);
             }
@@ -1096,6 +1134,53 @@ test "a removed declaration, a changed signature and a new required field are re
     try std.testing.expectEqualStrings(try std.mem.join(a, "\n", &expected), try std.mem.join(a, "\n", gone));
 }
 
+test "a parameter renamed changes no line, an anytype's and one other types name among them; a type that names another parameter does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before = try surfaceOf(a, &.{.{
+        "src/root.zig",
+        \\pub fn write(writer: anytype, bytes: []const u8) @TypeOf(writer).Error!void { _ = bytes; }
+        \\pub fn find(comptime T: type, comptime U: type, in: []const T, visit: *const fn (item: T) U) ?T { _ = in; _ = visit; return null; }
+        \\pub fn List(comptime T: type) type {
+        \\    return struct {
+        \\        items: []T,
+        \\        pub fn map(self: @This(), comptime R: type, each: *const fn (T) R) []R { _ = self; _ = each; return &.{}; }
+        \\    };
+        \\}
+    }});
+    const renamed = try surfaceOf(a, &.{.{
+        "src/root.zig",
+        \\pub fn write(w: anytype, text: []const u8) @TypeOf(w).Error!void { _ = text; }
+        \\pub fn find(comptime Item: type, comptime Result: type, list_of: []const Item, call: *const fn (given: Item) Result) ?Item { _ = list_of; _ = call; return null; }
+        \\pub fn List(comptime Element: type) type {
+        \\    return struct {
+        \\        const Slice = []Element;
+        \\        items: Slice,
+        \\        pub fn map(self: @This(), comptime To: type, each: *const fn (Element) To) []To { _ = self; _ = each; return &.{}; }
+        \\    };
+        \\}
+    }});
+    try std.testing.expectEqualStrings(try std.mem.join(a, "\n", before), try std.mem.join(a, "\n", renamed));
+    const expected = [_][]const u8{
+        "pkg.List fn ( comptime type ) type",
+        "pkg.List() requires: items",
+        "pkg.List().items field: [ ] #1",
+        "pkg.List().map fn ( pkg.List() , comptime type , * const fn ( #1 ) ##2 ) [ ] ##2",
+        "pkg.find fn ( comptime type , comptime type , [ ] const #1 , * const fn ( ##1 : #1 ) #2 ) ? #1",
+        "pkg.write fn ( anytype , [ ] const u8 ) @TypeOf ( #1 ) . Error ! void",
+    };
+    try std.testing.expectEqualStrings(try std.mem.join(a, "\n", &expected), try std.mem.join(a, "\n", before));
+    // `find` answers its second parameter's type and not its first's: another signature.
+    const changed = try surfaceOf(a, &.{.{
+        "src/root.zig",
+        \\pub fn find(comptime T: type, comptime U: type, in: []const T, visit: *const fn (item: T) U) ?U { _ = in; _ = visit; return null; }
+    }});
+    var gone = false;
+    for (try removed(a, before, changed)) |line| gone = gone or std.mem.startsWith(u8, line, "pkg.find ");
+    try std.testing.expect(gone);
+}
+
 test "the members of a type a function makes are listed under its call" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1113,8 +1198,8 @@ test "the members of a type a function makes are listed under its call" {
     const expected = [_][]const u8{
         "pkg.List fn ( comptime type ) type",
         "pkg.List() requires: items",
-        "pkg.List().append fn ( * pkg.List() , T ) void",
-        "pkg.List().items field: [ ] T",
+        "pkg.List().append fn ( * pkg.List() , #1 ) void",
+        "pkg.List().items field: [ ] #1",
     };
     try std.testing.expectEqualStrings(try std.mem.join(a, "\n", &expected), try std.mem.join(a, "\n", lines));
 }

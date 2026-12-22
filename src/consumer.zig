@@ -482,7 +482,8 @@ fn fetched(a: std.mem.Allocator, io: std.Io, root: []const u8, project: std.Io.D
     return true;
 }
 
-/// The manifest's `.paths`, or null where it does not parse or names none.
+/// The manifest's `.paths`, each as Zig resolves it (`./` and a closing `/` gone, `""` the whole
+/// directory), or null where it does not parse or names none.
 fn shippedPaths(a: std.mem.Allocator, manifest_text: []const u8) !?[]const []const u8 {
     const source = (try zon_text.source(a, manifest_text)) orelse return null;
     var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
@@ -490,7 +491,12 @@ fn shippedPaths(a: std.mem.Allocator, manifest_text: []const u8) !?[]const []con
         error.OutOfMemory => return error.OutOfMemory,
         error.ParseZon => return null,
     };
-    return parsed.paths;
+    const out = try a.alloc([]const u8, parsed.paths.len);
+    for (parsed.paths, out) |path, *clean| {
+        const whole = try std.Io.Dir.path.resolveAllocPosix(a, &.{path});
+        clean.* = if (std.mem.eql(u8, whole, ".")) "" else whole;
+    }
+    return out;
 }
 
 /// `name=bool:false`, `name=i64:3` or `name=str:text`.
@@ -585,7 +591,7 @@ test "the consumer's package is what .paths lists: a file the manifest leaves ou
     const written = try aegis.own.readFile(io, project, "package/build.zig.zon", a, .fromRaw(4096));
     try std.testing.expect(std.mem.find(u8, written, ".path = \"../../near\"") != null);
     // The whole directory shipped, or a manifest that does not parse: read where it is.
-    try std.testing.expect(!try fetched(a, io, root, project, directory, ".{ .paths = .{\"\"} }"));
+    for ([_][]const u8{ "", ".", "./" }) |whole| try std.testing.expect(!try fetched(a, io, root, project, directory, try a.print(".{{ .paths = .{{\"{s}\"}} }}", .{whole})));
     try std.testing.expect(!try fetched(a, io, root, project, directory, ".{ .paths = "));
 }
 

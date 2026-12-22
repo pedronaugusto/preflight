@@ -204,8 +204,8 @@ pub const Policy = struct {
     named_tests: []const *const gantry.rules.Pattern,
     /// `glint_paths`: what the repository lints beside what it ships.
     paths: ?[]const []const u8,
-    /// What `build.zig.zon`'s `.paths` ships, files and directories: the danger
-    /// rules' scope, which no setting narrows.
+    /// What `build.zig.zon`'s `.paths` ships, files and directories, each as Zig resolves it
+    /// (`resolved`): the danger rules' scope, which no setting narrows.
     shipped: []const []const u8,
     /// Where the lint finds the files it reads, in the order it looks (`selection`).
     roots: []const Root = &.{},
@@ -232,10 +232,7 @@ pub const Policy = struct {
 
     /// Whether `path` is in what the package ships.
     pub fn ships(policy: Policy, path: []const u8) bool {
-        for (policy.shipped) |entry| {
-            if (std.mem.eql(u8, path, entry)) return true;
-            if (std.mem.startsWith(u8, path, entry) and path.len > entry.len and path[entry.len] == '/') return true;
-        }
+        for (policy.shipped) |entry| if (below(path, entry) != null) return true;
         return false;
     }
 
@@ -247,9 +244,7 @@ pub const Policy = struct {
     pub const Kind = enum { production, test_file, support };
 
     fn inSources(policy: Policy, path: []const u8) bool {
-        for (policy.sources) |root| {
-            if (std.mem.startsWith(u8, path, root) and path.len > root.len and path[root.len] == '/') return true;
-        }
+        for (policy.sources) |root| if (below(path, root)) |rest| if (rest.len != 0) return true;
         return false;
     }
 
@@ -380,7 +375,7 @@ fn nestedOnTheWay(path: []const u8, root: []const u8, rest: []const u8, builds: 
 /// repository keeps code in, then `named` (`glint_paths`).
 fn rootsOf(a: std.mem.Allocator, shipped: []const []const u8, named: []const []const u8) std.mem.Allocator.Error![]const Root {
     var out: std.ArrayList(Root) = .empty;
-    for (shipped) |path| try out.append(a, .{ .path = try resolved(a, path), .scope = .ships });
+    for (shipped) |path| try out.append(a, .{ .path = path, .scope = .ships });
     try out.append(a, .{ .path = "build.zig", .scope = .ships });
     for (code_directories) |path| try out.append(a, .{ .path = path, .scope = .kept });
     for (named) |path| try out.append(a, .{ .path = try resolved(a, path), .scope = .kept, .named = path });
@@ -394,6 +389,13 @@ pub fn resolved(a: std.mem.Allocator, path: []const u8) std.mem.Allocator.Error!
     std.mem.replaceScalar(u8, forward, '\\', '/');
     const clean = try std.Io.Dir.path.resolveAllocPosix(a, &.{forward});
     return if (std.mem.eql(u8, clean, ".")) "" else clean;
+}
+
+/// Each of `paths` as the lint names it.
+fn allResolved(a: std.mem.Allocator, paths: []const []const u8) std.mem.Allocator.Error![]const []const u8 {
+    const out = try a.alloc([]const u8, paths.len);
+    for (paths, out) |path, *clean| clean.* = try resolved(a, path);
+    return out;
 }
 
 /// Whether no directory of `rest` (each part but its file's) is hidden or a build's output.
@@ -556,7 +558,7 @@ pub fn read(problems: *Problems, inputs: Inputs) Error!?Policy {
         .findings = findings.items,
         .family = family,
         .function_limit = 120,
-        .sources = try sourceRoots(a, try stringsOf(get(config, "sources"))),
+        .sources = try allResolved(a, try sourceRoots(a, try stringsOf(get(config, "sources")))),
         .limits = &.{},
         .exceptions = &.{},
         .vendored = &.{},
@@ -603,8 +605,8 @@ pub fn sourceRoots(a: std.mem.Allocator, sources: ?[]const []const u8) std.mem.A
     return a.dupe([]const u8, sources orelse &default_sources);
 }
 
-/// What `build.zig.zon`'s `.paths` ships: the danger rules' scope. Null, refused, for a
-/// manifest Zig would not read.
+/// What `build.zig.zon`'s `.paths` ships, each path resolved, as Zig takes it: the danger rules'
+/// scope. Null, refused, for a manifest Zig would not read.
 pub fn shippedPaths(problems: *Problems, manifest: []const u8) std.mem.Allocator.Error!?[]const []const u8 {
     const a = problems.a;
     if (!std.unicode.utf8ValidateSlice(manifest)) {
@@ -625,7 +627,7 @@ pub fn shippedPaths(problems: *Problems, manifest: []const u8) std.mem.Allocator
             return null;
         },
     };
-    return parsed.paths;
+    return try allResolved(a, parsed.paths);
 }
 
 /// A package by its identity: the name and fingerprint its `build.zig.zon` gives, each where
@@ -1278,6 +1280,19 @@ test "the manifest's paths are the danger rules' scope, and a manifest Zig would
     var problems: Problems = .{ .a = arena.allocator() };
     const policy = (try readTest(&problems, "{}")).?;
     try std.testing.expect(policy.ships("src/a.zig") and policy.ships("build.zig") and !policy.ships("srcx/a.zig") and !policy.ships("bench/a.zig"));
+    // A path is the directory Zig resolves it to, however the manifest or `sources` writes it.
+    const written = (try read(&problems, .{ .config = "{\"sources\":[\"./src/\"]}", .glint = null, .manifest = ".{ .name = .fixture, .version = \"0.0.0\", .paths = .{ \"build.zig\", \"./src\", \"vendor/\" } }\n" })).?;
+    for ([_][]const u8{ "src/a.zig", "vendor/deep/x.zig" }) |path| {
+        try std.testing.expect(written.ships(path));
+        try std.testing.expectEqual(.report, (try written.forFile(problems.a, path)).level(.P007));
+    }
+    try std.testing.expect(!written.ships("vendored/x.zig") and !written.ships("bench/a.zig"));
+    try std.testing.expectEqual(.report, (try written.forFile(problems.a, "src/a.zig")).level(.P003));
+    // The package's whole directory, by either name Zig gives it.
+    for ([_][]const u8{ "", "." }) |whole| {
+        const all = (try read(&problems, .{ .config = "{}", .glint = null, .manifest = try problems.a.print(".{{ .name = .fixture, .version = \"0.0.0\", .paths = .{{\"{s}\"}} }}\n", .{whole}) })).?;
+        try std.testing.expect(all.ships("vendor/x.zig") and all.ships("build.zig"));
+    }
     for ([_][]const u8{ ".{ .paths = .{ \"src\" }", "\xff", ".{ .name = .x }" }) |manifest| {
         problems.list.clearRetainingCapacity();
         try std.testing.expectEqual(@as(?Policy, null), try read(&problems, .{ .config = "{}", .glint = null, .manifest = manifest }));

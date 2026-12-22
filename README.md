@@ -1134,7 +1134,9 @@ bay generate
 
 (`zig build generate` without bay.) It finds the package's caller under the repository's
 `.github/workflows` and writes it again where it is, or writes `.github/workflows/ci.yml` at
-the repository's top when there is none; a caller that is current is left as it is. A train
+the repository's top when there is none; where that file is the caller of another package of
+the repository, it writes one named for its own directory beside it (`ci-<directory>.yml`).
+A caller that is current is left as it is. A train
 (`bay --workspace release`) runs it after moving a member's pins.
 
 It writes the repository's `.gitattributes` beside it: every text file LF on every system

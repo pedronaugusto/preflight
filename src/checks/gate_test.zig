@@ -87,8 +87,29 @@ const Package = struct {
 
     /// The preflight program run in the package with `args`.
     fn preflight(p: *Package, args: []const []const u8) !seam.Ran {
+        return p.preflightIn(".", args);
+    }
+
+    /// The preflight program run in `directory`, another package of the repository.
+    fn preflightIn(p: *Package, directory: []const u8, args: []const []const u8) !seam.Ran {
         const program = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.preflight, p.arena.allocator());
-        return seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
+        var dir = try p.tmp.dir.openDir(std.testing.io, directory, .{});
+        defer dir.close(std.testing.io);
+        return seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = dir }, .environ_map = &p.env });
+    }
+
+    /// A second package of the repository, in `directory`, as the first is but with no caller.
+    fn beside(p: *Package, directory: []const u8) !void {
+        const a = p.arena.allocator();
+        for ([_][]const u8{ "build.zig.zon", "build.zig", "src/a.zig", "CHANGELOG.md" }) |path|
+            try p.write(try a.print("{s}/{s}", .{ directory, path }), try p.text(path));
+        try p.write(try a.print("{s}/ci/workflow.json", .{directory}), "{\"targets\":[\"x86_64-linux-gnu\"]}\n");
+        try p.git(&.{ "add", "-A" });
+        try p.git(&.{ "commit", "-q", "-m", "A package beside the first" });
+    }
+
+    fn text(p: *Package, path: []const u8) ![]const u8 {
+        return p.tmp.dir.readFileAlloc(std.testing.io, path, p.arena.allocator(), .limited(1 << 20));
     }
 };
 
@@ -161,6 +182,34 @@ test "lint refuses a stale caller before a push, not first at a release's gate, 
         std.debug.print("lint refused a current caller:\n{s}\n", .{current.stderr});
         return error.TestUnexpectedResult;
     }
+}
+
+test "a package of a repository whose ci.yml is another package's caller has its own made beside it" {
+    const p = try Package.init();
+    defer p.deinit();
+    try p.beside("b");
+    const first = try p.text(".github/workflows/ci.yml");
+    // Made, then found by its gate's directory and made again in the same file.
+    for (0..2) |_| {
+        const generated = try p.preflightIn("b", &.{"generate"});
+        if (generated.term != .exited or generated.term.exited != 0) std.debug.print("{s}\n", .{generated.stderr});
+        try std.testing.expect(generated.term == .exited and generated.term.exited == 0);
+        try std.testing.expect(std.mem.find(u8, generated.stderr, "generate: .github/workflows/ci-b.yml is current") != null);
+        try std.testing.expectEqualStrings(first, try p.text(".github/workflows/ci.yml"));
+    }
+    const own = try p.text(".github/workflows/ci-b.yml");
+    try std.testing.expect(std.mem.find(u8, own, "      working-directory: \"b\"\n") != null);
+    // Its runs are its own: neither package's cancels the other's.
+    try std.testing.expect(std.mem.find(u8, own, "\n  group: ci-b-${{") != null);
+    try std.testing.expect(std.mem.find(u8, first, "\n  group: ci-${{") != null);
+    // The first package's caller, taken for the second's name, is never written over.
+    try p.git(&.{ "mv", ".github/workflows/ci.yml", ".github/workflows/ci-c.yml" });
+    try p.write(".github/workflows/ci.yml", own);
+    try p.tmp.dir.deleteFile(std.testing.io, ".github/workflows/ci-b.yml");
+    try p.beside("c");
+    const taken = try p.preflightIn("c", &.{"generate"});
+    try std.testing.expect(taken.term == .exited and taken.term.exited == 1);
+    try std.testing.expect(std.mem.find(u8, taken.stderr, ".github/workflows/ci.yml and .github/workflows/ci-c.yml are each another package's caller") != null);
 }
 
 test "the gate changes nothing in the package: a key it refuses stays as written" {

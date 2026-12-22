@@ -39,6 +39,76 @@ fn must(c: *src.Context, args: []const []const u8) ![]const u8 {
 /// generated for when not the package's.
 const Caller = struct { name: []const u8, top: []const u8, directory: []const u8, gate: []const u8 = ".", config: []const u8 = "ci/workflow.json", working_directory: ?[]const u8 = null };
 
+/// A workflow `generate` made: its file's name, what its first line says of it and the
+/// directory its gate runs in.
+const Generated = struct { name: []const u8, planned: workflow.Planned, gate: []const u8 };
+
+/// Every workflow under `top`'s `.github/workflows` that is one `generate` made, for any package
+/// of the repository, by name.
+fn generatedCallers(c: *src.Context, top: []const u8) ![]const Generated {
+    var generated: std.ArrayList(Generated) = .empty;
+    const folder = try std.Io.Dir.path.join(c.a, &.{ top, ".github", "workflows" });
+    var dir = std.Io.Dir.cwd().openDir(c.io, folder, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer dir.close(c.io);
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        if (entry.kind != .file or !(std.mem.endsWith(u8, entry.name, ".yml") or std.mem.endsWith(u8, entry.name, ".yaml"))) continue;
+        const text = try seam.document(c.io, dir, entry.name, c.a, .source);
+        const planned = workflow.planned(text) orelse continue;
+        try generated.append(c.a, .{ .name = try c.a.dupe(u8, entry.name), .planned = planned, .gate = gateOf(text) orelse continue });
+    }
+    std.mem.sort(Generated, generated.items, {}, struct {
+        fn before(_: void, l: Generated, r: Generated) bool {
+            return std.mem.lessThan(u8, l.name, r.name);
+        }
+    }.before);
+    return generated.items;
+}
+
+/// Whether `each` was planned to run in a directory inside the package at `directory`.
+fn plannedFrom(directory: []const u8, each: Generated) bool {
+    const elsewhere = each.planned.working_directory orelse return false;
+    if (std.mem.eql(u8, directory, ".")) return true;
+    return elsewhere.len > directory.len and std.mem.startsWith(u8, elsewhere, directory) and elsewhere[directory.len] == '/';
+}
+
+/// Whether `each`, a workflow `generate` made under `top`, is the caller of a package of the
+/// repository: its gate runs in a directory planned for it (`--working-directory`), or in one
+/// that holds a package. One whose directory was changed by hand is no package's.
+fn ofPackage(c: *src.Context, top: []const u8, each: Generated) !bool {
+    if (each.planned.working_directory != null) return true;
+    std.Io.Dir.cwd().access(c.io, try std.Io.Dir.path.join(c.a, &.{ top, each.gate, "build.zig.zon" }), .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    return true;
+}
+
+/// The file the package at `directory`, with no caller whose gate runs in `gate`, has one made
+/// in: `ci.yml`, or, where that is another package's caller, a file named for `gate`. One that
+/// is another package's caller too is refused by name: nothing writes over a package's caller
+/// but its own `generate`.
+fn freshName(c: *src.Context, top: []const u8, directory: []const u8, gate: []const u8) ![]const u8 {
+    const named = if (std.mem.eql(u8, gate, ".")) try c.a.dupe(u8, "top") else try c.a.dupe(u8, gate);
+    for (named) |*byte| switch (byte.*) {
+        'a'...'z', 'A'...'Z', '0'...'9', '-', '_', '.' => {},
+        else => byte.* = '-',
+    };
+    const names = [_][]const u8{ "ci.yml", try c.a.print("ci-{s}.yml", .{named}) };
+    const generated = try generatedCallers(c, top);
+    next: for (names) |name| {
+        for (generated) |each| {
+            if (std.mem.eql(u8, each.name, name) and !std.mem.eql(u8, each.gate, gate) and !plannedFrom(directory, each) and try ofPackage(c, top, each)) continue :next;
+        }
+        return name;
+    }
+    c.fail("generate: .github/workflows/{s} and .github/workflows/{s} are each another package's caller: rename one, and generate it again in its package's directory", .{ names[0], names[1] });
+    return error.CallerRefused;
+}
+
 /// The workflow file under the repository's `.github/workflows` that is this package's
 /// caller: the one whose gate runs in `working_directory`, given; else the one whose gate
 /// runs in the package's directory; else the one generated workflow planned to run in a
@@ -48,29 +118,12 @@ fn findCaller(c: *src.Context, working_directory: ?[]const u8) !?Caller {
     const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
     const prefix = std.mem.trimEnd(u8, try must(c, &.{ "rev-parse", "--show-prefix" }), "/");
     const directory = if (prefix.len == 0) "." else prefix;
-    const Found = struct { name: []const u8, planned: workflow.Planned, gate: []const u8 };
-    var generated: std.ArrayList(Found) = .empty;
-    const folder = try std.Io.Dir.path.join(c.a, &.{ top, ".github", "workflows" });
-    if (std.Io.Dir.cwd().openDir(c.io, folder, .{ .iterate = true })) |opened| {
-        var dir = opened;
-        defer dir.close(c.io);
-        var entries = dir.iterate();
-        while (try entries.next(c.io)) |entry| {
-            if (entry.kind != .file or !(std.mem.endsWith(u8, entry.name, ".yml") or std.mem.endsWith(u8, entry.name, ".yaml"))) continue;
-            const text = try seam.document(c.io, dir, entry.name, c.a, .source);
-            const planned = workflow.planned(text) orelse continue;
-            try generated.append(c.a, .{ .name = try c.a.dupe(u8, entry.name), .planned = planned, .gate = gateOf(text) orelse continue });
-        }
-    } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => return err,
-    }
-    var found: std.ArrayList(Found) = .empty;
-    for (generated.items) |each| if (std.mem.eql(u8, each.gate, working_directory orelse directory)) try found.append(c.a, each);
+    const generated = try generatedCallers(c, top);
+    var found: std.ArrayList(Generated) = .empty;
+    for (generated) |each| if (std.mem.eql(u8, each.gate, working_directory orelse directory)) try found.append(c.a, each);
     // A package whose gate runs in a directory of its own, planned so from the package.
-    if (found.items.len == 0 and working_directory == null) for (generated.items) |each| {
-        const elsewhere = each.planned.working_directory orelse continue;
-        if (std.mem.eql(u8, directory, ".") or std.mem.startsWith(u8, elsewhere, try c.a.print("{s}/", .{directory}))) try found.append(c.a, each);
+    if (found.items.len == 0 and working_directory == null) for (generated) |each| {
+        if (plannedFrom(directory, each)) try found.append(c.a, each);
     };
     if (found.items.len == 1) {
         const one = found.items[0];
@@ -369,14 +422,15 @@ pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
 pub const Request = struct { working_directory: ?[]const u8 = null, config: ?[]const u8 = null, own: bool = false, manifest: []const u8 = "build.zig.zon", drops: []const []const u8 = &.{}, releases: []const u8 = held_toolchain.releases };
 
 /// `generate`: the package's caller made again where it is, or, when it has none, made at
-/// `.github/workflows/ci.yml` at the repository's top, its jobs run in the package's
-/// directory (or the request's). Writes nothing when it is current; returns its path from the top.
+/// `.github/workflows/ci.yml` at the repository's top, or beside another package's caller there
+/// (`freshName`), its jobs run in the package's directory (or the request's). Writes nothing when it is current; returns its path from the top.
 pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     var found = (try findCaller(c, request.working_directory)) orelse fresh: {
         const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
         const prefix = std.mem.trimEnd(u8, try must(c, &.{ "rev-parse", "--show-prefix" }), "/");
         const directory = if (prefix.len == 0) "." else prefix;
-        break :fresh Caller{ .name = "ci.yml", .top = top, .directory = directory, .gate = request.working_directory orelse directory, .working_directory = request.working_directory };
+        const gate = request.working_directory orelse directory;
+        break :fresh Caller{ .name = try freshName(c, top, directory, gate), .top = top, .directory = directory, .gate = gate, .working_directory = request.working_directory };
     };
     if (request.config) |given| found.config = given;
     var top = try std.Io.Dir.cwd().openDir(c.io, found.top, .{});

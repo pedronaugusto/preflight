@@ -35,7 +35,7 @@ concurrency:
   # Every push runs on its own commit, so each commit gets its status; a newer
   # update of a pull request replaces the run of the older; a dispatched or scheduled
   # run queues per ref and tier.
-  group: ci-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || inputs.tier) }}
+  group: @GROUP@-${{ github.event_name == 'push' && format('push-{0}', github.sha) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.event_name == 'schedule' && (github.event.schedule == '@WEEKLY@' && 'ci' || 'nightly') || inputs.tier) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # Every job of the gate names read-only permissions of its own, within these.
 permissions:

@@ -24,6 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `preflight compiled pack` carries links as links, so a suite compiled apart finds a versioned shared library by the name its test programs load; a link that leads out of the packed directory is left out, and the pack says so.
 - `binary`'s patterns mean in the `.gitattributes` `generate` makes what they mean from the package's directory, wherever the package is: one with no slash matches at any depth below it (`sample/**/*.bin`), and one that starts with a slash there alone.
 - `preflight fetch` prunes a store restored from another key in a repository that holds a `build.zig.zon` Zig cannot read, a test's broken manifest: the file is named and passed over. It failed the fetch, naming no file.
+- `generate` in a second package of a repository keeps the first's caller: where `.github/workflows/ci.yml` is another package's, it makes `ci-<directory>.yml` beside it, and refuses by name a file that is another package's too. It wrote over the first package's caller. Each caller's concurrency group takes its file's name, so two packages' runs neither cancel nor queue each other.
 
 ## [0.23.4] - 2026-12-22
 

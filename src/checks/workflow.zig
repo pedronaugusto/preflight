@@ -326,8 +326,8 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
     // Zig master's job runs the Linux Debug suite: a package that runs on no x86_64 Linux turns
     // it off. Every other caller says nothing of it.
     const master = if (matrix.supports(config, "linux")) "" else "\n      master: false";
-    const tokens = [_][]const u8{ "@WORKFLOW@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@", "@MASTER@", "@PAGES@" };
-    const values = [_][]const u8{ workflow, gate, zig, ref, directory_json, try nightly(a, seed), week, matrices.written(), try heldGit(a, config), held_toolchain, master, site };
+    const tokens = [_][]const u8{ "@WORKFLOW@", "@GROUP@", "@GATE@", "@ZIG@", "@PIN@", "@DIRECTORY@", "@NIGHTLY@", "@WEEKLY@", "@MATRICES@", "@HELD_GIT@", "@HELD_TOOLCHAIN@", "@MASTER@", "@PAGES@" };
+    const values = [_][]const u8{ workflow, group(workflow), gate, zig, ref, directory_json, try nightly(a, seed), week, matrices.written(), try heldGit(a, config), held_toolchain, master, site };
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
     var offset: usize = 0;
@@ -347,6 +347,19 @@ fn renderAllocating(a: std.mem.Allocator, config: src.Value, pin: Pin, directory
         }
     }
     return text.toOwnedSlice();
+}
+
+/// The name a caller's concurrency group starts with, by its first line's `workflow`: its file's,
+/// so the callers of two packages of one repository never cancel or queue each other's runs.
+fn group(workflow: []const u8) []const u8 {
+    const usual = std.Io.Dir.path.stem(default_path);
+    var words = std.mem.tokenizeScalar(u8, workflow, ' ');
+    while (words.next()) |word| if (std.mem.eql(u8, word, "--workflow")) {
+        const name = std.Io.Dir.path.stem(words.next() orelse return usual);
+        for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_' and byte != '.') return usual;
+        return if (name.len == 0) usual else name;
+    };
+    return usual;
 }
 
 /// What a caller whose package publishes a site (`matrix.publishesPages`) adds after its gate's
@@ -447,6 +460,12 @@ pub fn write(c: src.Context, path: []const u8, text: []const u8) !void {
     var writer = file.writer(c.io, &buffer);
     try writer.interface.writeAll(text);
     try writer.interface.flush();
+}
+
+test "each caller of a repository has a concurrency group of its own, by its file" {
+    try std.testing.expectEqualStrings("ci", group("ci/workflow.json: bay generate"));
+    try std.testing.expectEqualStrings("ci-b", group("ci/workflow.json: bay generate -- --workflow .github/workflows/ci-b.yml"));
+    try std.testing.expectEqualStrings("ci", group("ci/workflow.json: bay generate -- --workflow .github/workflows/a'b.yml"));
 }
 
 test "caller generation validates pins and output paths before replacing files" {

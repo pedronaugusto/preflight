@@ -2886,6 +2886,42 @@ test "a path the run gives the tests (--preflight-env) is in their environment, 
     }
 }
 
+test "the count after a run names each test that skipped itself, in one process and from workers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
+        \\test "runs" {}
+        \\test "needs a GPU" { return error.SkipZigTest; }
+        \\test "runs too" {}
+        \\test "needs root" { return error.SkipZigTest; }
+        \\
+    });
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } }) |args| {
+        const ran = try buildFixture(a, tmp.dir, args);
+        if (!command.succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(command.succeeded(ran));
+        const said = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-counts/summary.txt", a);
+        errdefer std.debug.print("{s}\n", .{said});
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, said, "preflight: skipped: "));
+        for ([_][]const u8{ "sample.test.needs a GPU", "sample.test.needs root" }) |skipped| try std.testing.expect(std.mem.find(u8, said, try a.print("preflight: skipped: {s} (", .{skipped})) != null);
+    }
+    // Each shard names its own.
+    var env = try std.testing.environ.createMap(a);
+    var named: usize = 0;
+    for ([_][]const u8{ "1/2", "2/2" }) |shard| {
+        try env.put("PREFLIGHT_SHARD", shard);
+        const ran = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        if (!command.succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(command.succeeded(ran));
+        named += std.mem.count(u8, try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-counts/summary.txt", a), "preflight: skipped: ");
+    }
+    try std.testing.expectEqual(@as(usize, 2), named);
+}
+
 /// A sample whose tests start a program the build compiled, found by the path the run gives
 /// them (`--preflight-env`, relic's helpers), and a run of another program that starts it, by the
 /// path the build puts in its arguments.

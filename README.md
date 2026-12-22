@@ -321,8 +321,9 @@ many its shard selects (`preflight-counts/` in the build's cache), and a run who
 binary holds no test fails by name, unless a filter left it none: its tests are in
 modules it imports, which Zig never runs, or it has none. A passing run prints
 nothing; the gate and a hosted job print the counts per root
-(`preflight: tests per root: src/tests.zig 412 (test)`). Portable tests are counted
-the same way where they replay.
+(`preflight: tests per root: src/tests.zig 412 (test)`), and under them each test that skipped
+itself (`error.SkipZigTest`), by name (`preflight: skipped: tests.test.needs a GPU (test)`).
+Portable tests are counted, and those that skip named, the same way where they replay.
 
 `build.zig.zon`'s `.paths` ships exactly what a fetched package needs: `build.zig`,
 `build.zig.zon`, the source roots, `LICENSE`, `README.md` and `CHANGELOG.md`.

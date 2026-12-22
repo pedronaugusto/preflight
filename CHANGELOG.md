@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The counts of tests per root name each test that skipped itself, in the gate's output, a hosted job's log and its summary; a replayed run names them too. A run gave their number alone.
+
 ### Fixed
 
 - C compiled apart from the module that holds it (a cross check's, a shared compile's) is given libc, or libc++, only where every compile that holds the module links it: its own `link_libc`, that of a module it is compiled with, or of a library it links. A public module whose C includes `<stdlib.h>` and that never asks for libc fails the check, as it fails the package that depends on it. It was given libc wherever one compile had it, so the check passed. A C library that has libc only through a library it links compiles with it.

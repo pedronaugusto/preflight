@@ -40,19 +40,20 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
                 return null;
             }
             so_far.selected += record.selected;
+            so_far.skipped = try std.mem.concat(c.a, []const u8, &.{ so_far.skipped, record.skipped });
         } else sum = record;
     }
     return sum;
 }
 
 /// The runner's record, as `timings.Count` writes it.
-const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "" };
+const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "", skipped: []const []const u8 = &.{} };
 
 /// Reads the record of each of `names` in the directory `records`, of the shard `shard`
 /// names (`2/5`, or empty for all of the tests). A missing record is a run that never
 /// reached preflight's runner, and a binary that holds no test, unfiltered, has its tests in
-/// modules it imports, which Zig never runs, or none: both fail by name. The counts go to
-/// `summary`, given, else `summary_name` beside the records, either way.
+/// modules it imports, which Zig never runs, or none: both fail by name. The counts, and the
+/// name of each test that skipped itself, a line each, go to `summary`, given, else `summary_name` beside the records, either way.
 pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, shard: []const u8, parts: []const usize, summary: ?[]const u8) !void {
     if (parts.len != 0 and parts.len != names.len) {
         c.fail("counts: {d} part counts for {d} records: each `--expect` takes its `--parts`", .{ parts.len, names.len });
@@ -64,6 +65,7 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
     defer dir.close(c.io);
     var line: std.Io.Writer.Allocating = .init(c.a);
     try line.writer.writeAll("preflight: tests per root:");
+    var skipped: std.Io.Writer.Allocating = .init(c.a);
     for (names, 0..) |name, i| {
         const record = try whole(c, dir, name, part, if (parts.len == 0) 1 else parts[i]) orelse continue;
         if (record.tests == 0 and !record.filtered)
@@ -71,8 +73,10 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
         try line.writer.print("{s} {s} {d}", .{ if (i == 0) "" else ",", record.root, record.selected });
         if (record.selected != record.tests) try line.writer.print(" of {d}", .{record.tests});
         try line.writer.print(" ({s})", .{record.artifact});
+        for (record.skipped) |test_name| try skipped.writer.print("preflight: skipped: {s} ({s})\n", .{ test_name, record.artifact });
     }
     try line.writer.writeByte('\n');
+    try line.writer.writeAll(skipped.written());
     if (summary) |path| {
         if (std.Io.Dir.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(c.io, parent);
         try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = line.written() });
@@ -102,6 +106,30 @@ test "the counts name each root, and fail a missing record and a binary with no 
     try std.testing.expectEqual(@as(usize, 2), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/empty.zig (empty): the binary holds no test") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "gone-macos-Debug: no count of its tests") != null);
+}
+
+test "the counts name each test that skipped itself, by the binary that holds it, those of each of its parts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    for ([_][]const u8{ "root.test.needs a GPU", "root.test.needs root" }, 1..) |name, index| try tmp.dir.writeFile(io, .{
+        .sub_path = try a.print("tests-macos-Debug-all-{d}of2.json", .{index}),
+        .data = try a.print("{{\"root\":\"src/root.zig\",\"artifact\":\"tests\",\"filtered\":false,\"tests\":3,\"selected\":{d},\"skipped\":[\"{s}\"]}}", .{ index, name }),
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "other-macos-Debug-all.json", .data = "{\"root\":\"src/other.zig\",\"artifact\":\"other\",\"filtered\":false,\"tests\":1,\"selected\":1,\"skipped\":[]}" });
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    try check(&c, try tmp.dir.realPathFileAlloc(io, ".", a), &.{ "tests-macos-Debug", "other-macos-Debug" }, "", &.{ 2, 1 }, null);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings(
+        \\preflight: tests per root: src/root.zig 3 (tests), src/other.zig 1 (other)
+        \\preflight: skipped: root.test.needs a GPU (tests)
+        \\preflight: skipped: root.test.needs root (tests)
+        \\
+    , try tmp.dir.readFileAlloc(io, summary_name, a, .limited(1024)));
 }
 
 test "the counts go to the file the gate names, wherever the records are" {

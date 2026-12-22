@@ -21,7 +21,8 @@ pub const Shard = struct {
 
 /// What a run's binary holds, as the runner tells it to the build: its root, the artifact
 /// that compiles it, whether the compiler kept only the tests a filter names, how many tests
-/// the binary holds, and how many of them the run's shard selects.
+/// the binary holds, how many of them the run's shard selects, and the names of those that
+/// skipped themselves (`error.SkipZigTest`), once the run is over.
 pub const Count = struct {
     root: []const u8,
     artifact: []const u8,
@@ -29,18 +30,18 @@ pub const Count = struct {
     tests: usize,
     selected: usize,
     shard: []const u8 = "",
+    skipped: []const []const u8 = &.{},
 };
 
-/// What `count` fails with: reading the environment, the records' directory or file, or memory.
-pub const CountError = std.process.Environ.CreateMapError || std.Io.Dir.CreateDirPathError || std.Io.Dir.WriteFileError || std.Io.Writer.Error || std.mem.Allocator.Error;
+/// What `count` fails with: the records' directory or file, or memory.
+pub const CountError = std.Io.Dir.CreateDirPathError || std.Io.Dir.WriteFileError || std.Io.Writer.Error || std.mem.Allocator.Error;
 
-/// Writes `record` to `<stem>-<shard part>.json`, in place of an earlier run's: the build's
+/// Writes `record`, of the run's `shard`, to `<stem>-<shard part>.json`, in place of an earlier run's: the build's
 /// count of the run's tests reads it after the run. A run that is one of its job's parts
 /// (`part`, `2/4`; empty for the whole) writes `<stem>-<shard part>-2of4.json`, beside its
 /// fellows': the parts of one binary run at once.
-pub fn count(io: std.Io, environ: std.process.Environ, stem: []const u8, part: []const u8, record: Count) CountError!void {
+pub fn count(io: std.Io, shard: Shard, stem: []const u8, part: []const u8, record: Count) CountError!void {
     const a = std.heap.page_allocator;
-    const shard = try Shard.read(a, environ);
     const path = if (part.len == 0)
         try a.print("{s}-{s}.json", .{ stem, shard.part })
     else

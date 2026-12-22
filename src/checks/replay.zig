@@ -393,7 +393,10 @@ const Session = struct {
         session.tally.tests += 1;
         switch (results.flags.status) {
             .pass => {},
-            .skip => session.tally.skipped += 1,
+            .skip => {
+                session.tally.skipped += 1;
+                c.report("preflight: {s}: '{s}' skipped\n", .{ session.spec.name, name });
+            },
             .fail => {
                 session.passed = false;
                 c.report("preflight: {s}: '{s}' failed\n", .{ session.spec.name, name });

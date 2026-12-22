@@ -764,6 +764,7 @@ fn serve(init: std.process.Init.Minimal) !void {
     // Read before any test runs: on Windows the tests' environment is the process's own, which
     // the runner takes preflight's controls out of then (`testsEnviron`).
     timed = .read(init.environ);
+    run_shard = try .read(std.heap.page_allocator, init.environ);
     defer timed.close(io);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     while (true) {
@@ -771,6 +772,7 @@ fn serve(init: std.process.Init.Minimal) !void {
         switch (header.tag) {
             .exit => {
                 Coverage.write();
+                if (skipped_tests.items.len != 0) try counted();
                 if (dispatcher) |d| {
                     const ending = d.finish();
                     try forward(passed_output.items);
@@ -785,7 +787,7 @@ fn serve(init: std.process.Init.Minimal) !void {
             .query_test_metadata => {
                 try metadata(&server);
                 // A worker's tests are its dispatcher's, which counts them.
-                if (worker_token == null) try counted(init);
+                if (worker_token == null) try counted();
                 if (dispatching()) dispatcher = try startDispatch(init);
             },
             .run_test => if (dispatcher) |d| try answer(&server, d) else try runTest(&server, init),
@@ -1497,12 +1499,28 @@ var records: ?[]const u8 = null;
 var part: []const u8 = "";
 
 /// The count of this binary's tests, for the build's count of its tests per root: written
-/// when the build asks which tests there are, so a run that starts writes it.
-fn counted(init: std.process.Init.Minimal) !void {
+/// when the build asks which tests there are, so a run that starts writes it, and again as it
+/// ends where a test skipped itself, naming each.
+fn counted() !void {
     const directory = records orelse return;
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const stem = std.mem.print(&buffer, "{s}/{s}", .{ directory, options.counts }) catch return error.NameTooLong;
-    try timings.count(io, init.environ, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len });
+    try timings.count(io, run_shard, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len, .skipped = skipped_tests.items });
+}
+
+/// This run's shard, read before any test runs, as `timed` is.
+var run_shard: timings.Shard = .{ .name = "", .part = "all" };
+
+/// The names of the tests that skipped themselves, in this process or in its workers.
+var skipped_tests: std.ArrayList([]const u8) = .empty;
+
+/// Keeps the name of the test at `index` where it skipped itself. A fuzzing build skips the tests
+/// that fuzz nothing, which its unfuzzed one runs: those are left out.
+fn noteSkipped(index: u32, status: std.zig.Server.Message.TestResults.Status) !void {
+    if (status != .skip or worker_token != null) return;
+    const name = builtin.test_functions[order[index]].name;
+    if (options.fuzz_only and !fuzzTest(name)) return;
+    try skipped_tests.append(std.heap.page_allocator, name);
 }
 
 /// This process's progress file, which a hosted job prints as it lands (`timings.Progress`), and
@@ -1562,6 +1580,7 @@ fn answer(server: *std.zig.Server, d: *dispatch.Dispatch) !void {
     const index = try server.receiveBody_u32();
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
+    try noteSkipped(index, result.flags.status);
     if (reported(result.flags)) {
         try forward(result.output);
         try Supervisor.awaitRead();
@@ -1649,6 +1668,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
         .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), errors.load(.monotonic)),
         .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), leaks),
     };
+    try noteSkipped(index, status);
     if (worker_token == null and reported(flags)) try Supervisor.awaitRead();
     try server.serveTestResults(.{ .index = index, .flags = flags });
 }
@@ -1693,7 +1713,8 @@ fn traceLeaks(test_fn: std.lang.TestFn, init: std.process.Init.Minimal) void {
 }
 
 fn terminal(init: std.process.Init.Minimal) !void {
-    try counted(init);
+    run_shard = try .read(std.heap.page_allocator, init.environ);
+    try counted();
     var failures: usize = 0;
     for (order) |index| {
         const test_fn = builtin.test_functions[index];

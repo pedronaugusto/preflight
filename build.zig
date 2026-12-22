@@ -116,6 +116,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the semantic check compiles each C source of a target once, in Debug, and none beside a check that does" },
     .{ .part = 6, .name = "the cross check gives a module's C libc where every compile of the module links it: a public module's own compile does only where the module says so" },
     .{ .part = 6, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
+    .{ .part = 3, .name = "the count after a run names each test that skipped itself, in one process and from workers" },
     .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
     .{ .part = 3, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" },
     .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },

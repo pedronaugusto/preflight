@@ -25,6 +25,7 @@ const strand = @import("strand");
 const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
 const cpu = @import("cpu.zig");
+const kindOf = @import("freebsd/tree.zig").kindOf;
 const Machine = @import("qemu.zig").Machine;
 const Ending = @import("ending.zig").Ending;
 
@@ -82,7 +83,7 @@ pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
     defer modules.close(io);
     var files = modules.iterate();
     while (try files.next(io)) |file| {
-        if (file.kind != .file) continue;
+        if (try kindOf(io, modules, file) != .file) continue;
         const data = try seam.file(io, modules, file.name, gpa, .part);
         try root.add(.{ .name = try gpa.print("boot/kernel/{s}", .{file.name}), .kind = .file, .mode = 0o555, .data = data });
     }

@@ -47,7 +47,7 @@ fn copyUnder(io: Io, gpa: std.mem.Allocator, source: Io.Dir, target: Io.Dir, und
 
 /// The kind of `entry` of `dir`: the listing's, or lstat's where the listing names none. A
 /// link is a link, never what it names.
-fn kindOf(io: Io, dir: Io.Dir, entry: Io.Dir.Entry) !Io.File.Kind {
+pub fn kindOf(io: Io, dir: Io.Dir, entry: Io.Dir.Entry) !Io.File.Kind {
     if (entry.kind != .unknown) return entry.kind;
     return (try dir.statFile(io, entry.name, .{ .follow_symlinks = false })).kind;
 }

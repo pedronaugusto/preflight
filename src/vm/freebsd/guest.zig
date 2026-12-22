@@ -362,7 +362,7 @@ fn bindAround(io: Io, gpa: std.mem.Allocator, place: Place, scratch: []const [:0
         const child: Place = .{ .path = try std.fs.path.join(gpa, &.{ place.path, found.name }), .resolved = try std.fs.path.join(gpa, &.{ place.resolved, found.name }) };
         // The scratch itself is the machine's memory, which `mountScratch` makes.
         if (isScratch(child.path, scratch)) continue;
-        switch (found.kind) {
+        switch (try tree.kindOf(io, dir, found)) {
             .directory => try bindAround(io, gpa, child, scratch, owner, split),
             .file => try bindFile(io, gpa, child.path, child.resolved),
             .sym_link => {
@@ -403,7 +403,7 @@ fn copyBack(io: Io, host: Io.Dir, split: *const Splits) !void {
         var entries = made.iterate();
         while (try entries.next(io)) |found| {
             if (each.names.contains(found.name)) continue;
-            carry(io, made, to, found.name, found.kind, 0) catch |err| {
+            carry(io, made, to, found, 0) catch |err| {
                 say("carrying {s}/{s} to the host's {s}: {t}", .{ path, found.name, each.resolved, err });
                 return error.CopyBack;
             };
@@ -411,9 +411,10 @@ fn copyBack(io: Io, host: Io.Dir, split: *const Splits) !void {
     }
 }
 
-/// Copies the entry `name` of `from` to `to`, `depth` directories below the split directory.
-fn carry(io: Io, from: Io.Dir, to: Io.Dir, name: []const u8, kind: Io.File.Kind, depth: usize) !void {
-    switch (kind) {
+/// Copies `entry` of `from` to `to`, `depth` directories below the split directory.
+fn carry(io: Io, from: Io.Dir, to: Io.Dir, entry: Io.Dir.Entry, depth: usize) !void {
+    const name = entry.name;
+    switch (try tree.kindOf(io, from, entry)) {
         .file => try from.copyFile(name, to, name, io, .{}),
         .directory => {
             to.createDir(io, name, .default_dir) catch |err| switch (err) {
@@ -425,7 +426,7 @@ fn carry(io: Io, from: Io.Dir, to: Io.Dir, name: []const u8, kind: Io.File.Kind,
             var inner_to = try to.openDir(io, name, .{});
             defer inner_to.close(io);
             var entries = inner.iterate();
-            while (try entries.next(io)) |found| try carry(io, inner, inner_to, found.name, found.kind, depth + 1);
+            while (try entries.next(io)) |found| try carry(io, inner, inner_to, found, depth + 1);
         },
         .sym_link => {
             var buffer: [Io.Dir.max_path_bytes]u8 = undefined;

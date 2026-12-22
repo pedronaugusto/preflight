@@ -24,6 +24,7 @@ const seam = @import("input.zig");
 const gzip = @import("gzip.zig");
 const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
+const kindOf = @import("freebsd/tree.zig").kindOf;
 const Machine = @import("qemu.zig").Machine;
 const Ending = @import("ending.zig").Ending;
 
@@ -531,7 +532,7 @@ fn installIn(io: Io, gpa: std.mem.Allocator, paths: InstallPaths, packages: []co
     defer keys.close(io);
     var key_files = keys.iterate();
     while (try key_files.next(io)) |key| {
-        if (key.kind != .file) continue;
+        if (try kindOf(io, keys, key) != .file) continue;
         const data = try seam.file(io, keys, key.name, gpa, .text);
         try run_dir.writeFile(io, .{ .sub_path = try gpa.print("root/etc/apk/keys/{s}", .{key.name}), .data = data });
     }

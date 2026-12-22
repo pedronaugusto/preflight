@@ -54,6 +54,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A program run on a test machine reaches what its arguments name in `.zig-cache/tmp` (`b.addTempFiles()`, `b.tmpPath()`, the outputs of a run with a dependency file): the machine's memory was mounted over them, so an input was not found there, and what the program wrote to one never reached the host.
 - An x86_64 FreeBSD machine that ends before it starts its program is reported by its console and its cause alone: a thread waiting to forward the input still read the run's deadline once the run was over, and could end preflight-vm before it had named them.
 - An x86_64 FreeBSD machine that does not boot for a test run is stopped after 50 seconds and its console shown: its deadline of 180 was past the minute Zig's build waits for a test binary's answer, which ended the run with no word of the machine. A run that is not of tests keeps the 180.
+- The FreeBSD machine binds every file and directory of the run's directory, and the machines' images hold every kernel module and apk key, where the host's file system lists its entries without their kinds (XFS made without `ftype`): each such entry was left out, unsaid.
 
 ## [0.23.4] - 2026-12-22
 

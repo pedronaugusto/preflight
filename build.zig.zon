@@ -6,14 +6,14 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.9.1#0717910c4c7ea10ea916ad25d27c28114d83dcee",
-            .hash = "glint-0.9.1-3jcpofyAGgA_mmq3dfIwDhjXnodxUIX8Ez0Zw_a7Uv8e",
+            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.9.3#7662f41f7d255536ea636a6677770246717738af",
+            .hash = "glint-0.9.3-3jcpoZXPGgD2WsZsvKQDw5kggXEvTyXebcLudOY9CbCV",
             .lazy = true,
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.0#a405d2e188dd97fa06bf5ec8a44a29ff1dfb0876",
-            .hash = "gantry-0.5.0-1iNrkZwPDgBJjPX0Y5ux_5cYA-AIcXeWlbN9UKqzUDfu",
+            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.2#78acdd9725ab1194ff837295c9f5e22e871a3cc6",
+            .hash = "gantry-0.5.2-1iNrkX-xDgAL1dzbUUEyW6I5MZxYlE-qmgbTWlXnRgPE",
             .lazy = true,
         },
 
@@ -110,14 +110,14 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.3.2#e900f78adc16a8102d485347d9162c39de6949a3",
-            .hash = "bay-0.3.2-uwJ5ZwbZEQC0E3kkBGBJ5F6zKjNkNeXaMf2j-89QH1mN",
+            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.4.0#3f3d0aeb590fdd6ae67e0f4d77962e9f3c0738b6",
+            .hash = "bay-0.4.0-uwJ5Z1IbEgC3RxQIwLW4lIKmu5AeJCcQ5tolBcXaXvSS",
             .lazy = true,
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.1#45d8faea58d7a5c1b94367dd075007ec50bc02f1",
-            .hash = "ensign-0.4.1-6eMTDzO-BQCAFlVHXFEpPg2KC6_871srsftzdW34kbQc",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.2#ab4bff331e9de7793e88ffb994357110c1526376",
+            .hash = "ensign-0.4.2-6eMTDybABQDqcoxem_cOyWsedvvCv9bh2jbskj6ItdyF",
             .lazy = true,
         },
         // The child processes preflight runs: conduit's Child kills the tree it started, waits
@@ -128,11 +128,10 @@
             .lazy = true,
         },
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and
-        // convert each number from its digits. Pinned at its land/strand-train commit, which the
-        // train moves onto strand's version commit.
+        // convert each number from its digits.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.0#365a9ad7fcb81ef904dc4be2d8e84e3b69bc6766",
-            .hash = "strand-0.16.0-8LNWVkFxJwAp0syZC7LcgCimDTBisxYJ5K2rTmOe0WQp",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
+            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
             .lazy = true,
         },
 
@@ -141,21 +140,19 @@
             .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
         },
         .almanac = .{
-            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.0#5a1d37178fd92285239255fcc5732e3092ec1648",
-            .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
+            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.1#540c474041e3afbeba21dffe5b136056b435e960",
+            .hash = "almanac-0.1.1-sQeSOUaGCgA4V_t2vKO005iL4P9BT7VdnXfUPK6L5wCr",
         },
         // The machines' gzip (vm/gzip.zig) and FreeBSD's image layer (vm/freebsd.zig): the family's
-        // codecs. Ahead of the warp bay and hold pin, whose xz decoder can stop at overlapping memory:
-        // bay builds the graph with the newest commit pinned, this one. Lazy, fetched by a build
-        // that boots a machine and by preflight's own.
+        // codecs. Lazy, fetched by a build that boots a machine and by preflight's own.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f1411177677ec7a239fdf75f4047818c47642d8c",
-            .hash = "warp-0.5.1-JASxFfyOMQDJ44tlaSHKGqzZWTvSWSE5o92S8FRsdjG1",
+            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.2#76c7f7cd3dfce48b7b79a1df5988e02869b8bf7e",
+            .hash = "warp-0.5.2-JASxFb6WMQAYYeKqbndg4FWu-FBn7U3S6PeXc5d5euXT",
             .lazy = true,
         },
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.2#5dd975d22140014d123e1394852889527b8526b4",
-            .hash = "hold-0.2.2-jtBieh8vBgA0BUsv94KsTf3quo07VRj68e1glZ8zwaPc",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.3#352f1134bb2cc562b6f020240c2b5f9662a9a3de",
+            .hash = "hold-0.2.3-jtBiek4xBgDqEKbPkP7BlI305nkeWA4zYKSZBQa9RzOs",
             .lazy = true,
         },
     },

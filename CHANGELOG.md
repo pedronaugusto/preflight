@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `targets` entry names the one system that can build it: `{"target": "x86_64-windows-msvc", "built_on": "x86_64-windows"}`. Its suite runs there, Debug in the ci tier and ReleaseSafe in the nightly, the release tier checks it there within a job that system already has, and no other system configures it.
 - The counts of tests per root name each test that skipped itself, in the gate's output, a hosted job's log and its summary; a replayed run names them too. A run gave their number alone.
 
+### Changed
+
+- Pins conduit 0.12.0, whose reactor is 0.10.4, and aegis 0.5.1. A package that depends on conduit moves to 0.12 with this release: bay builds one line of a package, and below 1.0 a new minor is a new line.
+
 ### Fixed
 
 - `"fuzz_minutes": 0` plans no hardened fuzz campaign (`hardened-fuzz`), as it plans no fuzz job. A hardened package that declares shakedown for its benchmarks alone still had the campaign's job, which found nothing to fuzz and failed on the upload of its corpora, so no nightly of it was green.

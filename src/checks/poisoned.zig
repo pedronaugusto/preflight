@@ -12,7 +12,9 @@
 //! root file and the files it imports by path, and named as `@typeName` names a container (Zig
 //! 0.17): the file's path from its module root's directory, dotted, without `.zig`
 //! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each
-//! container declaration's name, then the declaration's.
+//! container declaration's name, then the declaration's. A name says no more than that: the file
+//! `archive/archive.zig` and `archive.zig`'s own `archive` are both `archive.archive`. So a value is
+//! followed from declaration to declaration, each once, never by its name.
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
@@ -45,32 +47,59 @@ pub fn parseImport(text: []const u8, roots: usize) ?Import {
 /// others by name as `imports` gives them. A file that does not open is the compiler's to report,
 /// and left out.
 pub fn scan(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, roots: []const []const u8, imports: []const Import) !Found {
-    var s: Scan = .{ .a = a, .io = io, .dir = .of(dir), .imports = imports };
-    // A module's root file is named by its own name, as `@typeName` names it.
-    const names = try a.alloc([]const u8, roots.len);
-    for (roots, names) |root, *name| name.* = try dotted(a, path.basename(root));
-    s.roots = names;
+    const paths = try a.alloc([]const u8, roots.len);
+    for (roots, paths) |root, *each| each.* = try inModule(a, path.dirname(root) orelse ".", path.basename(root));
+    var s: Scan = .{ .a = a, .io = io, .dir = .of(dir), .imports = imports, .roots = paths };
     for (roots, 0..) |root, module| {
-        const base = path.dirname(root) orelse ".";
-        try s.file(base, try path.resolveAllocPosix(a, &.{path.basename(root)}), module);
+        try s.file(path.dirname(root) orelse ".", try path.resolveAllocPosix(a, &.{path.basename(root)}), module);
     }
     // An alias of a refusing declaration refuses where it does, however many aliases lead there.
-    var refusing: std.StringHashMapUnmanaged(void) = .empty;
-    for (s.names.items) |name| try refusing.put(a, name, {});
-    for (s.aliases.keys()) |name| if (!refusing.contains(name) and try s.leads(name, &refusing)) try s.names.append(a, name);
-    return .{ .names = s.names.items, .files = s.files.items };
+    for (s.aliases.items) |alias| if (try s.reached(alias) == .refuses) try s.names.put(a, alias.name, {});
+    return .{ .names = s.names.keys(), .files = s.files.items };
 }
 
-/// A container's names: its full name, its members and the container it is written in.
-const Names = struct {
-    prefix: []const u8,
-    members: []const Ast.Node.Index,
-    outer: ?*const Names = null,
-    /// The directory of its file, from its module root's.
+/// The path `dir` opens `relative` by, a path from the module root's directory `base`: `/` on every
+/// system, so one file has one path, and a depfile reads `\` before a space or a `#` as their escape.
+fn inModule(a: std.mem.Allocator, base: []const u8, relative: []const u8) std.mem.Allocator.Error![]const u8 {
+    return a.print("{s}/{s}", .{ base, try path.resolveAllocPosix(a, &.{relative}) });
+}
+
+/// A file read: where its imports lead from.
+const File = struct {
+    tree: Ast,
+    /// Its module root's directory, and its own from there.
+    base: []const u8,
     here: []const u8,
-    /// The index of the root whose module holds its file.
+    /// The index of the root whose module holds it.
     module: usize,
 };
+
+/// A container read: a file, or one a declaration's value writes.
+const Container = struct {
+    /// Its full name, as `@typeName` names it.
+    name: []const u8,
+    file: *const File,
+    /// The container it is written in.
+    outer: ?*const Container = null,
+    declarations: std.array_hash_map.String(*Declaration) = .empty,
+};
+
+const Declaration = struct {
+    /// Its full name.
+    name: []const u8,
+    value: Value,
+
+    const Value = union(enum) {
+        /// Its value as written in `in`, which no one asked for yet.
+        written: struct { node: Ast.Node.Index, in: *const Container },
+        /// Its value is being followed now.
+        following,
+        reached: Reached,
+    };
+};
+
+/// What a value is once every name in it is followed.
+const Reached = union(enum) { refuses, container: *const Container, other };
 
 const Scan = struct {
     a: std.mem.Allocator,
@@ -78,164 +107,138 @@ const Scan = struct {
     /// The caller's: the scan reads through it and never closes it.
     dir: aegis.own.Unowned(std.Io.Dir),
     imports: []const Import,
-    /// Each module's root file, by its full name.
-    roots: []const []const u8 = &.{},
-    names: std.ArrayList([]const u8) = .empty,
-    /// Each declaration whose value names another, or a file (`pub const pipe =
-    /// close_on_exec.pipe`), and what it names, each by its full name.
-    aliases: std.array_hash_map.String([]const u8) = .empty,
+    /// Each module's root file, by its path (`inModule`).
+    roots: []const []const u8,
+    names: std.array_hash_map.String(void) = .empty,
+    /// Each declaration that may name another, in the order read.
+    aliases: std.ArrayList(*Declaration) = .empty,
     files: std.ArrayList([]const u8) = .empty,
-    seen: std.StringHashMapUnmanaged(void) = .empty,
+    /// Each file's container, by its path; null for one that does not open.
+    containers: std.StringHashMapUnmanaged(?*const Container) = .empty,
 
-    /// `relative`, a path from the module root's directory `base` with `/` separators.
+    /// `relative`, a resolved path from the module root's directory `base` with `/` separators.
     /// `module`, the index of the root whose module holds it.
     fn file(s: *Scan, base: []const u8, relative: []const u8, module: usize) !void {
         // Out of its module's directory, an import is a compile error of its own.
         if (std.mem.startsWith(u8, relative, "..") or !std.mem.endsWith(u8, relative, ".zig")) return;
-        // `/` on every system, as `relative` has: one file has one name, and a depfile reads `\`
-        // before a space or a `#` as their escape.
-        const full = try s.a.print("{s}/{s}", .{ base, relative });
-        const entry = try s.seen.getOrPut(s.a, full);
+        const full = try inModule(s.a, base, relative);
+        const entry = try s.containers.getOrPut(s.a, full);
         if (entry.found_existing) return;
+        entry.value_ptr.* = null;
         const bytes = seam.packageFile(s.io, s.dir.get(), full, s.a) catch |err| switch (err) {
             error.FileNotFound, error.NotDir, error.IsDir => return,
             else => return err,
         };
         try s.files.append(s.a, full);
-        const tree = try Ast.parse(s.a, try s.a.dupeSentinel(u8, bytes, 0), .{});
-        const here = path.dirnamePosix(relative) orelse ".";
-        try s.container(&tree, &.{ .prefix = try dotted(s.a, relative), .members = tree.rootDecls(), .here = here, .module = module });
+        const read = try s.a.create(File);
+        read.* = .{ .tree = try Ast.parse(s.a, try s.a.dupeSentinel(u8, bytes, 0), .{}), .base = base, .here = path.dirnamePosix(relative) orelse ".", .module = module };
+        const tree = &read.tree;
+        try s.containers.put(s.a, full, try s.container(read, null, try dotted(s.a, relative), tree.rootDecls()));
         for (0..tree.nodes.len) |index| {
             const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
-            const imported = importPath(&tree, node) orelse continue;
-            const literal = std.zig.string_literal.parseAlloc(s.a, imported) catch |err| switch (err) {
-                // An import whose path is no valid string literal is the compiler's error.
-                error.InvalidLiteral => continue,
-                error.OutOfMemory => return error.OutOfMemory,
-            };
-            try s.file(base, try path.resolveAllocPosix(s.a, &.{ here, literal }), module);
+            const literal = importPath(tree, node) orelse continue;
+            try s.file(base, try path.resolveAllocPosix(s.a, &.{ read.here, try s.text(literal) orelse continue }), module);
         }
     }
 
-    fn container(s: *Scan, tree: *const Ast, names: *const Names) !void {
-        const prefix = names.prefix;
-        for (names.members) |member| {
-            if (tree.nodeTag(member) == .fn_decl) {
-                var buffer: [1]Ast.Node.Index = undefined;
-                const name = (tree.fullFnProto(&buffer, member) orelse continue).name_token orelse continue;
-                _, const body = tree.nodeData(member).node_and_node;
-                if (refuses(tree, body)) try s.names.append(s.a, try std.mem.concat(s.a, u8, &.{ prefix, ".", tree.tokenSlice(name) }));
-                continue;
-            }
-            const declaration = tree.fullVarDecl(member) orelse continue;
-            const value = declaration.ast.init_node.unwrap() orelse continue;
-            const name = try std.mem.concat(s.a, u8, &.{ prefix, ".", tree.tokenSlice(declaration.ast.mut_token + 1) });
-            if (compileError(tree, value) or refusesSome(tree, value)) {
-                try s.names.append(s.a, name);
-                continue;
-            }
-            if (try s.named(tree, value, names)) |target| try s.aliases.put(s.a, name, target);
-            var buffer: [2]Ast.Node.Index = undefined;
-            if (tree.fullContainerDecl(&buffer, value)) |inner| try s.container(tree, &.{ .prefix = name, .members = inner.ast.members, .outer = names, .here = names.here, .module = names.module });
-        }
-    }
-
-    /// The full name of what `node` names, where it is a name, an import, `@This()` or a chain of
-    /// fields of one (`close_on_exec.pipe`, `@import("x.zig").Kept.empty`).
-    fn named(s: *Scan, tree: *const Ast, node: Ast.Node.Index, names: *const Names) !?[]const u8 {
-        var fields: std.ArrayList([]const u8) = .empty;
-        var at = node;
-        while (tree.nodeTag(at) == .field_access) {
-            const object, const field = tree.nodeData(at).node_and_token;
-            try fields.append(s.a, tree.tokenSlice(field));
-            at = object;
-        }
-        const base: ?[]const u8 = if (tree.nodeTag(at) == .identifier)
-            try declared(s.a, tree, tree.tokenSlice(tree.nodeMainToken(at)), names)
-        else if (importPath(tree, at)) |literal|
-            try s.importedFile(literal, names)
-        else if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(at)), "@This"))
-            names.prefix
-        else
-            null;
-        var full: std.ArrayList(u8) = .empty;
-        try full.appendSlice(s.a, base orelse return null);
-        var index = fields.items.len;
-        while (index > 0) {
-            index -= 1;
-            try full.print(s.a, ".{s}", .{fields.items[index]});
-        }
-        return full.items;
-    }
-
-    /// The full name of the file an import of `literal`, a string literal, names: one by its path,
-    /// or a module's root by the name the build's import table gives it. Null for any other, as
-    /// `std`'s.
-    fn importedFile(s: *Scan, literal: []const u8, names: *const Names) !?[]const u8 {
-        const import = std.zig.string_literal.parseAlloc(s.a, literal) catch |err| switch (err) {
-            // An import whose path is no valid string literal is the compiler's error.
-            error.InvalidLiteral => return null,
-            error.OutOfMemory => return error.OutOfMemory,
-        };
-        if (!std.mem.endsWith(u8, import, ".zig")) {
-            for (s.imports) |each| if (each.importer == names.module and std.mem.eql(u8, each.name, import)) return s.roots[each.imported];
-            return null;
-        }
-        const target = try path.resolveAllocPosix(s.a, &.{ names.here, import });
-        return if (std.mem.startsWith(u8, target, "..")) null else try dotted(s.a, target);
-    }
-
-    /// Whether `name` leads to one of `refusing` by the aliases, its own or that of a container
-    /// or file it is named through. One that names itself or what is under its own name
-    /// (`foo.zig`'s `pub const bar = @import("foo/bar.zig")` is `foo.bar`, the file's name) is
-    /// not followed from a name its target holds already.
-    fn leads(s: *Scan, name: []const u8, refusing: *const std.StringHashMapUnmanaged(void)) !bool {
-        var at = name;
-        // Each turn follows an alias: more of them than these go round.
-        for (0..s.aliases.count() + name.len) |_| {
-            if (refusing.contains(at)) return true;
-            var end = at.len;
-            at = while (true) {
-                if (s.aliases.get(at[0..end])) |target| {
-                    if (!isIn(target, at[0..end]) or !isIn(at, target)) break try std.mem.concat(s.a, u8, &.{ target, at[end..] });
-                }
-                end = std.mem.findScalarLast(u8, at[0..end], '.') orelse return false;
-            };
-        }
-        return false;
-    }
-};
-
-/// Whether the full name `name` is `container`'s or that of a declaration in it.
-fn isIn(name: []const u8, container: []const u8) bool {
-    return std.mem.startsWith(u8, name, container) and (name.len == container.len or name[container.len] == '.');
-}
-
-/// `relative`, a file's path from its module root's directory, as `@typeName` names the file:
-/// dotted, without `.zig`.
-fn dotted(a: std.mem.Allocator, relative: []const u8) ![]const u8 {
-    const prefix = try a.dupe(u8, relative[0 .. relative.len - ".zig".len]);
-    std.mem.replaceScalar(u8, prefix, '/', '.');
-    return prefix;
-}
-
-/// The full name of the declaration `name` is where `names` is in scope: the innermost
-/// container's that has one. Null where none does.
-fn declared(a: std.mem.Allocator, tree: *const Ast, name: []const u8, names: *const Names) !?[]const u8 {
-    var scope: ?*const Names = names;
-    while (scope) |at| : (scope = at.outer) {
-        for (at.members) |member| {
-            var buffer: [1]Ast.Node.Index = undefined;
-            const token = if (tree.fullVarDecl(member)) |declaration|
-                declaration.ast.mut_token + 1
-            else if (tree.fullFnProto(&buffer, member)) |function|
+    /// The container named `name` whose members are `members`, each declaration of it read.
+    fn container(s: *Scan, in: *const File, outer: ?*const Container, name: []const u8, members: []const Ast.Node.Index) std.mem.Allocator.Error!*const Container {
+        const tree = &in.tree;
+        const made = try s.a.create(Container);
+        made.* = .{ .name = name, .file = in, .outer = outer };
+        for (members) |member| {
+            var prototype: [1]Ast.Node.Index = undefined;
+            const token = if (tree.fullVarDecl(member)) |variable|
+                variable.ast.mut_token + 1
+            else if (tree.fullFnProto(&prototype, member)) |function|
                 function.name_token orelse continue
             else
                 continue;
-            if (std.mem.eql(u8, tree.tokenSlice(token), name)) return try a.print("{s}.{s}", .{ at.prefix, name });
+            const declaration = try s.a.create(Declaration);
+            declaration.* = .{ .name = try std.mem.concat(s.a, u8, &.{ name, ".", tree.tokenSlice(token) }), .value = .{ .reached = .other } };
+            try made.declarations.put(s.a, tree.tokenSlice(token), declaration);
+            var buffer: [2]Ast.Node.Index = undefined;
+            const refusing = if (tree.fullVarDecl(member)) |variable| refusing: {
+                const value = variable.ast.init_node.unwrap() orelse continue;
+                if (compileError(tree, value) or refusesSome(tree, value)) break :refusing true;
+                if (tree.fullContainerDecl(&buffer, value)) |inner| {
+                    declaration.value = .{ .reached = .{ .container = try s.container(in, made, declaration.name, inner.ast.members) } };
+                    continue;
+                }
+                declaration.value = .{ .written = .{ .node = value, .in = made } };
+                try s.aliases.append(s.a, declaration);
+                break :refusing false;
+            } else tree.nodeTag(member) == .fn_decl and refuses(tree, tree.nodeData(member).node_and_node[1]);
+            if (!refusing) continue;
+            declaration.value = .{ .reached = .refuses };
+            try s.names.put(s.a, declaration.name, {});
         }
+        return made;
     }
-    return null;
+
+    /// What `declaration`'s value is. Followed once: one whose value leads back to it is the
+    /// compiler's error, and is nothing here.
+    fn reached(s: *Scan, declaration: *Declaration) std.mem.Allocator.Error!Reached {
+        const written = switch (declaration.value) {
+            .reached => |known| return known,
+            .following => return .other,
+            .written => |written| written,
+        };
+        declaration.value = .following;
+        const found = try s.named(written.in, written.node);
+        declaration.value = .{ .reached = found };
+        return found;
+    }
+
+    /// What `node`, written in `in`, names, where it is a name, an import, `@This()` or a chain of
+    /// fields of one (`close_on_exec.pipe`, `@import("x.zig").Kept.empty`).
+    fn named(s: *Scan, in: *const Container, node: Ast.Node.Index) std.mem.Allocator.Error!Reached {
+        const tree = &in.file.tree;
+        if (tree.nodeTag(node) == .field_access) {
+            const object, const field = tree.nodeData(node).node_and_token;
+            const of = try s.named(in, object);
+            // What is named through a refusing declaration refuses with it.
+            if (of != .container) return of;
+            return s.reached(of.container.declarations.get(tree.tokenSlice(field)) orelse return .other);
+        }
+        const token = tree.tokenSlice(tree.nodeMainToken(node));
+        if (tree.nodeTag(node) == .identifier) {
+            // The innermost container's that has one.
+            var scope: ?*const Container = in;
+            while (scope) |at| : (scope = at.outer) if (at.declarations.get(token)) |declaration| return s.reached(declaration);
+            return .other;
+        }
+        if (importPath(tree, node)) |literal| return if (try s.imported(in.file, literal)) |found| .{ .container = found } else .other;
+        return if (std.mem.eql(u8, token, "@This")) .{ .container = in } else .other;
+    }
+
+    /// The file an import of `literal` in `from` names: one by its path, or a module's root by the
+    /// name the build's import table gives it. Null for any other, as `std`'s.
+    fn imported(s: *Scan, from: *const File, literal: []const u8) std.mem.Allocator.Error!?*const Container {
+        const import = try s.text(literal) orelse return null;
+        if (std.mem.endsWith(u8, import, ".zig")) {
+            const relative = try path.resolveAllocPosix(s.a, &.{ from.here, import });
+            return s.containers.get(try inModule(s.a, from.base, relative)) orelse null;
+        }
+        for (s.imports) |each| if (each.importer == from.module and std.mem.eql(u8, each.name, import)) return s.containers.get(s.roots[each.imported]) orelse null;
+        return null;
+    }
+
+    /// The text of `literal`, a string literal, null where it is no valid one: the compiler's error.
+    fn text(s: *Scan, literal: []const u8) std.mem.Allocator.Error!?[]const u8 {
+        return std.zig.string_literal.parseAlloc(s.a, literal) catch |err| switch (err) {
+            error.InvalidLiteral => null,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+    }
+};
+
+/// `relative`, a file's path from its module root's directory, as `@typeName` names the file:
+/// dotted, without `.zig`.
+fn dotted(a: std.mem.Allocator, relative: []const u8) std.mem.Allocator.Error![]const u8 {
+    const prefix = try a.dupe(u8, relative[0 .. relative.len - ".zig".len]);
+    std.mem.replaceScalar(u8, prefix, '/', '.');
+    return prefix;
 }
 
 /// Whether the block `body` is a bare `@compileError`, its parameters discarded or not.
@@ -456,26 +459,69 @@ test "a declaration that names a refusing one refuses as it does, through any nu
     try std.testing.expectEqual(refusing.len, found.names.len);
 }
 
-test "an alias of its own name, or of a file under it, is not followed from a name in that file" {
+test "a name a file and a declaration share is each one's own, and aliases that lead round end" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var s: Scan = .{ .a = a, .io = std.testing.io, .dir = .of(std.Io.Dir.cwd()), .imports = &.{} };
-    // foo.zig's `bar` is foo/bar.zig, whose name is the alias's own; its `baz` is foo/baz/baz.zig.
-    try s.aliases.put(a, "foo.bar", "foo.bar");
-    try s.aliases.put(a, "foo.baz", "foo.baz.baz");
-    // Its `Self` is foo.zig itself, which holds the name `Self` is reached by.
-    try s.aliases.put(a, "foo.Self", "foo");
-    var refusing: std.StringHashMapUnmanaged(void) = .empty;
-    try refusing.put(a, "foo.no", {});
-    try refusing.put(a, "foo.baz.baz.no", {});
-    try std.testing.expect(try s.leads("foo.Self.no", &refusing));
-    try std.testing.expect(try s.leads("foo.baz.no", &refusing));
-    // Each turn that follows an alias makes a name: these follow none.
-    s.a = std.testing.failing_allocator;
-    try std.testing.expect(!try s.leads("foo.bar", &refusing));
-    try std.testing.expect(!try s.leads("foo.bar.kept", &refusing));
-    try std.testing.expect(!try s.leads("foo.baz.baz.kept", &refusing));
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "src/archive/zip");
+    // `archive` here and archive/archive.zig are both `archive.archive`; `zip` is the file
+    // archive/zip.zig, whose name is the alias's own; `rar` is a file under its own name.
+    var text: std.Io.Writer.Allocating = .init(a);
+    try text.writer.writeAll(
+        \\const archive_mod = @import("archive/archive.zig");
+        \\pub const archive = archive_mod.archive;
+        \\pub const zip = @import("archive/zip.zig");
+        \\pub const rar = @import("archive/zip/rar.zig").rar;
+        \\pub const Self = @This();
+        \\pub const kept = archive.open;
+        \\pub const refused = archive.shut;
+        \\pub const file_refused = archive_mod.open;
+        \\pub const file_kept = archive_mod.shut;
+        \\pub const through_self = Self.Self.refused;
+        \\pub const through_zip = zip.no;
+        \\pub const through_rar = rar.no;
+        \\pub const within = Off.limit;
+        \\pub const Off = if (@import("builtin").os.tag == .windows) @compileError("no") else struct {};
+        \\pub const itself = itself;
+        \\pub const one = two.x;
+        \\pub const two = one.y;
+        \\pub const far = zip.back.x;
+        \\
+    );
+    // Many aliases of what is named so: each is followed once, whatever the number.
+    for (0..4000) |index| try text.writer.print("pub const e{d} = archive_mod.Error;\n", .{index});
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/archive.zig", .data = text.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/archive/archive.zig", .data =
+        \\pub const Error = error{Damaged};
+        \\pub const open = @compileError("no");
+        \\pub fn shut() void {}
+        \\pub const archive = struct {
+        \\    pub fn open() void {}
+        \\    pub const shut = @compileError("no");
+        \\};
+        \\
+    });
+    // Its `back` is the file that names it, whose `far` leads here again.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/archive/zip.zig", .data = "pub const no = @compileError(\"no\");\npub const back = @import(\"../archive.zig\").far;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/archive/zip/rar.zig", .data = "pub const rar = struct {\n    pub const no = @compileError(\"no\");\n};\n" });
+    const found = try scan(a, io, tmp.dir, &.{"src/archive.zig"}, &.{});
+    const refusing = [_][]const u8{
+        "archive.Off",     "archive.archive.open", "archive.archive.archive.shut", "archive.zip.no",      "archive.zip.rar.rar.no",
+        "archive.refused", "archive.file_refused", "archive.through_self",         "archive.through_zip", "archive.through_rar",
+        "archive.within",
+    };
+    var listed: std.StringHashMapUnmanaged(void) = .empty;
+    for (found.names) |name| try listed.put(a, name, {});
+    for (refusing) |name| {
+        if (!listed.contains(name)) {
+            std.debug.print("not listed: {s}\n", .{name});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(refusing.len, found.names.len);
 }
 
 test "an import is two roots' indices and the name, which may hold a colon" {

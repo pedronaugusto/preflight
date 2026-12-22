@@ -30,16 +30,26 @@ pub fn prune(c: src.Context, global: []const u8, roots: []const []const u8) !Pru
     defer dir.close(c.io);
     // Each package named, by what the store calls it.
     var named: std.array_hash_map.String(void) = .empty;
-    var queue: std.ArrayList([]const u8) = .empty;
+    var queue: std.ArrayList(Manifest) = .empty;
     for (roots) |root| try manifests(c, root, &queue);
-    while (queue.pop()) |text| {
+    while (queue.pop()) |manifest| {
         // gantry tells a manifest's kind by its name, `/`-separated: given the name alone, no
         // system's path reaches it.
-        for (try gantry.manifests.parse(c.a, "build.zig.zon", text)) |dependency| {
+        const dependencies = gantry.manifests.parse(c.a, "build.zig.zon", manifest.text) catch |err| switch (err) {
+            // A test's broken manifest, or a build's that fails for it by name: the store is
+            // pruned without what it names, which a build that needs it fetches again.
+            error.InvalidManifest, error.InvalidEscape => {
+                c.report("{s}: no manifest Zig reads; the packages it names are not kept for it\n", .{manifest.path});
+                continue;
+            },
+            else => |e| return e,
+        };
+        for (dependencies) |dependency| {
             if (dependency.origin != .remote or dependency.requirement.len == 0) continue;
-            if ((try named.getOrPut(c.a, try plain.archiveName(c.a, dependency.requirement))).found_existing) continue;
+            const archive = try plain.archiveName(c.a, dependency.requirement);
+            if ((try named.getOrPut(c.a, archive)).found_existing) continue;
             switch (try plain.stored(c.a, c.io, cache, dependency.requirement)) {
-                .manifest => |own| try queue.append(c.a, own),
+                .manifest => |own| try queue.append(c.a, .{ .path = archive, .text = own }),
                 .bare, .absent => {},
             }
         }
@@ -53,9 +63,12 @@ pub fn prune(c: src.Context, global: []const u8, roots: []const []const u8) !Pru
     return .{ .named = named.count(), .pruned = gone.items.len };
 }
 
-/// The text of every `build.zig.zon` under `root`, a missing root holding none; Zig's caches, its package
+/// A manifest `prune` reads: where it is, a file's path or its package's archive, and its text.
+const Manifest = struct { path: []const u8, text: []const u8 };
+
+/// Every `build.zig.zon` under `root`, a missing root holding none; Zig's caches, its package
 /// directories and git's own are no part of the tree.
-fn manifests(c: src.Context, root: []const u8, queue: *std.ArrayList([]const u8)) !void {
+fn manifests(c: src.Context, root: []const u8, queue: *std.ArrayList(Manifest)) !void {
     var dir = std.Io.Dir.cwd().openDir(c.io, root, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
@@ -65,7 +78,7 @@ fn manifests(c: src.Context, root: []const u8, queue: *std.ArrayList([]const u8)
     defer walker.deinit();
     while (try walker.next(c.io)) |entry| switch (entry.kind) {
         .directory => if (!std.mem.eql(u8, entry.basename, ".zig-cache") and !std.mem.eql(u8, entry.basename, "zig-pkg") and !std.mem.eql(u8, entry.basename, ".git")) try walker.enter(c.io, entry),
-        .file => if (std.mem.eql(u8, entry.basename, "build.zig.zon")) try queue.append(c.a, try seam.packageFile(c.io, entry.dir, entry.basename, c.a)),
+        .file => if (std.mem.eql(u8, entry.basename, "build.zig.zon")) try queue.append(c.a, .{ .path = try std.Io.Dir.path.join(c.a, &.{ root, entry.path }), .text = try seam.packageFile(c.io, entry.dir, entry.basename, c.a) }),
         else => {},
     };
 }
@@ -163,7 +176,8 @@ test "the package store keeps what the dependency tree names, transitively, and 
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const c: src.Context = .{ .a = a, .io = io };
+    var said: std.Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = io, .held = &said };
     const pin = struct {
         fn text(alloc: std.mem.Allocator, name: []const u8, deps: []const []const u8) []const u8 {
             var list: std.ArrayList(u8) = .empty;
@@ -181,6 +195,9 @@ test "the package store keeps what the dependency tree names, transitively, and 
     try tmp.dir.writeFile(io, .{ .sub_path = "package/.zig-cache/x/build.zig.zon", .data = pin(a, "cached", &.{"e-1"}) });
     try tmp.dir.createDirPath(io, "preflight");
     try tmp.dir.writeFile(io, .{ .sub_path = "preflight/build.zig.zon", .data = pin(a, "preflight", &.{"b-1"}) });
+    // A manifest a test of the package's reads as broken: it names nothing, and is named.
+    try tmp.dir.createDirPath(io, "package/testdata");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/testdata/build.zig.zon", .data = ".{ .name =" });
     // As Zig 0.17 keeps them: each package an archive, none unpacked.
     var cache = try tmp.dir.createDirPathOpen(io, "cache", .{});
     defer cache.close(io);
@@ -192,6 +209,7 @@ test "the package store keeps what the dependency tree names, transitively, and 
     try std.testing.expectEqual(@as(usize, 2), done.pruned);
     for ([_][]const u8{ "a-1.tar.gz", "b-1.tar.gz", "c-1.tar.gz" }) |kept| try cache.access(io, try std.Io.Dir.path.join(a, &.{ "p", kept }), .{});
     for ([_][]const u8{ "d-1.tar.gz", "e-1.tar.gz" }) |gone| try std.testing.expectError(error.FileNotFound, cache.access(io, try std.Io.Dir.path.join(a, &.{ "p", gone }), .{}));
+    try std.testing.expect(std.mem.find(u8, said.written(), try std.Io.Dir.path.join(a, &.{ root, "package", "testdata", "build.zig.zon" })) != null);
     // No store: nothing to prune.
     try std.testing.expectEqual(@as(usize, 0), (try prune(c, try std.Io.Dir.path.join(a, &.{ root, "none" }), &.{})).named);
 }

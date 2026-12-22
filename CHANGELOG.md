@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A test run that another run of the tests step waits for takes preflight's runner, as `addCi` says of every test it finds there: it has the watchdog, the shards and the count, and runs each time. The lint refused such a package as having added the test after `addCi`, and locally the test ran with no watchdog.
 - `preflight compiled pack` carries links as links, so a suite compiled apart finds a versioned shared library by the name its test programs load; a link that leads out of the packed directory is left out, and the pack says so.
 - `binary`'s patterns mean in the `.gitattributes` `generate` makes what they mean from the package's directory, wherever the package is: one with no slash matches at any depth below it (`sample/**/*.bin`), and one that starts with a slash there alone.
+- `preflight fetch` prunes a store restored from another key in a repository that holds a `build.zig.zon` Zig cannot read, a test's broken manifest: the file is named and passed over. It failed the fetch, naming no file.
 
 ## [0.23.4] - 2026-12-22
 

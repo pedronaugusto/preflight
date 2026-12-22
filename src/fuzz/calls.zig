@@ -63,8 +63,9 @@ pub const Named = struct {
 /// What a name is bound to that a fuzz call is made through.
 pub const Bound = enum { std, testing, shakedown };
 
-/// Names, each by what it is bound to; the names are the source's own text.
-pub const Names = std.StringHashMapUnmanaged(Bound);
+/// Names, each by all it is bound to, as two functions of a file, or two files, may bind one name
+/// apart; the names are the source's own text.
+pub const Names = std.StringHashMapUnmanaged(std.EnumSet(Bound));
 
 /// No other file's names: what one file shows alone.
 const none: Names = .empty;
@@ -88,7 +89,7 @@ fn usesBy(gpa: std.mem.Allocator, tree: Ast, names: *const Names, exported: *con
         const word = tree.tokenSlice(t);
         const through: Bound = if (std.mem.eql(u8, word, "fuzz")) .testing else if (std.mem.eql(u8, word, "check")) .shakedown else continue;
         const start = chainStart(tree, t - 2) orelse continue;
-        if (boundTo(tree, start, t - 1, names, exported) != through) continue;
+        if (!boundTo(tree, start, t - 1, names, exported).contains(through)) continue;
         try found.append(gpa, .{ .token = t, .called = t + 1 < tags.len and tags[t + 1] == .l_paren });
     }
     return found.toOwnedSlice(gpa);
@@ -104,13 +105,19 @@ fn bind(gpa: std.mem.Allocator, tree: Ast, names: *Names, exported: *const Names
         var t: Ast.TokenIndex = 0;
         while (t + 3 < tags.len) : (t += 1) {
             const end = constantEnd(tags, t) orelse continue;
-            const to = boundTo(tree, t + 3, end, names, exported) orelse continue;
-            const entry = try names.getOrPut(gpa, tree.tokenSlice(t + 1));
-            if (entry.found_existing) continue;
-            entry.value_ptr.* = to;
-            grew = true;
+            if (try add(gpa, names, tree.tokenSlice(t + 1), boundTo(tree, t + 3, end, names, exported))) grew = true;
         }
     }
+}
+
+/// Adds what `name` is bound to, if anything, to `names`; whether any of it was new.
+fn add(gpa: std.mem.Allocator, names: *Names, name: []const u8, to: std.EnumSet(Bound)) !bool {
+    if (to.count() == 0) return false;
+    const entry = try names.getOrPut(gpa, name);
+    if (!entry.found_existing) entry.value_ptr.* = .empty;
+    if (to.subsetOf(entry.value_ptr.*)) return false;
+    entry.value_ptr.setUnion(to);
+    return true;
 }
 
 /// Adds the names `tree` gives other files (`pub const shake = @import("shakedown");`) to
@@ -119,17 +126,13 @@ pub fn exports(gpa: std.mem.Allocator, tree: Ast, exported: *Names) !bool {
     const tags = tree.tokens.items(.tag);
     var names: Names = .empty;
     defer names.deinit(gpa);
-    try bind(gpa, tree, &names, &none);
+    try bind(gpa, tree, &names, exported);
     var grew = false;
     var t: Ast.TokenIndex = 1;
     while (t + 3 < tags.len) : (t += 1) {
         if (tags[t - 1] != .keyword_pub) continue;
         const end = constantEnd(tags, t) orelse continue;
-        const to = boundTo(tree, t + 3, end, &names, exported) orelse continue;
-        const entry = try exported.getOrPut(gpa, tree.tokenSlice(t + 1));
-        if (entry.found_existing) continue;
-        entry.value_ptr.* = to;
-        grew = true;
+        if (try add(gpa, exported, tree.tokenSlice(t + 1), boundTo(tree, t + 3, end, &names, exported))) grew = true;
     }
     return grew;
 }
@@ -266,17 +269,21 @@ fn statementEnd(tags: []const std.zig.Token.Tag, start: Ast.TokenIndex) ?Ast.Tok
 
 /// What the tokens from `start` to `end` are bound to: `@import("std")` or a name of `names`
 /// bound to it (`std` itself, whatever binds it), its `testing`, `@import("shakedown")` or a name
-/// bound to it; or a chain that ends in a name of `exported`, another file's.
-fn boundTo(tree: Ast, start: Ast.TokenIndex, end: Ast.TokenIndex, names: *const Names, exported: *const Names) ?Bound {
+/// bound to it; or a chain that ends in a name of `exported`, another file's. Empty for none.
+fn boundTo(tree: Ast, start: Ast.TokenIndex, end: Ast.TokenIndex, names: *const Names, exported: *const Names) std.EnumSet(Bound) {
     const tags = tree.tokens.items(.tag);
-    if (isImport(tree, start, end, "std")) return .std;
-    if (isImport(tree, start, end, "shakedown")) return .shakedown;
-    if (tags[end - 1] != .identifier) return null;
+    if (isImport(tree, start, end, "std")) return .initOne(.std);
+    if (isImport(tree, start, end, "shakedown")) return .initOne(.shakedown);
+    if (tags[end - 1] != .identifier) return .empty;
     const word = tree.tokenSlice(end - 1);
-    if (end == start + 1) return names.get(word) orelse if (std.mem.eql(u8, word, "std")) .std else null;
-    if (end < start + 3 or tags[end - 2] != .period) return null;
-    if (std.mem.eql(u8, word, "testing") and boundTo(tree, start, end - 2, names, exported) == .std) return .testing;
-    return if (chainStart(tree, end - 1) == start) exported.get(word) else null;
+    if (end == start + 1) {
+        if (names.get(word)) |bound| return bound;
+        return if (std.mem.eql(u8, word, "std")) .initOne(.std) else .empty;
+    }
+    if (end < start + 3 or tags[end - 2] != .period) return .empty;
+    if (std.mem.eql(u8, word, "testing") and boundTo(tree, start, end - 2, names, exported).contains(.std)) return .initOne(.testing);
+    if (chainStart(tree, end - 1) != start) return .empty;
+    return exported.get(word) orelse .empty;
 }
 
 /// Where the names joined by `.` that end at `last` start, the first a name or an `@import` of
@@ -323,6 +330,8 @@ test "a test that calls the fuzzer or a shakedown property in its own body is fo
         \\const zig = @import("std");
         \\test "plain" { try std.testing.expect(true); }
         \\test "other check" { try other.check(); }
+        \\test "one name in two tests" { const both = std.testing; try both.fuzz({}, one, .{}); }
+        \\test "for another" { const both = @import("shakedown"); try both.check(gpa, {}, any, .{}); }
     );
     defer tree.deinit(gpa);
     const found = try tests(gpa, tree);
@@ -330,7 +339,7 @@ test "a test that calls the fuzzer or a shakedown property in its own body is fo
         for (found) |n| gpa.free(n.name);
         gpa.free(found);
     }
-    const want = [_][]const u8{ "fuzz: bytes", "aliased", "property", "direct", "decl", "std by another name", "a name for its testing" };
+    const want = [_][]const u8{ "fuzz: bytes", "aliased", "property", "direct", "decl", "std by another name", "a name for its testing", "one name in two tests", "for another" };
     try std.testing.expectEqual(want.len, found.len);
     for (want, found) |name, n| try std.testing.expectEqualStrings(name, n.name);
     try std.testing.expectEqualStrings("decltest", found[4].kind);
@@ -348,8 +357,8 @@ test "a fuzz call through a name another file binds is refused, by whatever name
         \\const private = @import("shakedown");
     );
     defer support.deinit(gpa);
-    // It gives another file's name on under one of its own.
-    var root = try parsed(gpa, "pub const property = @import(\"support.zig\").shake;");
+    // It gives another file's name on under one of its own, by a private name for it.
+    var root = try parsed(gpa, "const shake = @import(\"support.zig\").shake; pub const property = shake;");
     defer root.deinit(gpa);
     var exported: Names = .empty;
     defer exported.deinit(gpa);

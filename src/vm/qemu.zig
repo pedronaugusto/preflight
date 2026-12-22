@@ -25,7 +25,8 @@ pub const Machine = struct {
     over: bool = false,
 
     /// Starts QEMU as `argv` names it, its input a pipe (`child.takeStdin`) and its output this
-    /// program's. A program starts one machine at a time, and `end`s it.
+    /// program's. A program starts one machine and `end`s it: a second's signals could reach the
+    /// thread that waits for the first's.
     pub fn start(io: Io, gpa: std.mem.Allocator, argv: []const []const u8) !*Machine {
         // Never freed: the thread that waits for a signal keeps it as long as the program lives.
         const machine = try std.heap.page_allocator.create(Machine);

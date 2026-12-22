@@ -1,4 +1,5 @@
 const std = @import("std");
+const jobs_given = @import("../jobs.zig");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
 const conduit = @import("conduit");
@@ -93,6 +94,9 @@ pub const Context = struct {
     /// its steps then run as `bay <step>`, and its whole configured build is `bay dev`'s.
     /// Null runs `zig build`.
     bay: ?[]const u8 = null,
+    /// How many jobs a build the checks start runs at once (`PREFLIGHT_JOBS`); null is Zig's own
+    /// default.
+    jobs: ?u32 = null,
     /// Where the reports go instead of stderr until the command knows its outcome:
     /// a passing check writes nothing, since Zig 0.17 shows any stderr of a passing
     /// build step under a "failed command:" line.
@@ -116,6 +120,12 @@ pub const Context = struct {
     pub fn buildCommand(c: Context) []const []const u8 {
         if (c.bay) |bay| return c.a.dupe([]const u8, &.{ bay, "dev" }) catch @panic("OOM");
         return c.a.dupe([]const u8, &.{ c.zig, "build" }) catch @panic("OOM");
+    }
+
+    /// `buildCommand` with `words`, the steps and their options, held to `jobs`: every build a
+    /// check starts that is not given a share of them.
+    pub fn buildOf(c: Context, words: []const []const u8) std.mem.Allocator.Error![]const []const u8 {
+        return jobs_given.held(c.a, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), words }), c.jobs);
     }
 
     /// How the project runs `step` of its build, for a message to name: `bay <step>` when it is

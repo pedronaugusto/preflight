@@ -7,6 +7,7 @@ const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
 const facts = @import("facts.zig");
+const jobs_given = @import("jobs.zig");
 const watchdog = @import("watchdog.zig");
 const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
@@ -27,6 +28,10 @@ pub fn main(init: std.process.Init) !void {
     const a = arena.allocator();
     var c: src.Context = .{ .a = a, .io = init.io, .bound = runBounded };
     c.bay = c.bayFor(init.environ_map);
+    c.jobs = jobs_given.from(init.environ_map) catch |err| {
+        c.report("preflight: {s} is a count of jobs, at least 1, not {s}\n", .{ jobs_given.variable, init.environ_map.get(jobs_given.variable).? }); // safe: only a value set and unreadable is refused
+        return err;
+    };
     switch (cli.command) {
         .facts => |args| try exportFacts(&c, args),
         .plan => |args| try planCommand(&c, init, args),
@@ -147,7 +152,7 @@ fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @Fie
             c.report("held-git: {s}\n", .{label});
             const timer = checks.phases.Timer.begin(c.*, label);
             defer timer.end(c.*, .init(environ));
-            try checks.command.execute(c.*, "ci-held-git", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-held-git"} }));
+            try checks.command.execute(c.*, "ci-held-git", try c.buildOf(&.{"ci-held-git"}));
         }
     }
     if (args.find_git) {
@@ -160,7 +165,7 @@ fn prepareCommand(c: *src.Context, environ: *std.process.Environ.Map, args: @Fie
         if (replaying(environ)) {
             var env = try environ.clone(c.a);
             _ = try checks.replay.replay(c.*, &env, try recordedDir(c.*, environ, 0, "setup"));
-        } else try checks.command.execute(c.*, step, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{step} }));
+        } else try checks.command.execute(c.*, step, try c.buildOf(&.{step}));
     }
 }
 
@@ -555,13 +560,12 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     // This run's roots alone: a test since removed leaves no object behind.
     try std.Io.Dir.cwd().deleteTree(c.io, prefix);
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(c.a, c.buildCommand());
     try argv.append(c.a, compiled_roots.step);
     // The API roots share compiles where their files are apart: one analysis of what they
     // share, where a compile each paid it again (relic's cold lint, 36 API roots).
     try argv.appendSlice(c.a, try merged(c.a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" }));
     try argv.appendSlice(c.a, &.{ "--prefix", prefix });
-    try checks.command.execute(c.*, compiled_roots.step, argv.items);
+    try checks.command.execute(c.*, compiled_roots.step, try c.buildOf(argv.items));
     try leftOut(c, prefix);
     const installed = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.directory });
     var dir = std.Io.Dir.cwd().openDir(c.io, installed, .{ .iterate = true }) catch |err| switch (err) {
@@ -875,7 +879,7 @@ fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(
     if (args.bay) |path| try held.append(c.a, try c.a.print("-Dci-bay={s}", .{path}));
     for (try checks.command.Extra.merged(c.a, try src.items(src.get(config, "extra_checks")))) |extra| {
         // Before the check's own options, whose words from `--` on go to its steps' runs.
-        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, held.items, extra.options });
+        const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ extra.steps, held.items, extra.options }));
         // Named as the configuration names it.
         const label = try std.mem.join(c.a, " ", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, extra.options }));
         const timer = checks.phases.Timer.begin(c.*, label);
@@ -1156,13 +1160,13 @@ fn runJob(context: src.Context, env: *std.process.Environ.Map) !void {
         if (try setupStep(c, env)) |setup_step| if (!std.mem.eql(u8, env.get("PREFLIGHT_PREPARED") orelse "false", "true")) {
             const timer = checks.phases.Timer.begin(c, "install the external tools");
             defer timer.end(c, log);
-            try checks.command.retry(c, setup_step, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{setup_step} }));
+            try checks.command.retry(c, setup_step, try c.buildOf(&.{setup_step}));
         };
         const before = src.get(config, "before_tests_step");
         if (before == .string) {
             const timer = checks.phases.Timer.begin(c, "before the tests");
             defer timer.end(c, log);
-            try checks.command.execute(c, before.string, try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{before.string} }));
+            try checks.command.execute(c, before.string, try c.buildOf(&.{before.string}));
         }
     }
     // Every step of the job runs whatever the ones before it did, and the job fails if any did:
@@ -1350,7 +1354,7 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
     if (each.setup) {
         const general = src.get(try at.options("ci/workflow.json"), "setup_step");
-        if (each.prepare orelse if (general == .string) general.string else null) |own| try checks.command.retry(at, own, try std.mem.concat(c.a, []const u8, &.{ at.buildCommand(), &.{own} }));
+        if (each.prepare orelse if (general == .string) general.string else null) |own| try checks.command.retry(at, own, try at.buildOf(&.{own}));
     }
     try buildStep(at, env, log, each.step, each.args);
 }
@@ -1493,11 +1497,12 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         // summary comes only at its end, which a job its deadline ends never reaches.
         var printer: checks.progress.Printer = .{ .c = c, .path = "", .started = .now(c.io, .awake) };
         const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
+        const command = try jobs_given.held(c.a, argv.items, c.jobs);
         // The job's log says how to run it at the desk, its `-j` and the options added here too.
-        if (hosted) c.report("preflight: runs {s}\n", .{try std.mem.join(c.a, " ", argv.items)});
+        if (hosted) c.report("preflight: runs {s}\n", .{try std.mem.join(c.a, " ", command)});
         if (hosted) try printer.start(env);
         defer if (hosted) printer.stop();
-        try checks.command.execute(counting, step, argv.items);
+        try checks.command.execute(counting, step, command);
     }
     // A step that runs no tests counts none.
     const counts = c.read(counted) catch |err| switch (err) {
@@ -1553,7 +1558,7 @@ fn heldBay(c: src.Context) !?[]const u8 {
 /// matches `ci/workflow.json`. A build that fails is named and fails the job once every build
 /// has ended.
 fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
-    const cores = (checks.matrix.jobsFrom(env) catch return error.InvalidJobs) orelse checks.phases.cpus();
+    const cores = c.jobs orelse checks.phases.cpus();
     const targets = try checks.matrix.fastTargets(c.a, config);
     const checked = try namedTargets(c, targets, env.get("PREFLIGHT_TARGETS") orelse "");
     if (checked.len == 0) return error.MissingCrossTargets;
@@ -1627,10 +1632,6 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     if (args.zig_exe) |zig| c.zig = zig;
     const config = try c.options(args.config);
     const log = checks.phases.Log.init(environ);
-    const jobs = checks.matrix.jobsFrom(environ) catch {
-        c.report("targets: PREFLIGHT_JOBS is a count of jobs, at least 1, not {s}\n", .{environ.get("PREFLIGHT_JOBS").?}); // safe: only a value set and unreadable is refused
-        return error.CheckFailed;
-    };
     const targets = try checks.matrix.fastTargets(c.a, config);
     for (targets, 0..) |target, index| {
         const label = try checks.matrix.targetLabel(c.a, targets, index);
@@ -1638,7 +1639,7 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
             c.progress("targets: {s} is built on {s} alone, and not compiled on this host\n", .{ label, system.name });
             continue;
         };
-        try compileTarget(c, log, config, .{ .label = label, .target = target }, jobs);
+        try compileTarget(c, log, config, .{ .label = label, .target = target }, c.jobs);
     }
 }
 
@@ -1696,7 +1697,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     const values = if (part) |each| try checks.matrix.optionPart(c.a, all, config, each) else all;
     if (part) |each| c.report("preflight: options part {d}/{d}: {d} of {d} values\n", .{ each.index, each.count, values.len, all.len });
     if (values.len == 0) return;
-    const cores = (checks.matrix.jobsFrom(environ) catch return error.InvalidJobs) orelse checks.phases.cpus();
+    const cores = c.jobs orelse checks.phases.cpus();
     const memory = std.process.totalSystemMemory() catch null;
     const shares = checks.matrix.crossShares(cores, memory, values.len);
     const held = try heldChecks(c);

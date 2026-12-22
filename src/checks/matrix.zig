@@ -3153,17 +3153,6 @@ pub fn crossArgs(a: std.mem.Allocator, command: []const []const u8, config: src.
     return args.toOwnedSlice(a);
 }
 
-/// The jobs a build preflight starts may run at once, as `PREFLIGHT_JOBS` says: a positive
-/// count, or null for Zig's own default when it is unset. Anything else is refused.
-pub fn jobsFrom(environ: *const std.process.Environ.Map) error{InvalidJobs}!?u32 {
-    const text = environ.get("PREFLIGHT_JOBS") orelse return null;
-    // A job the plan sizes none for is given the variable empty.
-    if (text.len == 0) return null;
-    const count = std.fmt.parseUnsigned(u32, text, 10) catch return error.InvalidJobs;
-    if (count == 0) return error.InvalidJobs;
-    return count;
-}
-
 /// The build options that make a build target `target`: lint off, the target
 /// and CPU, and the caller's flags, the target's own `args` over `build_args`.
 pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) ![]const []const u8 {
@@ -4855,25 +4844,15 @@ test "the cross job shares its runner's cores and memory among its builds: never
     };
 }
 
-test "a cross compile's build runs with the jobs PREFLIGHT_JOBS allows, and with Zig's default without it" {
+test "a cross compile's build runs with the jobs it is given, and with Zig's default without" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}");
     const target = (try src.items(src.get(config, "targets")))[0];
-    var environ: std.process.Environ.Map = .init(a);
-    try std.testing.expectEqual(@as(?u32, null), try jobsFrom(&environ));
-    for (try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", try jobsFrom(&environ))) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
-    try environ.put("PREFLIGHT_JOBS", "1");
-    const held = try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", try jobsFrom(&environ));
+    for (try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", null)) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
+    const held = try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", 1);
     try std.testing.expectEqualStrings("-j1", held[held.len - 1]);
-    for ([_][]const u8{ "0", "many", "-2" }) |bad| {
-        try environ.put("PREFLIGHT_JOBS", bad);
-        try std.testing.expectError(error.InvalidJobs, jobsFrom(&environ));
-    }
-    // A job the plan sizes none for has the variable empty: Zig's default.
-    try environ.put("PREFLIGHT_JOBS", "");
-    try std.testing.expectEqual(@as(?u32, null), try jobsFrom(&environ));
 }
 
 test "a configured target a runner executes, on an ABI not its own, runs its Debug suite there in the nightly tier" {

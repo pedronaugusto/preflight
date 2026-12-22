@@ -113,6 +113,34 @@ test "a build run beside others that leaves a process holding its output ends, a
     try std.testing.expect(std.mem.find(u8, result.stderr, "written late") != null);
 }
 
+test "a build a check starts takes the jobs PREFLIGHT_JOBS names, and a value that is no count is refused" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "ci");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"extra_checks\":[[\"zig\",\"build\",\"check-run\",\"--\",\"--seed\"]]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{\"\"},\n    .dev_dependencies = .{},\n}\n" });
+    // A stand-in for bay, which writes down what it is asked.
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = "#!/bin/sh\necho \"$*\" >> asked\n" });
+    const inherited = try std.testing.environ.createMap(a);
+    var environ: std.process.Environ.Map = .init(a);
+    if (inherited.get("PATH")) |path| try environ.put("PATH", path);
+    try environ.put("BAY", try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "bay" }));
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
+    for ([_]struct { jobs: ?[]const u8, exit: u8 = 0 }{ .{ .jobs = null }, .{ .jobs = "2" }, .{ .jobs = "all", .exit = 1 } }) |case| {
+        if (case.jobs) |jobs| try environ.put("PREFLIGHT_JOBS", jobs);
+        const result = try seam.build(a, io, .{ .argv = &.{ program, "extra-checks" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        errdefer std.debug.print("{s}", .{result.stderr});
+        try std.testing.expectEqual(conduit.Term{ .exited = case.exit }, result.term);
+        if (case.exit != 0) try std.testing.expect(std.mem.find(u8, result.stderr, "PREFLIGHT_JOBS is a count of jobs, at least 1, not all\n") != null);
+    }
+    try std.testing.expectEqualStrings("dev check-run -- --seed\ndev check-run -j2 -- --seed\n", try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
+}
+
 /// `preflight fetch` in a package developed with bay, whose bay is `script`, naming a quiet
 /// run as `quiet` says (`PREFLIGHT_QUIET`, `<first>,<every>` in milliseconds): its stderr.
 fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam.Ran {

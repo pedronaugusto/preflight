@@ -16,6 +16,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
 const src = @import("source.zig");
+const jobs_given = @import("../jobs.zig");
 const seam = @import("input.zig");
 const conduit = @import("conduit");
 const fuzzed = @import("fuzzed.zig");
@@ -185,7 +186,7 @@ pub fn compile(c: *src.Context, store: []const u8, fuzzer: []const []const u8) !
     const builds = try sessionCompiles(c.a, c.io, store, fuzzer);
     for (builds) |build| {
         // Each binary's time and peak memory in the job's log, as a compile job's own.
-        const argv = try std.mem.concat(c.a, []const u8, &.{ build.argv, &.{ "--summary", "all" } });
+        const argv = try jobs_given.held(c.a, try std.mem.concat(c.a, []const u8, &.{ build.argv, &.{ "--summary", "all" } }), c.jobs);
         if (!try c.runChild(.{ .name = "fuzz compile", .argv = argv, .cwd = .{ .path = build.cwd } })) return c.fail("ci-fuzz: the compile apart of the fuzz job's build failed", .{});
     }
 }

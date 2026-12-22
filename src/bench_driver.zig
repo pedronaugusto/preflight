@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
 const bench = @import("shakedown").bench;
+const jobs_given = @import("jobs.zig");
 const Io = std.Io;
 const limit: Io.Limit = .limited(64 * 1024 * 1024);
 
@@ -67,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
     _ = try command(a, init.io, checkout, &.{ "git", "checkout", "--detach", sha });
     // Each revision configures itself. No guessed executable or graph reconstruction.
     // Under bay, `bay bench-build` finds the step in whichever build each revision has it.
-    const build: []const []const u8 = if (args.bay) |bay| &.{ bay, "bench-build" } else &.{ zig, "build", "bench-build" };
+    const build = try jobs_given.held(a, if (args.bay) |bay| &.{ bay, "bench-build" } else &.{ zig, "build", "bench-build" }, try jobs_given.from(init.environ_map));
     // A build of a fresh checkout compiles from cold, minutes that are its own: no limit
     // counts them. The programs and git, below, keep theirs.
     _ = try unbounded(a, init.io, checkout, build);

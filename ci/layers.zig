@@ -3,6 +3,7 @@ const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "ZON sources", .patterns = &.{"src/zon.zig"} },
+    .{ .name = "jobs of a build", .patterns = &.{"src/jobs.zig"} },
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
     .{ .name = "toolchain names", .patterns = &.{"src/toolchain_name.zig"} },
     .{ .name = "tar files", .patterns = &.{ "src/tar_files/input.zig", "src/tar_files.zig" } },

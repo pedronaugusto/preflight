@@ -1,6 +1,7 @@
 const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const jobs_given = @import("../jobs.zig");
 
 pub fn snippet(c: src.Context, generator: src.Value) ![]const u8 {
     const source = try src.string(src.get(generator, "source"), "");
@@ -61,7 +62,7 @@ fn dedent(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 pub fn generate(c: src.Context, generator: src.Value) ![]const u8 {
     const command = src.get(generator, "command");
     if (command == .null_value) return snippet(c, generator);
-    const argv = try zigCommand(c.a, c.buildCommand(), command);
+    const argv = try jobs_given.held(c.a, try zigCommand(c.a, c.buildCommand(), command), c.jobs);
     const result = try seam.runReport(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
     if (result.term != .exited or result.term.exited != 0) {
         c.report("docs: generator failed: {s}\n", .{result.stderr});

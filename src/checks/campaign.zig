@@ -6,6 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
 const src = @import("source.zig");
+const jobs_given = @import("../jobs.zig");
 const budget = @import("budget.zig");
 const fuzzed = @import("fuzzed.zig");
 
@@ -44,7 +45,7 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, argv: []con
     defer cache.deleteTree(c.io, names) catch |err| c.report("fuzz campaign: {s}/{s} is left in the cache ({s})\n", .{ absolute, names, @errorName(err) });
     var env = try (c.environ_map orelse return error.EnvironmentUnknown).clone(c.a);
     try env.put("PREFLIGHT_FUZZ_NAMES", try std.Io.Dir.path.join(c.a, &.{ absolute, names }));
-    const build = try std.mem.concat(c.a, []const u8, &.{ argv, &.{ "--cache-dir", absolute } });
+    const build = try jobs_given.held(c.a, try std.mem.concat(c.a, []const u8, &.{ argv, &.{ "--cache-dir", absolute } }), c.jobs);
     // `--fuzz` counts runs, never time: a hosted job's campaign ends `ending_margin` before the
     // job's deadline (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs
     // cost, and is judged on what the fuzzer ran by then (warp's, chronicle's and strand's

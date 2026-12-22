@@ -7,6 +7,7 @@ const aegis = @import("aegis");
 const ensign = @import("ensign");
 const conduit = @import("conduit");
 const configure = @import("configure.zig");
+const jobs_given = @import("jobs.zig");
 const run_bound = @import("runs.zig");
 const input = @import("build/input.zig");
 const plain = @import("plain.zig");
@@ -382,7 +383,8 @@ pub fn main(init: std.process.Init) !void {
     try cwd.createDirPath(io, args.compiled);
     try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.consumers_cache, a));
     const packages = try cwd.realPathFileAlloc(io, args.packages, a);
-    var child = try conduit.Child.spawn(a, io, .{ .argv = &.{ args.zig, "build", "--cache-dir", try cwd.realPathFileAlloc(io, args.compiled, a), "--system", packages }, .cwd = directory, .environ = &env });
+    const argv = try jobs_given.held(a, &.{ args.zig, "build", "--cache-dir", try cwd.realPathFileAlloc(io, args.compiled, a), "--system", packages }, try jobs_given.from(init.environ_map));
+    var child = try conduit.Child.spawn(a, io, .{ .argv = argv, .cwd = directory, .environ = &env });
     defer child.deinit(io);
     if (!conduit.succeeded(try child.wait(io))) {
         // Which configuration failed: its options, as the dependency took them.

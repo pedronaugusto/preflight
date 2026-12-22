@@ -8,6 +8,7 @@ const std = @import("std");
 const ensign = @import("ensign");
 const conduit = @import("conduit");
 const configure = @import("configure.zig");
+const jobs_given = @import("jobs.zig");
 const input = @import("build/input.zig");
 const zon = @import("zon.zig");
 
@@ -116,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ args.zig, "build" });
     try argv.appendSlice(a, args.build);
-    var child = try conduit.Child.spawn(a, io, .{ .argv = argv.items, .cwd = out });
+    var child = try conduit.Child.spawn(a, io, .{ .argv = try jobs_given.held(a, argv.items, try jobs_given.from(init.environ_map)), .cwd = out });
     const term = try child.wait(io);
     child.deinit(io);
     std.process.exit(if (conduit.exitCode(term)) |code| std.math.cast(u8, code) orelse 1 else 1);

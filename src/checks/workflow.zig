@@ -1,6 +1,7 @@
 //! The one caller template and planner: consumer repositories hold only inputs
 //! and the generated workflow, never another generator.
 const std = @import("std");
+const strand = @import("strand");
 const src = @import("source.zig");
 const zon = @import("../zon.zig");
 const matrix = @import("matrix.zig");
@@ -54,6 +55,16 @@ pub fn planned(text: []const u8) ?Planned {
         return result;
     }
     return null;
+}
+
+/// Whether `generate` made `text`: one of its lines is a generated caller's first, still first or
+/// under what was written above it since.
+pub fn made(text: []const u8) bool {
+    var rest = text;
+    while (true) {
+        if (planned(rest) != null) return true;
+        rest = rest[(std.mem.findScalar(u8, rest, '\n') orelse return false) + 1 ..];
+    }
 }
 
 test "a caller's first line says how it was generated, with no flags or with them" {
@@ -212,58 +223,58 @@ pub fn configuration(c: src.Context, path: []const u8) !src.Value {
 pub fn generate(c: src.Context, config: src.Value, manifest: []const u8, directory: []const u8, own: bool, label: []const u8, existing: ?[]const u8, drops: []const []const u8) ![]const u8 {
     const pin: Pin = if (own) .{ .commit = "" } else try pinned(c, manifest);
     const text = try render(c.a, config, pin, directory, own, label, try fingerprint(c, manifest));
-    if (existing) |old| try keepsEveryJob(old, text, drops);
+    if (existing) |old| try keepsEveryJob(c.a, old, text, drops);
     return text;
 }
 
 /// The jobs of an earlier caller that its generator wrote, and so may go: `land` is the one a
 /// caller generated before releases moved to bay held, which goes when it is generated again.
+/// In a workflow preflight did not generate, a job named so is its author's.
 const generated_jobs = [_][]const u8{ "gate", "land", "checks", "skip" };
 
-/// The last job `keepsEveryJob` refused to drop, for the command to name: the refusing thread's own.
+/// The job `keepsEveryJob` refused to drop, for the command to name: the refusing thread's own.
 pub threadlocal var undeclared: []const u8 = "";
 
 /// Refuses to replace `existing` while it holds a job `generated` does not, unless
 /// `drops` names it, as `--drop` does for one the configuration now declares: the
 /// generator owns the whole caller, and a package's own job is declared in
 /// `ci/workflow.json` `jobs`, so it is rendered with the gate and a landing
-/// waits for it. Nothing is dropped unseen.
-pub fn keepsEveryJob(existing: []const u8, generated: []const u8, drops: []const []const u8) !void {
-    var missing = false;
-    var in_jobs = false;
-    var lines = std.mem.splitScalar(u8, existing, '\n');
-    while (lines.next()) |line| {
-        if (line.len > 0 and line[0] != ' ' and line[0] != '#') {
-            in_jobs = std.mem.eql(u8, std.mem.trimEnd(u8, line, " \r"), "jobs:");
-            continue;
-        }
-        if (!in_jobs) continue;
-        const name = jobKey(line) orelse continue;
-        var known = false;
-        for (generated_jobs) |job| known = known or std.mem.eql(u8, job, name);
-        for (drops) |job| known = known or std.mem.eql(u8, job, name);
-        if (known) continue;
-        if (hasJob(generated, name)) continue;
+/// waits for it. Of a workflow preflight did not generate, `drops` names every job: one the
+/// generated caller names alike is another job. Nothing is dropped unseen, so a workflow whose
+/// jobs cannot be read is refused too. `a` is an arena, which holds `undeclared`.
+pub fn keepsEveryJob(a: std.mem.Allocator, existing: []const u8, generated: []const u8, drops: []const []const u8) !void {
+    const own = made(existing);
+    const kept: []const []const u8 = if (own) try jobNames(a, generated) else &.{};
+    for (try jobNames(a, existing)) |name| {
+        if (named(drops, name)) continue;
+        if (own and (named(&generated_jobs, name) or named(kept, name))) continue;
         undeclared = name;
-        missing = true;
+        return error.UndeclaredCallerJob;
     }
-    if (missing) return error.UndeclaredCallerJob;
 }
 
-/// Whether `caller` opens a job named `name`.
-fn hasJob(caller: []const u8, name: []const u8) bool {
-    var lines = std.mem.splitScalar(u8, caller, '\n');
-    while (lines.next()) |line| if (jobKey(line)) |key| if (std.mem.eql(u8, key, name)) return true;
+fn named(names: []const []const u8, name: []const u8) bool {
+    for (names) |each| if (std.mem.eql(u8, each, name)) return true;
     return false;
 }
 
-/// The job a line opens: `  name:` and nothing else but a comment.
-fn jobKey(line: []const u8) ?[]const u8 {
-    if (line.len < 4 or line[0] != ' ' or line[1] != ' ' or line[2] == ' ' or line[2] == '#') return null;
-    const colon = std.mem.findScalar(u8, line, ':') orelse return null;
-    const rest = std.mem.trim(u8, line[colon + 1 ..], " \r");
-    if (rest.len != 0 and rest[0] != '#') return null;
-    return line[2..colon];
+/// The jobs of the workflow `text`, the keys of its `jobs`, as YAML reads them: whatever its
+/// indentation, style and comments, and no key of another part of it.
+fn jobNames(a: std.mem.Allocator, text: []const u8) error{ OutOfMemory, UnreadableCaller }![]const []const u8 {
+    const document = strand.yaml.parseLeaky(strand.yaml.Value, a, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.UnreadableCaller,
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    if (document != .mapping) return names.items;
+    for (document.mapping) |entry| {
+        if (entry.key != .string or !std.mem.eql(u8, entry.key.string, "jobs") or entry.value != .mapping) continue;
+        for (entry.value.mapping) |job| {
+            if (job.key != .string) return error.UnreadableCaller;
+            try names.append(a, job.key.string);
+        }
+    }
+    return names.items;
 }
 
 /// The nightly tier's time for the package whose manifest fingerprint is `seed`: a minute of the
@@ -598,20 +609,53 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     defer arena.deinit();
     const a = arena.allocator();
     const pin = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d";
-    const base = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
-    try keepsEveryJob("", base, &.{});
-    try keepsEveryJob(base, base, &.{});
+    const label = "ci/workflow.json: bay generate";
+    const base = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, ".", false, label, 0);
+    try keepsEveryJob(a, "", base, &.{});
+    try keepsEveryJob(a, base, base, &.{});
     // What an earlier generator wrote goes with it.
-    try keepsEveryJob(try std.mem.concat(a, u8, &.{ base, "  skip:\n    uses: ./skip.yml\n  checks:\n    runs-on: ubuntu-latest\n" }), base, &.{});
+    try keepsEveryJob(a, try std.mem.concat(a, u8, &.{ base, "  skip:\n    uses: ./skip.yml\n  checks:\n    runs-on: ubuntu-latest\n" }), base, &.{});
     const own = try std.mem.concat(a, u8, &.{ base, "  sizes:  # kept\n    needs: gate\n    runs-on: ubuntu-latest\n" });
-    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, base, &.{}));
+    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, own, base, &.{}));
     // Declared, the job is a gate job: in the matrices, with no job of its own to keep.
-    const declared = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), .{ .commit = pin }, ".", false, "ci.yml", 0);
+    const declared = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\",\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}"), .{ .commit = pin }, ".", false, label, 0);
     try std.testing.expect(std.mem.find(u8, declared, "\"step\":\"check-sizes\"") != null);
-    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(own, declared, &.{}));
+    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, own, declared, &.{}));
+    // A line written above its first leaves it preflight's, its own job still kept.
+    try keepsEveryJob(a, try std.mem.concat(a, u8, &.{ "# Licensed as the package.\n", base }), base, &.{});
+    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, try std.mem.concat(a, u8, &.{ "# Licensed as the package.\n", own }), base, &.{}));
     // Named to go, it goes.
-    try keepsEveryJob(own, declared, &.{"sizes"});
-    try keepsEveryJob(declared, declared, &.{});
+    try keepsEveryJob(a, own, declared, &.{"sizes"});
+    try keepsEveryJob(a, declared, declared, &.{});
+    // A job named as a trigger is a job: only `jobs` holds the generated caller's.
+    const trigger = try std.mem.concat(a, u8, &.{ base, "  push:\n    runs-on: ubuntu-latest\n" });
+    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, trigger, base, &.{}));
+}
+
+test "a workflow preflight did not generate is replaced only once each of its jobs is named to go" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try render(a, try src.parseValue(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = "9af905ed85cab6dbb19d9431c65ee3f41fbaa74d" }, ".", false, "ci/workflow.json: bay generate", 0);
+    for ([_][2][]const u8{
+        .{ "deploy", "jobs:\n    deploy:\n        runs-on: x\n" },
+        .{ "deploy", "jobs: # what a push runs\n  deploy:\n    runs-on: x\n" },
+        .{ "deploy", "jobs: {deploy: {runs-on: x}}\n" },
+        .{ "deploy", "\"jobs\":\n  \"deploy\":\n    runs-on: x\n" },
+        .{ "push", "on:\n  push:\njobs:\n  push:\n    runs-on: x\n" },
+        // Named as the generated caller names its own, or an earlier one did.
+        .{ "gate", "jobs:\n  gate:\n    runs-on: x\n" },
+        .{ "checks", "jobs:\n  checks:\n    runs-on: x\n" },
+    }) |each| {
+        errdefer std.debug.print("{s}\n", .{each[1]});
+        undeclared = "";
+        try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, each[1], base, &.{}));
+        try std.testing.expectEqualStrings(each[0], undeclared);
+        try keepsEveryJob(a, each[1], base, &.{each[0]});
+    }
+    // One with no job drops none; one whose jobs cannot be read is not taken for it.
+    try keepsEveryJob(a, "name: CI\non: push\n", base, &.{});
+    try std.testing.expectError(error.UnreadableCaller, keepsEveryJob(a, "jobs:\n  deploy: {runs-on: x\n", base, &.{}));
 }
 
 test "every caller runs the ci tier on each push to a land/ branch and pull request, not on main, and the nightly tier daily at its own minute" {

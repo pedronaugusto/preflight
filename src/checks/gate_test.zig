@@ -271,6 +271,20 @@ test "two packages of a repository hold one .gitattributes, with the files each 
     }
 }
 
+test "generate leaves a workflow it did not make as it was until each of its jobs is let go" {
+    const p = try Package.init();
+    defer p.deinit();
+    const path = ".github/workflows/ci.yml";
+    const written = "on: push\njobs:\n    deploy:\n        runs-on: ubuntu-latest\n        steps:\n            - run: ./deploy\n";
+    try p.write(path, written);
+    try refused(try p.preflight(&.{"generate"}), path ++ " holds the job deploy, which ci/workflow.json does not declare");
+    try std.testing.expectEqualStrings(written, try p.tmp.dir.readFileAlloc(std.testing.io, path, p.arena.allocator(), .limited(1024 * 1024)));
+    const dropped = try p.preflight(&.{ "generate", "--drop", "deploy" });
+    try std.testing.expect(dropped.term == .exited and dropped.term.exited == 0);
+    const made = try p.tmp.dir.readFileAlloc(std.testing.io, path, p.arena.allocator(), .limited(1024 * 1024));
+    try std.testing.expect(std.mem.startsWith(u8, made, workflow.header));
+}
+
 test "the gate changes nothing in the package: a key it refuses stays as written" {
     const p = try Package.init();
     defer p.deinit();

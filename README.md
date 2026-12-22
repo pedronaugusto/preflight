@@ -1154,7 +1154,8 @@ The lint and the gate hold the file to what `generate` makes, as they hold the c
 The generator reads the manifest's full immutable preflight URL pin; it never uses an old
 workflow's pin. It refuses to replace a caller holding a job the configuration does not
 declare, naming it, so nothing is dropped unseen; `--drop <job>`, repeated, lets go of a job
-the configuration now declares under `jobs`. It refuses traversal and symlinks and renders
+the configuration now declares under `jobs`. A `ci.yml` preflight did not generate is replaced
+only once every job it holds is let go so, whatever its name. It refuses traversal and symlinks and renders
 and validates all inputs before writing. Repeated generation is byte identical. There is no
 package-local planner or Python dependency. This is an offline regeneration write, not a
 crash-atomic or durable publication API. `--working-directory <relative-directory>` makes

@@ -49,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A job run `within` another runs the step its `setup` names before its own: the name was dropped, and it ran after its directory's `setup_step`, or after none.
 - The lint reads each step a job runs of the package's build, those run `within` it and the Linux legs folded into one too: a misspelt step or an option the build refuses passed there and failed the hosted run alone, and a test binary that only such a step runs was refused as never run.
 - Every command names the error of a `build.zig.zon` that does not parse: looking for `.dev_dependencies` read past the end of its syntax tree, and the command crashed first.
+- `generate` replaces a workflow it did not make only once each job in it is let go (`--drop <job>`), whatever the job's name and however the file is written: it read jobs two spaces in alone, and took one named as a trigger (`push`) or as a job of its own (`checks`) for the generated caller's, so a hand-written `ci.yml` was replaced, its jobs gone unsaid. The jobs are read from the file's YAML, and a file that does not read as YAML is left as it is.
 
 ## [0.23.4] - 2026-12-22
 

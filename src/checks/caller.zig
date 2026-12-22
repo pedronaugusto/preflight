@@ -340,6 +340,8 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
         if (err == error.CheckFailed) return error.CallerRefused;
         if (err == error.UndeclaredCallerJob) {
             c.fail("generate: {s} holds the job {s}, which {s} does not declare; declare it in jobs, or let it go with `generate -- --drop {s}`", .{ path, workflow.undeclared, found.config, workflow.undeclared });
+        } else if (err == error.UnreadableCaller) {
+            c.fail("generate: {s} does not read as YAML, so the jobs it holds cannot be told; mend it, or move it away", .{path});
         } else if (matrix.problem.len != 0) {
             c.fail("{s}: refused: {s}", .{ found.config, matrix.problem });
         } else c.fail("generate: {s} cannot be generated again: {t}", .{ path, err });

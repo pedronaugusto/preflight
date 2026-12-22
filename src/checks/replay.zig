@@ -298,6 +298,16 @@ const Metadata = struct {
     fn name(metadata: Metadata, index: u32) []const u8 {
         return std.mem.sliceTo(metadata.string_bytes[metadata.names[index]..], 0);
     }
+
+    /// The next test that expects no panic, taken as asked for; null once none is left.
+    fn following(metadata: *Metadata) ?u32 {
+        while (metadata.next < metadata.names.len) {
+            const index = metadata.next;
+            metadata.next += 1;
+            if (metadata.expected_panic_msgs[index] == 0) return index;
+        }
+        return null;
+    }
 };
 
 const Session = struct {
@@ -310,9 +320,9 @@ const Session = struct {
     output_buffer: [4096]u8 = undefined,
 
     const Ended = union(enum) {
-        /// Every test was asked for and answered, and the process told to exit.
+        /// Every test was asked for and answered, and the process told to exit, or gone.
         done,
-        /// The process ended in the test at this index.
+        /// The process ended in the test at this index, or before it took it.
         crashed: u32,
         /// The process ended before it said what its tests are.
         broken,
@@ -329,7 +339,8 @@ const Session = struct {
         const r = &reader.interface;
         var active: ?u32 = null;
         if (metadata.*) |*known| {
-            active = session.next(w, known) catch return .broken;
+            active = known.following();
+            ask(w, active) catch return unanswered(active);
         } else {
             send(w, .query_test_metadata, &.{}) catch return .broken;
         }
@@ -347,12 +358,14 @@ const Session = struct {
                     const panics = try c.a.alloc(u32, head.tests_len);
                     for (panics) |*each| each.* = try body_reader.takeInt(u32, .little);
                     metadata.* = .{ .names = names, .expected_panic_msgs = panics, .string_bytes = try body_reader.take(head.string_bytes_len) };
-                    active = session.next(w, &metadata.*.?) catch return .broken;
+                    active = metadata.*.?.following();
+                    ask(w, active) catch return unanswered(active);
                 },
                 .test_results => {
                     const results = try body_reader.takeStruct(Server.TestResults, .little);
                     session.count(metadata.*.?, results);
-                    active = session.next(w, &metadata.*.?) catch return .done;
+                    active = metadata.*.?.following();
+                    ask(w, active) catch return unanswered(active);
                 },
                 // A test's start, a fuzzer's report, the Zig version: nothing a replay keeps.
                 else => {},
@@ -360,21 +373,18 @@ const Session = struct {
         }
     }
 
-    /// Asks for the next test that expects no panic, or tells the process to exit once none is
-    /// left: the test asked for, or null.
-    fn next(session: *Session, w: *std.Io.Writer, metadata: *Metadata) !?u32 {
-        _ = session;
-        while (metadata.next < metadata.names.len) {
-            const index = metadata.next;
-            metadata.next += 1;
-            if (metadata.expected_panic_msgs[index] != 0) continue;
-            var body: [4]u8 = undefined;
-            std.mem.writeInt(u32, &body, index, .little);
-            try send(w, .run_test, &body);
-            return index;
-        }
-        try send(w, .exit, &.{});
-        return null;
+    /// Asks for `test_index`, or tells the process to exit where none is left.
+    fn ask(w: *std.Io.Writer, test_index: ?u32) !void {
+        const index = test_index orelse return send(w, .exit, &.{});
+        var body: [4]u8 = undefined;
+        std.mem.writeInt(u32, &body, index, .little);
+        try send(w, .run_test, &body);
+    }
+
+    /// How a process that no longer takes what it is asked ended: in the test it was asked for,
+    /// or, asked for none, with every one answered.
+    fn unanswered(asked: ?u32) Ended {
+        return if (asked) |index| .{ .crashed = index } else .done;
     }
 
     fn count(session: *Session, metadata: Metadata, results: Server.TestResults) void {
@@ -404,4 +414,49 @@ fn send(w: *std.Io.Writer, tag: Client.Tag, body: []const u8) !void {
     try w.writeStruct(Client.Header{ .tag = tag, .bytes_len = @intCast(body.len) }, .little);
     try w.writeAll(body);
     try w.flush();
+}
+
+test "a test process that ends between two tests, exiting 0, fails the run by the one it was asked for next" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = "first\x00second\x00";
+    var metadata: std.Io.Writer.Allocating = .init(a);
+    const head: Server.TestMetadata = .{ .string_bytes_len = names.len, .tests_len = 2 };
+    try metadata.writer.writeStruct(Server.Header{ .tag = .test_metadata, .bytes_len = @sizeOf(Server.TestMetadata) + 4 * @sizeOf(u32) + names.len }, .little);
+    try metadata.writer.writeStruct(head, .little);
+    // Each test's name, then the panic each expects: none.
+    for ([_]u32{ 0, "first\x00".len, 0, 0 }) |word| try metadata.writer.writeInt(u32, word, .little);
+    try metadata.writer.writeAll(names);
+    var result: std.Io.Writer.Allocating = .init(a);
+    try result.writer.writeStruct(Server.Header{ .tag = .test_results, .bytes_len = @sizeOf(Server.TestResults) }, .little);
+    try result.writer.writeStruct(Server.TestResults{ .index = 0, .flags = .{ .status = .pass, .fuzz = false, .log_err_count = 0, .leak_count = 0 } }, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "metadata", .data = metadata.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "result", .data = result.written() });
+    // Asked for its tests (8 bytes) and for the first (12), it takes no more before it answers
+    // for the first; started again, it has none left to run.
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests.sh", .data =
+        \\cd "$1" || exit 1
+        \\if [ -e started ]; then exit 0; fi
+        \\: > started
+        \\cat metadata
+        \\head -c 20 > asked
+        \\exec 0<&-
+        \\cat result
+        \\exit 0
+        \\
+    });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const env = try std.testing.environ.createMap(a);
+    var said: std.Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = io, .held = &said };
+    var tally: Tally = .{};
+    const recorded: format.Recorded = .{ .spec = .{ .name = "run tests", .stdio = .zig_test, .once = false }, .argv = &.{ "/bin/sh", try std.Io.Dir.path.join(a, &.{ root, "tests.sh" }), root } };
+    try std.testing.expect(!try tests(c, &env, recorded, &tally));
+    try std.testing.expectEqual(1, tally.tests);
+    try std.testing.expect(std.mem.startsWith(u8, said.written(), "preflight: run tests: 'second' ended the test process"));
 }

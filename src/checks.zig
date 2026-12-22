@@ -114,6 +114,7 @@ test {
     // them out (`-Dfixtures=false`).
     if (@import("suite_options").fixture_tests) _ = integration;
     _ = runners;
+    _ = replay;
     _ = attest;
     _ = manifest;
     _ = release;

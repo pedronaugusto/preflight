@@ -232,11 +232,15 @@ pub fn sharedPin(a: std.mem.Allocator, root: []const u8, name: []const u8) !Pin 
 /// Every package `root` (a `build.zig.zon`) pins by source and hash: its dependencies, then its
 /// dev dependencies. A package taken by path is no pin.
 pub fn pins(a: std.mem.Allocator, root: []const u8) ![]const Pin {
-    return pinsIn(a, root, &.{ "dependencies", "dev_dependencies" });
+    return (try takenIn(a, root, &.{ "dependencies", "dev_dependencies" })).pins;
 }
 
-/// The pins of the lists named, of `.dependencies` and `.dev_dependencies`.
-pub fn pinsIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8) ![]const Pin {
+/// What a manifest's lists take: the packages pinned by source and hash, and those taken by path,
+/// each path as the manifest writes it.
+pub const Taken = struct { pins: []const Pin, paths: []const PathDependency };
+
+/// What the lists named take, of `.dependencies` and `.dev_dependencies`.
+pub fn takenIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8) !Taken {
     const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
     const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
     if (ast.errors.len != 0) return error.InvalidManifest;
@@ -245,6 +249,7 @@ pub fn pinsIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8)
     const top = std.zig.Zoir.Node.Index.root.get(&zoir);
     if (top != .struct_literal) return error.InvalidManifest;
     var found: std.ArrayList(Pin) = .empty;
+    var paths: std.ArrayList(PathDependency) = .empty;
     for (lists) |list| {
         const dependencies = field(&zoir, top, list) orelse continue;
         if (dependencies == .empty_literal) continue;
@@ -252,14 +257,19 @@ pub fn pinsIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8)
         for (dependencies.struct_literal.names, 0..) |name, i| {
             const entry = dependencies.struct_literal.vals.at(@intCast(i)).get(&zoir); // safe: i < names.len, which is vals.len, a u32
             if (entry != .struct_literal) return error.InvalidManifest;
-            const url = field(&zoir, entry, "url") orelse continue;
+            const url = field(&zoir, entry, "url") orelse {
+                const path = field(&zoir, entry, "path") orelse continue;
+                if (path != .string_literal) return error.InvalidManifest;
+                try paths.append(a, .{ .name = name.get(&zoir), .path = path.string_literal });
+                continue;
+            };
             const hash = field(&zoir, entry, "hash") orelse continue;
             if (url != .string_literal or hash != .string_literal) return error.InvalidManifest;
             const lazy = if (field(&zoir, entry, "lazy")) |value| value == .true else false;
             try found.append(a, .{ .name = name.get(&zoir), .url = url.string_literal, .hash = hash.string_literal, .lazy = lazy });
         }
     }
-    return found.items;
+    return .{ .pins = found.items, .paths = paths.items };
 }
 
 /// The names `.coexist` lists, which may meet in a graph at one revision per line.

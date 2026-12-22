@@ -350,8 +350,10 @@ pub fn main(init: std.process.Init) !void {
     // a third at two revisions link both, which bay's one selection hides.
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
-    const package_manifest = try input.file(io, cwd, try std.Io.Dir.path.join(a, &.{ root, "build.zig.zon" }), a, .manifest);
-    const graph = try plain.read(a, io, package_manifest, shape.package, global.borrow().*);
+    var package_dir: OwnedDir = .init(try cwd.openDir(io, root, .{}));
+    defer package_dir.deinit(io);
+    const package_manifest = try input.file(io, package_dir.borrow().*, "build.zig.zon", a, .manifest);
+    const graph = try plain.read(a, io, package_dir.borrow().*, package_manifest, shape.package, global.borrow().*);
     if (graph.missing.len != 0 or graph.conflicts.len != 0) {
         var buffer: [1024]u8 = undefined;
         var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);

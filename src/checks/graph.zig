@@ -44,7 +44,7 @@ pub fn fetch(c: src.Context, global: std.Io.Dir) !usize {
     const root = try seam.packageFile(c.io, c.directory(), "build.zig.zon", c.a);
     var asked: std.array_hash_map.String(void) = .empty;
     while (true) {
-        const graph = try plain.read(c.a, c.io, root, "build.zig.zon", global);
+        const graph = try plain.read(c.a, c.io, c.directory(), root, "build.zig.zon", global);
         if (graph.missing.len == 0) return asked.count();
         for (graph.missing) |pin| {
             if ((try asked.getOrPut(c.a, pin.hash)).found_existing) {

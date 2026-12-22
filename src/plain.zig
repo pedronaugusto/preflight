@@ -21,19 +21,43 @@ pub const Missing = struct { url: []const u8, hash: []const u8, by: []const u8 }
 /// graph: `preflight fetch` (`checks/graph.zig`) fetches each and reads again until none is.
 pub const Graph = struct { conflicts: []const Conflict, missing: []const Missing };
 
-/// Reads the graph of the package whose manifest is `root`, named `name`, from the packages
-/// `global`, Zig's global cache, holds as published, and fetches nothing. A conflict is a package
-/// at more than one revision, but for those its `.coexist` names on different lines. A lazy pin
-/// is followed only when the store holds it, and never missing: a consumer fetches one only when
-/// its build asks for it.
-pub fn read(a: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8, global: std.Io.Dir) !Graph {
+/// A manifest the walk reads: its text, what a pin of it is said to be pinned by, and where it
+/// is, a directory of the package `package` (its hash; none for the one whose graph it is).
+const Manifest = struct { text: []const u8, by: []const u8, package: ?[]const u8 = null, directory: []const u8 = "." };
+
+/// Reads the graph of the package in `home`, whose manifest is `root`, named `name`, from the
+/// packages `global`, Zig's global cache, holds as published, and fetches nothing. A package taken
+/// by path is read where it is, in `home` or in the archive of the one that takes it, and what
+/// it pins is in the graph; one with no manifest pins nothing. A path that leads outside its
+/// package is not followed: Zig refuses it in a package it fetched, so none is in a consumer's
+/// graph. A conflict is a package at more than one revision, but for those its `.coexist` names on
+/// different lines. A lazy pin is followed only when the store holds it, and never missing: a
+/// consumer fetches one only when its build asks for it.
+pub fn read(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, root: []const u8, name: []const u8, global: std.Io.Dir) !Graph {
     var seen: std.array_hash_map.String(std.ArrayList(Revision)) = .empty;
+    // Each package read: by its hash, or by its package's hash and its directory there.
     var walked: std.array_hash_map.String(void) = .empty;
     var missing: std.array_hash_map.String(Missing) = .empty;
-    var pending: std.ArrayList(struct { text: []const u8, by: []const u8 }) = .empty;
+    var pending: std.ArrayList(Manifest) = .empty;
     try pending.append(a, .{ .text = root, .by = name });
     while (pending.pop()) |manifest| {
-        for (try nested.pinsIn(a, manifest.text, &.{"dependencies"})) |pin| {
+        const taken = try nested.takenIn(a, manifest.text, &.{"dependencies"});
+        for (taken.paths) |dependency| {
+            const directory = (try inside(a, manifest.directory, dependency.path)) orelse continue;
+            if ((try walked.getOrPut(a, try a.print("{s}/{s}", .{ manifest.package orelse "", directory }))).found_existing) continue;
+            const path = try a.print("{s}/build.zig.zon", .{directory});
+            if (manifest.package) |hash| switch (try archived(a, io, global, hash, path)) {
+                .manifest => |text| try pending.append(a, .{ .text = text, .by = try a.print("{s}'s {s}", .{ labelOf(hash), path }), .package = hash, .directory = directory }),
+                .bare, .absent => {},
+            } else {
+                const text = input.file(io, home, path, a, .manifest) catch |err| switch (err) {
+                    error.FileNotFound, error.NotDir => continue,
+                    else => return err,
+                };
+                try pending.append(a, .{ .text = text, .by = path, .directory = directory });
+            }
+        }
+        for (taken.pins) |pin| {
             const package = packageOf(pin.hash);
             const entry = try seen.getOrPut(a, package);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -43,7 +67,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8
             if (!known) try entry.value_ptr.append(a, .{ .hash = pin.hash, .by = manifest.by });
             if (walked.contains(pin.hash)) continue;
             switch (try stored(a, io, global, pin.hash)) {
-                .manifest => |text| try pending.append(a, .{ .text = text, .by = labelOf(pin.hash) }),
+                .manifest => |text| try pending.append(a, .{ .text = text, .by = labelOf(pin.hash), .package = pin.hash }),
                 .bare => {},
                 // Lazy here, it may yet be pinned eagerly by another.
                 .absent => {
@@ -66,6 +90,18 @@ pub fn read(a: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8
     return .{ .conflicts = found.items, .missing = missing.values() };
 }
 
+/// Where `path`, which a manifest in `directory` of its package takes a package by, leads in that
+/// package. Null for the package itself, and for a path outside it.
+fn inside(a: std.mem.Allocator, directory: []const u8, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
+    // As Windows has it, which takes in what every other system does.
+    if (std.Io.Dir.path.isAbsoluteWindows(path)) return null;
+    const whole = try std.Io.Dir.path.resolveAllocPosix(a, &.{ directory, path });
+    if (std.mem.eql(u8, whole, ".")) return null;
+    var parts = std.mem.tokenizeAny(u8, whole, "/\\");
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return null;
+    return whole;
+}
+
 /// A package as the store holds it: its manifest; none, where its hash names none (a package
 /// with no manifest pins nothing); or the store lacks it.
 pub const Stored = union(enum) { manifest: []const u8, bare, absent };
@@ -82,6 +118,12 @@ pub fn archiveName(a: std.mem.Allocator, hash: []const u8) std.mem.Allocator.Err
 /// pins nothing: `zig fetch` run where no build.zig is keeps a tarball's own top directory in
 /// the archive, and the package fetched again from the package's root is kept as it should be.
 pub fn stored(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8) !Stored {
+    return archived(a, io, global, hash, "build.zig.zon");
+}
+
+/// The manifest at `file`, `/`-separated, in the package `hash`, as `stored` reads the package's
+/// own; absent where the package holds none there.
+fn archived(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, file: []const u8) !Stored {
     const path = try std.Io.Dir.path.join(a, &.{ "p", try archiveName(a, hash) });
     if (std.mem.startsWith(u8, hash, nameless)) {
         global.access(io, path, .{}) catch |err| switch (err) {
@@ -101,7 +143,7 @@ pub fn stored(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []cons
     var file_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var link_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var members: std.tar.Iterator = .init(&decompress.reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
-    const wanted = try a.print("{s}/build.zig.zon", .{hash});
+    const wanted = try a.print("{s}/{s}", .{ hash, file });
     while (try members.next()) |member| {
         if (member.kind != .file or !std.mem.eql(u8, member.name, wanted)) continue;
         if (member.size > manifest_limit) return error.ManifestTooLarge;
@@ -203,9 +245,14 @@ pub fn describeMissing(w: *std.Io.Writer, missing: []const Missing) std.Io.Write
 /// `p/<hash>.tar.gz`, a gzip of a tar whose files are under a top directory named `hash`, here
 /// its manifest alone. The store's own tests' (`checks/caches.zig`, `checks/fetch_test.zig`) too.
 pub fn testArchive(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, manifest: []const u8) !void {
+    return testArchiveOf(a, io, global, hash, &.{.{ "build.zig.zon", manifest }});
+}
+
+/// `testArchive`, of the files named, each a path and its bytes.
+fn testArchiveOf(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, files: []const [2][]const u8) !void {
     var tar: std.Io.Writer.Allocating = .init(a);
     var archive: std.tar.Writer = .{ .underlying_writer = &tar.writer };
-    try archive.writeFileBytes(try a.print("{s}/build.zig.zon", .{hash}), manifest, .{});
+    for (files) |file| try archive.writeFileBytes(try a.print("{s}/{s}", .{ hash, file[0] }), file[1], .{});
     try archive.finishPedantically();
     var gzip: std.Io.Writer.Allocating = .init(a);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
@@ -236,17 +283,60 @@ test "two packages that pin a third at two revisions are a conflict; one revisio
     // As Zig 0.17 keeps them: archives alone, no package unpacked.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "p/" ++ ensign, .{}));
     const root = ".{ .name = .bay, .dependencies = .{ .aegis = .{ .url = \"git+https://e.invalid/aegis#5\", .hash = \"" ++ aegis5 ++ "\" }, .ensign = .{ .url = \"git+https://e.invalid/ensign#1\", .hash = \"" ++ ensign ++ "\" } } }";
-    const found = (try read(a, io, root, "bay", tmp.dir)).conflicts;
+    const found = (try read(a, io, tmp.dir, root, "bay", tmp.dir)).conflicts;
     try std.testing.expectEqual(@as(usize, 1), found.len);
     try std.testing.expectEqualStrings("aegis", found[0].package);
     var text: std.Io.Writer.Allocating = .init(a);
     try describe(&text.writer, found);
     try std.testing.expectEqualStrings("aegis is in the graph plain zig builds at 2 revisions: aegis-0.1.5, pinned by bay; aegis-0.1.4, pinned by ensign-0.2.1. bay builds one; a consumer building without bay links each: pin one revision throughout\n", text.written());
     const agreeing = try std.mem.replaceOwned(u8, a, root, aegis5, aegis4);
-    try std.testing.expectEqual(@as(usize, 0), (try read(a, io, agreeing, "bay", tmp.dir)).conflicts.len);
+    try std.testing.expectEqual(@as(usize, 0), (try read(a, io, tmp.dir, agreeing, "bay", tmp.dir)).conflicts.len);
     // 0.1.4 and 0.1.5 are one line, so naming aegis to coexist does not allow them.
     const named = try std.mem.replaceOwned(u8, a, root, ".name = .bay,", ".name = .bay, .coexist = .{.aegis},");
-    try std.testing.expectEqual(@as(usize, 1), (try read(a, io, named, "bay", tmp.dir)).conflicts.len);
+    try std.testing.expectEqual(@as(usize, 1), (try read(a, io, tmp.dir, named, "bay", tmp.dir)).conflicts.len);
+}
+
+test "what a package taken by path pins is in the graph: one in the package itself, and one in a package it fetched" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "global", "package/vendor/sub", "package/vendor/deep", "outside" }) |path| try tmp.dir.createDirPath(io, path);
+    var global = try tmp.dir.openDir(io, "global", .{});
+    defer global.close(io);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    const digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const aegis4 = "aegis-0.1.4-" ++ digest;
+    const aegis5 = "aegis-0.1.5-" ++ digest;
+    const ensign = "ensign-0.2.1-" ++ digest;
+    const strand = "strand-0.3.0-" ++ digest;
+    const four = ".aegis = .{ .url = \"git+https://e.invalid/aegis#4\", .hash = \"" ++ aegis4 ++ "\" }";
+    const five = ".aegis = .{ .url = \"git+https://e.invalid/aegis#5\", .hash = \"" ++ aegis5 ++ "\" }";
+    for ([_][]const u8{ aegis4, aegis5 }) |hash| try testArchive(a, io, global, hash, ".{ .name = .aegis }");
+    // The package's own: `vendor/sub` takes `vendor/deep`, which pins, and the package back; the
+    // directory outside, which no package Zig fetches may take, and one with no manifest pin nothing.
+    try package.writeFile(io, .{ .sub_path = "vendor/sub/build.zig.zon", .data = ".{ .name = .sub, .dependencies = .{ .deep = .{ .path = \"../deep/\" }, .package = .{ .path = \"../..\" } } }" });
+    try package.writeFile(io, .{ .sub_path = "vendor/deep/build.zig.zon", .data = ".{ .name = .deep, .dependencies = .{ " ++ four ++ ", .sub = .{ .path = \"../sub\" } } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/build.zig.zon", .data = ".{ .name = .outside, .dependencies = .{ .strand = .{ .url = \"https://e.invalid/strand\", .hash = \"" ++ strand ++ "\" } } }" });
+    const own = try read(a, io, package, ".{ .name = .bay, .dependencies = .{ " ++ five ++ ", .sub = .{ .path = \"./vendor/sub\" }, .bare = .{ .path = \"vendor\" }, .outside = .{ .path = \"../outside\" } } }", "bay", global);
+    try std.testing.expectEqual(@as(usize, 0), own.missing.len);
+    try std.testing.expectEqual(@as(usize, 1), own.conflicts.len);
+    var text: std.Io.Writer.Allocating = .init(a);
+    try describe(&text.writer, own.conflicts);
+    try std.testing.expect(std.mem.find(u8, text.written(), "aegis-0.1.5, pinned by bay; aegis-0.1.4, pinned by vendor/deep/build.zig.zon.") != null);
+    // A fetched package's, in the archive it came in, whose pin the store lacks.
+    try testArchiveOf(a, io, global, ensign, &.{
+        .{ "build.zig.zon", ".{ .name = .ensign, .dependencies = .{ .sub = .{ .path = \"vendor/sub\", .lazy = true } } }" },
+        .{ "vendor/sub/build.zig.zon", ".{ .name = .sub, .dependencies = .{ " ++ four ++ ", .strand = .{ .url = \"https://e.invalid/strand\", .hash = \"" ++ strand ++ "\" } } }" },
+    });
+    const fetched = try read(a, io, package, ".{ .name = .bay, .dependencies = .{ " ++ five ++ ", .ensign = .{ .url = \"git+https://e.invalid/ensign#1\", .hash = \"" ++ ensign ++ "\" } } }", "bay", global);
+    try std.testing.expectEqual(@as(usize, 1), fetched.conflicts.len);
+    try std.testing.expectEqualStrings("ensign-0.2.1's vendor/sub/build.zig.zon", fetched.conflicts[0].revisions[1].by);
+    try std.testing.expectEqual(@as(usize, 1), fetched.missing.len);
+    try std.testing.expectEqualStrings(strand, fetched.missing[0].hash);
 }
 
 test "packages with no name of their own are each their own, never revisions of one another" {
@@ -257,7 +347,7 @@ test "packages with no name of their own are each their own, never revisions of 
     defer tmp.cleanup();
     // ztreesitter pins each of its 309 grammars, a tarball with no manifest, so: N-V-<digest>.
     const root = ".{ .name = .ztreesitter, .dependencies = .{ .grammar_ada = .{ .url = \"https://e.invalid/ada.tar.gz\", .hash = \"N-V-__8AAFeLLgAMlZ-oww89rYNC9Nmju4xIKFv_2fXpFMpv\", .lazy = true }, .grammar_agda = .{ .url = \"https://e.invalid/agda.tar.gz\", .hash = \"N-V-__8AAB_8-AAdv1t_0ySFOohSHocj4babI8q-67vFrmBA\", .lazy = true } } }";
-    try std.testing.expectEqual(@as(usize, 0), (try read(a, std.testing.io, root, "ztreesitter", tmp.dir)).conflicts.len);
+    try std.testing.expectEqual(@as(usize, 0), (try read(a, std.testing.io, tmp.dir, root, "ztreesitter", tmp.dir)).conflicts.len);
     try std.testing.expectEqualStrings("aegis", packageOf("aegis-0.1.5-AAAA"));
     try std.testing.expectEqualStrings("N-V-__8AAFeLLgAM", packageOf("N-V-__8AAFeLLgAM"));
 }

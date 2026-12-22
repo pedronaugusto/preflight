@@ -188,9 +188,9 @@ program imports. `.options` gives the package
 the options a consumer would (`.{ .name = "http", .value = .{ .flag = false } }` builds it
 without its optional HTTP), so that a feature a package makes optional is built both ways.
 The consumer builds for the host in Debug. The check also reads the graph plain `zig build`
-fetches for a consumer, every package at the revision each manifest pins, and fails where it
-holds one at two revisions, which bay's selection of one hides. It reads that graph from Zig's
-package store and fetches nothing: `fetch-consumer`, which it waits on, fetches what the store
+fetches for a consumer, every package at the revision each manifest pins, the manifest of a
+package taken by a path inside another (`vendor/sub`) among them, and fails where it holds one
+at two revisions, which bay's selection of one hides. It reads that graph from Zig's package store and fetches nothing: `fetch-consumer`, which it waits on, fetches what the store
 lacks, as `preflight fetch` has in a hosted job, so after it the check needs no network.
 It fetches each pin as the one dependency of a scratch build (`zig build --fetch`), never by
 `zig fetch <url>`, which keeps an archive whose files sit under one top directory with that

@@ -338,7 +338,10 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
     return followed(c, config, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
         // Said where it failed.
         if (err == error.CheckFailed) return error.CallerRefused;
-        if (err == error.UndeclaredCallerJob) {
+        const made = if (existing) |text| workflow.made(text) else true;
+        if (err == error.UndeclaredCallerJob and !made) {
+            c.fail("generate: {s} is not preflight's, and it holds the job {s}; declare in {s} what the package keeps of it, and let it go with `generate -- --drop {s}`", .{ path, workflow.undeclared, found.config, workflow.undeclared });
+        } else if (err == error.UndeclaredCallerJob) {
             c.fail("generate: {s} holds the job {s}, which {s} does not declare; declare it in jobs, or let it go with `generate -- --drop {s}`", .{ path, workflow.undeclared, found.config, workflow.undeclared });
         } else if (err == error.UnreadableCaller) {
             c.fail("generate: {s} does not read as YAML, so the jobs it holds cannot be told; mend it, or move it away", .{path});

@@ -277,7 +277,7 @@ test "generate leaves a workflow it did not make as it was until each of its job
     const path = ".github/workflows/ci.yml";
     const written = "on: push\njobs:\n    deploy:\n        runs-on: ubuntu-latest\n        steps:\n            - run: ./deploy\n";
     try p.write(path, written);
-    try refused(try p.preflight(&.{"generate"}), path ++ " holds the job deploy, which ci/workflow.json does not declare");
+    try refused(try p.preflight(&.{"generate"}), path ++ " is not preflight's, and it holds the job deploy; declare in ci/workflow.json what the package keeps of it");
     try std.testing.expectEqualStrings(written, try p.tmp.dir.readFileAlloc(std.testing.io, path, p.arena.allocator(), .limited(1024 * 1024)));
     const dropped = try p.preflight(&.{ "generate", "--drop", "deploy" });
     try std.testing.expect(dropped.term == .exited and dropped.term.exited == 0);

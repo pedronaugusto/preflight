@@ -490,8 +490,8 @@ dispatched fuzz run gives up to 330): `zig build ci-fuzz`, where `preflight fuzz
 spends the minutes in sessions one after another, each paced to what is left, since Zig's
 `--fuzz` counts runs and not time. The first finding fails the job, each finding's file
 printed in its log and summary (the tape found and the shrunk one); an input that crashed the
-fuzzer fails it too, kept at `f/crash`. The corpora are cached from run to run and kept with
-the findings as the run's artifact. Dispatching the caller with tier `fuzz` runs the job
+fuzzer fails it too, kept at `f/crash`, as do minutes that ended before the fuzzer ran an
+input. The corpora are cached from run to run and kept with the findings as the run's artifact. Dispatching the caller with tier `fuzz` runs the job
 alone, for `fuzz-minutes` when given: fuzz a package there, not on the machine at hand.
 
 What is not fuzzed is visible. `zig build lint` reports, without failing, the parsers of

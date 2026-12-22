@@ -88,6 +88,7 @@ test {
     _ = source;
     _ = campaign;
     _ = budget;
+    _ = @import("checks/fuzzed.zig");
     _ = heldgit;
     _ = heldpins;
     _ = policy;

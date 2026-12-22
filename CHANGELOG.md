@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The consumer check names a revision by its package's name and version, `aegis-0.1.5`, whatever characters its hash's digest holds: a digest with a `-` in it is no longer read in part as the version.
 - The consumer check's graph, and `preflight fetch`, follow a dependency taken by path inside its package, the package's own (`vendor/sub`) or a fetched one's: what it pins is fetched, and a second revision it brings fails the check, as plain `zig build` builds both.
 - A fuzzing build takes two test binaries for one only where they compile the same all through: every module they reach, its files, its flags and its options' values. It compared a root's direct imports by their root files alone, so the second of two configurations of one suite, differing by a build option of the package's own, was never fuzzed and nothing said so. Both run now, and a campaign that reaches one fuzz test in both names them, as it does any test two binaries hold.
+- The fuzz job (`ci-fuzz`) whose minutes end during a session fails on an input the fuzzer kept (`f/crash`), whether or not shakedown-fuzz had written its finding, and fails when the minutes ended before the fuzzer ran an input, its build having taken them. Either passed as `no finding`. A job its minutes end says how many runs it passes on.
 
 ## [0.23.4] - 2026-12-22
 

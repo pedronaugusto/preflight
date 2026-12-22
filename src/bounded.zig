@@ -85,14 +85,21 @@ const forwarding = std.heap.smp_allocator;
 
 /// Runs `command` under its bound. When a process outside the tree (one that made a session of
 /// its own) still holds the run's output past `release`, the forwarding is left to end with this
-/// process, and what it holds with it.
+/// process, and what it holds with it. The tree ends with this process, however this one ends
+/// (`Lifeline`), and with a run that fails here once its program has started.
 pub fn run(io: std.Io, command: Command) !Ended {
     const wait = watchdog.bound(io, command.limit, command.deadline);
-    const bounded = command.limit != null or command.deadline != null;
     if (wait.job) |left| if (left.nanoseconds == 0) {
         try say(command, .not_started, wait, "");
         return .expired;
     };
+    const output = try forwarding.create(Output);
+    output.* = .{ .io = io, .whole = command.whole };
+    var held = false;
+    defer if (!held) forwarding.destroy(output);
+    // Before the program, so nothing has started where it cannot be held.
+    var lifeline = try Lifeline.open(io);
+    defer lifeline.dismiss(io);
     // std, not conduit: preflight-bound is built in every package's build, which must not take conduit and reactor with it.
     var child = try std.process.spawn(io, .{
         .argv = command.argv,
@@ -104,47 +111,146 @@ pub fn run(io: std.Io, command: Command) !Ended {
         .start_suspended = builtin.target.os.tag == .windows,
     });
     const tree = try process_tree.Tree.hold(&child);
-    const output = try forwarding.create(Output);
-    output.* = .{ .io = io, .whole = command.whole };
     // The pipes are the forwarding's: `wait` closes what the child still names.
     const streams = [2]std.Io.File{ child.stdout.?, child.stderr.? };
     child.stdout = null;
     child.stderr = null;
-    var forwarders: [2]std.Thread = undefined;
-    for (streams, [2]std.Io.File{ .stdout(), .stderr() }, &forwarders) |from, to, *thread| thread.* = try std.Thread.spawn(.{}, Output.forward, .{ output, from, to });
-    var watch: Watch = .{ .bound = wait, .tree = tree };
-    const watcher: ?std.Thread = if (bounded) try std.Thread.spawn(.{}, Watch.run, .{ &watch, io }) else null;
-    var measure: Measure = .{ .tree = tree };
-    const measurer: ?std.Thread = if (command.measure) try std.Thread.spawn(.{}, Measure.run, .{ &measure, io }) else null;
-    var hush: Hush = .{ .command = command, .tree = tree, .output = output, .started = .now(io, .awake) };
-    const husher: ?std.Thread = if (command.quiet != null) try std.Thread.spawn(.{}, Hush.run, .{ &hush, io }) else null;
+    var beside: Beside = .{
+        .watch = .{ .bound = wait, .tree = tree },
+        .measure = .{ .tree = tree },
+        .hush = .{ .command = command, .tree = tree, .output = output, .started = .now(io, .awake) },
+    };
+    const started = beside.start(io, command, &lifeline, streams);
+    // A run that cannot be held or watched is ended, and its ending waited for as any other's.
+    if (std.meta.isError(started)) tree.kill();
     const status = process_tree.waitStatus(&child);
-    const term = try child.wait(io);
-    watch.done.set(io);
-    if (watcher) |thread| thread.join();
-    hush.done.set(io);
-    if (husher) |thread| thread.join();
-    measure.done.set(io);
-    if (measurer) |thread| {
-        thread.join();
-        // Windows' job keeps its own peak: read once more, all of the run in it.
-        measure.take(io);
-    }
+    const waited = child.wait(io);
+    // The wait was canceled, or failed: the run goes no further than it.
+    if (std.meta.isError(waited)) tree.kill();
+    beside.finish(io);
     tree.end(io);
-    const held = watchdog.expired(io, &output.ended, release);
-    if (held) {
+    held = watchdog.expired(io, &output.ended, release);
+    for (beside.forwarders, streams) |forwarder, stream| {
+        const thread = forwarder orelse {
+            stream.close(io);
+            continue;
+        };
         // Held past `release`: the forwarding, and `output`, are left to end with this process.
-        for (forwarders) |thread| thread.detach();
-    } else {
-        for (forwarders) |thread| thread.join();
-        for (streams) |stream| stream.close(io);
+        if (held) {
+            thread.detach();
+        } else {
+            thread.join();
+            stream.close(io);
+        }
     }
-    defer if (!held) forwarding.destroy(output);
-    if (watch.expired.load(.acquire)) {
-        try say(command, watch.ending, wait, output.lastLine());
+    try started;
+    if (beside.watch.expired.load(.acquire)) {
+        try say(command, beside.watch.ending, wait, output.lastLine());
         return .expired;
     }
-    return .{ .exited = .{ .term = term, .status = status, .peak = measure.peak } };
+    return .{ .exited = .{ .term = try waited, .status = status, .peak = beside.measure.peak } };
+}
+
+/// The threads beside a run: its output's forwarders, and those that watch, measure and name
+/// it where its command asks. Each is null until it has started.
+const Beside = struct {
+    watch: Watch,
+    measure: Measure,
+    hush: Hush,
+    forwarders: [2]?std.Thread = .{ null, null },
+    watcher: ?std.Thread = null,
+    measurer: ?std.Thread = null,
+    husher: ?std.Thread = null,
+
+    /// Gives `lifeline` the run's tree, and starts the threads. Where one cannot start, those
+    /// that did go on until `finish`, and a stream with no forwarder counts as ended.
+    fn start(beside: *Beside, io: std.Io, command: Command, lifeline: *Lifeline, streams: [2]std.Io.File) !void {
+        const output = beside.hush.output;
+        errdefer for (beside.forwarders) |forwarder| if (forwarder == null) output.end();
+        try lifeline.hold(io, beside.watch.tree);
+        for (streams, [2]std.Io.File{ .stdout(), .stderr() }, &beside.forwarders) |from, to, *thread| thread.* = try std.Thread.spawn(.{}, Output.forward, .{ output, from, to });
+        if (command.limit != null or command.deadline != null) beside.watcher = try std.Thread.spawn(.{}, Watch.run, .{ &beside.watch, io });
+        if (command.measure) beside.measurer = try std.Thread.spawn(.{}, Measure.run, .{ &beside.measure, io });
+        if (command.quiet != null) beside.husher = try std.Thread.spawn(.{}, Hush.run, .{ &beside.hush, io });
+    }
+
+    /// Ends the threads that watch, measure and name the run, which has ended.
+    fn finish(beside: *Beside, io: std.Io) void {
+        beside.watch.done.set(io);
+        if (beside.watcher) |thread| thread.join();
+        beside.hush.done.set(io);
+        if (beside.husher) |thread| thread.join();
+        beside.measure.done.set(io);
+        if (beside.measurer) |thread| {
+            thread.join();
+            // Windows' job keeps its own peak: read once more, all of the run in it.
+            beside.measure.take(io);
+        }
+    }
+};
+
+/// The argument that makes a program holding this module a run's lifeline (`holdLifeline`).
+const lifeline_flag = "--preflight-lifeline";
+
+/// What ends a run's tree once this process is gone, however it went: a signal a terminal sends
+/// its foreground group, which the run, a group of its own, is no part of, or a kill no process
+/// outlives to act on. POSIX: a second process of this program, in a group of its own and
+/// holding none of this one's streams, that reads a pipe whose write end this process alone
+/// holds; the pipe's end with no word before it is this process's. Windows: the tree's job
+/// ends its processes when this process's handle to it closes.
+const Lifeline = struct {
+    holder: if (builtin.target.os.tag == .windows) void else std.process.Child,
+
+    fn open(io: std.Io) !Lifeline {
+        if (builtin.target.os.tag == .windows) return .{ .holder = {} };
+        const self = try std.process.executablePathAlloc(io, forwarding);
+        defer forwarding.free(self);
+        // std, not conduit, as the run itself.
+        return .{ .holder = try std.process.spawn(io, .{ .argv = &.{ self, lifeline_flag }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .pgid = 0 }) };
+    }
+
+    /// Names the tree that ends with this process.
+    fn hold(lifeline: *Lifeline, io: std.Io, tree: process_tree.Tree) !void {
+        if (builtin.target.os.tag == .windows) return;
+        try lifeline.holder.stdin.?.writeStreamingAll(io, std.mem.asBytes(&tree.group));
+    }
+
+    /// Lets the tree go, which has ended: one more byte says so.
+    fn dismiss(lifeline: *Lifeline, io: std.Io) void {
+        if (builtin.target.os.tag == .windows) return;
+        const end = lifeline.holder.stdin.?;
+        lifeline.holder.stdin = null;
+        // glint-ignore: Z026 -- a holder that is gone, or hears the pipe's end alone, finds a tree that has ended
+        end.writeStreamingAll(io, ".") catch {};
+        end.close(io);
+        // glint-ignore: Z026 -- the holder ends of itself at the pipe's end, waited for or not
+        _ = lifeline.holder.wait(io) catch {};
+    }
+};
+
+/// Where this process was started as a run's lifeline (`Lifeline.open`), is one: never returns,
+/// and once the process that started it is gone, ends the tree it was given. Returns in any
+/// other process. The first call of every program that calls `run`.
+pub fn holdLifeline(init: std.process.Init) !void {
+    if (builtin.target.os.tag == .windows) return;
+    // This module's own argument, not a command line's.
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len != 2 or !std.mem.eql(u8, args[1], lifeline_flag)) return;
+    const io = init.io;
+    const words: std.Io.File = .stdin();
+    var group: [@sizeOf(std.posix.pid_t)]u8 = undefined;
+    var filled: usize = 0;
+    // The pipe ending first means no program was started, or none was named.
+    while (filled < group.len) filled += inbound.chunk(io, words, group[filled..]) catch std.process.exit(0);
+    const tree: process_tree.Tree = .{ .job = {}, .group = std.mem.bytesToValue(std.posix.pid_t, &group) };
+    var word: [1]u8 = undefined;
+    // A byte dismisses it; the end, or a read that fails, is its starter's end.
+    const dismissed = while (true) {
+        const n = inbound.chunk(io, words, &word) catch break false;
+        if (n != 0) break true;
+    };
+    if (!dismissed) tree.end(io);
+    std.process.exit(0);
 }
 
 /// How often the tree's memory is sampled for its peak: a compile's peak lasts seconds.
@@ -335,7 +441,7 @@ pub const Output = struct {
     const tail_len = 4096;
 
     fn forward(output: *Output, from: std.Io.File, to: std.Io.File) void {
-        defer if (output.open.fetchSub(1, .acq_rel) == 1) output.ended.set(output.io);
+        defer output.end();
         var buffer: [4096]u8 = undefined;
         // A stream this process can no longer write loses only the copy: the tail keeps the rest.
         var copying = true;
@@ -356,6 +462,11 @@ pub const Output = struct {
         held.release(output.io, to) catch {
             copying = false;
         };
+    }
+
+    /// One stream has ended, or has no forwarder; both have, once the second is counted.
+    fn end(output: *Output) void {
+        if (output.open.fetchSub(1, .acq_rel) == 1) output.ended.set(output.io);
     }
 
     fn keep(output: *Output, bytes: []const u8) void {

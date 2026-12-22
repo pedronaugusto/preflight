@@ -22,6 +22,7 @@ const Given = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
+    try bounded.holdLifeline(init);
     const a = init.arena.allocator();
     const io = init.io;
     // The arguments the build writes before a run, not a command line: std, as the test runner's.

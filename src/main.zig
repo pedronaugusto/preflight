@@ -18,6 +18,8 @@ const Command = @FieldType(Cli, "command");
 pub const std_options: std.Options = .{ .unexpected_error_tracing = true };
 
 pub fn main(init: std.process.Init) !void {
+    // Before the command line: this program started as a run's lifeline has none.
+    try bounded.holdLifeline(init);
     // Help and mistakes are answered here, and the program exits.
     const cli = ensign.parseOrExit(Cli, init);
     var arena = std.heap.ArenaAllocator.init(init.gpa);

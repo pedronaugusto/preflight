@@ -33,6 +33,39 @@ test "a program stopped, then killed at its bound, ends as the bound's kill, nam
     try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: watchdog: `the run` made no progress for 300ms: its processes used under 50ms of CPU time in it; it runs /bin/sh -c kill -STOP $$; it printed nothing") != null);
 }
 
+test "a run ends with the bound program, whatever signal ends that" {
+    // Windows ends the run's job as the bound program's handle to it closes.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.bound, a);
+    // The run says its process, and is that process to its end: gone within ten seconds of the
+    // bound program, or ended here and the test failed.
+    const script =
+        \\"$1" 0 "the run" -- /bin/sh -c 'echo $$ > pid; exec sleep 60' &
+        \\bound=$!
+        \\while [ ! -s pid ]; do sleep 0.05; done
+        \\kill -"$2" $bound
+        \\run=$(cat pid)
+        \\tries=0
+        \\while kill -0 $run 2>/dev/null; do
+        \\    tries=$((tries + 1))
+        \\    if [ $tries -gt 200 ]; then kill -KILL $run; echo "the run outlived it"; exit 1; fi
+        \\    sleep 0.05
+        \\done
+    ;
+    // KILL leaves the bound program no moment to act in; any other signal's end is as final.
+    for ([_][]const u8{ "TERM", "KILL" }) |signal| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const result = try seam.build(a, io, .{ .argv = &.{ "/bin/sh", "-c", script, "sh", program, signal }, .cwd = .{ .dir = tmp.dir } });
+        errdefer std.debug.print("{s}: {s}{s}", .{ signal, result.stdout, result.stderr });
+        try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
+    }
+}
+
 test "a build run beside others that leaves a process holding its output ends, and what comes later is still written" {
     // Windows ends the build's whole job, so nothing it left holds its output there.
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;

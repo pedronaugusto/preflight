@@ -218,6 +218,13 @@ storage. There is no lock beside borrowed data: a spin guard cannot implement th
 futex publication/wait protocol. Std clock-tagged timestamp comparison and timeout
 values keep clock and scale together.
 
+A run `bounded.zig` bounds is a process group of its own, which the terminal's signals to its
+foreground group do not reach, so its bounding process holds it to its own life as the
+supervisor holds the tests' process: a second process of the same program, in a group of its
+own, reads a pipe whose write end the bounding process alone holds, and kills the run's group
+when the pipe ends with no word that the run has. It covers KILL, which no handler sees, and
+so a bound whose own process an outer bound killed. On Windows the run's job does it.
+
 Under the build runner's protocol a passing test run and a passing lint write nothing: Zig 0.17
 shows any stderr of a passing build step under a "failed command:" line. A failure names its
 seed, and lint prints all it held when it fails.

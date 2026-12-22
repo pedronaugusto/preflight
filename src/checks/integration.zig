@@ -1819,6 +1819,65 @@ test "a test the default build compiles ReleaseFast passes the lint, and a progr
     try std.testing.expect(std.mem.find(u8, installed.stderr, "sample-fast") == null);
 }
 
+test "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As bay lays a development build out: a root of its own under the package, which has the
+    // package as a dependency, so the package's build runs on a builder of its own.
+    try tmp.dir.createDirPath(io, "development");
+    var development = try tmp.dir.openDir(io, "development", .{});
+    defer development.close(io);
+    const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
+    const package_root = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
+    const relative = try std.Io.Dir.path.relativeAlloc(a, package_root, null, try development.realPathFileAlloc(io, ".", a), package_root);
+    const shakedown = try shakedownPin(a);
+    try development.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .name = .development, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0xc0d6212a5c1d3a27, .paths = .{{\"\"}}, .dependencies = .{{ .preflight_sample = .{{ .path = \"..\" }}, .preflight = .{{ .path = \"{f}\" }}, .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\", .lazy = true }} }} }}", .{ std.zig.fmtString(relative), std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) }) });
+    try linkPackages(a, development, package_root);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try a.print("{s}.dependencies = .{{}} }}", .{manifest[0 .. std.mem.find(u8, manifest, ".dependencies = ") orelse return error.TestUnexpectedResult]}) });
+    try tmp.dir.createDirPath(io, "tool");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tool/main.zig", .data = "pub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    _ = b.addModule("preflight_sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+        \\    b.installArtifact(b.addExecutable(.{ .name = "sample-tool", .root_module = b.createModule(.{ .root_source_file = b.path("tool/main.zig"), .target = target, .optimize = .fast }) }));
+        \\}
+        \\
+    });
+    // `refusals`: what the lint refuses as the build is configured, and nothing it runs.
+    const gate_build =
+        \\const std = @import("std");
+        \\const preflight = @import("preflight");
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
+        \\    const step = b.step("test", "Run the sample tests");
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = package.module("preflight_sample") })).step);
+        \\    preflight.addCi(b, package.builder, .{ .tests = step });
+        \\    const refusals = b.step("refusals", "What the lint refuses of the build");
+        \\    for (b.top_level_steps.get("lint").?.step.dependencies.items) |needed| if (needed.cast(std.Build.Step.Fail) != null) refusals.dependOn(needed);
+        \\}
+        \\
+    ;
+    try development.writeFile(io, .{ .sub_path = "build.zig", .data = gate_build });
+    const refused = try buildFixture(a, development, &.{"refusals"});
+    errdefer std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(!command.succeeded(refused));
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "release: sample-tool is installed fast although no mode was chosen") != null);
+    try edit(a, development, "build.zig", ".{ .tests = step }", ".{ .tests = step, .release_fast = &.{.{ .artifact = \"sample-tool\", .reason = \"measured\" }} }");
+    const named = try buildFixture(a, development, &.{"refusals"});
+    if (!command.succeeded(named)) std.debug.print("{s}\n", .{named.stderr});
+    try std.testing.expect(command.succeeded(named));
+}
+
 test "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -138,6 +138,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
     .{ .part = 4, .name = "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" },
     .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
+    .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },
     .{ .part = 7, .name = "hosted output appends to existing records" },
     .{ .part = 1, .name = "compiled caches never skip a second CI execution" },
     .{ .part = 1, .name = "the lint holds the build to the jobs generate plans: a macOS job of the package's own in ci fits beside its macOS suite, its links on Linux where its build links no framework" },

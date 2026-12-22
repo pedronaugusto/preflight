@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A run preflight bounds ends with the program that bounds it, however that one ends: Ctrl-C on `zig build bench`, `zig build test` or `zig build check`, or a kill of the build, ends the benchmark, the example or the nested build that was running, and every process it started. Each such run is a process group of its own, which a terminal's Ctrl-C does not reach, so it ran on in the background with nothing left to bound it. A run whose watch cannot start is ended too, where it was left running.
+- Under the family's policy, a program the package's own build installs ReleaseFast or ReleaseSmall fails the lint of a package developed with bay, as it does of one without: the lint reads the package's install step beside its development build's. It read the development build's alone, so such a program passed unnamed, and one `Config.release_fast` named was refused as no installed artifact.
 
 ## [0.23.4] - 2026-12-22
 

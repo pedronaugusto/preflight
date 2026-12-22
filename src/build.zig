@@ -457,7 +457,7 @@ const Steps = struct {
         addCommandSteps(b, package, executable, config);
         const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, gantry_zig, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         const source = lint.checks;
-        if (policy == .family) releaseModes(b, config);
+        if (policy == .family) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
         // Last, so that every run the gate added is in front of the machine too.
         // preflight-vm and the machines' first processes beside the prebuilt checks, which the
@@ -963,18 +963,20 @@ fn scriptPath(b: *std.Build, own: []const u8, root: []const u8) []const u8 {
     return if (same) "build.zig" else b.pathJoin(&.{ root, "build.zig" });
 }
 
-/// Under the family's policy, each installed artifact the build makes ReleaseFast or ReleaseSmall
+/// Under the family's policy, each installed artifact the build of `package` makes ReleaseFast or ReleaseSmall
 /// while the caller chose no mode fails the lint, unless `Config.release_fast` names it with its measurement; a name that
 /// matches no such artifact fails too, so an exception cannot outlive its artifact. Installed is
 /// what an install step below the default one copies out: a test the default build only compiles
-/// in another mode (shuttle's suite again in ReleaseFast) ships nothing.
-fn releaseModes(b: *std.Build, config: Config) void {
+/// in another mode (shuttle's suite again in ReleaseFast) ships nothing. Developed with bay,
+/// the package's install step is its own builder's, and what `dev` installs is `b`'s: both
+/// are read.
+fn releaseModes(b: *std.Build, package: *std.Build, config: Config) void {
     if (b.user_input_options.contains("optimize") or b.user_input_options.contains("release")) return;
     const lint = b.top_level_steps.get("lint") orelse return;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
-    stack.append(b.allocator, b.getInstallStep()) catch @panic("OOM");
+    for ([_]*std.Build{ package, b }) |builder| stack.append(b.allocator, builder.getInstallStep()) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         for (step.dependencies.items) |next| stack.append(b.allocator, next) catch @panic("OOM");

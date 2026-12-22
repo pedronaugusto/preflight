@@ -64,15 +64,31 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 
 /// `at` fetched by `zig` (`zig fetch`, which hashes what it fetched as a package) with
 /// `environ` (this process's where null; its `ZIG_GLOBAL_CACHE_DIR` names the cache Zig keeps
-/// it in): its package hash, or what Zig said on the last of `attempts` tries. A hash is Zig's
-/// answer about the bytes, and never asked again. The tries and their waits take `within` at
+/// its archive in): its package hash, or what Zig said on the last of `attempts` tries. A hash is
+/// Zig's answer about the bytes, and never asked again. The tries and their waits take `within` at
 /// the most (`fetchSeconds`), each two thirds of it at the most, as packages-fetch's: Zig's
 /// fetch bounds no connection and no read, and a try that waited on one held the job.
 /// Each retry is said to `retries`, where given, naming `at`.
-pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, environ: ?*const std.process.Environ.Map, within: Io.Duration, retries: ?*Io.Writer) !Fetched {
+///
+/// Each try fetches as a project of its own does (`Project`), made under `under` and gone with
+/// the try, whatever came of it: Zig unpacks what it fetches for a project into the project's
+/// packages, and what it fetches for none into its global cache's `tmp`, where it leaves it. A
+/// directory there says nothing of whose it is, so none can be cleared from outside while
+/// another fetch may be unpacking into it.
+pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, under: Io.Dir, environ: ?*const std.process.Environ.Map, within: Io.Duration, retries: ?*Io.Writer) !Fetched {
     // A release tree's file is looked for here: `zig fetch` takes a path that is not there for a
     // URL, and says what it makes of that one (`D:\...` has the scheme `D`).
     if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().access(io, at, .{}) catch |err| if (err == error.FileNotFound) return .missing;
+    // The project is another directory than this one, which a relative path starts from.
+    const from = if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().realPathFileAlloc(io, at, a) catch at else at;
+    const program = if (Io.Dir.path.dirname(zig) != null) try fromHere(io, a, zig) else zig;
+    var moved: ?std.process.Environ.Map = null;
+    if (environ) |map| for ([_][]const u8{ "ZIG_GLOBAL_CACHE_DIR", "ZIG_LIB_DIR" }) |name| {
+        const path = map.get(name) orelse continue;
+        if (path.len == 0 or Io.Dir.path.isAbsolute(path)) continue;
+        if (moved == null) moved = try map.clone(a);
+        try moved.?.put(name, try fromHere(io, a, path));
+    };
     var said: []const u8 = "";
     const one: Io.Duration = .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
     const end = Io.Timestamp.now(io, .awake).addDuration(within);
@@ -88,21 +104,71 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, envi
         }
         const left = Io.Timestamp.now(io, .awake).durationTo(end);
         const limit: Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
-        const ran = input.run(a, io, &.{ zig, "fetch", at }, environ, .fetch, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
+        var project: Project = try .make(io, under);
+        defer project.clear(io, under);
+        const ran = input.run(a, io, &.{ program, "fetch", "--save=" ++ Project.dependency, "--cache-dir", ".zig-cache", "--pkg-dir", Project.packages, from }, .{ .dir = project.dir }, if (moved) |*map| map else environ, .fetch, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
             error.Timeout => {
                 said = try a.print("no answer in {d} s", .{limit.toSeconds()});
                 continue;
             },
             else => |e| return e,
         };
-        const hash = std.mem.trim(u8, ran.stdout, " \t\r\n");
-        if (ran.term == .exited and ran.term.exited == 0 and isHash(hash)) return .{ .hash = hash };
+        if (ran.term == .exited and ran.term.exited == 0) if (try project.fetched(io, a)) |hash| return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
         if (absent(said)) return .missing;
-        if (said.len == 0) said = try a.print("zig fetch ended {any} and printed no package hash", .{ran.term});
+        if (said.len == 0) said = try a.print("zig fetch ended {any} and left no package", .{ran.term});
     }
     return .{ .failed = said };
 }
+
+/// `path` as this process reads it, for a program that runs in another directory.
+fn fromHere(io: Io, a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    return Io.Dir.path.resolveAlloc(a, &.{ try std.process.currentPathAlloc(io, a), path });
+}
+
+/// An empty project a fetch runs in, in a directory of its own.
+const Project = struct {
+    name: [prefix.len + 16]u8,
+    dir: Io.Dir,
+
+    /// Zig names the project by its directory, and refuses a name past 32 bytes.
+    const prefix = ".zig-cache/fetch-";
+    /// What the project calls the package: Zig takes a name where the package has no manifest.
+    const dependency = "fetched";
+    const packages = "zig-pkg";
+
+    fn make(io: Io, under: Io.Dir) !Project {
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        const name = (prefix ++ std.fmt.hex(std.mem.readInt(u64, &random, .little))).*;
+        try under.createDirPath(io, &name);
+        errdefer under.deleteTree(io, &name) catch {}; // The error that ended it is the one to say.
+        const dir = try under.openDir(io, &name, .{});
+        errdefer dir.close(io);
+        // Zig knows a project by its build file, and writes the manifest it saves the package in.
+        try dir.writeFile(io, .{ .sub_path = "build.zig", .data = "" });
+        return .{ .name = name, .dir = dir };
+    }
+
+    /// The hash of the package Zig unpacked into the project, which names its directory; null
+    /// where it holds none.
+    fn fetched(project: Project, io: Io, a: std.mem.Allocator) !?[]const u8 {
+        var dir = project.dir.openDir(io, packages, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
+        };
+        defer dir.close(io);
+        var entries = dir.iterate();
+        while (try entries.next(io)) |entry| if (entry.kind == .directory and entry.name[0] != '.' and isHash(entry.name)) return try a.dupe(u8, entry.name);
+        return null;
+    }
+
+    fn clear(project: *Project, io: Io, under: Io.Dir) void {
+        project.dir.close(io);
+        under.deleteTree(io, &project.name) catch |err| std.debug.print("{s}: left behind ({t})\n", .{ project.name, err });
+        project.* = undefined;
+    }
+};
 
 /// Whether Zig's `said` is that the release's server answered 404 (Zig 0.17's `zig fetch` words,
 /// std's `Fetch.zig`).

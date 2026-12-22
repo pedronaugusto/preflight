@@ -1,10 +1,12 @@
 //! A global Zig cache of a test's own that holds what Zig compiled in the run's. Zig compiles the
 //! programs behind its own commands into its global cache: an empty one costs `zig fetch` a compile
-//! first (some 200 s on a hosted Windows runner). Only the packages are the test's.
+//! first (some 200 s on a hosted Windows runner). Only the packages, and what a fetch unpacks, are
+//! the test's.
 const std = @import("std");
 
-/// Where Zig keeps what it compiled, `p` (the packages) left out.
-const compiled = [_][]const u8{ "b", "h", "o", "tmp", "z" };
+/// Where Zig keeps what it compiled: `p`, the packages, and `tmp`, where a `zig fetch` for no
+/// project leaves what it unpacked, are the test's own and go with its directory.
+const compiled = [_][]const u8{ "b", "h", "o", "z" };
 
 pub const LinkedCache = struct {
     dir: std.Io.Dir,

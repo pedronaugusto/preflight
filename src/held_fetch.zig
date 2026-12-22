@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
     const within_seconds = held.fetchSeconds(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("held-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{});
     var retry_buffer: [256]u8 = undefined;
     var retry_out = std.Io.File.stderr().writer(io, &retry_buffer);
-    const fetched = try held.fetch(io, a, given.zig, at, init.environ_map, .fromSeconds(within_seconds), &retry_out.interface);
+    const fetched = try held.fetch(io, a, given.zig, at, std.Io.Dir.cwd(), init.environ_map, .fromSeconds(within_seconds), &retry_out.interface);
     const hash = switch (fetched) {
         .hash => |hash| hash,
         .missing => fail("held-fetch: {s}: the release holds no such asset\n", .{at}),

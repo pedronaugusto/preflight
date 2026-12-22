@@ -28,7 +28,8 @@ pub const Output = enum {
 
 /// `argv` run to its end with `environ` (this process's where null), its output and error
 /// output held to `output`'s limits, `a`'s; a program that writes more fails the run
-/// (`error.StreamTooLong`), and one still running after `limit` is ended (`error.Timeout`).
-pub fn run(a: std.mem.Allocator, io: std.Io, argv: []const []const u8, environ: ?*const std.process.Environ.Map, output: Output, limit: std.Io.Timeout) std.process.RunError!std.process.RunResult {
-    return std.process.run(a, io, .{ .argv = argv, .environ_map = environ, .timeout = limit, .stdout_limit = .limited(output.stdout()), .stderr_limit = .limited(output.stderr()) });
+/// (`error.StreamTooLong`), and one still running after `limit` is ended (`error.Timeout`). It
+/// runs in `cwd`.
+pub fn run(a: std.mem.Allocator, io: std.Io, argv: []const []const u8, cwd: std.process.Child.Cwd, environ: ?*const std.process.Environ.Map, output: Output, limit: std.Io.Timeout) std.process.RunError!std.process.RunResult {
+    return std.process.run(a, io, .{ .argv = argv, .cwd = cwd, .environ_map = environ, .timeout = limit, .stdout_limit = .limited(output.stdout()), .stderr_limit = .limited(output.stderr()) });
 }

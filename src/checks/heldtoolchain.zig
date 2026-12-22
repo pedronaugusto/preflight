@@ -142,7 +142,7 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
     for (runners) |runner| {
         const at = try held.location(c.a, releases, pinned, runner);
         c.report("generate: {s}\n", .{at});
-        const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.environ_map, aegis.units.Duration(.second, u32).fromRaw(try held.fetchSeconds(null)).toIoDuration(), null)) {
+        const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.directory(), c.environ_map, aegis.units.Duration(.second, u32).fromRaw(try held.fetchSeconds(null)).toIoDuration(), null)) {
             .hash => |hash| hash,
             // The release holds none by this name: a release before toolchains were named by
             // their Zig (`<runner>-zig-<version>`), pinned while a newer

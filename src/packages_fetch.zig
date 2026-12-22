@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
         tries += 1;
         const left = std.Io.Timestamp.now(io, .awake).durationTo(end);
         const limit: std.Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
-        const ran = input.run(a, io, argv, init.environ_map, .configure, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
+        const ran = input.run(a, io, argv, .inherit, init.environ_map, .configure, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
             error.Timeout => {
                 said = try a.print("no answer in {d} s", .{limit.toSeconds()});
                 continue;
@@ -83,7 +83,7 @@ fn compileMaker(a: std.mem.Allocator, io: std.Io, zig: []const u8, env: *const s
     cwd.createDirPath(io, blank) catch |err| fail("packages-fetch: {s} could not be made: {t}\n", .{ blank, err });
     defer cwd.deleteTree(io, blank) catch |err| std.debug.print("packages-fetch: {s} left behind ({t})\n", .{ blank, err });
     cwd.writeFile(io, .{ .sub_path = blank ++ "/build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" }) catch |err| fail("packages-fetch: {s}/build.zig could not be written: {t}\n", .{ blank, err });
-    const ran = input.run(a, io, &.{ zig, "build", "--build-file", blank ++ "/build.zig", "--cache-dir", blank ++ "/.zig-cache", "--list-steps" }, env, .configure, .none) catch |err| fail("packages-fetch: {s} could not be run to compile Zig's Maker: {t}\n", .{ zig, err });
+    const ran = input.run(a, io, &.{ zig, "build", "--build-file", blank ++ "/build.zig", "--cache-dir", blank ++ "/.zig-cache", "--list-steps" }, .inherit, env, .configure, .none) catch |err| fail("packages-fetch: {s} could not be run to compile Zig's Maker: {t}\n", .{ zig, err });
     if (ran.term != .exited or ran.term.exited != 0) fail("packages-fetch: Zig's Maker could not be compiled, from a build that asks for nothing: {s}\n", .{std.mem.trim(u8, ran.stderr, " \t\r\n")});
 }
 

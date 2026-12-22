@@ -64,7 +64,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "bay" } });
     const at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.9", "linux");
-    const recorded = switch (try held.fetch(std.testing.io, a, try zig(a), at, null, fetch_budget, null)) {
+    const recorded = switch (try held.fetch(std.testing.io, a, try zig(a), at, tmp.dir, null, fetch_budget, null)) {
         .hash => |hash| hash,
         .missing => {
             std.debug.print("zig fetch {s}: no such asset\n", .{at});
@@ -82,7 +82,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     try std.testing.expectEqualStrings("bay", try tmp.dir.readFileAlloc(std.testing.io, ".preflight-bin/linux/bay", a, .limited(64)));
     // The same release with one program changed: another package hash, which the job refuses.
     try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "not bay" } });
-    const tampered = switch (try held.fetch(std.testing.io, a, try zig(a), at, null, fetch_budget, null)) {
+    const tampered = switch (try held.fetch(std.testing.io, a, try zig(a), at, tmp.dir, null, fetch_budget, null)) {
         .hash => |hash| hash,
         .missing, .failed => return error.TestUnexpectedResult,
     };
@@ -98,7 +98,7 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     // it is written: not the stray, nor the program before it.
     try release(tmp.dir, a, "v9.9.8", "linux", &.{ .{ "preflight", "the checks" }, .{ "notes.txt", "notes" } });
     const stray_at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.8", "linux");
-    const stray = switch (try held.fetch(std.testing.io, a, try zig(a), stray_at, null, fetch_budget, null)) {
+    const stray = switch (try held.fetch(std.testing.io, a, try zig(a), stray_at, tmp.dir, null, fetch_budget, null)) {
         .hash => |hash| hash,
         .missing, .failed => return error.TestUnexpectedResult,
     };
@@ -232,7 +232,7 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             try std.Io.Dir.cwd().copyFile(packed_at, std.Io.Dir.cwd(), attached, io, .{});
             // Fetched by a package pinned to that release, into the directory a build fills.
             const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
-            const hash = switch (try held.fetch(io, a, try zig(a), try held.location(a, releases, "v9.9.9", label), null, fetch_budget, null)) {
+            const hash = switch (try held.fetch(io, a, try zig(a), try held.location(a, releases, "v9.9.9", label), tmp.dir, null, fetch_budget, null)) {
                 .hash => |hash| hash,
                 .missing, .failed => return error.TestUnexpectedResult,
             };
@@ -627,7 +627,7 @@ test "a release that holds no asset by the toolchain's name stops generate in on
     try std.testing.expectEqual(@as(usize, 1), refusals);
     for ([_][]const u8{ "FileNotFound", "could not be fetched", "tries" }) |zig_said| try std.testing.expect(std.mem.find(u8, said.written(), zig_said) == null);
     // So is a Windows path that is not there, which `zig fetch` reads as a URL of the scheme `D`.
-    try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", null, fetch_budget, null)));
+    try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", std.Io.Dir.cwd(), null, fetch_budget, null)));
     // Nothing recorded from a fetch that failed.
     try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
 }
@@ -712,7 +712,51 @@ test "a toolchain fetch that never answers ends within its budget, each try boun
     try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = "#!/bin/sh\nexec sleep 10\n", .flags = .{ .permissions = .executable_file } });
     const waiting = try tmp.dir.realPathFileAlloc(io, "zig", a);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
-    const fetched = try held.fetch(io, a, waiting, "https://example.invalid/toolchain.tar.gz", null, .fromMilliseconds(900), null);
+    const fetched = try held.fetch(io, a, waiting, "https://example.invalid/toolchain.tar.gz", tmp.dir, null, .fromMilliseconds(900), null);
     try std.testing.expect(started.durationTo(.now(io, .awake)).raw.nanoseconds < 4 * std.time.ns_per_s);
     try std.testing.expect(std.mem.startsWith(u8, fetched.failed, "no answer in "));
+    try std.testing.expectEqual(@as(usize, 0), try entriesOf(io, tmp.dir, ".zig-cache"));
+}
+
+test "a toolchain fetch leaves its archive in Zig's cache and nothing it unpacked, there or where it ran, a package already held included" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", root }, .{ "bay", "bay" } });
+    const at = try held.location(a, try std.Io.Dir.path.join(a, &.{ root, "releases" }), "v9.9.9", "linux");
+    var cache = try LinkedCache.init(a, io, tmp.dir, "cache", test_options.zig_global_cache);
+    defer cache.deinit(io);
+    var env = try std.testing.environ.createMap(a);
+    // The cache named from this directory too, where the fetch runs in another.
+    const here = try std.process.currentPathAlloc(io, a);
+    var first: []const u8 = "";
+    for ([_][]const u8{ cache.path, try std.Io.Dir.path.relativeAlloc(a, here, null, here, cache.path) }) |named| {
+        try env.put("ZIG_GLOBAL_CACHE_DIR", named);
+        if (first.len != 0) try cache.dir.deleteFile(io, try a.print("p/{s}.tar.gz", .{first}));
+        const fetched = try held.fetch(io, a, try zig(a), at, tmp.dir, &env, fetch_budget, null);
+        errdefer std.debug.print("{any}\n", .{fetched});
+        try std.testing.expect(fetched == .hash);
+        if (first.len != 0) try std.testing.expectEqualStrings(first, fetched.hash);
+        first = fetched.hash;
+        try cache.dir.access(io, try a.print("p/{s}.tar.gz", .{first}), .{});
+        try std.testing.expectEqual(@as(usize, 0), try entriesOf(io, cache.dir, "tmp"));
+        try std.testing.expectEqual(@as(usize, 0), try entriesOf(io, tmp.dir, ".zig-cache"));
+    }
+}
+
+/// How many entries the directory `path` holds, none where it is not there.
+fn entriesOf(io: std.Io, parent: std.Io.Dir, path: []const u8) !usize {
+    var dir = parent.openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return 0,
+        else => return err,
+    };
+    defer dir.close(io);
+    var count: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |_| count += 1;
+    return count;
 }

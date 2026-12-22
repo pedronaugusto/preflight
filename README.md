@@ -498,7 +498,7 @@ What is not fuzzed is visible. `zig build lint` reports, without failing, the pa
 untrusted input the package exports with no fuzz target: public functions named as
 parsers (`parse…`, `decode…`, `deserialize…`, `unpack…`, `unmarshal…`, `fromBytes…`)
 that take bytes or a reader, and any named under `fuzz.parsers` in `ci/preflight.json`. A
-parser is fuzzed when a test that runs a `check` property or `std.testing.fuzz` reaches it
+parser is fuzzed when a test whose own body runs a shakedown `check` property or `std.testing.fuzz` reaches it
 by name, a few calls deep. `fuzz.trusted` names a parser whose input is the package's own,
 with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache file" } }`.
 

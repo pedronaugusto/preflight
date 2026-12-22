@@ -93,19 +93,26 @@ pub fn uses(gpa: std.mem.Allocator, tree: Ast) ![]Use {
 /// The tests of `tree` whose own body makes a fuzz call, by name; an unnamed one is left to the
 /// lint (`misplaced`).
 pub fn tests(gpa: std.mem.Allocator, tree: Ast) ![]Named {
-    const found = try uses(gpa, tree);
+    const found = try targets(gpa, tree);
     defer gpa.free(found);
     var named: std.ArrayList(Named) = .empty;
     errdefer named.deinit(gpa);
-    var seen: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty;
+    for (found) |test_node| if (try testName(gpa, tree, test_node)) |name| try named.append(gpa, name);
+    return named.toOwnedSlice(gpa);
+}
+
+/// The test declarations of `tree` whose own body makes a fuzz call, named or not, in the order
+/// of their first.
+pub fn targets(gpa: std.mem.Allocator, tree: Ast) ![]Ast.Node.Index {
+    const found = try uses(gpa, tree);
+    defer gpa.free(found);
+    var seen: std.array_hash_map.Auto(Ast.Node.Index, void) = .empty;
     defer seen.deinit(gpa);
     for (found) |use| {
         if (!use.called) continue;
-        const test_node = ownTest(tree, use.token) orelse continue;
-        if ((try seen.getOrPut(gpa, test_node)).found_existing) continue;
-        if (try testName(gpa, tree, test_node)) |name| try named.append(gpa, name);
+        try seen.put(gpa, ownTest(tree, use.token) orelse continue, {});
     }
-    return named.toOwnedSlice(gpa);
+    return gpa.dupe(Ast.Node.Index, seen.keys());
 }
 
 /// Each use of `tree` the lint refuses: one taken as a value, called outside a test's own body,

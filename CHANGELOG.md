@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The `.gitattributes` `generate` makes holds the `binary` files of every package of the repository with a caller, so two packages' lints hold it to one file. Each package's `generate` wrote it from its own alone, and the other's lint refused it.
 - `generate` makes a damaged `toolchain` record in `ci/workflow.json` again, as the lint that refuses it says, and lets it go under a commit pin. It refused the record with the message that names `generate` as the fix.
 - The check that every file with tests is named in a test block takes the import's own name alone as naming it: a field, an enum's value or a label spelled as the import (`token.eof`'s `.token`) names no file.
+- The lint counts a parser as fuzzed where a fuzzing build's test reaches it: one whose own body calls shakedown's `check` or `std.testing.fuzz`. Any test that called a function named `check` counted, so a parser none of the fuzz tests reaches was passed, under the family's policy too.
 
 ## [0.23.4] - 2026-12-22
 

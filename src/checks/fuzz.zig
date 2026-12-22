@@ -9,8 +9,8 @@
 //! any function `ci/preflight.json` names under `fuzz.parsers`, by its name or
 //! as `Container.name` (the struct it is declared in, or its file's name), so a
 //! project can mean the one `Config.parse` among several `parse`s. A fuzz
-//! target is a test that runs a shakedown `check` property or
-//! `std.testing.fuzz`; a parser is fuzzed when such a test reaches it by
+//! target is a test whose own body runs a shakedown `check` property or
+//! `std.testing.fuzz` (`fuzz/calls.zig`), as a fuzzing build finds one; a parser is fuzzed when such a test reaches it by
 //! name, in its body or in a function of the package the body calls, by
 //! name, some calls deep: a property that drives a whole pipeline (a scan
 //! that hands each file to its parser) reaches the parsers through it. A call
@@ -176,30 +176,10 @@ fn collectFunctions(a: std.mem.Allocator, s: *const src.Source, functions: *Func
 }
 
 /// Every declaration a fuzz target of `s` reaches: the functions each test
-/// that runs `check` or `std.testing.fuzz` names, and those they name in
+/// that runs shakedown's `check` or `std.testing.fuzz` names, and those they name in
 /// turn, `reach_depth` calls deep.
 fn collectReached(a: std.mem.Allocator, s: *const src.Source, functions: *const Functions, reached: *Reached) !void {
-    const tree = s.tree;
-    for (tree.nodes.items(.tag), 0..) |tag, i| {
-        if (tag != .test_decl) continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        if (!isFuzzTarget(tree, node)) continue;
-        try reach(a, s, node, functions, reached, reach_depth);
-    }
-}
-
-fn isFuzzTarget(tree: Ast, node: Ast.Node.Index) bool {
-    const tags = tree.tokens.items(.tag);
-    const first = tree.firstToken(node);
-    const last = tree.lastToken(node);
-    var t = first;
-    while (t < last) : (t += 1) {
-        if (tags[t] != .identifier or tags[t + 1] != .l_paren) continue;
-        const word = tree.tokenSlice(t);
-        if (std.mem.eql(u8, word, "check")) return true;
-        if (std.mem.eql(u8, word, "fuzz") and t > 0 and tags[t - 1] == .period) return true;
-    }
-    return false;
+    for (try fuzz_calls.targets(a, s.tree)) |node| try reach(a, s, node, functions, reached, reach_depth);
 }
 
 /// Marks what the body of `node` names, with `depth` calls left to follow. A declaration met
@@ -293,6 +273,7 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
             \\pub fn read(bytes: []const u8) void { _ = bytes; }
         ),
         try .parse(a, "src/codec_test.zig",
+            \\const shakedown = @import("shakedown");
             \\fn property(source: anytype) !void { _ = try codec.parseHeader(source.bytes()); }
             \\test "header" { try shakedown.check(property, .{}); }
             \\test "frame, by hand" { try codec.decodeFrame(undefined); }
@@ -306,6 +287,25 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
     try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
     try std.testing.expectEqualStrings("decodeFrame", r.unfuzzed[0].name);
     try std.testing.expectEqualStrings("read", r.unfuzzed[1].name);
+}
+
+test "a test that calls a function of its own named check, or another's fuzz, is no fuzz target" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sources = [_]src.Source{
+        try .parse(a, "src/codec.zig",
+            \\pub fn parseHeader(bytes: []const u8) !void { _ = bytes; }
+        ),
+        try .parse(a, "src/codec_test.zig",
+            \\fn check(in: []const u8) !void { try codec.parseHeader(in); }
+            \\test "header" { try check("a: b"); }
+            \\test "another's" { try corpus.fuzz(codec.parseHeader); }
+        ),
+    };
+    const r = try report(a, &sources, &.{}, .null_value);
+    try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
+    try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
 }
 
 test "a parser a property reaches through the package's pipeline, file to file, is fuzzed" {
@@ -322,6 +322,7 @@ test "a parser a property reaches through the package's pipeline, file to file, 
             \\fn each(bytes: []const u8) !void { try manifest.parseManifest(bytes); }
         ),
         try .parse(a, "src/scan_test.zig",
+            \\const shakedown = @import("shakedown");
             \\fn property(source: anytype) !void { try scan.scan(source.bytes()); }
             \\test "scan" { try shakedown.check(property, .{}); }
         ),
@@ -352,6 +353,7 @@ test "a parser reached by a long path and then a short one is fuzzed, whichever 
             \\fn f8(b: []const u8) !void { try middle(b); }
         ),
         try .parse(a, "src/chain_test.zig",
+            \\const shakedown = @import("shakedown");
             \\fn property(source: anytype) !void { try chain.f1(source.bytes()); try chain.middle(source.bytes()); }
             \\test "chain" { try shakedown.check(property, .{}); }
         ),
@@ -378,6 +380,7 @@ test "parsers of one name are told apart by their container, in the configuratio
             \\};
         ),
         try .parse(a, "src/wire_test.zig",
+            \\const shakedown = @import("shakedown");
             \\fn property(source: anytype) !void { try Header.parse(source.bytes()); }
             \\test "header" { try shakedown.check(property, .{}); }
         ),
@@ -415,6 +418,7 @@ test "a fuzz target in a test root the source checks do not walk reaches the pac
     // ztreesitter's integration suite, under tests/, against the module a consumer gets.
     const tests = [_]src.Source{
         try .parse(a, "tests/tests.zig",
+            \\const shakedown = @import("shakedown");
             \\fn parsesAnyBytes(g: u8, case: anytype) !void { var parser: ts.Parser = .init(); _ = g; try parser.parseSlice(case.bytes()); }
             \\pub fn parseFixture(bytes: []const u8) !void { _ = bytes; }
             \\test "fuzz: any bytes parse" { try shakedown.check(gpa, 0, parsesAnyBytes, .{}); }

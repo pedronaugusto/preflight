@@ -87,6 +87,29 @@ fn ofPackage(c: *src.Context, top: []const u8, each: Generated) !bool {
     return true;
 }
 
+/// Refuses each workflow under `top`'s `.github/workflows` that calls preflight's or holds a
+/// generated caller's first line, and is no package's caller as `generate` makes it: a line it
+/// is found by was changed by hand, so nothing would compare the rest of it. Looked for where
+/// the package has no caller, which such a file may have been.
+fn changedCallers(c: *src.Context, top: []const u8) !void {
+    const folder = try std.Io.Dir.path.join(c.a, &.{ top, ".github", "workflows" });
+    var dir = std.Io.Dir.cwd().openDir(c.io, folder, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer dir.close(c.io);
+    const before = c.errors;
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        if (entry.kind != .file or !(std.mem.endsWith(u8, entry.name, ".yml") or std.mem.endsWith(u8, entry.name, ".yaml"))) continue;
+        const text = try seam.document(c.io, dir, entry.name, c.a, .source);
+        if (std.mem.find(u8, text, called) == null and std.mem.find(u8, text, own_ref) == null and std.mem.find(u8, text, workflow.header) == null) continue;
+        if (workflow.planned(text)) |planned| if (gateOf(text)) |gate| if (try ofPackage(c, top, .{ .name = entry.name, .planned = planned, .gate = gate })) continue;
+        c.fail(".github/workflows/{s} runs preflight's jobs and is no caller `generate` makes: its first line, or the directory its gate runs in, is not one `generate` wrote, so what else it holds is checked by nothing; run `{s}`, and remove it if that makes another file", .{ entry.name, c.stepCommand("generate") });
+    }
+    if (c.errors != before) return error.CallerRefused;
+}
+
 /// The file the package at `directory`, with no caller whose gate runs in `gate`, has one made
 /// in: `ci.yml`, or, where that is another package's caller, a file named for `gate`. One that
 /// is another package's caller too is refused by name: nothing writes over a package's caller
@@ -276,6 +299,9 @@ fn gateOf(text: []const u8) ?[]const u8 {
     return text[start..end];
 }
 
+/// What every other package's caller calls, up to its commit.
+const called = "pedronaugusto/preflight/.github/workflows/zig.yml@";
+
 /// What preflight's own caller names as the preflight it runs: the commit under test.
 const own_ref = "preflight-ref: ${{ github.sha }}\n";
 
@@ -388,7 +414,8 @@ pub fn plansHere(c: *src.Context) !bool {
 /// `generate` makes now for its pins and configuration. A caller generated from another
 /// directory for this one (`generate -- --working-directory`, preflight's sample) is that
 /// directory's lint's to check, where the configuration it names is read. Outside a work
-/// tree no caller is committed, and none is checked. In one, every workflow and action is read
+/// tree no caller is committed, and none is checked. In one, a workflow that calls preflight's and
+/// is no caller as `generate` makes it is refused where the package has none, and every workflow and action is read
 /// as the gate reads it (`pinnedActions`), so a file GitHub cannot load fails here first.
 pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
     const inside = git(c, &.{ "rev-parse", "--is-inside-work-tree" }) catch |err| switch (err) {
@@ -408,7 +435,10 @@ pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
         // Reported where it failed.
         error.CallerRefused => return,
         else => return err,
-    }) orelse return;
+    }) orelse return changedCallers(c, try must(c, &.{ "rev-parse", "--show-toplevel" })) catch |err| switch (err) {
+        error.CallerRefused => return,
+        else => return err,
+    };
     if (found.working_directory != null and std.mem.eql(u8, found.gate, found.directory)) return;
     requireCurrentCaller(c, found, sdk) catch |err| switch (err) {
         error.CallerRefused => return,
@@ -453,16 +483,18 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     return path;
 }
 
-/// `gate`'s look at the caller: the package's caller, if it has one, is what `plan` generates
+/// `gate`'s look at the caller: the package's caller, if it has one, is what `generate` makes
 /// for its pins and configuration. `config` overrides the configuration its first line names.
-/// Returns where the caller's gate runs, from the package's directory: the directory the gate
-/// runs the planned jobs in when it is given none (preflight's own runs in its sample).
-pub fn currentCaller(c: *src.Context, working_directory: ?[]const u8, config: ?[]const u8, sdk: ?Sdk) !?[]const u8 {
-    try pinnedActions(c, try must(c, &.{ "rev-parse", "--show-toplevel" }));
-    var found = (try findCaller(c, working_directory)) orelse return null;
+/// Returns whether it has one; none is in the repository's workflows changed by hand past
+/// finding (`changedCallers`).
+pub fn currentCaller(c: *src.Context, working_directory: ?[]const u8, config: ?[]const u8, sdk: ?Sdk) !bool {
+    const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
+    try pinnedActions(c, top);
+    var found = (try findCaller(c, working_directory)) orelse {
+        try changedCallers(c, top);
+        return false;
+    };
     if (config) |given| found.config = given;
     try requireCurrentCaller(c, found, sdk);
-    if (std.mem.eql(u8, found.directory, ".") or std.mem.eql(u8, found.gate, found.directory)) return if (std.mem.eql(u8, found.directory, ".")) found.gate else ".";
-    if (std.mem.startsWith(u8, found.gate, found.directory) and found.gate.len > found.directory.len and found.gate[found.directory.len] == '/') return found.gate[found.directory.len + 1 ..];
-    return null;
+    return true;
 }

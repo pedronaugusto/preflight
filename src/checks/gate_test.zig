@@ -162,6 +162,39 @@ test "the gate refuses a caller that is not what generate makes for the package'
     try refused(try p.gate(), ".github/workflows/ci.yml is not what generate makes for this package's pins and ci/workflow.json: run `bay generate`");
 }
 
+test "the gate and the lint refuse a caller changed in the lines it is found by, and a package with none is said to have none" {
+    const p = try Package.init();
+    defer p.deinit();
+    const made = try p.text(".github/workflows/ci.yml");
+    const a = p.arena.allocator();
+    // A trigger gone with each: a comment over the first line, and the gate in another directory.
+    const without = try std.mem.replaceOwned(u8, a, made, "  pull_request:\n", "");
+    try std.testing.expect(without.len < made.len);
+    for ([_][]const u8{
+        try a.print("# Licensed as the package.\n{s}", .{without}),
+        try std.mem.replaceOwned(u8, a, without, "      working-directory: \".\"\n", "      working-directory: \"elsewhere\"\n"),
+    }) |changed| {
+        try p.write(".github/workflows/ci.yml", changed);
+        try p.git(&.{ "commit", "-q", "-am", "The caller changed by hand" });
+        const said = ".github/workflows/ci.yml runs preflight's jobs and is no caller `generate` makes";
+        try refused(try p.gate(), said);
+        const linted = try p.preflight(&.{ "lint", "--half", "source" });
+        try std.testing.expect(linted.term == .exited and linted.term.exited != 0);
+        try std.testing.expect(std.mem.find(u8, linted.stderr, said) != null);
+        // As it says, `generate` makes it again.
+        const generated = try p.preflight(&.{"generate"});
+        try std.testing.expect(generated.term == .exited and generated.term.exited == 0);
+        try std.testing.expectEqualStrings(made, try p.text(".github/workflows/ci.yml"));
+        try p.git(&.{ "commit", "-q", "-am", "Generated" });
+    }
+    try p.git(&.{ "rm", "-q", ".github/workflows/ci.yml" });
+    try p.git(&.{ "commit", "-q", "-m", "No caller" });
+    const bare = try p.gate();
+    try std.testing.expect(bare.term == .exited and bare.term.exited == 0);
+    try std.testing.expect(std.mem.find(u8, bare.stdout, "the package has no caller") != null);
+    try std.testing.expect(std.mem.find(u8, bare.stdout, "the caller, the version") == null);
+}
+
 test "lint refuses a stale caller before a push, not first at a release's gate, and passes it once generated" {
     const p = try Package.init();
     defer p.deinit();

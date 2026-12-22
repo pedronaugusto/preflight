@@ -1178,7 +1178,9 @@ in seconds what a release needs beside that run, each refusal naming its fix:
 1. the caller and `.gitattributes` are what `generate` makes for the package's pins and
    configuration, so the hosted runs check the package with the preflight it pins (the
    lint checks this too, in a git work tree, so a stale caller fails the local gate and
-   the ci tier before a push, not first at a release);
+   the ci tier before a push, not first at a release). A workflow that calls `zig.yml` and is
+   not one `generate` makes, its first line or its gate's directory changed by hand, is
+   refused by name; a package with no caller passes, and the gate says it has none;
 2. the manifest's `.version` is the CHANGELOG's newest release, and each release the last
    `v*` tag recorded is as the tag recorded it: every `## [X.Y.Z]` section of the CHANGELOG at
    that tag, heading and body, is the one now, so an entry written after a release goes under

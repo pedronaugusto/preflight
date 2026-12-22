@@ -283,7 +283,7 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
     if (args.zig_exe) |zig| c.zig = zig;
     // A caller other than plan generates would have the hosted runs check another release
     // than the one gated here.
-    _ = checks.caller.currentCaller(c, args.working_directory, args.config, sdkTargets) catch |err| switch (err) {
+    const called = checks.caller.currentCaller(c, args.working_directory, args.config, sdkTargets) catch |err| switch (err) {
         // Reported where it failed.
         error.CallerRefused => return error.CheckFailed,
         else => return err,
@@ -295,7 +295,7 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
         try checks.release.changelogNamesChanges(c, try modules(c.a, args.module), &builds);
     }
     if (c.errors != 0) return error.CheckFailed;
-    try stdout(c.*, "gate: the caller, the version and the CHANGELOG hold; a tag needs green full and nightly runs on its commit\n");
+    try stdout(c.*, if (called) "gate: the caller, the version and the CHANGELOG hold; a tag needs green full and nightly runs on its commit\n" else try c.a.print("gate: the version and the CHANGELOG hold; the package has no caller, so no hosted run checks it: `{s}` makes one, and a tag needs green full and nightly runs on its commit\n", .{c.stepCommand("generate")}));
 }
 
 /// `generate`: the caller made again for the package's pins and configuration, where it

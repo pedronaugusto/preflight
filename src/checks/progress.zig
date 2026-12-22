@@ -104,6 +104,65 @@ pub const Printer = struct {
     }
 };
 
+/// Says that a command runs on while it does, for one whose output is held until it ends: a line
+/// with its seconds after half a minute, then each time it has run twice as long. Without a
+/// thread to print on, it says nothing.
+pub const Running = struct {
+    c: src.Context,
+    /// What runs, as the line names it.
+    what: []const u8,
+    started: std.Io.Clock.Timestamp,
+    /// How long it runs before the first line.
+    first: Elapsed = .literal("30s"),
+    watching: ?std.Io.Future(void) = null,
+
+    pub fn start(running: *Running) void {
+        running.watching = running.c.io.concurrent(watch, .{running}) catch null;
+    }
+
+    pub fn stop(running: *Running) void {
+        if (running.watching) |*watching| watching.cancel(running.c.io);
+        running.watching = null;
+    }
+
+    fn watch(running: *Running) void {
+        // Lines at once, twice, four times the first wait: each wait is as long as all before it.
+        var wait = running.first;
+        while (true) {
+            running.c.io.sleep(wait.toIoDuration(), .awake) catch |err| switch (err) {
+                error.Canceled => return,
+            };
+            const ran = running.say();
+            if (ran.compare(wait) == .gt) wait = ran;
+        }
+    }
+
+    /// The line, and how long the command had run.
+    fn say(running: *Running) Elapsed {
+        const ran = Elapsed.fromIoDuration(running.started.untilNow(running.c.io).raw, .exact);
+        running.c.report("{s}: still running after {d:.0} s\n", .{ running.what, ran.toSeconds(f64) });
+        return ran;
+    }
+};
+
+test "a command that runs on is named with its seconds while it runs, and a short one never" {
+    const io = std.testing.io;
+    // The watcher's thread writes the report: its memory is apart from the test's.
+    const gpa = std.heap.page_allocator;
+    var held: std.Io.Writer.Allocating = .init(gpa);
+    defer held.deinit();
+    const c: src.Context = .{ .a = gpa, .io = io, .held = &held };
+    var short: Running = .{ .c = c, .what = "a short one", .started = .now(io, .awake) };
+    short.start();
+    short.stop();
+    try std.testing.expectEqualStrings("", held.written());
+    // Started 448 s ago by its clock; its next line is due once it has run twice as long.
+    var long: Running = .{ .c = c, .what = "a long one", .started = .fromNow(io, .{ .raw = .fromSeconds(-448), .clock = .awake }) };
+    try std.testing.expect(long.say().compare(.literal("448s")) != .lt);
+    try std.testing.expect(std.mem.startsWith(u8, held.written(), "a long one: still running after 4"));
+    try std.testing.expect(std.mem.endsWith(u8, held.written(), " s\n"));
+}
+
 test "the printer stops wherever its cancel lands, in its wait or in a look: a cancel is given once" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});

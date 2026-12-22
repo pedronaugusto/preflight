@@ -1,6 +1,7 @@
 //! A hosted job's test machine, made ready on its x86_64 Linux runner (`preflight machine`):
-//! QEMU's system emulation for it, the one package installed, from Ubuntu's own repositories
-//! alone, named in the job's summary; for FreeBSD under KVM, /dev/kvm opened to the job's user by a udev rule. The machine's own run
+//! QEMU's system emulation for it, the one package installed, from what an earlier run on the
+//! same image downloaded or from Ubuntu's own repositories alone, named in the job's summary with
+//! its seconds; for FreeBSD under KVM, /dev/kvm opened to the job's user by a udev rule. The machine's own run
 //! refuses a host it cannot boot on (`vm/freebsd.zig`'s `hostRefusal`: KVM, and the CPU's
 //! invariant TSC, as the CPU itself says). Each command is run with its arguments, no shell.
 const std = @import("std");
@@ -8,6 +9,8 @@ const builtin = @import("builtin");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const matrix = @import("matrix.zig");
+const phases = @import("phases.zig");
+const progress = @import("progress.zig");
 
 /// The machines a job runs its tests on under QEMU.
 pub const Kind = enum { riscv64, freebsd };
@@ -47,42 +50,93 @@ pub fn program(kind: Kind) []const u8 {
 pub const kvm_rule = "KERNEL==\"kvm\", GROUP=\"kvm\", MODE=\"0666\", OPTIONS+=\"static_node=kvm\"\n";
 pub const kvm_rule_path = "/etc/udev/rules.d/99-kvm.rules";
 
+/// Where a job keeps what the machine's install downloaded, under its runner's temporary
+/// directory: zig.yml restores its archives by the runner's image before the machine is made
+/// ready, and saves them once it is. The same image lacks the same packages, so they install as
+/// they are; another image's are never taken.
+pub const packages_directory = "preflight-machine";
+
+/// The variable the job's later steps read what its machine took from (`outOfTime`), whole
+/// seconds.
+pub const seconds_variable = "PREFLIGHT_MACHINE_SECONDS";
+
 /// The system whose apt installs the emulator: the runner's, or a test's own.
 const System = struct {
     /// Where its files are.
     root: []const u8 = "/",
     /// What gives apt the right to install.
     as: []const []const u8 = &.{"sudo"},
+    /// What installs archives as they are.
+    dpkg: []const []const u8 = &.{"dpkg"},
     /// apt's environment: this process's own where null.
     environ_map: ?*const std.process.Environ.Map = null,
 
-    fn run(system: System, c: src.Context, argv: []const []const u8) !seam.Ran {
+    /// Runs `argv` to its end, its output held for the refusal: `what` it does is said, with its
+    /// seconds, while it runs on.
+    fn run(system: System, c: src.Context, what: []const u8, argv: []const []const u8) !seam.Ran {
+        var running: progress.Running = .{ .c = c, .what = what, .started = .now(c.io, .awake) };
+        running.start();
+        defer running.stop();
         return seam.runReport(c.a, c.io, .{ .argv = argv, .environ_map = system.environ_map }, .text);
     }
 };
 
-/// The emulator's package as apt installed it, or why it is not, which names the package, the
-/// repositories and what apt said.
-const Installed = union(enum) { package: []const u8, refused: []const u8 };
+/// The emulator's package as apt downloaded and installed it, that it came from what an earlier
+/// run downloaded, or why it is not here, which names the package, the repositories and what apt
+/// said.
+const Installed = union(enum) { package: []const u8, kept, refused: []const u8 };
 
-/// Installs `kind`'s emulator from Ubuntu's own repositories.
-fn install(c: src.Context, system: System, kind: Kind) !Installed {
+/// Installs `kind`'s emulator: from the archives in `packages`, a directory of the system's, what
+/// an earlier run downloaded for this runner's image, with nothing read from the network; else
+/// from Ubuntu's own repositories, which leaves there what it downloaded.
+fn install(c: src.Context, system: System, kind: Kind, packages: []const u8) !Installed {
+    const cwd = std.Io.Dir.cwd();
+    const kept_in = try std.Io.Dir.path.join(c.a, &.{ system.root, packages });
+    const held = try archives(c, kept_in);
+    if (held.len > 0) {
+        const placed = try system.run(c, "machine: installing the packages an earlier run downloaded", try std.mem.concat(c.a, []const u8, &.{ system.as, system.dpkg, &.{"--install"}, held }));
+        if (succeeded(placed)) return .kept;
+        c.report("machine: the packages an earlier run downloaded for this runner's image do not install, and are downloaded again:\n{s}", .{placed.stderr});
+        for (held) |archive| try cwd.deleteFile(c.io, archive);
+    }
+    // apt keeps each archive it installs, whole, and what it has of one under `partial`.
+    try cwd.createDirPath(c.io, try std.Io.Dir.path.join(c.a, &.{ kept_in, "partial" }));
     const path = try std.Io.Dir.path.join(c.a, &.{ system.root, ubuntu_sources });
     // Without the file apt reads no repository and says nothing of it.
-    const text = seam.file(c.io, std.Io.Dir.cwd(), path, c.a, .settings) catch |err| switch (err) {
+    const text = seam.file(c.io, cwd, path, c.a, .settings) catch |err| switch (err) {
         error.FileNotFound => return .{ .refused = try c.a.print("machine: {s} comes from Ubuntu's own repositories, and this runner has no {s} that names them\n", .{ program(kind), path }) },
         else => |e| return e,
     };
     const from = try repositories(c.a, text);
-    const updated = try system.run(c, try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &.{"update"} }));
+    const updated = try system.run(c, "machine: apt reading the repositories' index", try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &.{"update"} }));
     if (!succeeded(updated)) return .{ .refused = try c.a.print("machine: apt could not read the index of the repositories {s} comes from, {s} ({s}):\n{s}", .{ program(kind), from, path, updated.stderr }) };
     // apt knows the package by name only after its index is read.
-    const listed = kind == .riscv64 and succeeded(try system.run(c, &(apt_cache ++ .{ "show", "qemu-system-riscv" })));
+    const listed = kind == .riscv64 and succeeded(try system.run(c, "machine: apt looking for qemu-system-riscv", &(apt_cache ++ .{ "show", "qemu-system-riscv" })));
     const package = emulator(kind, listed);
-    const installed = try system.run(c, try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &.{ "install", "-y", "--no-install-recommends", package } }));
+    const into = [_][]const u8{ "-o", try c.a.print("Dir::Cache::archives={s}/", .{packages}), "-o", "APT::Keep-Downloaded-Packages=true" };
+    const installed = try system.run(c, try c.a.print("machine: apt installing {s}", .{package}), try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &into, &.{ "install", "-y", "--no-install-recommends", package } }));
     // An index apt could not read in part is a warning of the update's, and the reason here.
     if (!succeeded(installed)) return .{ .refused = try c.a.print("machine: apt could not install {s} from {s} ({s}):\n{s}{s}", .{ package, from, path, updated.stderr, installed.stderr }) };
     return .{ .package = package };
+}
+
+/// The packages' archives in `packages`, each its path, in the order of their names; none where
+/// nothing was kept there.
+fn archives(c: src.Context, packages: []const u8) ![]const []const u8 {
+    var dir = std.Io.Dir.cwd().openDir(c.io, packages, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => |e| return e,
+    };
+    defer dir.close(c.io);
+    var found: std.ArrayList([]const u8) = .empty;
+    var listing = dir.iterate();
+    while (try listing.next(c.io)) |entry| if (std.mem.endsWith(u8, entry.name, ".deb")) try found.append(c.a, try std.Io.Dir.path.join(c.a, &.{ packages, entry.name }));
+    std.mem.sort([]const u8, found.items, {}, struct {
+        fn before(_: void, one: []const u8, other: []const u8) bool {
+            return std.mem.lessThan(u8, one, other);
+        }
+    }.before);
+    return found.items;
 }
 
 /// The repositories apt's sources `text` names (deb822), each its addresses and its suites.
@@ -104,17 +158,24 @@ fn value(line: []const u8, name: []const u8) ?[]const u8 {
     return std.mem.trim(u8, line[name.len..], " \t");
 }
 
-/// Make `kind` ready here: the line the job's summary says it with.
-pub fn prepare(c: src.Context, env: *const std.process.Environ.Map, kind: Kind) ![]const u8 {
-    const package = switch (try install(c, .{}, kind)) {
-        .package => |package| package,
+/// A machine made ready: the line the job's summary says it with, and what it took.
+pub const Ready = struct { said: []const u8, seconds: u64 };
+
+/// Make `kind` ready here.
+pub fn prepare(c: src.Context, env: *const std.process.Environ.Map, kind: Kind) !Ready {
+    const began = phases.Timer.begin(c, "the test machine");
+    // apt takes the path of its archives whole.
+    const temp = try std.Io.Dir.cwd().realPathFileAlloc(c.io, env.get("RUNNER_TEMP") orelse ".", c.a);
+    const from = switch (try install(c, .{}, kind, try std.Io.Dir.path.join(c.a, &.{ temp, packages_directory }))) {
+        .package => |package| try c.a.print("{s}, downloaded", .{package}),
+        .kept => "from the packages an earlier run downloaded",
         .refused => |why| {
             c.report("{s}", .{why});
             return error.MachineNotReady;
         },
     };
     if (kind == .freebsd) {
-        const rule = try std.Io.Dir.path.join(c.a, &.{ env.get("RUNNER_TEMP") orelse ".", "preflight-kvm.rules" });
+        const rule = try std.Io.Dir.path.join(c.a, &.{ temp, "preflight-kvm.rules" });
         try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = rule, .data = kvm_rule });
         // The rule, and udev told of it.
         for ([_][]const []const u8{
@@ -129,10 +190,25 @@ pub fn prepare(c: src.Context, env: *const std.process.Environ.Map, kind: Kind) 
         }
     }
     if (!try onPath(c, env, program(kind))) {
-        c.report("machine: {s} installed no {s} on the path\n", .{ package, program(kind) });
+        c.report("machine: the install ({s}) left no {s} on the path\n", .{ from, program(kind) });
         return error.EmulatorMissing;
     }
-    return c.a.print("- machine {t}: {s} installed ({s}){s}\n", .{ kind, package, program(kind), if (kind == .freebsd) "; /dev/kvm open to the job" else "" });
+    const seconds: u64 = std.math.lossyCast(u64, @round(began.seconds(c)));
+    return .{
+        .said = try c.a.print("- machine {t}: {s} ready in {d} s ({s}){s}\n", .{ kind, program(kind), seconds, from, if (kind == .freebsd) "; /dev/kvm open to the job" else "" }),
+        .seconds = seconds,
+    };
+}
+
+/// What a job whose time ran out says of it: how much of its limit went before its tests, and
+/// to its machine, where it has one. The test named as running then is only the one the end met.
+/// `before_tests` is the seconds from the job's start to its gate's. Null outside a hosted job,
+/// whose environment names its limit.
+pub fn outOfTime(a: std.mem.Allocator, env: *const std.process.Environ.Map, before_tests: ?f64) !?[]const u8 {
+    const minutes = env.get("PREFLIGHT_JOB_TIMEOUT") orelse return null;
+    const before = before_tests orelse return null;
+    const machine = if (env.get(seconds_variable)) |seconds| try a.print(", {s} s of them to make its test machine ready", .{seconds}) else "";
+    return try a.print("preflight: the job's time ran out: of its {s} minutes, {d:.0} s went before its tests{s}\n", .{ minutes, before, machine });
 }
 
 fn succeeded(ran: seam.Ran) bool {
@@ -204,12 +280,12 @@ test "a broken repository beside Ubuntu's does not fail the machine's install, a
     const c: src.Context = .{ .a = a, .io = io };
 
     // Read with the rest, the extra repository fails apt's index.
-    const every = try system.run(c, &.{ "apt-get", "-q", "update" });
+    const every = try system.run(c, "", &.{ "apt-get", "-q", "update" });
     try std.testing.expect(!succeeded(every));
     try std.testing.expect(std.mem.find(u8, every.stderr, try a.print("The repository 'file:{s}/extra resolute", .{root})) != null);
 
-    const refused = switch (try install(c, system, .riscv64)) {
-        .package => return error.TestUnexpectedResult,
+    const refused = switch (try install(c, system, .riscv64, "/packages")) {
+        .package, .kept => return error.TestUnexpectedResult,
         .refused => |why| why,
     };
     errdefer std.debug.print("{s}\n", .{refused});
@@ -217,8 +293,73 @@ test "a broken repository beside Ubuntu's does not fail the machine's install, a
     try std.testing.expect(std.mem.find(u8, refused, try a.print("E: Failed to fetch file:{s}/ubuntu/missing.deb", .{root})) != null);
     try std.testing.expect(std.mem.find(u8, refused, "extra") == null);
 
+    // An archive that is there is kept, whole, for the next run: apt installs here only as far as
+    // its download, and copies what it takes from a directory, as it does from a server.
+    const archive = "an archive apt reads the hash of";
+    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(archive, &digest, .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "ubuntu/qemu.deb", .data = archive });
+    try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/Packages", .{index}), .data = try a.print("Package: qemu-system-riscv\nVersion: 1\nArchitecture: all\nFilename: qemu.deb\nSize: {d}\nSHA256: {x}\n\n", .{ archive.len, digest }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = ubuntu_sources, .data = try a.print("Types: deb\nURIs: copy:{s}/ubuntu\nSuites: resolute\nComponents: main\nTrusted: yes\n", .{root}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "apt.conf", .data = try a.print("RootDir \"{s}\";\nAPT::Sandbox::User \"root\";\nAPT::Get::Download-Only \"true\";\n", .{root}) });
+    const downloaded = try install(c, system, .riscv64, "/packages");
+    if (downloaded == .refused) std.debug.print("{s}\n", .{downloaded.refused});
+    try std.testing.expectEqualStrings("qemu-system-riscv", downloaded.package);
+    const held = try archives(c, try a.print("{s}/packages", .{root}));
+    try std.testing.expectEqual(1, held.len);
+    try std.testing.expectEqualStrings(archive, try std.Io.Dir.cwd().readFileAlloc(io, held[0], a, .limited(1024)));
+
     // A runner that keeps Ubuntu's repositories elsewhere is refused by the file's name.
+    try tmp.dir.deleteTree(io, "packages");
     try tmp.dir.deleteFile(io, ubuntu_sources);
-    const unnamed = try install(c, system, .riscv64);
+    const unnamed = try install(c, system, .riscv64, "/packages");
     try std.testing.expect(unnamed == .refused and std.mem.find(u8, unnamed.refused, ubuntu_sources) != null);
+}
+
+test "the packages an earlier run downloaded are installed as they are, and one that does not install is let go for the repositories'" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = io, .held = &held };
+    // What installs them writes down what it was given, and ends as the test says.
+    try tmp.dir.writeFile(io, .{ .sub_path = "dpkg", .data =
+        \\printf '%s\n' "$@" > "$1/given"
+        \\echo 'libslirp0 is broken' >&2
+        \\exit $(cat "$1/exit")
+        \\
+    });
+    const system: System = .{ .root = root, .as = &.{"/bin/sh"}, .dpkg = &.{ try a.print("{s}/dpkg", .{root}), root } };
+    try tmp.dir.createDirPath(io, "packages/partial");
+    for ([_][]const u8{ "packages/qemu-system-riscv_1%3a8.2_amd64.deb", "packages/libslirp0_4.7_amd64.deb", "packages/lock" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "" });
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "exit", .data = "0" });
+    try std.testing.expect(try install(c, system, .riscv64, "/packages") == .kept);
+    try std.testing.expectEqualStrings(try a.print("{0s}\n--install\n{0s}/packages/libslirp0_4.7_amd64.deb\n{0s}/packages/qemu-system-riscv_1%3a8.2_amd64.deb\n", .{root}), try tmp.dir.readFileAlloc(io, "given", a, .limited(4096)));
+    try std.testing.expectEqualStrings("", held.written());
+
+    // This system names no repository, which is where the install goes next.
+    try tmp.dir.writeFile(io, .{ .sub_path = "exit", .data = "1" });
+    const refused = try install(c, system, .riscv64, "/packages");
+    try std.testing.expect(refused == .refused and std.mem.find(u8, refused.refused, ubuntu_sources) != null);
+    try std.testing.expect(std.mem.find(u8, held.written(), "libslirp0 is broken") != null);
+    try std.testing.expectEqual(0, (try archives(c, try a.print("{s}/packages", .{root}))).len);
+}
+
+test "a job whose time ran out says what went before its tests, and what its machine took of it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try std.testing.expectEqual(null, try outOfTime(a, &env, 40));
+    try env.put("PREFLIGHT_JOB_TIMEOUT", "20");
+    try std.testing.expectEqual(null, try outOfTime(a, &env, null));
+    try std.testing.expectEqualStrings("preflight: the job's time ran out: of its 20 minutes, 40 s went before its tests\n", (try outOfTime(a, &env, 40)).?);
+    try env.put(seconds_variable, "448");
+    try std.testing.expectEqualStrings("preflight: the job's time ran out: of its 20 minutes, 501 s went before its tests, 448 s of them to make its test machine ready\n", (try outOfTime(a, &env, 501.2)).?);
 }

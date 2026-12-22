@@ -255,6 +255,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
         .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
+        .sources = b.option(bool, "ci-sources", "Under -Dci-semantic, compile the C and assembly sources, each once, in Debug; false in the cross job's ReleaseSmall check, whose target's Debug check compiles them; not a package's to set") orelse true,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
         .options_part = b.option([]const u8, options_part_option, "The planned options job's part of the values, i/n, where its tier deals them into n jobs (`preflight options --part`); not a package's to set"),
         .options_tier = b.option([]const u8, options_tier_option, "The planned options job's tier, whose plan leaves a value past its job alone (`preflight options --tier`); not a package's to set"),
@@ -294,6 +295,8 @@ pub const CiOptions = struct {
     parts: bool,
     /// Whether `ci-check` analyzes its objects without emitting them (`objects.zig`).
     semantic: bool,
+    /// Whether that analysis compiles the C and assembly sources too (`objects.zig`).
+    sources: bool,
     /// The planned options job's part of the values, `i/n` (`options_part_option`); null for one
     /// job of all of them.
     options_part: ?[]const u8 = null,
@@ -334,6 +337,7 @@ const Steps = struct {
     bound: bool,
     parts: bool,
     semantic: bool,
+    sources: bool,
     roots_together: bool,
     options_part: ?[]const u8,
     options_tier: ?[]const u8,
@@ -359,7 +363,7 @@ const Steps = struct {
         forceTests(config.tests);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
@@ -447,7 +451,7 @@ const Steps = struct {
         }
         steps.optionsCompile(b, package, executable, check);
         hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
-        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .tool = executable });
+        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable });
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         addCommandSteps(b, package, executable, config);

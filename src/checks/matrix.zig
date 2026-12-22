@@ -2550,8 +2550,9 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
 /// Zig's analysis alone (`-Dci-semantic`, `-fno-emit-bin`), in Debug and in ReleaseSmall, and
 /// one target of each CPU no suite of the tier builds compiled to objects (`built`), in Debug.
 /// Analysis catches what a target's or a mode's branches hold (a Windows-only and a
-/// ReleaseSmall-only error alike, on Zig 0.17.0) but no instruction: inline assembly and C
-/// sources compile only in a build for their CPU, the suites' and the job's own. Full LLVM
+/// ReleaseSmall-only error alike, on Zig 0.17.0) but no instruction: inline assembly
+/// compiles only in a build for its CPU, the suites' and the job's own. A target's C and
+/// assembly sources compile once, in its Debug check (`objects.zig`). Full LLVM
 /// builds of each target outran the job (warp's nine at 5.6 min a target, 17 min in, release
 /// run 46777988202), their objects thrown away. A tag cannot skip it. The ci tier has none: its
 /// suites compile the package for each system a landing can break. `out` holds the tier's jobs

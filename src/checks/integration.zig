@@ -2060,6 +2060,82 @@ fn crossJob(a: std.mem.Allocator, dir: std.Io.Dir, targets: []const u8) !seam.Ra
     return seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", try std.Io.Dir.path.join(a, &.{ owner, "build.zig" }), try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = dir }, .environ_map = &env });
 }
 
+test "the semantic check compiles each C source of a target once, in Debug, and none beside a check that does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A library of C alone, whose header the module's own C reads, and which the build installs.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const vendored = b.addLibrary(.{ .name = "vendored", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize }) });
+        \\    vendored.root_module.addCSourceFiles(.{ .files = &.{ "src/c/one.c", "src/c/two.c" } });
+        \\    vendored.installHeader(b.path("src/c/vendored.h"), "vendored.h");
+        \\    b.installArtifact(vendored);
+        \\    module.linkLibrary(vendored);
+        \\    module.addCSourceFile(.{ .file = b.path("src/c/own.c") });
+        \\    module.addCSourceFile(.{ .file = b.path("src/c/beside.c") });
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\
+    );
+    try tmp.dir.createDirPath(io, "src/c");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/vendored.h", .data = "int one(int x);\nint two(int x);\n" });
+    // A module that reads libc's headers and leaves libc to what imports it, as Zig lets it.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const inner = b.createModule(.{ .root_source_file = b.path("src/inner.zig"), .target = target, .optimize = optimize });
+        \\    inner.addCSourceFile(.{ .file = b.path("src/c/heap.c") });
+        \\    step.dependOn(&b.addTest(.{ .name = "inner", .root_module = b.createModule(.{ .root_source_file = b.path("src/inner_test.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "inner", .module = inner }} }) }).step);
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/inner.zig", .data = "pub extern fn heap(n: usize) ?*anyopaque;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/inner_test.zig", .data = "test \"heap\" {\n    _ = @import(\"inner\").heap(1);\n}\n" });
+    // Each fails where it is not compiled in Debug.
+    const debug = "#ifdef NDEBUG\n#error \"not in Debug\"\n#endif\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/one.c", .data = debug ++ "int one(int x) { return x + 1; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/two.c", .data = debug ++ "int two(int x) { return x + 2; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/own.c", .data = debug ++ "#include <vendored.h>\nint own(int x) { return one(x) + two(x); }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/beside.c", .data = debug ++ "int beside(int x) { return x + 3; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/heap.c", .data = debug ++ "#include <stdlib.h>\nvoid *heap(size_t n) { return malloc(n); }\n" });
+    for ([_][]const u8{ "x86_64-linux-gnu", "x86_64-windows-gnu" }) |target| {
+        const base = [_][]const u8{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Dci-lint=false", "-Dci-semantic=true", "--verbose" };
+        for ([_]struct { args: []const []const u8, compiles: usize }{
+            .{ .args = &.{"-Doptimize=debug"}, .compiles = 1 },
+            .{ .args = &.{"-Doptimize=small"}, .compiles = 1 },
+            .{ .args = &.{ "-Doptimize=small", "-Dci-sources=false" }, .compiles = 0 },
+        }) |case| {
+            const result = try buildFixture(a, tmp.dir, try std.mem.concat(a, []const u8, &.{ &base, case.args }));
+            errdefer std.debug.print("{s} {s}:\n{s}\n", .{ target, case.args[0], result.stderr });
+            try std.testing.expect(command.succeeded(result));
+            for ([_][]const u8{ "one.c", "two.c", "own.c", "beside.c", "heap.c" }) |file| {
+                var compiles: usize = 0;
+                var lines = std.mem.tokenizeScalar(u8, result.stderr, '\n');
+                while (lines.next()) |line| {
+                    if (std.mem.find(u8, line, " build-obj ") == null and std.mem.find(u8, line, " test-obj ") == null) continue;
+                    if (std.mem.find(u8, line, file) != null) compiles += 1;
+                }
+                errdefer std.debug.print("{s}: {d} compiles\n", .{ file, compiles });
+                try std.testing.expectEqual(case.compiles, compiles);
+            }
+            // The library's object and one for each module's own; a COFF compile holds one source.
+            var objects: usize = 0;
+            var commands = std.mem.tokenizeScalar(u8, result.stderr, '\n');
+            while (commands.next()) |line| {
+                if (std.mem.find(u8, line, " build-obj ") != null and std.mem.find(u8, line, ".c ") != null) objects += 1;
+            }
+            const each: usize = if (std.mem.find(u8, target, "windows") != null) 5 else 3;
+            try std.testing.expectEqual(case.compiles * each, objects);
+        }
+    }
+    // An error in the module's own C still fails the check that compiles it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/c/own.c", .data = "#error \"broken C\"\n" });
+    const broken = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-linux-gnu", "-Dci-lint=false", "-Dci-semantic=true" });
+    try std.testing.expect(!command.succeeded(broken));
+    try std.testing.expect(std.mem.find(u8, broken.stderr, "broken C") != null);
+}
+
 test "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -6391,7 +6467,7 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
         \\pub fn build(b: *std.Build) void {
         \\    _ = b.standardTargetOptions(.{});
         \\    _ = b.standardOptimizeOption(.{});
-        \\    for ([_][]const u8{ "ci-lint", "ci-semantic" }) |name| _ = b.option(bool, name, "taken, and nothing to do");
+        \\    for ([_][]const u8{ "ci-lint", "ci-semantic", "ci-sources" }) |name| _ = b.option(bool, name, "taken, and nothing to do");
         \\    _ = b.option([]const u8, "ci-checks", "taken, and nothing to do");
         \\    for ([_][]const u8{ "test", "ci-check", "ci-link" }) |name| _ = b.step(name, "nothing to run");
         \\}

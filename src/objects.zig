@@ -22,8 +22,12 @@ const Tool = @import("tool.zig").Tool;
 /// beside the package. `check` is the development build's own, null where preflight's is the step.
 /// `semantic` (`-Dci-semantic`) analyzes each object without emitting it (`-fno-emit-bin`): the
 /// release tier's cross job checks every target so, in Debug and in ReleaseSmall, and builds
-/// one per CPU no suite builds, which alone compiles inline assembly and C sources. An object
-/// whose file a module reads (a helper program a test names by path) is still emitted. There
+/// one per CPU no suite builds, which alone compiles inline assembly. An object
+/// whose file a module reads (a helper program a test names by path) is still emitted.
+/// Clang compiles a C source whatever Zig emits, and did for each object that holds it, in each
+/// mode: there each C and assembly source compiles once, in Debug, apart from the Zig that
+/// calls it, whose analysis reads none (`Projection.first`), and not at all where `sources`
+/// (`-Dci-sources`) is false, the ReleaseSmall check beside the Debug one. There
 /// each public module's API root (`compiled_roots.apiModule`, as glint's compiled roots name it) is
 /// analyzed too: a module's object analyzes only what its root reaches, so a public function no
 /// test calls, behind a branch on the target (a `@compileError` for Windows), failed first in
@@ -31,7 +35,7 @@ const Tool = @import("tool.zig").Tool;
 /// unnamed (`preflight poisoned`).
 /// `analysis_runner` is the test runner a target with no operating system compiles the tests
 /// with (src/runner/analysis.zig): one that names each test and needs no system.
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, tool: ?Tool = null };
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
 
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
     const objects = steps.objects;
@@ -39,22 +43,27 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
     // compares the two as text.
     const program = steps.program.dupe(b.graph);
-    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = program, .analysis_runner = steps.analysis_runner, .semantic = steps.semantic };
+    var projection: Projection = .{ .b = b, .objects = objects, .sdk = sdk, .program = program, .analysis_runner = steps.analysis_runner, .semantic = steps.semantic, .sources = steps.sources };
     projection.collect(tests, links);
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic };
+        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
         debug.collect(bench, links);
     }
-    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic };
+    var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
+        // A module of C alone has no Zig to analyze: its sources compile once, here or as the
+        // library's it is the root of.
+        const c_alone = steps.semantic and module.root_source_file == null;
+        if (c_alone and (!steps.sources or !projection.takeSources(module))) continue;
         const object = b.addObject(.{ .name = "ci-root", .root_module = projection.module(module) });
+        projection.shareLibc(module);
         if (!steps.semantic) _ = object.getEmittedBin();
         objects.dependOn(&object.step);
-        if (!Projection.libcApplies(module)) continue;
+        if (c_alone or !Projection.libcApplies(module)) continue;
         const with_libc = b.addObject(.{ .name = "ci-root-libc", .root_module = libc.module(module) });
         if (!steps.semantic) _ = with_libc.getEmittedBin();
         objects.dependOn(&with_libc.step);
@@ -86,6 +95,14 @@ const Projection = struct {
     /// Analyze each object without emitting it (`Steps.semantic`): Zig passes `-fno-emit-bin`
     /// to a compile whose output no step asks for.
     semantic: bool = false,
+    /// Compile the C and assembly sources under `semantic` (`Steps.sources`).
+    sources: bool = true,
+    /// Under `semantic`, the projection that compiles the C and assembly sources, once for all:
+    /// null in that one, the first.
+    first: ?*Projection = null,
+    /// The modules whose sources are taken to compile (`takeSources`), and those compiled apart
+    /// from each (`sourcesObject`).
+    compiled: std.AutoHashMapUnmanaged(*std.Build.Module, std.ArrayList(*std.Build.Module)) = .empty,
     steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     modules: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
     sdks: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
@@ -101,7 +118,7 @@ const Projection = struct {
             if (p.libc and (!compiled.kind.isTest() or compiled.dependsOnSystemLibrary("c") or !libcApplies(compiled.root_module))) return;
             p.nativeSdk(compiled);
             if (links) |link| link.dependOn(step);
-            p.objects.dependOn(&p.artifact(compiled).step);
+            p.compile(compiled);
             return;
         }
         const runs = step.cast(std.Build.Step.Run) != null;
@@ -139,9 +156,21 @@ const Projection = struct {
         };
     }
 
+    /// Has the check compile `original`'s object: all but a C library's where the sources are
+    /// another build's (`sources`).
+    fn compile(p: *Projection, original: *std.Build.Step.Compile) void {
+        const object = p.artifact(original);
+        if (p.semantic and !p.sources and original.root_module.root_source_file == null) return;
+        p.objects.dependOn(&object.step);
+    }
+
     fn artifact(p: *Projection, original: *std.Build.Step.Compile) *std.Build.Step.Compile {
+        // A C library is one object for every projection, its headers with it.
+        if (p.semantic and original.root_module.root_source_file == null) if (p.first) |first| return first.artifact(original);
         if (p.artifacts.get(original)) |object| return object;
         const root_module = p.module(original.root_module);
+        if (p.semantic and original.root_module.root_source_file == null) _ = p.takeSources(original.root_module);
+        p.shareLibc(original.root_module);
         // A target with no system has no runner that runs tests: its tests are named by one that
         // needs none (`Steps.analysis_runner`), and analyzed.
         const freestanding = if (root_module.resolved_target) |target| target.result.os.tag == .freestanding else false;
@@ -229,7 +258,7 @@ const Projection = struct {
         // the original modules used by ci-link, ci and ci-build.
         const copy = p.b.allocator.create(std.Build.Module) catch @panic("OOM");
         copy.* = original.*;
-        if (p.debug) copy.optimize = .debug;
+        if (p.debug or (p.semantic and original.root_source_file == null)) copy.optimize = .debug;
         if (p.libc) copy.link_libc = true;
         copy.root_source_file = p.source(original.root_source_file);
         copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
@@ -255,18 +284,26 @@ const Projection = struct {
         // (a C library's: ztreesitter's grammars with a scanner).
         // Analyzed alone (`-fno-emit-bin`, the release tier's cross job) the compile still merges
         // them, and fails so: relic's x86_64-windows-gnu check of cloak (run 47720115330).
-        const apart = coff(copy) and sources(original) + @intFromBool(original.root_source_file != null) > 1;
+        const apart = coff(copy) and sourceCount(original) + @intFromBool(original.root_source_file != null) > 1;
+        // Zig's analysis alone reads no C: a Zig module's sources compile once, apart from it. A
+        // module with no target of its own takes its importer's, and keeps them.
+        const once = p.semantic and original.root_source_file != null and copy.resolved_target != null;
+        const owed = once and p.sources and (p.first orelse p).takeSources(original);
+        var apart_sources: std.ArrayList(std.Build.Module.LinkObject) = .empty;
         var holds = original.root_source_file != null;
         for (original.link_objects.items) |link| {
             const projected: std.Build.Module.LinkObject = projected: switch (link) {
                 .other_step => |other| {
-                    p.objects.dependOn(&p.artifact(other).step);
+                    p.compile(other);
                     continue;
                 },
                 .system_lib => continue,
-                .c_source_file, .c_source_files, .assembly_file, .win32_resource_file => if (apart) {
+                .c_source_file, .c_source_files, .assembly_file, .win32_resource_file => if (once) {
+                    if (owed) apart_sources.append(p.b.allocator, link) catch @panic("OOM");
+                    continue;
+                } else if (apart) {
                     if (holds) {
-                        p.alone(copy, link);
+                        p.alone(copy, original, link);
                         continue;
                     }
                     holds = true;
@@ -278,14 +315,55 @@ const Projection = struct {
                     const rest = p.b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
                     rest.* = set.*;
                     rest.files = set.files[1..];
-                    p.alone(copy, .{ .c_source_files = rest });
+                    p.alone(copy, original, .{ .c_source_files = rest });
                     break :projected .{ .c_source_files = first };
                 } else link,
                 else => link,
             };
             copy.link_objects.append(p.b.allocator, projected) catch @panic("OOM");
         }
+        // One compile holds them all, as the module's own did; for COFF, one each.
+        if (coff(copy)) {
+            for (apart_sources.items) |link| p.alone(copy, original, link);
+        } else if (apart_sources.items.len != 0) {
+            p.objects.dependOn(&p.sourcesObject(copy, original, apart_sources.items).step);
+        }
         return copy;
+    }
+
+    /// Takes `original`'s sources to compile: true for the first to ask, who compiles them.
+    fn takeSources(p: *Projection, original: *std.Build.Module) bool {
+        const entry = p.compiled.getOrPut(p.b.allocator, original) catch @panic("OOM");
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        return !entry.found_existing;
+    }
+
+    /// Gives the sources compiled apart from `root`'s modules the libc and libc++ a compile of
+    /// `root` gives them: Zig links each for a whole compile where any module of it, or of a
+    /// library it links, does. The modules' graphs are walked here, since std keeps the one it
+    /// reads (`getGraph`), which an import the package adds later would be missing from.
+    fn shareLibc(p: *Projection, root: *std.Build.Module) void {
+        const held = compiled_roots.reachedBy(p.b, root);
+        var linked: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+        for (held) |each| linked.put(p.b.allocator, each, {}) catch @panic("OOM");
+        var libc = false;
+        var libcpp = false;
+        var at: usize = 0;
+        while (at < linked.count()) : (at += 1) {
+            const each = linked.keys()[at];
+            if (each.link_libc == true) libc = true;
+            if (each.link_libcpp == true) libcpp = true;
+            for (each.link_objects.items) |link| if (link == .other_step) {
+                for (compiled_roots.reachedBy(p.b, link.other_step.root_module)) |other| linked.put(p.b.allocator, other, {}) catch @panic("OOM");
+            };
+        }
+        for (held) |each| {
+            const apart = (p.first orelse p).compiled.get(each) orelse continue;
+            for (apart.items) |alone_module| {
+                if (libc) alone_module.link_libc = true;
+                if (libcpp) alone_module.link_libcpp = true;
+            }
+        }
     }
 
     fn coff(owner: *const std.Build.Module) bool {
@@ -294,7 +372,7 @@ const Projection = struct {
     }
 
     /// The C, assembly and resource sources a module compiles beside its Zig root.
-    fn sources(owner: *const std.Build.Module) usize {
+    fn sourceCount(owner: *const std.Build.Module) usize {
         var count: usize = 0;
         for (owner.link_objects.items) |link| count += switch (link) {
             .c_source_files => |set| set.files.len,
@@ -305,27 +383,39 @@ const Projection = struct {
     }
 
     /// `link`, a source of `owner`, compiled to an object of its own: a set of C sources one
-    /// object per file.
-    fn alone(p: *Projection, owner: *const std.Build.Module, link: std.Build.Module.LinkObject) void {
+    /// object per file. None where the sources are another build's (`sources`).
+    fn alone(p: *Projection, owner: *const std.Build.Module, original: *std.Build.Module, link: std.Build.Module.LinkObject) void {
+        if (p.semantic and !p.sources) return;
         if (link == .c_source_files and link.c_source_files.files.len > 1) {
             const set = link.c_source_files;
             for (0..set.files.len) |index| {
                 const one = p.b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
                 one.* = set.*;
                 one.files = set.files[index..][0..1];
-                p.alone(owner, .{ .c_source_files = one });
+                p.alone(owner, original, .{ .c_source_files = one });
             }
             return;
         }
+        const object = p.sourcesObject(owner, original, &.{link});
+        _ = object.getEmittedBin();
+        p.objects.dependOn(&object.step);
+    }
+
+    /// An object of `links`, sources of `owner`, alone: with its flags, include paths and
+    /// macros, and no Zig. `owner` is the projection's copy of `original`, whose compiles give
+    /// it their libc (`shareLibc`).
+    fn sourcesObject(p: *Projection, owner: *const std.Build.Module, original: *std.Build.Module, links: []const std.Build.Module.LinkObject) *std.Build.Step.Compile {
         const solo = p.b.allocator.create(std.Build.Module) catch @panic("OOM");
         solo.* = owner.*;
         solo.root_source_file = null;
+        if (p.semantic) solo.optimize = .debug;
         solo.import_table = .empty;
         solo.cached_graph = .{ .modules = &.{}, .names = &.{} };
         solo.link_objects = .empty;
-        solo.link_objects.append(p.b.allocator, link) catch @panic("OOM");
-        const object = p.b.addObject(.{ .name = "ci-source", .root_module = solo });
-        _ = object.getEmittedBin();
-        p.objects.dependOn(&object.step);
+        solo.link_objects.appendSlice(p.b.allocator, links) catch @panic("OOM");
+        const holder = p.first orelse p;
+        _ = holder.takeSources(original);
+        holder.compiled.getPtr(original).?.append(p.b.allocator, solo) catch @panic("OOM"); // safe: taken on the line above
+        return p.b.addObject(.{ .name = "ci-source", .root_module = solo });
     }
 };

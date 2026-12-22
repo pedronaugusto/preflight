@@ -1549,6 +1549,7 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
         try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target, "ci-check", each.kind.optimize, shares.jobs));
         try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
+        if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
         try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, try checks.matrix.targetName(each.target) }), .argv = argv.items });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs };
@@ -1572,12 +1573,14 @@ fn namedTargets(c: src.Context, targets: []const src.Value, text: []const u8) ![
 }
 
 /// A build of the cross job: its mode, its phase's name, and whether Zig only analyzes it.
-const CrossBuild = struct { optimize: []const u8, label: []const u8, semantic: bool };
+/// `sources`: whether it compiles the C and assembly sources, which one build of a target does.
+const CrossBuild = struct { optimize: []const u8, label: []const u8, semantic: bool, sources: bool = true };
 
-/// Each target's analysis: in Debug, and in ReleaseSmall, its one optimized mode.
+/// Each target's analysis: in Debug, which compiles its C and assembly sources too, and in
+/// ReleaseSmall, its one optimized mode.
 const cross_checks = [_]CrossBuild{
     .{ .optimize = "debug", .label = "check", .semantic = true },
-    .{ .optimize = "small", .label = "check ReleaseSmall", .semantic = true },
+    .{ .optimize = "small", .label = "check ReleaseSmall", .semantic = true, .sources = false },
 };
 
 // The planner deals the cross job's targets by what these builds weigh (`matrix.crossWeight`).
@@ -1585,8 +1588,7 @@ comptime {
     std.debug.assert(cross_checks.len == checks.matrix.cross_checks_per_target);
 }
 
-/// A CPU's one build to objects, which alone compiles its instructions: inline assembly, and
-/// the C sources.
+/// A CPU's one build to objects, which alone compiles its inline assembly.
 const cross_object: CrossBuild = .{ .optimize = "debug", .label = "compile", .semantic = false };
 
 /// `zig build check`'s other targets: what the release tier's cross-compile jobs compile, for

@@ -34,14 +34,16 @@ fn sourceImports(a: std.mem.Allocator, s: src.Source) ![]Import {
 
 /// A test block names the file behind `alias`: it uses the alias itself
 /// (`_ = alias;`), not one of its members, or it references every public
-/// declaration (`refAllDecls(@This())`) and the alias is one.
+/// declaration (`refAllDecls(@This())`) and the alias is one. A name after a `.` (a field, an
+/// enum's value) or before a `:` (a field declared, a label) is another thing's.
 fn aliasNamed(s: src.Source, tests: src.TestSpans, alias: Alias) bool {
     const tags = s.tree.tokens.items(.tag);
     for (tests.spans) |span| for (span.first..span.last + 1) |i| {
         if (tags[i] != .identifier) continue;
         const name = s.tree.tokenSlice(@intCast(i));
-        const member = i + 1 < tags.len and tags[i + 1] == .period;
-        if (std.mem.eql(u8, name, alias.name) and !member) return true;
+        const member = i + 1 < tags.len and (tags[i + 1] == .period or tags[i + 1] == .colon);
+        const other = i != 0 and tags[i - 1] == .period;
+        if (std.mem.eql(u8, name, alias.name) and !member and !other) return true;
         if (!alias.public or !(std.mem.eql(u8, name, "refAllDecls") or std.mem.eql(u8, name, "refAllDeclsRecursive"))) continue;
         if (i + 2 < tags.len and tags[i + 1] == .l_paren and tags[i + 2] == .builtin and std.mem.eql(u8, s.tree.tokenSlice(@intCast(i + 2)), "@This")) return true;
     };
@@ -115,6 +117,20 @@ test "reachability follows imports and aliases only from named or unnamed test b
     const unreached = try src.Source.parse(a, "src/root.zig", "pub const value = @import(\"value.zig\");\n");
     try check(&c, &.{ unreached, value }, &.{}, config);
     try std.testing.expectEqual(@as(usize, 1), c.errors);
+}
+
+test "a field, an enum's value or a label of an alias's name does not name its file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}");
+    const value = try src.Source.parse(a, "src/value.zig", "test \"covered\" {}\n");
+    for ([_][]const u8{ "_ = result.value;", "take(.{ .value = 1 });", "take(.value);", "take(struct { value: u32 });" }) |use| {
+        var c: src.Context = .{ .a = a, .io = std.testing.io };
+        const root = try src.Source.parse(a, "src/root.zig", try a.print("const value = @import(\"value.zig\");\n\ntest \"root\" {{ {s} }}\n", .{use}));
+        try check(&c, &.{ root, value }, &.{}, config);
+        try std.testing.expectEqual(@as(usize, 1), c.errors);
+    }
 }
 
 test "fixtures inside strings are not imports" {

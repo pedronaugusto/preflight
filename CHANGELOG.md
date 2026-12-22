@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The gate and the lint refuse a caller changed by hand in the lines it is found by (its first line, the directory its gate runs in), naming the file: both took the package as having no caller and compared nothing. The gate of a package with no caller says so, and no longer that the caller holds.
 - The `.gitattributes` `generate` makes holds the `binary` files of every package of the repository with a caller, so two packages' lints hold it to one file. Each package's `generate` wrote it from its own alone, and the other's lint refused it.
 - `generate` makes a damaged `toolchain` record in `ci/workflow.json` again, as the lint that refuses it says, and lets it go under a commit pin. It refused the record with the message that names `generate` as the fix.
+- The check that every file with tests is named in a test block takes the import's own name alone as naming it: a field, an enum's value or a label spelled as the import (`token.eof`'s `.token`) names no file.
 
 ## [0.23.4] - 2026-12-22
 

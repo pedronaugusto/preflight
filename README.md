@@ -1285,7 +1285,9 @@ package from the root's dependency at build time, as `addConsumerCheck` does, an
 ### Hosted gate options
 
 Targets are strings or objects with `target`, optional `cpu`, and optional
-`args` (an array of `-D` feature flags). `build_args` supplies flags to every
+`args` (an array of `-D` feature flags). A triple may have several entries, each with a CPU
+or `args` of its own: every one is checked and linked, and a job names those after the first by
+their place (`x86_64-linux-musl#2`). `build_args` supplies flags to every
 host and target; target/CPU configuration belongs in its explicit fields.
 For example:
 

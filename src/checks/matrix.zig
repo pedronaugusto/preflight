@@ -2476,7 +2476,8 @@ test "a hosted runner's label names its system and CPU, so an x86_64 runner is n
 /// suite's evidence, not only a link's. The runner's own ABI (gnu, and macOS's one) is its
 /// test jobs'. The nightly tier's, as the ARM runners are.
 fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
-    for (try src.items(src.get(config, "targets"))) |target| {
+    const targets = try src.items(src.get(config, "targets"));
+    for (targets, 0..) |target, index| {
         const name = try targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         const abi = query.abi orelse continue;
@@ -2489,7 +2490,7 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
         var options: std.Io.Writer.Allocating = .init(a);
         defer options.deinit();
         for (try crossOptions(a, config, target)) |arg| try options.writer.print(" {s}", .{arg});
-        const suite = try a.print("test ({s} on {s}, Debug)", .{ name, runner.host });
+        const suite = try a.print("test ({s} on {s}, Debug)", .{ try targetLabel(a, targets, index), runner.host });
         const base: Job = .{
             .os = runner.host,
             .name = suite,
@@ -2551,6 +2552,24 @@ pub fn targetName(target: src.Value) src.TypeError![]const u8 {
     return if (target == .string) target.string else try src.string(src.get(target, "target"), "");
 }
 
+/// What a planned job names the entry at `index` of `targets` by: its triple, and for each entry
+/// after the first of one triple, with another CPU or other arguments, its place among them too
+/// (`x86_64-linux-musl#2`), so that every entry has a name of its own.
+pub fn targetLabel(a: std.mem.Allocator, targets: []const src.Value, index: usize) ![]const u8 {
+    const name = try targetName(targets[index]);
+    var place: usize = 1;
+    for (targets[0..index]) |earlier| if (std.mem.eql(u8, try targetName(earlier), name)) {
+        place += 1;
+    };
+    return if (place == 1) name else try a.print("{s}#{d}", .{ name, place });
+}
+
+/// The entry of `targets` a planned job names by `label` (`targetLabel`), or null.
+pub fn labelledTarget(a: std.mem.Allocator, targets: []const src.Value, label: []const u8) !?src.Value {
+    for (targets, 0..) |target, index| if (std.mem.eql(u8, try targetLabel(a, targets, index), label)) return target;
+    return null;
+}
+
 /// The release tier's one cross job, on Linux: every configured target of `all` checked by
 /// Zig's analysis alone (`-Dci-semantic`, `-fno-emit-bin`), in Debug and in ReleaseSmall, and
 /// one target of each CPU no suite of the tier builds compiled to objects (`built`), in Debug.
@@ -2582,7 +2601,7 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
     const Target = struct { name: []const u8, builds_object: bool, weight: usize, share: usize = 0 };
     const targets = try a.alloc(Target, all.len);
     var arches: std.ArrayList(std.Target.Cpu.Arch) = .empty;
-    for (all, targets) |target, *into| {
+    for (all, targets, 0..) |target, *into, index| {
         const name = try targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         const builds_object = if (query.cpu_arch) |arch| builds: {
@@ -2590,7 +2609,7 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
             try arches.append(a, arch);
             break :builds true;
         } else false;
-        into.* = .{ .name = name, .builds_object = builds_object, .weight = crossWeight(builds_object) };
+        into.* = .{ .name = try targetLabel(a, all, index), .builds_object = builds_object, .weight = crossWeight(builds_object) };
     }
     // The heaviest first, equals in the configuration's order.
     const order = try a.alloc(usize, targets.len);
@@ -2851,16 +2870,17 @@ fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !
     var windows: std.ArrayList([]const u8) = .empty;
     var macos: std.ArrayList([]const u8) = .empty;
     var framework = false;
-    for (try src.items(src.get(config, "targets"))) |target| {
+    const targets = try src.items(src.get(config, "targets"));
+    for (targets, 0..) |target, index| {
         const name = try targetName(target);
         _ = try crossOptions(a, config, target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         switch (query.os_tag orelse return error.InvalidCrossTarget) {
             .macos => {
                 framework = framework or try linksFramework(a, config, name);
-                try macos.append(a, name);
+                try macos.append(a, try targetLabel(a, targets, index));
             },
-            .windows => try windows.append(a, name),
+            .windows => try windows.append(a, try targetLabel(a, targets, index)),
             else => {},
         }
     }
@@ -4374,6 +4394,49 @@ test "the cross bundle retains every target, CPU and caller compile step" {
     try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[4]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[5]);
     try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, config, .null_value, "ci-check", "debug", null));
+}
+
+test "each entry of one triple is a target of its own: checked, linked and run with its own CPU and arguments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a,
+        \\{"sdk_targets":[],"targets":[
+        \\"x86_64-linux-musl",{"target":"x86_64-linux-musl","cpu":"znver4","args":["-Dsimd=true"]},
+        \\"x86_64-windows-gnu",{"target":"x86_64-windows-gnu","args":["-Dconsole=true"]},{"target":"x86_64-windows-gnu","cpu":"znver4"}]}
+    );
+    const targets = try src.items(src.get(config, "targets"));
+    const compiled = try fastTargets(a, config);
+    var cross: std.ArrayList([]const u8) = .empty;
+    var linked: std.ArrayList([]const u8) = .empty;
+    const release = try plan(a, config, .release);
+    for (release) |job| {
+        const into = switch (job.operation) {
+            .objects => &cross,
+            .link => &linked,
+            else => continue,
+        };
+        // As main.zig's crossCompile and linkTargets take each target the job names.
+        var labels = std.mem.tokenizeScalar(u8, job.targets, ' ');
+        while (labels.next()) |label| {
+            const target = (try labelledTarget(a, compiled, label)) orelse return error.TestExpectedTarget;
+            try into.append(a, try std.mem.join(a, " ", try crossOptions(a, config, target)));
+        }
+    }
+    try std.testing.expectEqual(targets.len, cross.items.len);
+    for (targets, cross.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, config, target)), options);
+    try std.testing.expectEqual(@as(usize, 3), linked.items.len);
+    for (targets[2..], linked.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, config, target)), options);
+    // The first entry of a triple keeps its name, and no two jobs of a run share one.
+    try std.testing.expectEqualStrings("x86_64-linux-musl", try targetLabel(a, targets, 0));
+    try std.testing.expectEqualStrings("x86_64-linux-musl#2", try targetLabel(a, targets, 1));
+    try std.testing.expectEqualStrings("x86_64-windows-gnu#3", try targetLabel(a, targets, 4));
+    try std.testing.expect(try labelledTarget(a, targets, "x86_64-linux-musl#3") == null);
+    const nightly = try plan(a, config, .nightly);
+    for ([_][]const Job{ release, nightly }) |jobs| for (jobs, 0..) |job, i| for (jobs[i + 1 ..]) |other| {
+        try std.testing.expect(!std.mem.eql(u8, job.name, other.name));
+    };
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, "test (x86_64-linux-musl#2 on ubuntu-latest, Debug)"));
 }
 
 test "a cross-compile job names the configured targets and the macOS and Windows ones, each with its own arguments" {

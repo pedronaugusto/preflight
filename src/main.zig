@@ -1321,24 +1321,13 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     try buildStep(at, env, log, each.step, each.args);
 }
 
-/// Links the targets this job covers, `PREFLIGHT_TARGETS` by name, on the runner whose SDK or
+/// Links the targets this job covers, `PREFLIGHT_TARGETS` by label, on the runner whose SDK or
 /// linker they need: `ci-link` once per target, configured for it. A name the configuration
 /// lacks fails the job, since the generated workflow no longer matches `ci/workflow.json`.
 fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, config: src.Value) !void {
-    const targets = try src.items(src.get(config, "targets"));
-    var names = std.mem.tokenizeScalar(u8, env.get("PREFLIGHT_TARGETS") orelse "", ' ');
-    var covered: usize = 0;
-    while (names.next()) |name| {
-        const target = for (targets) |target| {
-            if (std.mem.eql(u8, try checks.matrix.targetName(target), name)) break target;
-        } else {
-            c.report("preflight: {s} is no target of ci/workflow.json; regenerate the workflow\n", .{name});
-            return error.UnknownCrossTarget;
-        };
-        covered += 1;
-        try buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, target)));
-    }
-    if (covered == 0) return error.MissingCrossTargets;
+    const covered = try namedTargets(c, try src.items(src.get(config, "targets")), env.get("PREFLIGHT_TARGETS") orelse "");
+    if (covered.len == 0) return error.MissingCrossTargets;
+    for (covered) |each| try buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target)));
 }
 
 /// Runs `child` under preflight's bound (`bounded.zig`), whose bound here is the hosted job's
@@ -1521,7 +1510,7 @@ fn heldBay(c: src.Context) !?[]const u8 {
     return bay;
 }
 
-/// The release tier's cross job: checks each target it covers, `PREFLIGHT_TARGETS` by name, by
+/// The release tier's cross job: checks each target it covers, `PREFLIGHT_TARGETS` by label, by
 /// Zig's analysis alone (`-Dci-semantic`), in Debug and in ReleaseSmall, and compiles each of
 /// `PREFLIGHT_BUILT`, one a CPU no suite builds, to objects in Debug. The builds run side by side
 /// and share the runner's cores (`PREFLIGHT_JOBS`, else its CPUs) and memory as
@@ -1535,7 +1524,7 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     const checked = try namedTargets(c, targets, env.get("PREFLIGHT_TARGETS") orelse "");
     if (checked.len == 0) return error.MissingCrossTargets;
     const built = try namedTargets(c, targets, env.get("PREFLIGHT_BUILT") orelse "");
-    var kinds: std.ArrayList(struct { target: src.Value, kind: CrossBuild }) = .empty;
+    var kinds: std.ArrayList(struct { target: NamedTarget, kind: CrossBuild }) = .empty;
     // The builds to objects first, each about four checks' time (`matrix.cross_object_weight`):
     // started last, one ran alone past the job's minutes after the checks (warp 47731935188).
     for (built) |target| try kinds.append(c.a, .{ .target = target, .kind = cross_object });
@@ -1548,28 +1537,29 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (kinds.items) |each| {
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target, "ci-check", each.kind.optimize, shares.jobs));
+        try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target.target, "ci-check", each.kind.optimize, shares.jobs));
         try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
         if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
-        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, try checks.matrix.targetName(each.target) }), .argv = argv.items });
+        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = argv.items });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs };
     try side.run(shares.at_once);
 }
 
+/// A target a planned job names, by its label (`matrix.targetLabel`).
+const NamedTarget = struct { label: []const u8, target: src.Value };
+
 /// The targets of `targets` that `text` names, space-separated; a name none is fails the job.
-fn namedTargets(c: src.Context, targets: []const src.Value, text: []const u8) ![]const src.Value {
-    var names = std.mem.tokenizeScalar(u8, text, ' ');
-    var chosen: std.ArrayList(src.Value) = .empty;
-    while (names.next()) |name| {
-        const target = for (targets) |target| {
-            if (std.mem.eql(u8, try checks.matrix.targetName(target), name)) break target;
-        } else {
-            c.report("preflight: {s} is no target of ci/workflow.json; regenerate the workflow\n", .{name});
+fn namedTargets(c: src.Context, targets: []const src.Value, text: []const u8) ![]const NamedTarget {
+    var labels = std.mem.tokenizeScalar(u8, text, ' ');
+    var chosen: std.ArrayList(NamedTarget) = .empty;
+    while (labels.next()) |label| {
+        const target = (try checks.matrix.labelledTarget(c.a, targets, label)) orelse {
+            c.report("preflight: {s} is no target of ci/workflow.json; regenerate the workflow\n", .{label});
             return error.UnknownCrossTarget;
         };
-        try chosen.append(c.a, target);
+        try chosen.append(c.a, .{ .label = label, .target = target });
     }
     return chosen.items;
 }
@@ -1607,7 +1597,8 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         c.report("targets: PREFLIGHT_JOBS is a count of jobs, at least 1, not {s}\n", .{environ.get("PREFLIGHT_JOBS").?}); // safe: only a value set and unreadable is refused
         return error.CheckFailed;
     };
-    for (try checks.matrix.fastTargets(c.a, config)) |target| try compileTarget(c, log, config, target, jobs);
+    const targets = try checks.matrix.fastTargets(c.a, config);
+    for (targets, 0..) |target, index| try compileTarget(c, log, config, .{ .label = try checks.matrix.targetLabel(c.a, targets, index), .target = target }, jobs);
 }
 
 /// What each option value's compile builds with beside its value: the package's `build_args`.
@@ -1684,17 +1675,16 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
 }
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
-fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: src.Value, jobs: ?u32) !void {
-    const name = try checks.matrix.targetName(target);
-    const argv = try checks.matrix.crossArgs(c.a, c.buildCommand(), config, target, "ci-check", "debug", jobs);
+fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget, jobs: ?u32) !void {
+    const argv = try checks.matrix.crossArgs(c.a, c.buildCommand(), config, target.target, "ci-check", "debug", jobs);
     // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
     // Zig's default is a job per CPU.
     var peak: ?src.Peak = null;
     var measured = c;
     measured.peak = &peak;
-    const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{name}));
+    const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{target.label}));
     defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, jobs orelse checks.phases.cpus()) else null);
-    try checks.command.execute(measured, try c.a.print("compile {s}", .{name}), argv);
+    try checks.command.execute(measured, try c.a.print("compile {s}", .{target.label}), argv);
 }
 
 /// `held-git`: the held git the configuration names, installed (Windows) or built into the

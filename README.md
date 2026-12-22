@@ -13,7 +13,7 @@ prove raw-pointer lifetimes.
 ## Install
 
 Requires Zig 0.17. Add preflight as a development dependency with bay at a release tag,
-`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.23.3`, which pins the tag
+`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.23.4`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -754,7 +754,7 @@ package's jobs take in `ci/workflow.json`, fetching the assets once when the pin
 another tag:
 
 ```json
-{"toolchain": {"tag": "v0.23.3", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
+{"toolchain": {"tag": "v0.23.4", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
 ```
 
 and copies the record into the caller. The toolchain job `zig fetch`es its runner's asset and

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.23.4] - 2026-12-22
+
 ### Added
 
 - `bay measured -- DIR` writes `setup_seconds`, `legs_seconds`, `options_seconds` and `shards` into `ci/workflow.json` from a hosted run's timings artifacts, from the jobs that ran cold: the most a job of Linux legs or option values spent before its gate, each leg's seconds with what runs within it, each option value's compile, and each sharded suite's fewest jobs that hold its compile, what runs within it and its tests' share in its tier's minutes. What a run measured in part raises a size and never lowers it: a setup or a `shards` entry one of whose jobs, in any tier, was not measured cold. It prints each change, writes no size a tier's plan refuses, and names each step it leaves out (warm, failed, or a job another commit planned). Each job's timings now hold its steps too, `steps.jsonl` beside the tests' lines: each step's seconds, its suite's place in the job, an options job's each value, and whether its compile cache and its setup's caches came back (`PREFLIGHT_COMPILE_CACHE`, `PREFLIGHT_SETUP_CACHE`, the setup's `compile-cache` and `setup-cache`). Each test's line gains when it ended and when its binary was compiled (`ended`, `compiled`, seconds since the epoch): a job runs tests side by side, and beside its compiles, so their seconds added up are not the job's.

@@ -41,6 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Renaming a function's parameter is no change of the public API, whatever its type: an `anytype` parameter's name was part of its line, and so was a parameter's wherever another type names it (`fn find(comptime T: type, in: []const T) ?T`, a field `[]T` of the type a function makes), so the lint and the gate asked for a `### Breaking` entry. `surface` writes such a parameter by its place (`#1`, `##1` for a function written inside another).
 - The coverage build takes an arm that never gives a value in parentheses or after `nosuspend` (`o orelse (return error.Missing)`): it was given the block of a value, which Zig refuses as unreachable code, so `zig build ci-coverage` failed on source every other build takes.
 - The coverage build's tree holds what a link under a module's directory leads to, a file or a directory, so an `@embedFile` of a linked file compiles there: links were left out, unsaid, and the build ended with a file not found. One that leads to nothing, or to a directory that holds it, is left out by name.
+- A fuzz campaign's and ThreadSanitizer's run compiled apart (`compile_timeout_minutes`) are compiled with the Zig they build with, the newest patch of the package's minor: their compile jobs took the package's own, so a 0.17.0 package's fuzz jobs compiled the suite again in their own minutes, and its ThreadSanitizer's ran what 0.17.0 had built.
 
 ## [0.23.4] - 2026-12-22
 

@@ -907,7 +907,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         // hardened-tsan (one key) each uploaded `compiled-ubuntu-latest-<key>-1`, the download
         // merged the two into one archive, and each job's unpack found 1 of its 2 (nightly
         // 50191500388).
-        const pattern = try a.print("compiled-{s}-{s}-{s}", .{ compiled_on, try compileKey(a, job.*), try compiledSet(a, parts.items) });
+        const pattern = try a.print("compiled-{s}-{s}-{s}", .{ compiled_on, try compileKey(a, job.*), try compiledSet(a, parts.items, job.zig) });
         job.compiled = try a.print("{s}-*", .{pattern});
         var number: usize = 0;
         for (parts.items, suites.items) |part, index| {
@@ -927,6 +927,8 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
                 .step = part.step,
                 .args = args,
                 .directory = part.directory,
+                // Its job's Zig: another's caches would serve the job nothing.
+                .zig = job.zig,
                 .operation = .compile,
                 .target = job.target,
                 .compiled = try a.print("{s}-{d}", .{ pattern, number }),
@@ -955,9 +957,14 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
 }
 
 /// What a suite job compiles, hashed: each part's directory, step and arguments less the run-only
-/// ones. Jobs that compile the same (a suite's shards) share their compiles; any other two differ.
-fn compiledSet(a: std.mem.Allocator, parts: []const Job.Folded) ![]const u8 {
+/// ones, and `zig`, the Zig it builds with where that is not the package's. Jobs that compile the
+/// same (a suite's shards) share their compiles; any other two differ.
+fn compiledSet(a: std.mem.Allocator, parts: []const Job.Folded, zig: ?[]const u8) ![]const u8 {
     var hasher: std.crypto.hash.sha2.Sha256 = .init(.{});
+    if (zig) |version| {
+        hasher.update(version);
+        hasher.update("\x02");
+    }
     for (parts) |part| {
         hasher.update(part.directory);
         hasher.update("\x00");
@@ -4881,6 +4888,22 @@ test "a tool's runs build with the newest verified patch of the package's Zig's 
             if (std.mem.eql(u8, name, want)) break;
         } else return error.TestExpectedToolchain;
     }
+    // Compiled apart, a run takes what the Zig it builds with compiled.
+    const apart = try plan(a, try parseJson(a, "{\"zig\":\"0.17.0\",\"hardened\":true,\"fuzzed\":true,\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"macos\":1,\"windows\":1}}"), .nightly);
+    var tooled_apart: usize = 0;
+    for (apart) |job| {
+        if (job.operation == .compile or job.compiled == null) continue;
+        const pattern = job.compiled.?;
+        var taken: usize = 0;
+        for (apart) |compile| {
+            if (compile.operation != .compile or !std.mem.startsWith(u8, compile.compiled.?, pattern[0 .. pattern.len - 1])) continue;
+            taken += 1;
+            try std.testing.expectEqualStrings(job.zig.?, compile.zig.?);
+        }
+        try std.testing.expectEqual(job.compiles.?, taken);
+        tooled_apart += @intFromBool(std.mem.eql(u8, job.zig.?, "0.17.1"));
+    }
+    try std.testing.expectEqual(3, tooled_apart);
     // A package on the newest patch already: one Zig for every job.
     const newest = try parseJson(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"fuzzed\":true}");
     try std.testing.expectEqual(null, try toolZig(a, newest));

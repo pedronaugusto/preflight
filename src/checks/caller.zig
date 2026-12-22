@@ -107,8 +107,8 @@ fn changedCallers(c: *src.Context, top: []const u8) !void {
 }
 
 /// The directory of the package `each` is the caller of: where its gate runs, or, where that was
-/// planned (`--working-directory`), the nearest directory above it that holds a package. Null
-/// where none above it does.
+/// planned (`--working-directory`), the nearest directory above it that holds a package, or that
+/// directory where none above it does and it holds one. Null where neither does.
 fn packageOf(c: *src.Context, top: []const u8, each: Generated) !?[]const u8 {
     if (each.planned.working_directory == null) return each.gate;
     var directory = each.gate;
@@ -116,7 +116,7 @@ fn packageOf(c: *src.Context, top: []const u8, each: Generated) !?[]const u8 {
         directory = std.Io.Dir.path.dirnamePosix(directory) orelse ".";
         if (try holdsPackage(c, top, directory)) return directory;
     }
-    return null;
+    return if (try holdsPackage(c, top, each.gate)) each.gate else null;
 }
 
 fn holdsPackage(c: *src.Context, top: []const u8, directory: []const u8) !bool {

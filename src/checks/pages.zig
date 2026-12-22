@@ -389,18 +389,30 @@ fn latestDocs(c: *src.Context, repository: []const u8, input: []const u8, waits:
 }
 
 /// The last nightly's coverage summary and its `coverage.json` into `into`: the newest
-/// unexpired `coverage_artifact` a run of `repository`'s own code uploaded (`github.ownRun`),
-/// through `gh api`; none where no nightly left one.
+/// unexpired `coverage_artifact` a run of `repository`'s own code left on its default branch
+/// (`newestOwn`), through `gh api`; none where no nightly left one.
 fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir, waits: []const std.Io.Duration) !void {
     const a = c.a;
-    const listed = switch (try ask(c, "the listing of the nightlies' coverage", &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page=100", .{ repository, coverage_artifact }) }, .listing, &.{}, waits)) {
+    const described = switch (try ask(c, "the repository's default branch", &.{ "gh", "api", try a.print("repos/{s}", .{repository}) }, .listing, &.{}, waits)) {
         .given => |text| text,
         .none, .unread => return,
     };
-    const id = try newestOwn(try src.parseValue(a, listed)) orelse {
-        c.report("pages: no coverage from a nightly: none kept\n", .{});
-        return;
-    };
+    const branch = try src.string(src.get(try src.parseValue(a, described), "default_branch"), "");
+    var found: ?i64 = null;
+    var page: usize = 1;
+    while (found == null) : (page += 1) {
+        const listed = switch (try ask(c, "the listing of the nightlies' coverage", &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts?name={s}&per_page={d}&page={d}", .{ repository, coverage_artifact, per_page, page }) }, .listing, &.{}, waits)) {
+            .given => |text| text,
+            .none, .unread => return,
+        };
+        const artifacts = try src.items(src.get(try src.parseValue(a, listed), "artifacts"));
+        found = try newestOwn(artifacts, branch);
+        if (found == null and artifacts.len < per_page) {
+            c.report("pages: no coverage from a nightly: none kept\n", .{});
+            return;
+        }
+    }
+    const id = found.?; // safe: the loop ends with one found
     // One deleted or expired since the listing is gone (404, 410).
     const zipped = switch (try ask(c, "the last nightly's coverage", &.{ "gh", "api", try a.print("repos/{s}/actions/artifacts/{d}/zip", .{ repository, id }) }, .archive, &.{ "(HTTP 404)", "(HTTP 410)" }, waits)) {
         .given => |bytes| bytes,
@@ -428,28 +440,23 @@ fn lastCoverage(c: *src.Context, repository: []const u8, into: std.Io.Dir, waits
     if (!summary) c.report("pages: the last nightly's coverage artifact holds no {s}\n", .{coverage_summary});
 }
 
-/// The id of the newest artifact in GitHub's answer `listing`, which lists the newest first, that
-/// is kept and that a run of the repository's own code uploaded; null where none is.
-fn newestOwn(listing: src.Value) !?i64 {
-    for (try src.items(src.get(listing, "artifacts"))) |artifact| {
+/// The artifacts on one page of the listing, the API's most.
+const per_page = 100;
+
+/// The id of the newest of `artifacts`, a page of GitHub's listing in its order (the newest
+/// first), that is kept and that a run of the repository's own code (`github.ownRun`) left on
+/// `branch`: the listing holds those of every run, each with the run that left it. Null where
+/// the page holds none.
+fn newestOwn(artifacts: []const src.Value, branch: []const u8) !?i64 {
+    for (artifacts) |artifact| {
         const expired = src.get(artifact, "expired");
         if (expired == .boolean and expired.boolean) continue;
         if (!github.ownRun(artifact, null)) continue;
+        const from = src.get(src.get(artifact, "workflow_run"), "head_branch");
+        if (from != .string or !std.mem.eql(u8, from.string, branch)) continue;
         return src.integer(src.get(artifact, "id")) orelse error.InvalidArtifactListing;
     }
     return null;
-}
-
-test "the site's coverage is the newest kept one a run of the repository's own code uploaded" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const foreign = "{\"id\":9,\"expired\":false,\"workflow_run\":{\"id\":90,\"repository_id\":1,\"head_repository_id\":2,\"head_sha\":\"0f1e\"}}";
-    const expired = "{\"id\":8,\"expired\":true,\"workflow_run\":{\"id\":80,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}";
-    const own = "{\"id\":7,\"expired\":false,\"workflow_run\":{\"id\":70,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}}";
-    try std.testing.expectEqual(@as(?i64, 7), try newestOwn(try src.parseValue(a, "{\"artifacts\":[" ++ foreign ++ "," ++ expired ++ "," ++ own ++ "]}")));
-    try std.testing.expectEqual(@as(?i64, null), try newestOwn(try src.parseValue(a, "{\"artifacts\":[" ++ foreign ++ "," ++ expired ++ "]}")));
-    try std.testing.expectEqual(@as(?i64, null), try newestOwn(try src.parseValue(a, "{\"artifacts\":[]}")));
 }
 
 // --- The pages ------------------------------------------------------------------------------
@@ -689,6 +696,7 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
     const a = arena.allocator();
     const io = std.testing.io;
     const summary = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n";
+    const main = "case \"$*\" in 'api repos/pedronaugusto/airlock') echo '{\"default_branch\":\"main\"}'; exit 0;; esac\n";
     const down = "echo 'HTTP 502: Server Error (https://api.github.com/)' >&2; exit 1\n";
     const Case = struct {
         tier: Tier,
@@ -702,11 +710,12 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
     };
     for ([_]Case{
         .{ .tier = .nightly, .part = coverage_summary, .gh = down, .made = false, .asked = 3, .said = "pages: the latest release's docs went unread, asked 3 times (HTTP 502: Server Error (https://api.github.com/)): no site is made without it, and the published one stays\n" },
-        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
+        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the repository's default branch went unread, asked 3 times" },
+        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = main ++ down, .made = false, .asked = 4, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
         // The listing answered, and the artifact's zip not.
-        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = "case \"$*\" in *'/zip') " ++ down ++ ";; esac\necho '{\"total_count\":1,\"artifacts\":[{\"id\":7,\"expired\":false,\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1}}]}'\n", .made = false, .asked = 4, .said = "pages: the last nightly's coverage went unread, asked 3 times" },
+        .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = main ++ "case \"$*\" in *'/zip') " ++ down ++ ";; esac\necho '{\"total_count\":1,\"artifacts\":[{\"id\":7,\"expired\":false,\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":1,\"head_branch\":\"main\"}}]}'\n", .made = false, .asked = 5, .said = "pages: the last nightly's coverage went unread, asked 3 times" },
         // A nightly whose own summary did not reach the job reads the last one kept.
-        .{ .tier = .nightly, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
+        .{ .tier = .nightly, .part = docs_tree ++ "/airlock/index.html", .gh = main ++ down, .made = false, .asked = 4, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
         // Answered on the second try: the release carries none, which the site says.
         .{ .tier = .nightly, .part = coverage_summary, .gh = "if [ \"$(wc -l < \"$0.asked\")\" -eq 1 ]; then " ++ down ++ "fi\necho 'no assets match the file pattern' >&2\nexit 1\n", .made = true, .asked = 3, .said = "pages: no docs from the latest release (no assets match the file pattern)\n" },
     }) |case| {
@@ -734,6 +743,68 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
         try std.testing.expectEqual(case.asked, std.mem.count(u8, try seam.file(io, tmp.dir, "bin/gh.asked", a, .record), "\n"));
         if (!case.made) try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site", .{}));
     }
+}
+
+test "a release publishes the newest coverage a run of the repository's own left on its default branch, wherever the listing holds it" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for gh is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    // A whole page of other runs' artifacts, then the default branch's on the second: another
+    // repository's run, a run on another branch, an expired one and one whose run the listing
+    // does not name come before it, an older one after.
+    var first: std.Io.Writer.Allocating = .init(a);
+    try first.writer.writeAll("{\"total_count\":106,\"artifacts\":[");
+    for (0..per_page) |i| try first.writer.print("{s}{{\"id\":{d},\"expired\":false,\"workflow_run\":{{\"repository_id\":1,\"head_repository_id\":2,\"head_branch\":\"main\"}}}}", .{ if (i == 0) "" else ",", 200 - i });
+    try first.writer.writeAll("]}");
+    const second =
+        \\{"total_count":106,"artifacts":[
+        \\ {"id":9,"expired":false,"workflow_run":{"repository_id":1,"head_repository_id":2,"head_branch":"main"}},
+        \\ {"id":8,"expired":false,"workflow_run":{"repository_id":1,"head_repository_id":1,"head_branch":"feature"}},
+        \\ {"id":7,"expired":true,"workflow_run":{"repository_id":1,"head_repository_id":1,"head_branch":"main"}},
+        \\ {"id":6,"expired":false,"workflow_run":null},
+        \\ {"id":5,"expired":false,"workflow_run":{"repository_id":1,"head_repository_id":1,"head_branch":"main"}},
+        \\ {"id":4,"expired":false,"workflow_run":{"repository_id":1,"head_repository_id":1,"head_branch":"main"}}]}
+    ;
+    const summary = "preflight coverage 1\nF src/a.zig\nL 4 1\nL 5 0\n";
+    var zip: std.Io.Writer.Allocating = .init(a);
+    var writer: hold.zip.Writer = .init(a, &zip.writer, .{});
+    try writer.add(.{ .entry = .{ .name = coverage_summary }, .method = .stored }, summary);
+    try writer.finish("");
+    try tmp.dir.createDirPath(io, "bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/first", .data = first.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/second", .data = second });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/zip", .data = zip.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data =
+        \\#!/bin/sh
+        \\here=${0%/*}
+        \\case "$*" in
+        \\'api repos/pedronaugusto/airlock') echo '{"id":1,"default_branch":"main"}' ;;
+        \\*'&page=1') cat "$here/first" ;;
+        \\*'&page=2') cat "$here/second" ;;
+        \\'api repos/pedronaugusto/airlock/actions/artifacts/5/zip') cat "$here/zip" ;;
+        \\*) echo "unexpected: $*" >&2; exit 1 ;;
+        \\esac
+        \\
+    , .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.createDirPath(io, "package");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .airlock, .version = \"0.3.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    try tmp.dir.createDirPath(io, "in/" ++ docs_tree ++ "/airlock");
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ docs_tree ++ "/airlock/index.html", .data = "<html>" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", try a.print("{s}/bin:/usr/bin:/bin", .{root}));
+    var held: std.Io.Writer.Allocating = .init(a);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
+    errdefer std.debug.print("{s}\n", .{held.written()});
+    try std.testing.expect(try assemble(&c, .release, try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "pedronaugusto/airlock", "abc", &.{}));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectEqualStrings(summary, try seam.file(io, tmp.dir, "site/coverage/" ++ coverage_summary, a, .site));
 }
 
 test "api-docs of a package that exports no module writes no docs and says so in their place, an earlier run's docs gone" {

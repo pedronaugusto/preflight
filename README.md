@@ -480,7 +480,8 @@ fuzzed step's kept. A filter given on the command line
 (`-Dtest-filter=NAME`) narrows the session instead, to the scanned tests it names. The suite
 jobs run every test. The lint refuses, by file and line, either call anywhere else in the package's test
 code (its test files, `test_support` and `tests/` roots) or in a test block: in a helper a test
-calls, taken as a value, or in a test with no name; a library's or a program's own call, as
+calls, taken as a value, in a test with no name, or through a name another file binds
+(`support.shake.check`); a library's or a program's own call, as
 shakedown's `check` makes, is no test's. That pass could not see it, and its
 property would go unfuzzed; call it in the body of the test that runs it.
 

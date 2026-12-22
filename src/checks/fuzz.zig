@@ -212,7 +212,8 @@ fn reach(a: std.mem.Allocator, s: *const src.Source, node: Ast.Node.Index, funct
 }
 
 /// A call of `std.testing.fuzz` or shakedown's `check` the first pass of a fuzzing build cannot
-/// find: outside a test's own body, taken as a value, or in a test with no name
+/// find: outside a test's own body, taken as a value, in a test with no name, or reached through
+/// a name another file binds
 /// (`fuzz_calls.misplaced`).
 pub const Misplaced = struct { path: []const u8, line: usize, call: []const u8, reason: fuzz_calls.Misplaced.Reason };
 
@@ -220,12 +221,22 @@ pub const Misplaced = struct { path: []const u8, line: usize, call: []const u8, 
 /// files and the `test_support` it declares, and `tests`, the test roots the source checks do not
 /// walk), and in a test block anywhere. A fuzzing build runs only the tests whose own body makes
 /// one (`fuzz.scanned`), so a property called from anywhere else would go unfuzzed, and none
-/// does unseen. A library's or a program's function is no test's (shakedown's own `check`).
+/// does unseen, one called through another file's name for shakedown or std among them. A
+/// library's or a program's function is no test's (shakedown's own `check`).
 pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value) ![]const Misplaced {
+    // What the files name for each other, a name given on by a further file too.
+    var exported: fuzz_calls.Names = .empty;
+    var grew = true;
+    while (grew) {
+        grew = false;
+        for ([_][]const src.Source{ sources, tests }) |set| for (set) |*s| {
+            if (try fuzz_calls.exports(a, s.tree, &exported)) grew = true;
+        };
+    }
     var out: std.ArrayList(Misplaced) = .empty;
     for ([_][]const src.Source{ sources, tests }, [_]bool{ false, true }) |set, roots| for (set) |*s| {
         const test_code = roots or try src.testCode(a, s.path, config);
-        for (try fuzz_calls.misplaced(a, s.tree)) |m| if (test_code or m.in_test) try out.append(a, .{
+        for (try fuzz_calls.misplaced(a, s.tree, &exported)) |m| if (test_code or m.in_test) try out.append(a, .{
             .path = s.path,
             .line = s.tree.tokenLocation(0, m.token).line + 1,
             .call = if (std.mem.eql(u8, s.tree.tokenSlice(m.token), "fuzz")) "std.testing.fuzz" else "shakedown.check",
@@ -454,9 +465,17 @@ test "a property called in a helper is refused by file and line in test code, on
             \\const std = @import("std");
             \\test "inner" { const S = struct { fn go() !void { try std.testing.fuzz({}, one, .{}); } }; try S.go(); }
         ),
+        // A property called through the name another file gives shakedown.
+        try .parse(a, "src/support_test.zig",
+            \\const support = @import("testing/support.zig");
+            \\test "through support" { try support.shake.check(gpa, {}, any, .{}); }
+        ),
+        try .parse(a, "src/testing/support.zig", "pub const shake = @import(\"shakedown\");"),
     };
     const found = try misplaced(a, &sources, &.{}, .null_value);
-    try std.testing.expectEqual(@as(usize, 2), found.len);
+    try std.testing.expectEqual(@as(usize, 3), found.len);
+    try std.testing.expectEqualStrings("src/support_test.zig", found[2].path);
+    try std.testing.expectEqual(fuzz_calls.Misplaced.Reason.elsewhere, found[2].reason);
     try std.testing.expectEqualStrings("src/codec.zig", found[1].path);
     try std.testing.expectEqualStrings("std.testing.fuzz", found[1].call);
     try std.testing.expectEqualStrings("src/roundtrip_test.zig", found[0].path);

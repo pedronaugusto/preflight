@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `"fuzz_minutes": 0` plans no hardened fuzz campaign (`hardened-fuzz`), as it plans no fuzz job. A hardened package that declares shakedown for its benchmarks alone still had the campaign's job, which found nothing to fuzz and failed on the upload of its corpora, so no nightly of it was green.
 - C compiled apart from the module that holds it (a cross check's, a shared compile's) is given libc, or libc++, only where every compile that holds the module links it: its own `link_libc`, that of a module it is compiled with, or of a library it links. A public module whose C includes `<stdlib.h>` and that never asks for libc fails the check, as it fails the package that depends on it. It was given libc wherever one compile had it, so the check passed. A C library that has libc only through a library it links compiles with it.
 - `preflight measured` raises a committed size that the steps which passed of a leg or an option value ran past, whether their compile's cache came back or not. A warm step was named and left out, so a size a run had just outgrown stayed.
 - Fetching a published toolchain (`generate`, a run's toolchain job) leaves nothing unpacked in Zig's global cache: the fetch runs in an empty project of its own, which it removes, and Zig keeps the archive alone. Zig leaves a fetch made for no project unpacked under the cache's `tmp`, so each one left a whole toolchain there.

@@ -364,7 +364,7 @@ pub const Machine = enum {
 const workflow_options = keys.workflow;
 
 /// The minutes the fuzz job fuzzes for, `fuzz_minutes` in the configuration: `max_fuzz_minutes`
-/// unless it says, 0 for no fuzz job.
+/// unless it says, 0 for no fuzz job and no hardened campaign.
 pub fn fuzzMinutes(config: src.Value) !usize {
     const value = src.get(config, "fuzz_minutes");
     if (value == .null_value) return max_fuzz_minutes;
@@ -391,13 +391,19 @@ fn declaresFuzzing(config: src.Value) !bool {
     return fuzzed == .boolean and fuzzed.boolean;
 }
 
+/// Whether the package's nightly fuzzes, in the fuzz job and the hardened campaign alike: it
+/// declares shakedown and its `fuzz_minutes` are not 0. One that takes shakedown for its benchmarks
+/// alone says 0: its campaign has nothing to fuzz, and leaves no corpora for its job to keep.
+fn fuzzes(config: src.Value) !bool {
+    return try fuzzMinutes(config) > 0 and try declaresFuzzing(config);
+}
+
 /// The fuzz job: the package's properties under the fuzzer for its minutes (`ci-fuzz`), where
 /// the build has the step, which it has when the package declares shakedown, and its minutes
 /// are not 0. The nightly tier runs it, and a dispatched fuzz run runs it alone. It shares no
 /// job: its corpora are its job's.
 fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
-    const budget = try fuzzMinutes(config);
-    if (budget == 0 or !try declaresFuzzing(config)) return null;
+    if (!try fuzzes(config)) return null;
     return single(tier, .{
         .os = hosts[0],
         .name = "fuzz",
@@ -2008,7 +2014,7 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
     tsan.zig = try toolZig(a, config);
     tsan.step = "hardened-tsan";
     try suiteJobs(a, config, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
-    if (!try declaresFuzzing(config)) return;
+    if (!try fuzzes(config)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
     var fuzz = tsan;
@@ -3051,7 +3057,7 @@ fn validSystems(a: std.mem.Allocator, config: src.Value) !void {
         problem = "legs_seconds: the Linux release legs' seconds, and `systems` leaves out x86_64-linux, which runs them; drop it";
         return error.InvalidSystems;
     }
-    if (try fuzzMinutes(config) > 0 and try declaresFuzzing(config)) {
+    if (try fuzzes(config)) {
         problem = "systems: the fuzz job runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or set `fuzz_minutes` to 0";
         return error.InvalidSystems;
     }
@@ -5255,13 +5261,13 @@ test "a tool's runs build with the newest verified patch of the package's Zig's 
     for (std.enums.values(Tier)) |tier| for (try plan(a, newest, tier)) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
 }
 
-test "the hardened fuzz campaign is planned for a hardened package that declares shakedown, and for no other, as the fuzz job is" {
+test "the hardened fuzz campaign is planned for a hardened package that declares shakedown and whose fuzz_minutes are not 0, and for no other, as the fuzz job is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     // shakedown's own: hardened, declaring no shakedown, so its build has no fuzz tests, and its
     // campaign found none to fuzz every night.
-    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":true,\"fuzzed\":false}", "{\"policy\":\"family\",\"fuzzed\":false}" }) |text| {
+    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":true,\"fuzzed\":false}", "{\"policy\":\"family\",\"fuzzed\":false}", "{\"hardened\":true,\"fuzzed\":true,\"fuzz_minutes\":0}" }) |text| {
         const nightly = try plan(a, try parseJson(a, text), .nightly);
         try std.testing.expectEqual(0, jobsNamed(nightly, "hardened-fuzz"));
         try std.testing.expectEqual(0, jobsNamed(nightly, "fuzz"));

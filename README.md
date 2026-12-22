@@ -812,9 +812,9 @@ compiles it held 17.
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
   Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
   on FreeBSD's kernel under KVM, the Intel Mac's ReleaseSafe suite for a package that names
-  `x86_64-macos` in `systems`, the hardened ThreadSanitizer run and the fuzz campaign (in
-  ReleaseSafe), the fuzz job (`fuzz_minutes` of the package's
-  properties, where it declares shakedown), the package's own jobs that name the tier, and the
+  `x86_64-macos` in `systems`, the hardened ThreadSanitizer run and, where the package
+  declares shakedown and its `fuzz_minutes` are not 0, the hardened fuzz campaign (in ReleaseSafe)
+  and the fuzz job (that many minutes of its properties), the package's own jobs that name the tier, and the
   Debug suite on Linux with Zig master. With them, every suite the release tier runs and the ci
   tier does not, as the release run would: the source checks at the release bar,
   the ReleaseSafe suites on macOS and Windows, Linux's ReleaseSafe and ReleaseFast suites (the
@@ -1109,7 +1109,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
 - `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
 - `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
-  fuzz job. A dispatched fuzz run (tier `fuzz`) can give its own.
+  fuzz job and no hardened fuzz campaign (`hardened-fuzz`), as a package that takes shakedown for
+  its benchmarks alone says. A dispatched fuzz run (tier `fuzz`) can give its own.
 - `pages`: `true` where the package publishes its site on GitHub Pages (The package's site,
   above); none by default, and its caller then grants no Pages permission.
 

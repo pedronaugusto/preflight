@@ -594,6 +594,8 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
     try cwd.deleteTree(c.io, out);
     var into = try cwd.createDirPathOpen(c.io, out, .{});
     defer into.close(c.io);
+    // A link to a directory that holds the copy leads back into what it writes.
+    const written = try into.realPathFileAlloc(c.io, ".", a);
     // The roots' directories, each copied once: one under another is in it.
     var directories: std.ArrayList([]const u8) = .empty;
     for (roots) |root| try directories.append(a, std.Io.Dir.path.dirname(try surface.normalize(a, "", root)) orelse "");
@@ -605,7 +607,7 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
         } else false;
         if (inside) continue;
         try copied.append(a, directory);
-        try copyTree(c, from, into, directory, &.{});
+        try copyTree(c, from, into, directory, &.{written});
     }
     // The files the roots reach, by relative imports.
     var paths: std.ArrayList([]const u8) = .empty;
@@ -673,8 +675,9 @@ fn shorterFirst(_: void, x: []const u8, y: []const u8) bool {
 /// `under` (a directory under the package, "" for its own) copied from `from` into `to`, the
 /// caches and fetched packages at any depth left out. A link is copied as what it leads to, a file
 /// or a directory, since a link that leads out of the tree would lead nowhere from its copy.
-/// `through`: the directories holding the links that led to `under`, by their real paths. A link to
-/// a directory that holds it, or one of those, has no end to copy, and is left out by name.
+/// `through`: the copy itself, and the directories holding the links that led to `under`, by their
+/// real paths. A link to a directory that holds it, or one of those, has no end to copy, and is left
+/// out by name.
 fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8, through: []const []const u8) !void {
     var source = try from.openDir(c.io, if (under.len == 0) "." else under, .{ .iterate = true });
     defer source.close(c.io);
@@ -712,7 +715,7 @@ fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8
                     if (holds(target, held)) break true;
                 } else false;
                 if (endless) {
-                    c.report("instrument: {s} is left out: it is a link to a directory that holds it\n", .{path});
+                    c.report("instrument: {s} is left out: it is a link to a directory that holds it, or holds this copy\n", .{path});
                     continue;
                 }
                 try copyTree(c, from, to, path, places);
@@ -728,6 +731,26 @@ fn holds(outer: []const u8, inner: []const u8) bool {
     const rest = std.mem.cutPrefix(u8, inner, outer) orelse return false;
     // The root directory's path ends with the separator any other's is followed by.
     return rest.len == 0 or std.Io.Dir.path.isSep(rest[0]) or std.Io.Dir.path.isSep(outer[outer.len - 1]);
+}
+
+test "a link to the cache the copy is made in is left out by name, and the copy never holds itself" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "src", ".zig-cache/tmp" }) |sub| try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/root.zig", .data = "pub fn one() u8 {\n    return 1;\n}\n" });
+    try tmp.dir.symLink(io, "../.zig-cache", "src/cache", .{ .is_directory = true });
+    const package = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    try writeTree(&c, package, try a.print("{s}/.zig-cache/tmp/tree", .{package}), &.{"src/root.zig"});
+    try std.testing.expect(std.mem.find(u8, held.written(), "instrument: src/cache is left out: ") != null);
+    try tmp.dir.access(io, ".zig-cache/tmp/tree/src/root.zig", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/tmp/tree/src/cache", .{}));
 }
 
 /// `source` instrumented as the one file of a project, its counters from 0.

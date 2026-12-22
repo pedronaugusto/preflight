@@ -186,7 +186,8 @@ test "the toolchain job takes preflight's newest unexpired toolchain of the comm
         try std.testing.expectEqualStrings("GET /repos/pedronaugusto/preflight/actions/artifacts/7/zip HTTP/1.1 (token)", seen[1]);
         try std.testing.expect(std.mem.startsWith(u8, seen[2], "GET /blob/7 HTTP/1.1"));
         for ([_][]const u8{ "preflight", "bay" }) |name| try std.testing.expect(try executable(tmp.dir, try std.Io.Dir.path.join(a, &.{ ".preflight-bin", runner, name })));
-        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin/.published", .{}));
+        // What it was made of is gone.
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin.partial", .{}));
     }
     // None of its own unexpired: nothing taken and nothing left, so the job builds it.
     {
@@ -243,4 +244,64 @@ test "a toolchain job joins the Maker preflight's run compiled on its runner kin
         try std.testing.expectEqualStrings("published-fetch: no published zig-maker-abd-linux; the jobs compile their own\n", ran.stderr);
         try std.testing.expectEqualStrings("checks", try seam.file(io, tmp.dir, ".preflight-bin/" ++ runner ++ "/preflight", a, .record));
     }
+}
+
+test "a published Maker that cannot be taken whole leaves the toolchain exactly as it was, and nothing beside it" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, ".preflight-bin/" ++ runner);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".preflight-bin/" ++ runner ++ "/preflight", .data = "checks", .flags = .{ .permissions = .fromMode(0o755) } });
+    const carry = try program(a, test_options.carry);
+    // A Maker, and one published with a program the toolchain holds already.
+    for ([_][]const u8{ "made", "clash" }) |from| {
+        try tmp.dir.createDirPath(io, try std.Io.Dir.path.join(a, &.{ from, runner, "zig-maker" }));
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ from, runner, "zig-maker", "maker" }), .data = "maker" });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ from, runner, "zig-maker.machine" }), .data = "0123456789abcdef\nthis machine\n" });
+        if (std.mem.eql(u8, from, "clash")) try tmp.dir.writeFile(io, .{ .sub_path = "clash/" ++ runner ++ "/preflight", .data = "another" });
+        const carried = try seam.build(a, io, .{ .argv = &.{ carry, "pack", from, try a.print("{s}.tar", .{from}) }, .cwd = .{ .path = root } });
+        try std.testing.expect(carried.term == .exited and carried.term.exited == 0);
+    }
+    const tar = try seam.file(io, tmp.dir, "made.tar", a, .program);
+    const zipped = try zipOf(a, tar);
+    for ([_]struct { what: []const u8, zip: []const u8 }{
+        .{ .what = "a zip cut short", .zip = zipped[0 .. zipped.len / 2] },
+        .{ .what = "a tar cut short", .zip = try zipOf(a, tar[0 .. 512 + 2]) },
+        .{ .what = "a program the toolchain holds", .zip = try zipOf(a, try seam.file(io, tmp.dir, "clash.tar", a, .program)) },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.what});
+        const ran, const output, _ = try Fake.takeNamed(a, root, &.{
+            .{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":9,\"expired\":false,\"workflow_run\":{\"id\":1,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abc\"}}]}" },
+            .{ .status = "302 Found", .body = "", .location = "/blob/9" },
+            .{ .status = "200 OK", .body = case.zip },
+        }, "zig-maker-abc-linux", &.{"--keep"});
+        try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+        try std.testing.expectEqualStrings("found=false\n", output);
+        try std.testing.expect(std.mem.startsWith(u8, ran.stderr, "published-fetch: zig-maker-abc-linux could not be taken ("));
+        // The toolchain's one program, and no file or directory of the Maker's.
+        var bin = try tmp.dir.openDir(io, ".preflight-bin", .{ .iterate = true });
+        defer bin.close(io);
+        var walker = try bin.walk(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| {
+            errdefer std.debug.print("{s}\n", .{entry.path});
+            try std.testing.expect(std.mem.eql(u8, entry.path, runner) or std.mem.eql(u8, entry.path, runner ++ std.Io.Dir.path.sep_str ++ "preflight"));
+        }
+        try std.testing.expectEqualStrings("checks", try seam.file(io, tmp.dir, ".preflight-bin/" ++ runner ++ "/preflight", a, .record));
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin.partial", .{}));
+    }
+}
+
+/// `tar` in a zip, as GitHub serves the artifact that holds it.
+fn zipOf(a: std.mem.Allocator, tar: []const u8) ![]const u8 {
+    var zip: std.Io.Writer.Allocating = .init(a);
+    var writer: hold.zip.Writer = .init(a, &zip.writer, .{});
+    try writer.add(.{ .entry = .{ .name = "toolchain.tar" }, .method = .stored }, tar);
+    try writer.finish("");
+    return zip.written();
 }

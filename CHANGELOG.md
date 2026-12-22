@@ -57,6 +57,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The FreeBSD machine binds every file and directory of the run's directory, and the machines' images hold every kernel module and apk key, where the host's file system lists its entries without their kinds (XFS made without `ftype`): each such entry was left out, unsaid.
 - The lint's check that an artifact links one revision of each package takes a package's name from its manifest where its hash holds none, one taken by path or fetched with no manifest: two of either whose paths began alike (`vendor/zig-foo`, `vendor/zig-bar`) were reported as revisions of one package, and a copy by path beside a fetched one of the same package was not.
 - A fuzzing build finds a test that calls `testing.fuzz` of std under any name its file imports std by (`const zig = @import("std");`), and the lint refuses a fuzz call made through another file's name for shakedown or std (`support.shake.check`): neither was run by the fuzzer, nor named.
+- A published Maker that cannot be taken whole (a download cut short, an archive that does not read) leaves the toolchain the job holds as it was: what the toolchain job takes from preflight's run is made beside its directory and moved in once whole. The download stayed in the toolchain's directory, which the job then kept in the cache and packed for every job of the run.
 
 ## [0.23.4] - 2026-12-22
 

@@ -5,7 +5,8 @@
 //! GitHub's API for the newest unexpired artifact of that name (GH_TOKEN) that a run of
 //! preflight's own code at `commit` uploaded, downloads its zip,
 //! and unpacks the toolchain's tar it holds (`carry.zig`) into `into`, each program
-//! executable. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
+//! executable. What it takes is made beside `into` and moved there once whole, so a try that
+//! stops on the way leaves nothing of itself in what the job keeps and packs. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
 //! else `found=false`: none published, or none readable, which the job then builds. Std
 //! alone: run with `zig run` before any of preflight's programs exists.
 const std = @import("std");
@@ -80,9 +81,30 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
     };
     const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api, repository, id }), authorization);
     const cwd = std.Io.Dir.cwd();
-    const held = try std.Io.Dir.path.join(a, &.{ into, ".published" });
-    try cwd.createDirPath(io, held);
-    var dir = try cwd.openDir(io, held, .{});
+    // Beside `into`, on its file system: what is in it moves there, and the rest goes.
+    const partial = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(into) orelse ".", try a.print("{s}.partial", .{std.Io.Dir.path.basename(into)}) });
+    try cwd.deleteTree(io, partial);
+    defer cwd.deleteTree(io, partial) catch |err| std.debug.print("published-fetch: {s} could not be cleared: {t}\n", .{ partial, err });
+    const downloaded = try std.Io.Dir.path.join(a, &.{ partial, "artifact" });
+    try extract(io, downloaded, zip);
+    const whole = try std.Io.Dir.path.join(a, &.{ partial, "whole" });
+    switch (try carry.unpack(io, a, cwd, try std.Io.Dir.path.join(a, &.{ downloaded, archive }), whole)) {
+        .written => {},
+        .refused => |entry| {
+            std.debug.print("published-fetch: {s}'s {s} holds `{s}`, which is no plain file under {s}: refused{s}\n", .{ name, archive, entry, into, otherwise });
+            return false;
+        },
+    }
+    try join(io, a, whole, into);
+    std.debug.print("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
+    return true;
+}
+
+/// The artifact `zip`'s files, written under `to`.
+fn extract(io: std.Io, to: []const u8, zip: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, to);
+    var dir = try cwd.openDir(io, to, .{});
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = "artifact.zip", .data = zip });
     const file = try dir.openFile(io, "artifact.zip", .{});
@@ -90,17 +112,53 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
     var buffer: [64 * 1024]u8 = undefined;
     var reader = file.reader(io, &buffer);
     try std.zip.extract(dir, &reader, .{});
-    switch (try carry.unpack(io, a, cwd, try std.Io.Dir.path.join(a, &.{ held, archive }), into)) {
-        .written => {},
-        .refused => |entry| {
-            std.debug.print("published-fetch: {s}'s {s} holds `{s}`, which is no plain file under {s}: refused{s}\n", .{ name, archive, entry, into, otherwise });
-            try cwd.deleteTree(io, held);
-            return false;
-        },
+}
+
+/// A file or directory of an artifact and where it goes.
+const Move = struct {
+    from: []const u8,
+    to: []const u8,
+
+    fn before(_: void, l: Move, r: Move) bool {
+        return std.mem.lessThan(u8, l.to, r.to);
     }
-    try cwd.deleteTree(io, held);
-    std.debug.print("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
-    return true;
+};
+
+/// Moves the directory `whole` to `into`; where there is an `into`, each file and directory of
+/// `whole` it has none of, at the highest such path. A file `into` holds already is refused
+/// before anything moves, and a move that fails takes back those made before it: `into` holds
+/// all of `whole` beside what it held, or what it held. They move in the order of their names,
+/// so a Maker is there before the file that names its machine (`zig-maker`,
+/// `zig-maker.machine`), by which the job's steps find one.
+fn join(io: std.Io, a: std.mem.Allocator, whole: []const u8, into: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    var moves: std.ArrayList(Move) = .empty;
+    var open: std.ArrayList(Move) = .empty;
+    try open.append(a, .{ .from = whole, .to = into });
+    while (open.pop()) |at| {
+        cwd.access(io, at.to, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                try moves.append(a, at);
+                continue;
+            },
+            else => return err,
+        };
+        // Held by both: a directory in each, or no place for the artifact's.
+        var dir = cwd.openDir(io, at.from, .{ .iterate = true }) catch |err| return if (err == error.NotDir) error.PathAlreadyExists else err;
+        defer dir.close(io);
+        var entries = dir.iterate();
+        while (try entries.next(io)) |entry| try open.append(a, .{
+            .from = try std.Io.Dir.path.join(a, &.{ at.from, entry.name }),
+            .to = try std.Io.Dir.path.join(a, &.{ at.to, entry.name }),
+        });
+    }
+    std.mem.sort(Move, moves.items, {}, Move.before);
+    var made: usize = 0;
+    errdefer for (moves.items[0..made]) |move| cwd.deleteTree(io, move.to) catch |err| std.debug.print("published-fetch: {s} could not be taken back: {t}\n", .{ move.to, err });
+    for (moves.items) |move| {
+        try std.Io.Dir.rename(cwd, move.from, cwd, move.to, io);
+        made += 1;
+    }
 }
 
 /// The body of a GET of `url`, the token sent to GitHub's API alone. An artifact's zip is a

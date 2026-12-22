@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Two entries of `configurations` with one name, case apart, are refused by name, at `generate` and as the build configures. Both consumers were written to one directory and built there at once, so one could fail at random or pass on the other's options.
 - `addNestedBuild` assembles the nested build anew on every run: a file deleted from one of its directories is gone from the build that runs, as from a clean cache. Each run copied over the last one's directory, so an import of a deleted file still compiled there. The nested build's `.zig-cache` and `zig-pkg` are kept from run to run.
 - The shipped bans (P007, P008, P009 and the packages' own) hold every file `.paths` ships, however the manifest writes the path: `vendor/`, `./src` and the package's whole directory (`""`, `.`) are what Zig resolves them to. The function length is checked in each of `sources` so too, and the consumer check reads a package whose `.paths` names its whole directory as `.` where it is, as one naming `""`.
+- Without the family's policy, the lint names a package's rule set below its default (aegis's `A007` set to `off`), as it names one of glint's own.
 
 ## [0.23.4] - 2026-12-22
 

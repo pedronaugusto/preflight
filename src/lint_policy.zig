@@ -290,7 +290,15 @@ pub const Policy = struct {
             var weight = default;
             for (policy.pending) |named| if (std.mem.eql(u8, named.name, definition.name)) {
                 const asked = weightOf(named.level);
-                if (rank(asked) >= rank(default) or !policy.family) weight = asked else try problems.refuse(.config, "glint: {s} is {t} by its package's default, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ definition.name, default, named.level });
+                if (rank(asked) >= rank(default)) {
+                    weight = asked;
+                } else if (policy.family) {
+                    try problems.refuse(.config, "glint: {s} is {t} by its package's default, and under the family's policy a repository may only raise a rule, not set it to {t}", .{ definition.name, default, named.level });
+                } else {
+                    // As one of glint's own set below preflight's default is (`read`).
+                    try problems.note(.config, "glint: {s} is set to {t}, below its package's default ({t})", .{ definition.name, named.level, default });
+                    weight = asked;
+                }
             };
             if (weight == .finding) try findings.append(a, definition.id);
             policy.base = try withLevel(a, policy.base, definition.id, levelOf(weight));
@@ -1016,11 +1024,20 @@ test "a package's rules join the policy at its weights once the run's table is r
     var unknown = (try readTest(&problems, "{\"glint\":{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}}")).?;
     try unknown.resolve(&problems, &table, &.{});
     try std.testing.expectEqual(@as(usize, 1), problems.refusals());
+    // Without the family's policy one may be lowered, and each lowered is shown; one raised is no note.
+    problems.list.clearRetainingCapacity();
+    var lowered = (try readTest(&problems, "{\"glint\":{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"},{\"id\":\"A004\",\"level\":\"gate\"}]}}")).?;
+    try lowered.resolve(&problems, &table, &.{});
+    try std.testing.expectEqual(.off, lowered.base.level(ban));
+    try std.testing.expectEqual(@as(usize, 1), problems.list.items.len);
+    try std.testing.expectEqual(Problems.Kind.note, problems.list.items[0].kind);
+    try std.testing.expectEqualStrings("glint: A007 is set to off, below its package's default (finding)", problems.list.items[0].message);
+    problems.list.clearRetainingCapacity();
     // Under the family's policy a package's rule may only be raised.
     var family_policy = (try readTest(&problems, "{\"policy\":\"family\",\"glint\":{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"}]}}")).?;
     try family_policy.resolve(&problems, &table, &.{});
-    try std.testing.expectEqual(@as(usize, 2), problems.refusals());
-    try std.testing.expectEqual(Problems.File.config, problems.list.items[1].file);
+    try std.testing.expectEqual(@as(usize, 1), problems.refusals());
+    try std.testing.expectEqual(Problems.File.config, problems.list.items[0].file);
 }
 
 test "the project's compiled rules join the policy as findings, at any level the repository names, over every file it reads" {

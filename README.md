@@ -67,6 +67,18 @@ the package as a dependency from asking for preflight, so its consumers fetch no
 package preflight is built from (aegis, sweep, glint, gantry, shakedown) uses bay: as a
 dependency it would make a cycle with preflight.
 
+Such a lint can stop at two revisions of one package. A plain `zig build` keeps every revision
+its graph pins, and where the package and preflight bring different ones of a package that
+declares `lint_rules` (aegis, airlock or almanac), glint reads each of its rules twice:
+
+```
+glint: the packages' lint_rules could not be read (InvalidSelection): two packages declare one rule id, or more rules than ids
+```
+
+Pin the revision preflight builds with: aegis's and almanac's are in preflight's
+`build.zig.zon`, and airlock comes with the strand it pins. Or develop with bay and preflight
+in `.dev_dependencies`, as above: bay builds one revision of each version line.
+
 In `addCi(b, package, config)`, `b` is the build the steps and their `-D` options belong to,
 and the one whose dependencies hold `preflight` and `shakedown`; `package` is the package
 checked, whose sources, manifest, installed artifacts and modules the gate reads. With bay

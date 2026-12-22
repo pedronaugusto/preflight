@@ -329,6 +329,9 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
     const given = if (std.mem.eql(u8, found.config, "ci/workflow.json")) null else found.config;
     const label = try workflow.heading(c.a, given, path, found.working_directory, own, c.stepCommand("generate"));
     var config = try workflow.configuration(c.*, found.config);
+    // The record is made to follow the pin below, from the file: what plans the jobs before it
+    // reads none, one a merge damaged least of all.
+    if (releases != null) config = try src.without(c.a, config, heldtoolchain.key);
     if (sdk) |add| try add(c, &config, found.gate);
     return followed(c, config, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
         // Said where it failed.
@@ -342,14 +345,14 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
     };
 }
 
-/// The caller `config` generates, its held toolchain's record first made to follow the pin
-/// where `releases` is given (`generateCaller`).
+/// The caller `given` generates; where `releases` is given it holds no held toolchain's record,
+/// and the one that follows the pin is made first (`generateCaller`).
 fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) ![]const u8 {
     var config = given;
     if (releases) |from| {
         const pin: workflow.Pin = if (own) .{ .commit = "" } else try workflow.pinned(c.*, manifest);
         const record = try heldtoolchain.sync(c, found.config, pin.tag, try workflow.toolchainRunners(c.a, config), from);
-        config = if (record) |value| try src.with(c.a, config, heldtoolchain.key, value) else try src.without(c.a, config, heldtoolchain.key);
+        if (record) |value| config = try src.with(c.a, config, heldtoolchain.key, value);
     }
     const text = try workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
     // What each tier asks of the account's runners, beside its share: `generate`'s, not a check's.

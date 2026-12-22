@@ -121,16 +121,17 @@ pub fn caller(a: std.mem.Allocator, recorded: ?Record, tag: ?[]const u8, runners
 /// naming the asset and what Zig said.
 pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []const []const u8, releases: []const u8) !?src.Value {
     const config = try c.options(path);
-    const recorded = parse(c.a, config) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // A record that cannot be read is made again, as a stale one is.
-        error.InvalidHeldToolchain => null,
-    };
-    if (follows(c.a, recorded, tag, runners)) |_| {
-        return if (recorded == null) null else src.get(config, key);
+    // A record that cannot be read is made again, or let go, as a stale one is.
+    if (parse(c.a, config)) |recorded| {
+        if (follows(c.a, recorded, tag, runners)) |_| {
+            return if (recorded == null) null else src.get(config, key);
+        } else |err| switch (err) {
+            error.StaleHeldToolchain => {},
+            else => |e| return e,
+        }
     } else |err| switch (err) {
-        error.StaleHeldToolchain => {},
-        else => |e| return e,
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidHeldToolchain => {},
     }
     const pinned = tag orelse {
         try write(c, path, try src.without(c.a, config, key));

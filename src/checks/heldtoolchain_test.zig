@@ -7,6 +7,7 @@ const std = @import("std");
 const test_options = @import("test_options");
 const seam = @import("input.zig");
 const src = @import("source.zig");
+const caller = @import("caller.zig");
 const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const held = @import("../held/toolchain.zig");
@@ -562,6 +563,38 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     const built = try workflow.render(a, config, by_commit, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, built, "      held-toolchain: ''\n") != null);
     try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, ".", false, "ci.yml", 0));
+}
+
+test "generate makes a damaged toolchain record again under a release's tag, and lets it go under a commit pin" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    // As a merge leaves it: the release's tag, and no hashes.
+    const damaged = "{\n  \"toolchain\": {\"tag\": \"v9.9.9\"}\n}\n";
+    var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, damaged);
+    var env = try std.testing.environ.createMap(a);
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    c.environ_map = &env;
+    const repository = try seam.build(a, std.testing.io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    try std.testing.expect(repository.term == .exited and repository.term.exited == 0);
+    const config = try src.without(a, try workflow.configuration(c, "ci/workflow.json"), heldtoolchain.key);
+    const runners = try workflow.toolchainRunners(a, config);
+    for (runners) |runner| try release(tmp.dir, a, "v9.9.9", runner, &.{.{ "preflight", runner }});
+    const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
+    const path = try caller.generate(&c, .{ .releases = releases }, null);
+    const recorded = (try heldtoolchain.parse(a, try c.options("ci/workflow.json"))).?;
+    try std.testing.expectEqualStrings("v9.9.9", recorded.tag);
+    try std.testing.expectEqual(runners.len, recorded.hashes.len);
+    try std.testing.expect(std.mem.find(u8, try c.read(path), recorded.hashes[0].hash) != null);
+    // Under a commit pin no record is left, damaged or not.
+    c = try package(tmp.dir, a, "#" ++ commit, damaged);
+    c.environ_map = &env;
+    _ = try caller.generate(&c, .{ .releases = "/nonexistent/preflight-releases" }, null);
+    try std.testing.expect(src.get(try c.options("ci/workflow.json"), heldtoolchain.key) == .null_value);
 }
 
 test "a release that holds no asset by the toolchain's name stops generate in one line: re-pin preflight to a release that carries it" {

@@ -95,7 +95,7 @@ pub fn check(c: *src.Context, sources: []const src.Source, code: []const src.Sou
     }
     for (sources) |s| {
         if (s.hasTests() and !reached.contains(s.path))
-            c.fail("{s}: tests are unreachable; name the file in a test block reached by a configured root", .{s.path});
+            c.fail("{s}: no test block a configured root reaches names this file, so its tests run only while some test's use of it lasts, if at all; add `_ = @import(...)` of it to one", .{s.path});
     }
 }
 

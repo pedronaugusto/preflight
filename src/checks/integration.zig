@@ -6961,7 +6961,7 @@ test "lint fails a test artifact compiled and never run, and the files only it r
     if (std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") != null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "src/reached.zig: tests are unreachable") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "src/reached.zig: no test block a configured root reaches names this file") != null);
     // src/run.zig's tests are compiled again (again-tests) beside the run that runs them: no refusal.
     try std.testing.expectEqual(null, std.mem.find(u8, result.stderr, "src/run.zig: its tests are compiled"));
 }

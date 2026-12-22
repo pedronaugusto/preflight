@@ -22,6 +22,7 @@
 //! svn), Python's, Tcl's, gettext's translations (git speaks English), PCRE (`grep -P`) and
 //! expat (`http-push` over WebDAV).
 const std = @import("std");
+const aegis = @import("aegis");
 const hold = @import("hold");
 const warp = @import("warp");
 const builtin = @import("builtin");
@@ -553,16 +554,16 @@ pub fn defaultStore(c: *src.Context, environ: *const std.process.Environ.Map) ![
 }
 
 /// The held git for `p` in `store`, built there from the release tarball and the pinned
-/// sources when it is not yet: its directory, whose `bin/git` is the release.
+/// sources when it is not yet: its directory, whose `bin/git` is the release. One build of it
+/// runs in the store at a time (`locked`); one that waited takes what the other built.
 pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, p: Platform, in: Inputs, store: []const u8) ![]const u8 {
     const io = c.io;
     const name = try buildName(c.a, held, p);
     const out = try std.Io.Dir.path.join(c.a, &.{ store, name });
-    const git = try std.Io.Dir.path.join(c.a, &.{ out, "bin", "git" });
-    if (try exists(io, git)) {
-        c.report("held git: {s}, kept in {s}\n", .{ name, store });
-        return out;
-    }
+    if (try keeps(c, store, name)) return out;
+    var lock = try locked(c, store, name);
+    defer lock.deinit(io);
+    if (try keeps(c, store, name)) return out;
     const work = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.work", .{name}) });
     const partial = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.partial", .{name}) });
     try std.Io.Dir.cwd().deleteTree(io, work);
@@ -590,7 +591,7 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
     for (try steps(c.a, p, in, work, prefix, partial)) |step| try run(c, &env, step.cwd, step.argv);
     try speaksHttp2(c, prefix);
     try check(c, held, p, partial);
-    try std.Io.Dir.rename(std.Io.Dir.cwd(), partial, std.Io.Dir.cwd(), out, io);
+    try place(io, partial, out);
     try std.Io.Dir.cwd().deleteTree(io, work);
     c.report("held git: {s} built into {s}\n", .{ name, store });
     return out;
@@ -611,9 +612,40 @@ pub fn withoutBuild(c: *src.Context, environ: *const std.process.Environ.Map, he
     const p = platform(target) orelse return null;
     const name = try buildName(c.a, held, p);
     const out = try std.Io.Dir.path.join(c.a, &.{ store, name });
-    if (!try exists(c.io, try std.Io.Dir.path.join(c.a, &.{ out, "bin", "git" }))) return null;
-    c.report("held git: {s}, kept in {s}\n", .{ name, store });
+    if (!try keeps(c, store, name)) return null;
     return .{ .bin = try std.Io.Dir.path.join(c.a, &.{ out, "bin" }), .program = "git" };
+}
+
+/// Whether `store` keeps the build named `name`, which is said where it does.
+fn keeps(c: *src.Context, store: []const u8, name: []const u8) !bool {
+    if (!try exists(c.io, try std.Io.Dir.path.join(c.a, &.{ store, name, "bin", "git" }))) return false;
+    c.report("held git: {s}, kept in {s}\n", .{ name, store });
+    return true;
+}
+
+/// The lock of the git named `name` in `store`, held until it is closed: every package of the
+/// machine shares the default store, and what makes a git there works under names fixed by the
+/// git's own. The system lets it go with the process that held it, so one stopped halfway leaves
+/// nothing to clear.
+fn locked(c: *src.Context, store: []const u8, name: []const u8) !aegis.own.File {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(c.io, store);
+    const path = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.lock", .{name}) });
+    return .init(cwd.createFile(c.io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+        error.WouldBlock => held: {
+            c.report("held git: {s} is being made in {s} by another run; waiting for it\n", .{ name, store });
+            break :held try cwd.createFile(c.io, path, .{ .truncate = false, .lock = .exclusive });
+        },
+        else => |e| return e,
+    });
+}
+
+/// `made`, a git made whole under a name of its own, moved to `out`, its name in the store,
+/// which so never holds part of one. What `out` held goes. Called under the git's lock.
+fn place(io: std.Io, made: []const u8, out: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, out);
+    try std.Io.Dir.rename(cwd, made, cwd, out, io);
 }
 
 fn exists(io: std.Io, path: []const u8) !bool {
@@ -710,35 +742,60 @@ fn check(c: *src.Context, held: Held, p: Platform, out: []const u8) !void {
 /// refuses to put an older release beside the runner's newer Git ("InitializeSetup returned
 /// False", every Windows job of run 43794141206), and one over it cannot replace the programs
 /// of the bash running the job's steps (run 43773076157). One the store kept is used as it is.
+/// It is unpacked under a name of its own and moved into place once its git answers, so the
+/// store holds it whole or not at all.
 pub fn installWindows(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, arch: std.Target.Cpu.Arch, store: []const u8) ![]const u8 {
     const io = c.io;
     const portable = try windowsPortable(c.a, held.version, arch);
     const sha256 = if (arch == .aarch64) held.windows_aarch64 else held.windows_x86_64;
     const kept = try std.Io.Dir.path.join(c.a, &.{ store, portable.name });
-    const dir = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("Git-{s}-{t}", .{ held.version, arch }) });
-    const git = try std.Io.Dir.path.join(c.a, &.{ dir, "cmd", "git.exe" });
+    const name = try c.a.print("Git-{s}-{t}", .{ held.version, arch });
+    const dir = try std.Io.Dir.path.join(c.a, &.{ store, name });
     const want = try c.a.print("git version {s}.windows.1", .{held.version});
-    if (try exists(io, git)) if (try saysOther(c, git, want) == null) {
-        c.report("held git: {s}, kept in {s}\n", .{ want, dir });
-        return dir;
-    };
-    try std.Io.Dir.cwd().createDirPath(io, store);
-    // A build this store kept, checked against its hash before it runs.
-    const bytes = seam.file(io, std.Io.Dir.cwd(), kept, c.a, .program) catch try fetchChecked(c, portable.url, sha256);
-    if (!std.mem.eql(u8, &digest(bytes), sha256)) {
-        c.fail("held git: {s} has sha256 {s}, and ci/workflow.json holds {s}", .{ kept, &digest(bytes), sha256 });
-        return error.CheckFailed;
-    }
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = kept, .data = bytes });
+    if (try keepsWindows(c, dir, want)) return dir;
+    var lock = try locked(c, store, name);
+    defer lock.deinit(io);
+    if (try keepsWindows(c, dir, want)) return dir;
+    try keepPortable(c, kept, portable.url, sha256);
+    const partial = try std.Io.Dir.path.join(c.a, &.{ store, try c.a.print("{s}.partial", .{name}) });
+    try std.Io.Dir.cwd().deleteTree(io, partial);
     // 7-Zip's self-extractor: `-o` names where it unpacks, `-y` asks nothing. It then runs the
     // build's own post-install script there, and returns when that has ended.
-    try run(c, environ, store, &.{ kept, try c.a.print("-o{s}", .{dir}), "-y" });
+    try run(c, environ, store, &.{ kept, try c.a.print("-o{s}", .{partial}), "-y" });
+    const git = try std.Io.Dir.path.join(c.a, &.{ partial, "cmd", "git.exe" });
     if (try saysOther(c, git, want)) |said| {
         c.fail("held git: {s} says {s}, not {s}", .{ git, said, want });
         return error.CheckFailed;
     }
+    try place(io, partial, dir);
     c.report("held git: {s} unpacked in {s}\n", .{ want, dir });
     return dir;
+}
+
+/// Whether `dir` in the store is the Git for Windows that says `want`, which is said where it is.
+fn keepsWindows(c: *src.Context, dir: []const u8, want: []const u8) !bool {
+    const git = try std.Io.Dir.path.join(c.a, &.{ dir, "cmd", "git.exe" });
+    if (!try exists(c.io, git) or try saysOther(c, git, want) != null) return false;
+    c.report("held git: {s}, kept in {s}\n", .{ want, dir });
+    return true;
+}
+
+/// Leaves at `kept`, in the store, the portable build whose bytes `sha256` names, checked
+/// before it runs: the one the store kept, or the one at `url` where it keeps none or other
+/// bytes. Written under a name of its own first, so `kept` is never part of one.
+fn keepPortable(c: *src.Context, kept: []const u8, url: []const u8, sha256: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    if (seam.file(c.io, cwd, kept, c.a, .program)) |bytes| {
+        if (std.mem.eql(u8, &digest(bytes), sha256)) return;
+        c.report("held git: {s}, {d} bytes, is not the build ci/workflow.json names; it is fetched\n", .{ kept, bytes.len });
+    } else |err| switch (err) {
+        error.Canceled, error.OutOfMemory => |e| return e,
+        else => {},
+    }
+    const bytes = try fetchChecked(c, url, sha256);
+    const partial = try c.a.print("{s}.partial", .{kept});
+    try cwd.writeFile(c.io, .{ .sub_path = partial, .data = bytes });
+    try std.Io.Dir.rename(cwd, partial, cwd, kept, c.io);
 }
 
 /// What `git --version` says when it is not `want`; null when it is.
@@ -864,6 +921,114 @@ test "a held git its store keeps is held with no build of the package, and one i
     const on = (try withoutBuild(&c, &environ, held, linux, store)).?;
     try std.testing.expectEqualStrings(try a.print("{s}/{s}/bin", .{ store, name }), on.bin);
     try std.testing.expectEqualStrings("git", on.program);
+}
+
+test "a build of a git another run is making in the store waits for it and takes it, and touches nothing of the other's" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const linux = platform(try std.zig.system.resolveTargetQuery(io, try std.Target.Query.parse(.{ .arch_os_abi = "x86_64-linux-gnu" }))).?;
+    const sha = "26c56c296b38c0695b26fa95f475f1d01704d2d38e73465ca30b0b2f5dc789d3";
+    const held: Held = .{ .version = "2.56.0", .sha256 = sha, .windows_x86_64 = sha, .windows_aarch64 = sha };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store: []const u8 = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const name = try buildName(a, held, linux);
+    var c: src.Context = .{ .a = a, .io = io };
+    // The run that is building it: its lock, and its work directory.
+    try tmp.dir.createDirPath(io, try a.print("{s}.work/zlib", .{name}));
+    var lock = try locked(&c, store, name);
+    // Its own memory: the arena is this thread's.
+    var other_arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer other_arena.deinit();
+    var said: std.Io.Writer.Allocating = .init(other_arena.allocator());
+    var other: src.Context = .{ .a = other_arena.allocator(), .io = io, .held = &said };
+    var environ: std.process.Environ.Map = .init(a);
+    const inputs: Inputs = .{ .zig = "zig", .zlib = "", .libressl = "", .nghttp2 = "", .curl = "" };
+    var building = io.concurrent(build, .{ &other, &environ, held, linux, inputs, store }) catch |err| {
+        lock.deinit(io);
+        return err;
+    };
+    defer _ = building.cancel(io) catch "";
+    {
+        defer lock.deinit(io);
+        try std.Io.sleep(io, .fromMilliseconds(300), .awake);
+        try tmp.dir.access(io, try a.print("{s}.work/zlib", .{name}), .{});
+        try tmp.dir.createDirPath(io, try a.print("{s}/bin", .{name}));
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/bin/git", .{name}), .data = "" });
+    }
+    try std.testing.expectEqualStrings(try std.Io.Dir.path.join(a, &.{ store, name }), try building.await(io));
+    try tmp.dir.access(io, try a.print("{s}.work/zlib", .{name}), .{});
+    try std.testing.expect(std.mem.find(u8, said.written(), "by another run; waiting for it\n") != null);
+}
+
+test "Git for Windows is in the store whole or not at all: an unpack that stops leaves none, and the next run's is used" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const store = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // A portable build that unpacks its git first, and stops there where the store holds `stop`.
+    const portable =
+        \\#!/bin/sh
+        \\dir=${1#-o}
+        \\mkdir -p "$dir/cmd" || exit 1
+        \\printf '#!/bin/sh\necho git version 2.56.0.windows.1\n' > "$dir/cmd/git.exe"
+        \\chmod +x "$dir/cmd/git.exe"
+        \\test -e stop && exit 1
+        \\echo rest > "$dir/rest"
+        \\
+    ;
+    const sha = digest(portable);
+    const held: Held = .{ .version = "2.56.0", .sha256 = &sha, .windows_x86_64 = &sha, .windows_aarch64 = &sha };
+    try tmp.dir.writeFile(io, .{ .sub_path = (try windowsPortable(a, held.version, .x86_64)).name, .data = portable, .flags = .{ .permissions = .executable_file } });
+    try tmp.dir.writeFile(io, .{ .sub_path = "stop", .data = "" });
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &said };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    try std.testing.expectError(error.CheckFailed, installWindows(&c, &environ, held, .x86_64, store));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "Git-2.56.0-x86_64", .{}));
+    try tmp.dir.deleteFile(io, "stop");
+    const dir = try installWindows(&c, &environ, held, .x86_64, store);
+    try std.testing.expectEqualStrings(try a.print("{s}/Git-2.56.0-x86_64", .{store}), dir);
+    try tmp.dir.access(io, "Git-2.56.0-x86_64/rest", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "Git-2.56.0-x86_64.partial", .{}));
+}
+
+test "a portable build the store holds part of is fetched again, and a whole one is used as it is" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const kept = try std.Io.Dir.path.join(a, &.{ root, "PortableGit.7z.exe" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "PortableGit.7z.exe", .data = "abc" });
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &said };
+    const sha = digest("abcdefghij");
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var accepted: ?std.Io.net.Stream = null;
+    const serving = try std.Thread.spawn(.{}, transfer.serve, .{ &server, "abcdefghij", &accepted });
+    const url = try a.print("http://127.0.0.1:{d}/PortableGit.7z.exe", .{server.socket.address.getPort()});
+    const fetched = keepPortable(&c, kept, url, &sha);
+    serving.join();
+    if (accepted) |stream| stream.close(io);
+    try fetched;
+    try std.testing.expectEqualStrings("abcdefghij", try tmp.dir.readFileAlloc(io, "PortableGit.7z.exe", a, .limited(64)));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "PortableGit.7z.exe.partial", .{}));
+    // Asked again, no server answers: the store's is used.
+    try keepPortable(&c, kept, "http://127.0.0.1:1/PortableGit.7z.exe", &sha);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
 }
 
 test "every hosted platform and the riscv64 machine are named outright, and no other" {

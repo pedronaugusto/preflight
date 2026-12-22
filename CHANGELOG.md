@@ -31,6 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The check that every file with tests is named in a test block takes the import's own name alone as naming it: a field, an enum's value or a label spelled as the import (`token.eof`'s `.token`) names no file.
 - The lint counts a parser as fuzzed where a fuzzing build's test reaches it: one whose own body calls shakedown's `check` or `std.testing.fuzz`. Any test that called a function named `check` counted, so a parser none of the fuzz tests reaches was passed, under the family's policy too.
 - A read of GitHub's API (`preflight runners`, `preflight attest`) that receives nothing for 30 seconds, or whose connection ends mid-body, is a failed try, asked again where the command asks again, and one longer than 4 MB is refused. A connection accepted and never answered held the job until its own limit.
+- Two runs that need one held git to be made in one store (`preflight-git` in Zig's global cache, every package's by default) make it once: the second waits, says so, and takes what the first made. Each deleted the other's work directory, and one failed on missing files.
+- On Windows, a held git's download or unpack that is stopped is made good by the next run: a portable build the store holds part of is fetched again, and Git for Windows is in the store whole or not at all. Part of a download failed every later run by its hash, and an unpack that stopped once `git.exe` was there was used as it was.
 
 ## [0.23.4] - 2026-12-22
 

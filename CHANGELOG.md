@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `preflight fetch` prunes a store restored from another key in a repository that holds a `build.zig.zon` Zig cannot read, a test's broken manifest: the file is named and passed over. It failed the fetch, naming no file.
 - `generate` in a second package of a repository keeps the first's caller: where `.github/workflows/ci.yml` is another package's, it makes `ci-<directory>.yml` beside it, and refuses by name a file that is another package's too. It wrote over the first package's caller. Each caller's concurrency group takes its file's name, so two packages' runs neither cancel nor queue each other.
 - The gate and the lint refuse a caller changed by hand in the lines it is found by (its first line, the directory its gate runs in), naming the file: both took the package as having no caller and compared nothing. The gate of a package with no caller says so, and no longer that the caller holds.
+- The `.gitattributes` `generate` makes holds the `binary` files of every package of the repository with a caller, so two packages' lints hold it to one file. Each package's `generate` wrote it from its own alone, and the other's lint refused it.
 
 ## [0.23.4] - 2026-12-22
 

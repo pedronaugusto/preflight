@@ -54,7 +54,7 @@ const Package = struct {
         const parsed = try src.with(a, try src.parseValue(a, config), matrix.zig_key, .{ .string = "0.17.0" });
         try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         var problem: []const u8 = "";
-        try p.write(attributes.path, try attributes.render(a, &.{}, ".", &problem));
+        try p.write(attributes.path, try attributes.render(a, &.{}, &problem));
         try p.git(&.{ "add", "-A" });
         try p.git(&.{ "commit", "-q", "-m", "First" });
         try p.git(&.{ "tag", "v0.1.0" });
@@ -243,6 +243,32 @@ test "a package of a repository whose ci.yml is another package's caller has its
     const taken = try p.preflightIn("c", &.{"generate"});
     try std.testing.expect(taken.term == .exited and taken.term.exited == 1);
     try std.testing.expect(std.mem.find(u8, taken.stderr, ".github/workflows/ci.yml and .github/workflows/ci-c.yml are each another package's caller") != null);
+}
+
+test "two packages of a repository hold one .gitattributes, with the files each holds as bytes" {
+    const p = try Package.init();
+    defer p.deinit();
+    try p.write("ci/preflight.json", "{\"binary\":[\"testdata/**\"]}\n");
+    try p.beside("b");
+    try p.write("b/ci/preflight.json", "{\"binary\":[\"*.bin\"]}\n");
+    try p.git(&.{ "add", "-A" });
+    try p.git(&.{ "commit", "-q", "-m", "Bytes declared" });
+    // The second's joins once it has a caller, and whichever generates last makes the same file.
+    for ([_][]const u8{ "b", ".", "b" }) |directory| {
+        const generated = try p.preflightIn(directory, &.{"generate"});
+        if (generated.term != .exited or generated.term.exited != 0) std.debug.print("{s}\n", .{generated.stderr});
+        try std.testing.expect(generated.term == .exited and generated.term.exited == 0);
+        try std.testing.expect(std.mem.find(u8, try p.text(attributes.path), "\ntestdata/** binary\nb/**/*.bin binary\n") != null);
+    }
+    try p.git(&.{ "add", "-A" });
+    try p.git(&.{ "commit", "-q", "-m", "Generated" });
+    for ([_][]const u8{ ".", "b" }) |directory| {
+        const linted = try p.preflightIn(directory, &.{ "lint", "--half", "source" });
+        if (std.mem.find(u8, linted.stderr, "what generate makes") != null) {
+            std.debug.print("lint in {s} refused what generate made:\n{s}\n", .{ directory, linted.stderr });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 test "the gate changes nothing in the package: a key it refuses stays as written" {

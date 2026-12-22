@@ -1142,7 +1142,8 @@ A caller that is current is left as it is. A train
 It writes the repository's `.gitattributes` beside it: every text file LF on every system
 (`* text=auto eol=lf`), so a Windows checkout writes no CRLF into a file a test reads byte for
 byte; the files the package holds as bytes, named as patterns from its directory in
-`ci/preflight.json`'s `binary` (`"binary": ["testdata/**", "src/zone/tzdb.bin"]`); and
+`ci/preflight.json`'s `binary` (`"binary": ["testdata/**", "src/zone/tzdb.bin"]`), those of
+every package of the repository that has a caller; and
 `CHANGELOG.md merge=union`, so two changes that add entries under one group both keep them.
 The lint and the gate hold the file to what `generate` makes, as they hold the caller.
 

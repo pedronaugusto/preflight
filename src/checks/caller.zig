@@ -79,12 +79,7 @@ fn plannedFrom(directory: []const u8, each: Generated) bool {
 /// repository: its gate runs in a directory planned for it (`--working-directory`), or in one
 /// that holds a package. One whose directory was changed by hand is no package's.
 fn ofPackage(c: *src.Context, top: []const u8, each: Generated) !bool {
-    if (each.planned.working_directory != null) return true;
-    std.Io.Dir.cwd().access(c.io, try std.Io.Dir.path.join(c.a, &.{ top, each.gate, "build.zig.zon" }), .{}) catch |err| switch (err) {
-        error.FileNotFound => return false,
-        else => return err,
-    };
-    return true;
+    return each.planned.working_directory != null or try holdsPackage(c, top, each.gate);
 }
 
 /// Refuses each workflow under `top`'s `.github/workflows` that calls preflight's or holds a
@@ -108,6 +103,27 @@ fn changedCallers(c: *src.Context, top: []const u8) !void {
         c.fail(".github/workflows/{s} runs preflight's jobs and is no caller `generate` makes: its first line, or the directory its gate runs in, is not one `generate` wrote, so what else it holds is checked by nothing; run `{s}`, and remove it if that makes another file", .{ entry.name, c.stepCommand("generate") });
     }
     if (c.errors != before) return error.CallerRefused;
+}
+
+/// The directory of the package `each` is the caller of: where its gate runs, or, where that was
+/// planned (`--working-directory`), the nearest directory above it that holds a package. Null
+/// where none above it does.
+fn packageOf(c: *src.Context, top: []const u8, each: Generated) !?[]const u8 {
+    if (each.planned.working_directory == null) return each.gate;
+    var directory = each.gate;
+    while (!std.mem.eql(u8, directory, ".")) {
+        directory = std.Io.Dir.path.dirnamePosix(directory) orelse ".";
+        if (try holdsPackage(c, top, directory)) return directory;
+    }
+    return null;
+}
+
+fn holdsPackage(c: *src.Context, top: []const u8, directory: []const u8) !bool {
+    std.Io.Dir.cwd().access(c.io, try std.Io.Dir.path.join(c.a, &.{ top, directory, "build.zig.zon" }), .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    return true;
 }
 
 /// The file the package at `directory`, with no caller whose gate runs in `gate`, has one made
@@ -366,26 +382,43 @@ fn requireCurrentCaller(c: *src.Context, found: Caller, sdk: ?Sdk) !void {
     // The checkout's line endings are generate's too: a repository without the file, or with
     // another, has a Windows checkout write CRLF into what its tests read.
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
-    const wanted = try attributesFor(c, found);
+    const wanted = try attributesFor(c, at_top, found);
     if (if (held) |text| !std.mem.eql(u8, text, wanted) else true)
-        c.fail("{s} is {s} what generate makes for this package's ci/preflight.json (every text file LF, its `binary` files as bytes, CHANGELOG.md merged as a union): run `{s}` and commit it", .{ attributes.path, if (held == null) "missing:" else "not", c.stepCommand("generate") });
+        c.fail("{s} is {s} what generate makes for this package's ci/preflight.json (every text file LF, its `binary` files and those of the repository's other packages as bytes, CHANGELOG.md merged as a union): run `{s}` and commit it", .{ attributes.path, if (held == null) "missing:" else "not", c.stepCommand("generate") });
     if (c.errors != before) return error.CallerRefused;
 }
 
-/// The `.gitattributes` generate makes for the package: `binary` from its ci/preflight.json,
-/// each pattern from the package's directory. A `binary` the file cannot hold is refused.
-fn attributesFor(c: *src.Context, found: Caller) ![]const u8 {
-    const binary = src.strings(c.a, src.get(try c.options("ci/preflight.json"), "binary")) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            c.fail("ci/preflight.json: binary: a list of the patterns of the files the package holds as bytes (`[\"testdata/**\"]`)", .{});
-            return error.CallerRefused;
-        },
-    };
+/// The `.gitattributes` generate makes for the repository `at_top` reads: `binary` from the
+/// ci/preflight.json of each package with a caller, `found`'s among them, by their directories,
+/// so every package's `generate` makes the same file. A `binary` the file cannot hold is refused.
+fn attributesFor(c: *src.Context, at_top: src.Context, found: Caller) ![]const u8 {
+    var directories: std.array_hash_map.String(void) = .empty;
+    const own: Generated = .{ .name = found.name, .planned = .{ .config = found.config, .working_directory = found.working_directory }, .gate = found.gate };
+    if (try packageOf(c, found.top, own)) |directory| try directories.put(c.a, directory, {});
+    for (try generatedCallers(c, found.top)) |each| {
+        if (std.mem.eql(u8, each.name, found.name) or !try ofPackage(c, found.top, each)) continue;
+        if (try packageOf(c, found.top, each)) |directory| try directories.put(c.a, directory, {});
+    }
+    const packages = try c.a.alloc(attributes.Held, directories.count());
+    for (directories.keys(), packages) |directory, *package| {
+        const path = try attributes.Held.declared(c.a, directory);
+        package.* = .{ .directory = directory, .binary = src.strings(c.a, src.get(try at_top.options(path), "binary")) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                c.fail("{s}: binary: a list of the patterns of the files the package holds as bytes (`[\"testdata/**\"]`)", .{path});
+                return error.CallerRefused;
+            },
+        } };
+    }
+    std.mem.sort(attributes.Held, packages, {}, struct {
+        fn before(_: void, l: attributes.Held, r: attributes.Held) bool {
+            return std.mem.lessThan(u8, l.directory, r.directory);
+        }
+    }.before);
     var problem: []const u8 = "";
-    return attributes.render(c.a, binary, found.directory, &problem) catch |err| switch (err) {
+    return attributes.render(c.a, packages, &problem) catch |err| switch (err) {
         error.InvalidBinary => {
-            c.fail("ci/preflight.json: refused: {s}", .{problem});
+            c.fail("{s}", .{problem});
             return error.CallerRefused;
         },
         else => return err,
@@ -471,7 +504,7 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
     const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops, request.releases, true);
     // The repository's .gitattributes beside it, made again where it is not what it should be.
-    const wanted = try attributesFor(c, found);
+    const wanted = try attributesFor(c, at_top, found);
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
     if (if (held) |old| !std.mem.eql(u8, old, wanted) else true) {
         try top.writeFile(c.io, .{ .sub_path = attributes.path, .data = wanted });

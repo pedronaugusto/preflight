@@ -9,11 +9,22 @@ const std = @import("std");
 /// The file's path, from the repository's top.
 pub const path = ".gitattributes";
 
-/// The file for `binary`, the package's patterns of files held as bytes (gitattributes
-/// patterns from the package's directory), with `directory` the package's directory from the
-/// repository's top ("." at the top). A pattern the file could not hold as one is refused
-/// (`error.InvalidBinary`, `problem` set to why).
-pub fn render(a: std.mem.Allocator, binary: []const []const u8, directory: []const u8, problem: *[]const u8) ![]const u8 {
+/// A package's patterns of files held as bytes, its `binary` (gitattributes patterns from its
+/// directory), and that directory from the repository's top ("." at the top).
+pub const Held = struct {
+    directory: []const u8,
+    binary: []const []const u8,
+
+    /// Where the package declares them, from the repository's top.
+    pub fn declared(a: std.mem.Allocator, directory: []const u8) ![]const u8 {
+        return if (std.mem.eql(u8, directory, ".")) "ci/preflight.json" else try a.print("{s}/ci/preflight.json", .{directory});
+    }
+};
+
+/// The file for `packages`, each package of the repository with a caller, in the order given: a
+/// repository has one, whichever of its packages makes it. A pattern the file could not hold as
+/// one is refused (`error.InvalidBinary`, `problem` set to where it is and why).
+pub fn render(a: std.mem.Allocator, packages: []const Held, problem: *[]const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeAll(
@@ -25,10 +36,16 @@ pub fn render(a: std.mem.Allocator, binary: []const []const u8, directory: []con
         \\* text=auto eol=lf
         \\
     );
-    if (binary.len != 0) try w.writeAll("\n# The files the package holds as bytes, read exactly as they are.\n");
-    for (binary) |pattern| {
+    for (packages) |package| {
+        if (package.binary.len != 0) break;
+    } else {
+        return ended(&out);
+    }
+    try w.writeAll("\n# The files the package holds as bytes, read exactly as they are.\n");
+    for (packages) |package| for (package.binary) |pattern| {
+        const directory = package.directory;
         if (refusal(pattern)) |why| {
-            problem.* = try a.print("binary: `{s}`: {s}", .{ pattern, why });
+            problem.* = try a.print("{s}: refused: binary: `{s}`: {s}", .{ try Held.declared(a, directory), pattern, why });
             return error.InvalidBinary;
         }
         // Git reads a pattern that holds a `/` from the file's directory, and one that holds
@@ -39,8 +56,13 @@ pub fn render(a: std.mem.Allocator, binary: []const []const u8, directory: []con
         if (std.mem.eql(u8, directory, ".")) {
             try w.print("{s}{s} binary\n", .{ if (anchored and !deep) "/" else "", relative });
         } else try w.print("{s}/{s}{s} binary\n", .{ directory, if (anchored) "" else "**/", relative });
-    }
-    try w.writeAll(
+    };
+    return ended(&out);
+}
+
+/// `out`, the file up to its patterns, ended by CHANGELOG.md's merge.
+fn ended(out: *std.Io.Writer.Allocating) ![]const u8 {
+    try out.writer.writeAll(
         \\
         \\# Two changes that add lines under one group of CHANGELOG.md both keep them, with no
         \\# conflict to resolve; `bay release` orders the section.
@@ -71,7 +93,7 @@ test "the file holds LF for everything, the package's bytes and CHANGELOG.md's u
     defer arena.deinit();
     const a = arena.allocator();
     var problem: []const u8 = "";
-    const text = try render(a, &.{ "src/zone/tzdb.bin", "/testdata/zoneinfo/**" }, ".", &problem);
+    const text = try render(a, &.{.{ .directory = ".", .binary = &.{ "src/zone/tzdb.bin", "/testdata/zoneinfo/**" } }}, &problem);
     const eol = std.mem.find(u8, text, "\n* text=auto eol=lf\n").?;
     const bytes = std.mem.find(u8, text, "\nsrc/zone/tzdb.bin binary\ntestdata/zoneinfo/** binary\n").?;
     const changelog = std.mem.find(u8, text, "\nCHANGELOG.md merge=union\n").?;
@@ -79,8 +101,18 @@ test "the file holds LF for everything, the package's bytes and CHANGELOG.md's u
     try std.testing.expect(eol < bytes and bytes < changelog);
     try std.testing.expect(std.mem.endsWith(u8, text, "CHANGELOG.md merge=union\n"));
     // None declared: no section for them; a package below the top has its patterns from there.
-    try std.testing.expect(std.mem.find(u8, try render(a, &.{}, ".", &problem), "binary\n") == null);
-    try std.testing.expect(std.mem.find(u8, try render(a, &.{"data/*.bin"}, "sample", &problem), "\nsample/data/*.bin binary\n") != null);
+    try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = ".", .binary = &.{} }}, &problem), "binary\n") == null);
+    try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = "sample", .binary = &.{"data/*.bin"} }}, &problem), "\nsample/data/*.bin binary\n") != null);
+}
+
+test "the file holds the patterns of every package of the repository, each from its own directory, in the order given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var problem: []const u8 = "";
+    const text = try render(arena.allocator(), &.{ .{ .directory = ".", .binary = &.{} }, .{ .directory = "a", .binary = &.{"testdata/**"} }, .{ .directory = "b", .binary = &.{ "x/y.bin", "*.dat" } } }, &problem);
+    try std.testing.expect(std.mem.find(u8, text, "read exactly as they are.\na/testdata/** binary\nb/x/y.bin binary\nb/**/*.dat binary\n\n") != null);
+    try std.testing.expectError(error.InvalidBinary, render(arena.allocator(), &.{.{ .directory = "b", .binary = &.{"!x"} }}, &problem));
+    try std.testing.expect(std.mem.startsWith(u8, problem, "b/ci/preflight.json: refused: binary: `!x`"));
 }
 
 test "a binary pattern matches from the package's directory as it does at the repository's top: at any depth with no slash, there alone with one" {
@@ -94,8 +126,8 @@ test "a binary pattern matches from the package's directory as it does at the re
         .{ "data/x.bin", "\ndata/x.bin binary\n", "\nsample/data/x.bin binary\n" },
         .{ "/data/**", "\ndata/** binary\n", "\nsample/data/** binary\n" },
     }) |case| {
-        try std.testing.expect(std.mem.find(u8, try render(a, &.{case[0]}, ".", &problem), case[1]) != null);
-        try std.testing.expect(std.mem.find(u8, try render(a, &.{case[0]}, "sample", &problem), case[2]) != null);
+        try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = ".", .binary = &.{case[0]} }}, &problem), case[1]) != null);
+        try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = "sample", .binary = &.{case[0]} }}, &problem), case[2]) != null);
     }
 }
 
@@ -112,7 +144,7 @@ test "a binary pattern the file cannot hold as one is refused by name" {
         .{ "testdata\\x.bin", "separates its directories with `/`" },
         .{ "../other/x.bin", "leaves the package's directory" },
     }) |case| {
-        try std.testing.expectError(error.InvalidBinary, render(a, &.{case[0]}, ".", &problem));
+        try std.testing.expectError(error.InvalidBinary, render(a, &.{.{ .directory = ".", .binary = &.{case[0]} }}, &problem));
         try std.testing.expect(std.mem.find(u8, problem, case[1]) != null);
     }
 }

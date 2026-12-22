@@ -56,6 +56,8 @@ pub fn declared(b: *std.Build, package: *std.Build) union(enum) { ok: []const De
         if (name == null or name.? != .string or name.?.string.len == 0) return .{ .problem = b.fmt("ci/workflow.json: configuration {d} has no name", .{index + 1}) };
         const at = name.?.string;
         for (at) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return .{ .problem = b.fmt("ci/workflow.json: configuration {f}: a name is letters, digits, - and _, as a job and a directory take it", .{std.json.fmt(name.?, .{})}) };
+        // Its directory is its name's, which macOS and Windows read without case.
+        for (out.items) |earlier| if (std.ascii.eqlIgnoreCase(earlier.name, at)) return .{ .problem = b.fmt("ci/workflow.json: configuration {s} has the name of an earlier one, {s}: each has its own, case apart", .{ at, earlier.name }) };
         var options: std.ArrayList(Option) = .empty;
         if (entry.object.get("options")) |given| {
             if (given != .object) return .{ .problem = b.fmt("ci/workflow.json: configuration {s}: options is an object of the package's options and their values", .{at}) };

@@ -5804,6 +5804,11 @@ test "a configuration naming an option the package does not declare fails its ch
     const wrong = try buildFixture(a, tmp.dir, &.{"check"});
     try std.testing.expect(!command.succeeded(wrong));
     try std.testing.expect(std.mem.find(u8, wrong.stderr, "configuration wrong: option feature is a bool") != null);
+    // And a name two share, whose consumers would be written to one directory.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"neither\"}, {\"name\": \"Neither\", \"options\": {\"feature\": false}}]}" });
+    const shared = try buildFixture(a, tmp.dir, &.{"check"});
+    try std.testing.expect(!command.succeeded(shared));
+    try std.testing.expect(std.mem.find(u8, shared.stderr, "configuration Neither has the name of an earlier one, neither: each has its own, case apart") != null);
 }
 
 test "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" {

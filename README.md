@@ -212,8 +212,8 @@ without a feature too, not only the consumer's program:
 ```
 
 Each entry's options are the package's own, checked as the build configures: an option it
-does not declare, a value of another type, or a module it does not export fails `check` and
-`check-consumer`, naming the entry. `modules` names what a consumer's program imports where
+does not declare, a value of another type, a module it does not export, or a name another entry
+has (case apart) fails `check` and `check-consumer`, naming the entry. `modules` names what a consumer's program imports where
 the options leave a module out.
 
 A build nested in the package (a conformance build against an emulator that is not yours, a

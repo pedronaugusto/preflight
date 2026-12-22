@@ -2236,11 +2236,16 @@ fn configurationJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayLis
     if (declared == .null_value) return;
     if (declared != .array or declared.array.len == 0) return error.InvalidConfigurations;
     const compile = try src.string(src.get(config, "compile_step"), "check");
-    for (declared.array) |entry| {
+    for (declared.array, 0..) |entry, index| {
         const name = src.get(entry, "name");
         if (name != .string or name.string.len == 0) return error.InvalidConfigurations;
         for (name.string) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') {
             problem = name.string;
+            return error.InvalidConfigurations;
+        };
+        // One name, one job and one consumer's directory, which macOS and Windows read without case.
+        for (declared.array[0..index]) |earlier| if (std.ascii.eqlIgnoreCase(src.get(earlier, "name").string, name.string)) { // safe: each earlier one was checked a string
+            problem = try a.print("configurations: `{s}` has the name of an earlier one, case apart", .{name.string});
             return error.InvalidConfigurations;
         };
         var args: std.Io.Writer.Allocating = .init(a);
@@ -5228,6 +5233,9 @@ test "the ci tier compiles the package's check in each configuration it declares
     for ([_][]const u8{ "{\"configurations\": [{\"name\": \"no http\"}]}", "{\"configurations\": []}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"mode\": \"a b\"}}]}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"f\": 1.5}}]}" }) |text| {
         try std.testing.expectError(error.InvalidConfigurations, plan(a, try parseJson(a, text), .ci));
     }
+    // As is a name another has, which its job and its consumer's directory would share.
+    try std.testing.expectError(error.InvalidConfigurations, plan(a, try parseJson(a, "{\"configurations\": [{\"name\": \"neither\", \"options\": {\"http\": false}}, {\"name\": \"Neither\", \"options\": {\"lfs\": false}}]}"), .ci));
+    try std.testing.expectEqualStrings("configurations: `Neither` has the name of an earlier one, case apart", problem);
 }
 
 test "a package that names no systems is planned as one naming every default system, job for job, and x86_64-macos is no default" {

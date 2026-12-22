@@ -243,7 +243,7 @@ fn freebsdRun(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Enviro
         return 2;
     }
     const run_path = try describe(io, gpa, environ, argv);
-    const ending = freebsd.run(io, gpa, kernel, root, run_path, forwardInput) catch |err| {
+    const ending = freebsd.run(io, gpa, kernel, root, run_path, freebsd.bootSeconds(argv[1..]), forwardInput) catch |err| {
         try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD machine's run is kept in {s}\n", .{run_path}));
         return err;
     };

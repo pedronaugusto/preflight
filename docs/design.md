@@ -283,7 +283,8 @@ terminals,
 which drop what arrives before they are opened and mangle it until they are set raw, so
 the first process opens them raw and writes `started` to the status port, and the host
 sends the program's input only after it. `started` ends the one deadline the machine
-has of its own (180 s, the boot); the program after it is bounded as it is on any host,
+has of its own (the boot's: 180 s, or 50 s for a test binary Zig's build serves, as that
+ends a run silent for 60 s and shows no console); the program after it is bounded as it is on any host,
 by the test runner's watchdog. Every way a run ends is named: the program's exit code
 or signal (FreeBSD's number, which the host ends by under Linux's number for that
 signal, or by 128 plus it for one Linux has not), the first process's error, a panic

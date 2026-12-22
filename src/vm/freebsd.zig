@@ -32,8 +32,14 @@ const Ending = @import("ending.zig").Ending;
 const qemu = "qemu-system-x86_64";
 const memory = "2G";
 const max_cpus = 8;
-/// How long the machine has to start its program before it is stopped and named a failure.
-pub const boot_deadline_seconds = 180;
+/// How many seconds the machine has to start its program, run with `args`, before it is
+/// stopped and named a failure. Zig's build waits 60 s for a test binary it serves
+/// (`--listen=-`) to answer, then ends the run and shows none of the machine's console: there
+/// the machine ends first, with time to report why. Any other program has three minutes.
+pub fn bootSeconds(args: []const []const u8) u32 {
+    for (args) |arg| if (std.mem.eql(u8, arg, "--listen=-")) return 50;
+    return 180;
+}
 
 /// The kernel's environment: its root, the machine's first process, the serial
 /// console, and a panic that ends the machine at once instead of waiting at the
@@ -245,9 +251,9 @@ pub const Outcome = union(enum) {
 
 /// Runs the program described in `run_path` (host.zig's `describe`) on the machine
 /// and returns its ending, or names why there is none, with the console's last
-/// lines, and fails. `forward` carries the host's input to the `io` port; it starts
+/// lines, and fails. The program has `boot_seconds` to start. `forward` carries the host's input to the `io` port; it starts
 /// once the first process says its ports are open.
-pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8, run_path: []const u8, forward: *const fn (Io, Io.File) void) !Ending {
+pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8, run_path: []const u8, boot_seconds: u32, forward: *const fn (Io, Io.File) void) !Ending {
     const cwd = Io.Dir.cwd();
     const cpus = @min(std.Thread.getCpuCount() catch 1, max_cpus);
     const console_path = try gpa.print("{s}/console", .{run_path});
@@ -272,7 +278,7 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
     var owned_input = machine.child.takeStdin() orelse return error.MachineInput;
     var input: Io.File = undefined;
     owned_input.take(&input);
-    var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path };
+    var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path, .seconds = boot_seconds };
     var threads: Deadline.Threads = .{ .deadline = &deadline };
     // Whatever way out of here: the threads read `deadline`, and stop the machine by its child.
     defer _ = threads.join();
@@ -290,7 +296,7 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
         .ending => |ending| return ending,
         .failed => |err| try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD machine's first process failed: {s}\n", .{err})),
         .panic => |line| try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD kernel panicked: {s}\n", .{line})),
-        .deadline => try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD machine did not start its program within {d} s and was stopped\n", .{boot_deadline_seconds})),
+        .deadline => try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD machine did not start its program within {d} s and was stopped\n", .{boot_seconds})),
         .ended => try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: the FreeBSD machine ended ({any}) without its program's ending or a panic\n", .{term})),
     }
     try stderr.writeStreamingAll(io, try gpa.print("preflight-vm: its console ({s}), last 16 KiB:\n", .{console_path}));
@@ -355,6 +361,8 @@ pub fn linuxSignal(freebsd_signal: u32) ?u32 {
 const Deadline = struct {
     child: *conduit.Child,
     status_path: []const u8,
+    /// How long the machine has to start its program (`bootSeconds`).
+    seconds: u32,
     state: aegis.Atomic(State) = .init(.booting),
 
     const State = enum(u8) {
@@ -396,8 +404,8 @@ const Deadline = struct {
     /// A canceled wait ends the watch, as the machine's end does, and passes to the thread,
     /// which names it.
     fn watch(d: *Deadline, io: Io) Io.Cancelable!void {
-        var tenths: u32 = 0;
-        while (tenths < boot_deadline_seconds * 10) : (tenths += 1) {
+        const expires: Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromSeconds(d.seconds), .clock = .awake });
+        while (Io.Clock.Timestamp.compare(.now(io, .awake), .lt, expires)) {
             if (d.state.load(.acquire) == .done) return;
             var buffer: [256]u8 = undefined;
             // A status not yet written reads as none.
@@ -414,7 +422,7 @@ const Deadline = struct {
         d.child.kill(io, .kill) catch |err| {
             // A machine past its deadline that cannot be stopped leaves the run waiting on it
             // without end: this program ends instead, naming why.
-            std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ boot_deadline_seconds, err });
+            std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ d.seconds, err });
         };
     }
 
@@ -447,7 +455,7 @@ test "a run's end waits for each thread that reads its deadline, and for no inpu
     };
     // Ended while it boots: the input's thread has returned once the run is over.
     for ([_]Deadline.State{ .booting, .fired }) |state| {
-        var deadline: Deadline = .{ .child = undefined, .status_path = "", .state = .init(state) };
+        var deadline: Deadline = .{ .child = undefined, .status_path = "", .seconds = 0, .state = .init(state) };
         var threads: Deadline.Threads = .{ .deadline = &deadline };
         threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.none });
         try std.testing.expectEqual(state == .fired, threads.join());
@@ -456,7 +464,7 @@ test "a run's end waits for each thread that reads its deadline, and for no inpu
         try std.testing.expectEqual(state == .fired, threads.join());
     }
     // Forwarding: the run ends with the input still open, and its thread reads the state no more.
-    var deadline: Deadline = .{ .child = undefined, .status_path = "", .state = .init(.started) };
+    var deadline: Deadline = .{ .child = undefined, .status_path = "", .seconds = 0, .state = .init(.started) };
     var threads: Deadline.Threads = .{ .deadline = &deadline };
     threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.held });
     Input.forwarded.waitUncancelable(io);
@@ -495,6 +503,13 @@ test "a layer's members go into the root image as written: a hard link shares it
     try with_device.add(.{ .entry = .{ .kind = .character_device, .name = "dev/null", .mode = 0o666, .uid = 0, .gid = 0 } }, "");
     try with_device.finish();
     try std.testing.expectError(error.OciLayerMember, addLayer(a, &root, devices.written()));
+}
+
+test "a machine whose program Zig's build waits a minute for is stopped before that; another has three" {
+    const build_waits_seconds = 60;
+    try std.testing.expect(bootSeconds(&.{ "--cache-dir=.zig-cache", "--seed=0x1", "--listen=-" }) < build_waits_seconds);
+    try std.testing.expectEqual(180, bootSeconds(&.{ "change", "--listen" }));
+    try std.testing.expectEqual(180, bootSeconds(&.{}));
 }
 
 test "a run's ending is named from its status, a failure, a panic on the console, or the deadline" {

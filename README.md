@@ -667,7 +667,8 @@ directory when the program ends, and the run fails naming what could not be (a F
 out of it, a name or a size the share refuses). The machine checks, before the program
 starts, that each scratch is a mount of its own that names itself, and stops otherwise,
 saying which. The machine stops a boot
-that has not started the program in 180 seconds; a run that ends without the
+that has not started the program in 180 seconds, or in 50 where the program is a test binary
+the build serves, which Zig waits a minute for; a run that ends without the
 program's ending (a panic, the deadline, QEMU ending) keeps its directory, console
 among it, under `.zig-cache/tmp`, and writes the console's last lines to the build's
 output. The nightly tier's FreeBSD job runs every package's Debug suite this way, so a

@@ -411,10 +411,10 @@ fn copyBack(io: Io, host: Io.Dir, split: *const Splits) !void {
     }
 }
 
-/// Copies `entry` of `from` to `to`, `depth` directories below the split directory.
-fn carry(io: Io, from: Io.Dir, to: Io.Dir, entry: Io.Dir.Entry, depth: usize) !void {
-    const name = entry.name;
-    switch (try tree.kindOf(io, from, entry)) {
+/// Copies `item` of `from` to `to`, `depth` directories below the split directory.
+fn carry(io: Io, from: Io.Dir, to: Io.Dir, item: Io.Dir.Entry, depth: usize) !void {
+    const name = item.name;
+    switch (try tree.kindOf(io, from, item)) {
         .file => try from.copyFile(name, to, name, io, .{}),
         .directory => {
             to.createDir(io, name, .default_dir) catch |err| switch (err) {

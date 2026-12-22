@@ -1682,6 +1682,14 @@ test "an extra check's build takes the preflight the lint's was given, and compi
     try std.testing.expect(std.mem.find(u8, held.stderr, " build holds-preflight: ") != null);
 }
 
+/// A target one system alone builds (`built_on`), which is not this one, and what
+/// ci/workflow.json says of it.
+const elsewhere = if (builtin.target.os.tag == .macos and builtin.target.cpu.arch == .x86_64) "aarch64-macos" else "x86_64-macos";
+const elsewhere_config = "\"systems\": [\"x86_64-linux\", \"aarch64-macos\", \"x86_64-windows\", \"x86_64-macos\"], \"targets\": [{\"target\": \"" ++ elsewhere ++ "\", \"built_on\": \"" ++ elsewhere ++ "\", \"args\": [\"-Dalone=true\"]}]";
+/// A build that cannot be configured for it here, as one that needs that system's SDK cannot.
+const refused_said = "configured where its system is not";
+const refused_elsewhere = "    if (std.mem.startsWith(u8, target.result.zigTriple(b.allocator) catch @panic(\"OOM\"), \"" ++ elsewhere ++ "\")) @panic(\"" ++ refused_said ++ "\");\n";
+
 test "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, an option it does not declare, and one it takes once given twice" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1696,10 +1704,15 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{", "    b.step(\"refused\", \"A step the build refuses\").dependOn(&b.addFail(\"refused: the properties are not written with shakedown\").step);\n    preflight.addCi(b, b, .{") });
     // And options no build declares: one every suite job takes, one a job of the package's own
     // takes (an option the build dropped, its legs left passing it, as strand's `-Dschema`).
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\", \"-Dci-lint=true\", \"-Dci-lint=false\"]}, {\"name\": \"sizes\", \"step\": \"chek-sizes\", \"tiers\": [\"release\"], \"within\": \"documented snippets\"}]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{" ++ elsewhere_config ++ ", \"build_args\": [\"-Ddropped=true\"], \"jobs\": [{\"name\": \"refusing\", \"step\": \"refused\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"]}, {\"name\": \"stepless\", \"step\": \"gone\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"nightly\"]}, {\"name\": \"legacy\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"release\"], \"args\": [\"-Dschema=true\", \"-Dci-lint=true\", \"-Dci-lint=false\"]}, {\"name\": \"sizes\", \"step\": \"chek-sizes\", \"tiers\": [\"release\"], \"within\": \"documented snippets\"}]}\n" });
+    // A target this system does not build: its options are read, its build is not configured.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", refused_elsewhere ++ "    preflight.addCi(b, b, .{");
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, refused_said) == null);
     for ([_][]const u8{
+        "lint: " ++ elsewhere ++ " is built on " ++ elsewhere ++ " alone",
+        "passes -Dalone=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's target " ++ elsewhere ++ "'s args",
         "builds `refused`, which the build refuses: refused: the properties are not written with shakedown",
         "lint: the ci tier's job `refusing",
         "lint: the nightly tier's job `stepless",
@@ -2561,8 +2574,13 @@ test "check compiles the tests for every target of the ci tier, where a test beh
         \\}
         \\
     });
+    // One another system alone builds is named, and not configured.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{" ++ elsewhere_config ++ "}\n" });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", refused_elsewhere ++ "    preflight.addCi(b, b, .{");
     const result = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false" });
     try std.testing.expect(!command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "targets: " ++ elsewhere ++ " is built on " ++ elsewhere ++ " alone") != null);
+    try std.testing.expect(std.mem.find(u8, result.stderr, refused_said) == null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "a body only Windows compiles") != null);
     try std.testing.expect(std.mem.find(u8, result.stderr, "x86_64-windows") != null);
 }

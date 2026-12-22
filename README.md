@@ -1300,7 +1300,17 @@ package from the root's dependency at build time, as `addConsumerCheck` does, an
 Targets are strings or objects with `target`, optional `cpu`, and optional
 `args` (an array of `-D` feature flags). A triple may have several entries, each with a CPU
 or `args` of its own: every one is checked and linked, and a job names those after the first by
-their place (`x86_64-linux-musl#2`). `build_args` supplies flags to every
+their place (`x86_64-linux-musl#2`). An entry that one system alone can build, as only it holds
+what the build needs, names that system in `built_on`
+(`{"target": "x86_64-windows-msvc", "built_on": "x86_64-windows"}`, whose C needs the Windows
+SDK), one of `systems`' names with a hosted runner. Its suite runs there, Debug in the ci tier (in
+the nightly where `nightly_suites` names that runner) and ReleaseSafe in the nightly, unless the
+runner cannot run it, and the Debug suite's first job links its benchmarks and helpers. The
+release tier checks it there, in Debug and in ReleaseSmall, within that system's first suite job,
+or in a job of its own where the tier has none there; it links there too a target whose suite no
+runner runs.
+Elsewhere the cross job leaves it out, and the lint and `zig build check` pass over it by name.
+Any other key of an entry than `target`, `cpu`, `args` and `built_on` is refused. `build_args` supplies flags to every
 host and target, but for an option the job's own flags give (a target's `args`, a configuration's
 `options`, `suite_args`), whose value takes its place; target/CPU configuration belongs in its explicit fields.
 For example:

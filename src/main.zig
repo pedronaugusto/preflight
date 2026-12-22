@@ -263,6 +263,12 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         if (query.os_tag != .macos) continue;
+        // One that a single system builds is configured on no other, and needs what that one
+        // alone holds: a Mac's own, its SDK.
+        if (checks.matrix.builtOn(target) != null) {
+            try linking.append(c.a, .{ .string = name });
+            continue;
+        }
         const snapshot = try facts.read(gate, c.zig, options);
         if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, .{ .string = name });
     };
@@ -496,6 +502,10 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             c.fail("lint: a target in ci/workflow.json names no target ({t}), so its build's modules are not mapped", .{err});
             continue;
         };
+        if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) {
+            c.progress("lint: {s} is built on {s} alone, so its build is not configured on this host, nor its modules read\n", .{ name, system.name });
+            continue;
+        };
         const options = try std.mem.concat(a, []const u8, &.{ args.build_option, &.{try a.print("-Dtarget={s}", .{name})} });
         const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| {
             c.fail("lint: the build for {s} could not be configured ({t}), so its modules are not mapped", .{ name, err });
@@ -623,6 +633,8 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
                 c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
             }
         }
+        // One system alone configures it (`built_on`): elsewhere its options are all that is read.
+        if (try checks.matrix.soleTarget(c.a, workflow, each.args)) |target| if (!runsHere(checks.matrix.builtOn(target).?.runner)) continue; // safe: soleTarget gives one built on one system
         // A job's CPU is its runner's, which this machine may be another architecture than.
         const options = try checks.matrix.optionsOn(c.a, declared.items, job.os, builtin.target.cpu.arch);
         try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), each.step);
@@ -1620,7 +1632,14 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         return error.CheckFailed;
     };
     const targets = try checks.matrix.fastTargets(c.a, config);
-    for (targets, 0..) |target, index| try compileTarget(c, log, config, .{ .label = try checks.matrix.targetLabel(c.a, targets, index), .target = target }, jobs);
+    for (targets, 0..) |target, index| {
+        const label = try checks.matrix.targetLabel(c.a, targets, index);
+        if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) {
+            c.progress("targets: {s} is built on {s} alone, and not compiled on this host\n", .{ label, system.name });
+            continue;
+        };
+        try compileTarget(c, log, config, .{ .label = label, .target = target }, jobs);
+    }
 }
 
 /// What each option value's compile builds with beside its value: the package's `build_args`.

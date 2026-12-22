@@ -6,8 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `ci/workflow.json`: a key of a `targets` entry that is none of `target`, `cpu`, `args` and `built_on` is refused by name. It was read past.
+
 ### Added
 
+- A `targets` entry names the one system that can build it: `{"target": "x86_64-windows-msvc", "built_on": "x86_64-windows"}`. Its suite runs there, Debug in the ci tier and ReleaseSafe in the nightly, the release tier checks it there within a job that system already has, and no other system configures it.
 - The counts of tests per root name each test that skipped itself, in the gate's output, a hosted job's log and its summary; a replayed run names them too. A run gave their number alone.
 
 ### Fixed

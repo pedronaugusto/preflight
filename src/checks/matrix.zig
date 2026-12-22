@@ -1480,11 +1480,15 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
         return error.InvalidSystems;
     }
     switch (tier) {
-        .ci => try ciJobs(a, config, out, .ci),
+        .ci => {
+            try ciJobs(a, config, out, .ci);
+            try ownTargetJobs(a, config, out, .ci);
+        },
         .release => {
             try ciJobs(a, config, out, .release);
             try releaseSuites(a, config, out, .release);
             try linkJobs(a, config, out);
+            try checkSoleTargets(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .release);
         },
         .nightly => {
@@ -1506,7 +1510,7 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // The Intel Mac's suite, as the ARM runners': an extra runner's, in the nightly
             // tier, for the package that declares the system.
             if (supports(config, intel_mac_name)) try hostJobs(a, config, out, .nightly, intel_mac_host, intel_mac_name, &.{suiteMode(intel_mac_host, .nightly)});
-            try ownTargetJobs(a, config, out);
+            try ownTargetJobs(a, config, out, .nightly);
             if (supports(config, emulated_host_name)) try emulatedJobs(a, config, out);
             if (supports(config, freebsd_host_name)) try freebsdJobs(a, config, out);
             if (profiled) try hardenedJobs(a, config, out, .nightly);
@@ -2424,7 +2428,8 @@ fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)
 }
 
 /// The hosted runners by the system and architecture each one is, and its `shards` key.
-const runners = [_]struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, host: []const u8, name: []const u8 }{
+const Runner = struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, host: []const u8, name: []const u8 };
+const runners = [_]Runner{
     .{ .os = .linux, .arch = .x86_64, .host = hosts[0], .name = host_names[0] },
     .{ .os = .macos, .arch = .aarch64, .host = hosts[1], .name = host_names[1] },
     .{ .os = .windows, .arch = .x86_64, .host = hosts[2], .name = host_names[2] },
@@ -2535,35 +2540,91 @@ test "a hosted runner's label names its system and CPU, so an x86_64 runner is n
     try std.testing.expectEqual(null, runnerSystem("self-hosted"));
 }
 
-/// The Debug suite of each configured target a hosted runner executes as it is, but whose
+/// The suite of each configured target a hosted runner executes as it is, but whose
 /// ABI is not the runner's own: msvc on the Windows runners, musl on the Linux ones. Built
 /// and run there (`-Dtarget`), in the runner's shards, so a target a package ships on is a
 /// suite's evidence, not only a link's. The runner's own ABI (gnu, and macOS's one) is its
-/// test jobs'. The nightly tier's, as the ARM runners are.
-fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+/// test jobs'. Any host compiles such a target, so its Debug suite is the nightly tier's, as the
+/// ARM runners' are. One that a single system builds (`builtOn`) has no other compile before a
+/// release: its suites are that system's, Debug in the ci tier (the nightly's where the runner's
+/// own is, `nightly_suites`) and ReleaseSafe in the nightly. The Debug suite's first job then links
+/// the target's benchmarks and helpers, its tests' objects made already.
+fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const targets = try src.items(src.get(config, "targets"));
     for (targets, 0..) |target, index| {
-        const name = try targetName(target);
-        const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
-        const abi = query.abi orelse continue;
-        const runner = for (runners) |runner| {
-            if (query.os_tag == runner.os and query.cpu_arch == runner.arch) break runner;
-        } else continue;
+        const runner = (try ownRunner(target)) orelse continue;
         // A target of a system the package does not run on is compiled (the cross job), not run.
         if (!supports(config, runner.name)) continue;
-        if (runner.os == .macos or abi == .gnu) continue;
-        var options: std.Io.Writer.Allocating = .init(a);
-        defer options.deinit();
-        for (try crossOptions(a, config, target)) |arg| try options.writer.print(" {s}", .{arg});
-        const suite = try a.print("test ({s} on {s}, Debug)", .{ try targetLabel(a, targets, index), runner.host });
-        const base: Job = .{
-            .os = runner.host,
-            .name = suite,
-            .args = try a.print("-Doptimize=debug{s}", .{options.written()}),
-            .setup = true,
-            .target = name,
+        const sole = builtOn(target) != null;
+        const late = inNightly(config, runner.name);
+        for ([_]Mode{ .debug, .safe }) |mode| {
+            const planned: Tier = if (mode == .debug and sole and !late) .ci else .nightly;
+            if (planned != tier or (mode == .safe and !sole)) continue;
+            var options: std.Io.Writer.Allocating = .init(a);
+            defer options.deinit();
+            for (try crossOptions(a, config, target)) |arg| try options.writer.print(" {s}", .{arg});
+            const suite = try a.print("test ({s} on {s}, {s})", .{ try targetLabel(a, targets, index), runner.host, title(mode) });
+            const base: Job = .{
+                .os = runner.host,
+                .name = suite,
+                .args = try a.print("-Doptimize={t}{s}", .{ mode, options.written() }),
+                .setup = true,
+                .target = try targetName(target),
+            };
+            const first = out.items.len;
+            try suiteJobs(a, config, out, tier, base, suite, runner.name, mode);
+            if (sole and mode == .debug) out.items[first].then = try std.mem.concat(a, Job.Folded, &.{ out.items[first].then orelse &.{}, &.{.{ .directory = "", .step = "ci-link", .args = base.args, .setup = false }} });
+        }
+    }
+}
+
+/// The hosted runner that runs `target`'s suite in jobs of the target's own (`ownTargetJobs`):
+/// one that executes it as it is, on an ABI not the runner's own, or, for one a single system
+/// builds, that system's where it executes it, on any ABI: the runner's own jobs pass none of the
+/// entry's options. Null where there is none.
+fn ownRunner(target: src.Value) !?Runner {
+    const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
+    const sole = builtOn(target);
+    if (sole == null and (query.abi orelse .gnu) == .gnu) return null;
+    for (runners) |runner| if (query.os_tag == runner.os and query.cpu_arch == runner.arch) {
+        if (sole) |system| return if (std.mem.eql(u8, system.runner, runner.host)) runner else null;
+        return if (runner.os == .macos) null else runner;
+    };
+    return null;
+}
+
+/// The release tier's check and link of each target one system alone builds (`builtOn`), which
+/// the cross job and the links leave out: run within that system's first test job, after its
+/// suite, or in a job of their own where the tier has none there (the ARM runners', the Intel
+/// Mac's). The checks, in Debug and in ReleaseSmall as the cross job's, are Zig's analysis alone,
+/// which reaches each public module's whole API. The link, which compiles the target's tests and
+/// its C and assembly sources in Debug, is here for a target no runner runs the suite of: the
+/// Debug suite of any other links on that commit in the ci tier or the nightly, both of which a
+/// tag needs (`ownTargetJobs`).
+fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayList(Job)) !void {
+    const targets = try src.items(src.get(config, "targets"));
+    for (targets, 0..) |target, index| {
+        const system = builtOn(target) orelse continue;
+        const options = try std.mem.join(a, " ", try crossOptions(a, config, target));
+        const all = [_]Job.Folded{
+            .{ .directory = "", .step = "ci-link", .args = options, .setup = false },
+            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=debug", .{options}), .setup = false },
+            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=small", .{options}), .setup = false },
         };
-        try suiteJobs(a, config, out, .nightly, base, suite, runner.name, .debug);
+        const runs = try ownRunner(target) != null;
+        const steps: []const Job.Folded = if (runs) all[1..] else &all;
+        for (jobs.items) |*job| {
+            if (!std.mem.eql(u8, job.os, system.runner) or !std.mem.eql(u8, job.step, "ci-test") or job.operation != .execute) continue;
+            job.then = try std.mem.concat(a, Job.Folded, &.{ job.then orelse &.{}, steps });
+            break;
+        } else try jobs.append(a, single(.release, .{
+            .os = system.runner,
+            .name = try a.print("{s} {s}", .{ if (runs) "check" else "check and link", try targetLabel(a, targets, index) }),
+            .step = steps[0].step,
+            .args = steps[0].args,
+            .setup = true,
+            .then = try a.dupe(Job.Folded, steps[1..]),
+        }));
     }
 }
 
@@ -2612,6 +2673,74 @@ fn snippetsJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !Job {
     return job;
 }
 
+/// The key of a `targets` entry that names the one system that builds it.
+pub const built_on_key = "built_on";
+
+/// The system that alone builds `target` (`built_on`, a name of `systems` a hosted runner is), as
+/// only it holds what the build needs: x86_64-windows-msvc's C needs the Windows SDK. Null for a
+/// target any host builds. The cross job, `zig build check` and the lint leave such a target out
+/// on another system; its suite runs on its own (`ownTargetJobs`), and the release tier checks
+/// and links it there (`checkSoleTargets`).
+pub fn builtOn(target: src.Value) ?System {
+    const named = src.get(target, built_on_key);
+    if (named != .string) return null;
+    return for (systems) |system| {
+        if (std.mem.eql(u8, system.name, named.string) and runnerSystem(system.runner) != null) break system;
+    } else null;
+}
+
+/// The entry of `targets` a step given `args` builds for, where one system alone builds it
+/// (`builtOn`), or null. Of several entries of its triple, the step's is the one whose options
+/// (`crossOptions`) it lacks the fewest of and, of those, has the most of.
+pub fn soleTarget(a: std.mem.Allocator, config: src.Value, args: []const u8) !?src.Value {
+    var found: ?struct { target: src.Value, lacks: usize, has: usize } = null;
+    for (try src.items(src.get(config, "targets"))) |target| {
+        if (!hasWord(args, try a.print("-Dtarget={s}", .{try targetName(target)}))) continue;
+        var lacks: usize = 0;
+        var has: usize = 0;
+        for (try crossOptions(a, config, target)) |option| if (hasWord(args, option)) {
+            has += 1;
+        } else {
+            lacks += 1;
+        };
+        if (found) |best| if (lacks > best.lacks or (lacks == best.lacks and has <= best.has)) continue;
+        found = .{ .target = target, .lacks = lacks, .has = has };
+    }
+    const best = found orelse return null;
+    return if (builtOn(best.target) != null) best.target else null;
+}
+
+/// Whether `option` is one of the words of `args`.
+fn hasWord(args: []const u8, option: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, args, " \t");
+    while (words.next()) |word| if (std.mem.eql(u8, word, option)) return true;
+    return false;
+}
+
+/// Refuses a key of a `targets` entry that is none of its own, and a `built_on` that names no
+/// hosted runner's system or one the package does not run on.
+fn validTarget(a: std.mem.Allocator, config: src.Value, target: src.Value) !void {
+    if (target != .object) return;
+    const name = try targetName(target);
+    for (target.object) |member| for ([_][]const u8{ "target", "cpu", "args", built_on_key }) |known| {
+        if (std.mem.eql(u8, member.key, known)) break;
+    } else {
+        problem = try a.print("targets: {s}: `{s}` is no key of a target: target, cpu, args or built_on", .{ name, member.key });
+        return error.InvalidCrossTarget;
+    };
+    const given = src.get(target, built_on_key);
+    if (given == .null_value) return;
+    const system = builtOn(target) orelse {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (systems) |each| if (runnerSystem(each.runner) != null) try names.append(a, each.name);
+        problem = try a.print("targets: {s}: built_on names the one system that builds it, one of {s}", .{ name, try std.mem.join(a, ", ", names.items) });
+        return error.InvalidCrossTarget;
+    };
+    if (supports(config, system.leg)) return;
+    problem = try a.print("targets: {s}: built_on names {s}, which `systems` leaves out, so no job would build it", .{ name, system.name });
+    return error.InvalidCrossTarget;
+}
+
 /// The target a `targets` entry names: a triple, or an object's `target`.
 pub fn targetName(target: src.Value) src.TypeError![]const u8 {
     return if (target == .string) target.string else try src.string(src.get(target, "target"), "");
@@ -2658,15 +2787,20 @@ pub fn labelledTarget(a: std.mem.Allocator, targets: []const src.Value, label: [
 fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
     const all = try src.items(src.get(config, "targets"));
     if (tier != .release or all.len == 0) return;
+    // The targets Linux builds: one that a single system does is checked there (`checkSoleTargets`).
+    var crossed: usize = 0;
+    for (all) |target| crossed += @intFromBool(builtOn(target) == null);
+    if (crossed == 0) return;
     const count = try shardsOf(a, config, cross_name, null);
-    if (count > all.len) {
-        problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, all.len });
+    if (count > crossed) {
+        problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, crossed });
         return error.InvalidShardCount;
     }
     const Target = struct { name: []const u8, builds_object: bool, weight: usize, share: usize = 0 };
-    const targets = try a.alloc(Target, all.len);
+    var targets: std.ArrayList(Target) = .empty;
     var arches: std.ArrayList(std.Target.Cpu.Arch) = .empty;
-    for (all, targets, 0..) |target, *into, index| {
+    for (all, 0..) |target, index| {
+        if (builtOn(target) != null) continue;
         const name = try targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         const builds_object = if (query.cpu_arch) |arch| builds: {
@@ -2674,10 +2808,10 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
             try arches.append(a, arch);
             break :builds true;
         } else false;
-        into.* = .{ .name = try targetLabel(a, all, index), .builds_object = builds_object, .weight = crossWeight(builds_object) };
+        try targets.append(a, .{ .name = try targetLabel(a, all, index), .builds_object = builds_object, .weight = crossWeight(builds_object) });
     }
     // The heaviest first, equals in the configuration's order.
-    const order = try a.alloc(usize, targets.len);
+    const order = try a.alloc(usize, targets.items.len);
     for (order, 0..) |*slot, index| slot.* = index;
     const Heavier = struct {
         fn first(of: []const Target, x: usize, y: usize) bool {
@@ -2685,18 +2819,18 @@ fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), 
             return x < y;
         }
     };
-    std.mem.sort(usize, order, targets, Heavier.first);
+    std.mem.sort(usize, order, targets.items, Heavier.first);
     const weights = try a.alloc(usize, count);
     @memset(weights, 0);
     for (order) |index| {
         const lightest = std.mem.findMin(usize, weights);
-        targets[index].share = lightest;
-        weights[lightest] += targets[index].weight;
+        targets.items[index].share = lightest;
+        weights[lightest] += targets.items[index].weight;
     }
     for (0..count) |share| {
         var names: std.ArrayList(u8) = .empty;
         var built: std.ArrayList(u8) = .empty;
-        for (targets) |target| if (target.share == share) {
+        for (targets.items) |target| if (target.share == share) {
             if (names.items.len > 0) try names.append(a, ' ');
             try names.appendSlice(a, target.name);
             if (target.builds_object) {
@@ -2774,7 +2908,8 @@ pub fn crossShares(cores: u32, memory: ?u64, builds: usize) struct { at_once: u3
 }
 
 /// The targets a cross-compile job may name: the configured ones, and
-/// the macOS and Windows targets, which `zig build check` compiles on any host.
+/// the macOS and Windows targets, which `zig build check` compiles on any host; one that a single
+/// system builds (`builtOn`) it leaves out on another.
 pub fn fastTargets(a: std.mem.Allocator, config: src.Value) ![]src.Value {
     try validate(a, config);
     var targets: std.ArrayList(src.Value) = .empty;
@@ -2821,7 +2956,10 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     try validSystems(a, config);
     const targets = src.get(config, "targets");
     if (targets != .null_value and targets != .array) return error.InvalidCrossTargets;
-    for (try src.items(targets)) |target| _ = try crossOptions(a, config, target);
+    for (try src.items(targets)) |target| {
+        _ = try crossOptions(a, config, target);
+        try validTarget(a, config, target);
+    }
     _ = try validatedArgs(a, src.get(config, "build_args"));
     try validSuiteArgs(a, config);
     try validNightlySuites(a, config);
@@ -2937,6 +3075,8 @@ fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !
     var framework = false;
     const targets = try src.items(src.get(config, "targets"));
     for (targets, 0..) |target, index| {
+        // One system's alone is linked there (`checkSoleTargets`).
+        if (builtOn(target) != null) continue;
         const name = try targetName(target);
         _ = try crossOptions(a, config, target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
@@ -4741,7 +4881,7 @@ test "a configured target a runner executes, on an ABI not its own, runs its Deb
         \\"links_in_one_job":["macos","windows"]}
     );
     var planned: std.ArrayList(Job) = .empty;
-    try ownTargetJobs(a, config, &planned);
+    try ownTargetJobs(a, config, &planned, .nightly);
     const jobs = planned.items;
     var suites: std.ArrayList([]const u8) = .empty;
     for (jobs) |job| if (job.target) |target| {
@@ -4763,6 +4903,124 @@ test "a configured target a runner executes, on an ABI not its own, runs its Deb
     for (try plan(a, config, .ci)) |job| try std.testing.expect(job.target == null);
     for (try plan(a, config, .release)) |job| try std.testing.expect(job.target == null);
     try std.testing.expect(std.mem.find(u8, try include(a, &.{.{ .os = hosts[0], .name = "x", .zig = "0.17.0" }}), "\"target\"") == null);
+}
+
+test "a target one system alone builds runs its suite there, Debug in the ci tier and ReleaseSafe in the nightly, and is checked there in the release tier, in no Linux job and in no job more" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const without = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\"]}");
+    const config = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\",\"args\":[\"-Dsdk=true\"]}]}");
+    const flag = "-Dtarget=x86_64-windows-msvc";
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const jobs = try plan(a, config, tier);
+        const suite: ?[]const u8 = switch (tier) {
+            .ci => "test (x86_64-windows-msvc on windows-latest, Debug)",
+            .nightly => "test (x86_64-windows-msvc on windows-latest, ReleaseSafe)",
+            .release, .fuzz => null,
+        };
+        var suites: usize = 0;
+        var steps: usize = 0;
+        var links: usize = 0;
+        for (jobs) |job| {
+            errdefer std.debug.print("{t}: {s}: {s}\n", .{ tier, job.name, job.args });
+            try std.testing.expect(std.mem.find(u8, job.targets, "msvc") == null);
+            if (job.target) |target| {
+                try std.testing.expectEqualStrings("x86_64-windows-msvc", target);
+                try std.testing.expectEqualStrings(suite.?, baseName(job.name));
+                try std.testing.expectEqualStrings("ci-test", job.step);
+                try std.testing.expect(std.mem.endsWith(u8, job.args, flag ++ " -Dfeature=true -Dsdk=true"));
+                suites += 1;
+            }
+            for (job.then orelse &.{}) |each| if (std.mem.find(u8, each.args, flag) != null) {
+                if (tier == .ci) {
+                    try std.testing.expectEqualStrings(suite.?, job.name);
+                    try std.testing.expectEqualStrings("ci-link", each.step);
+                    try std.testing.expectEqualStrings(job.args, each.args);
+                    links += 1;
+                    continue;
+                }
+                try std.testing.expectEqualStrings("test (windows-latest, ReleaseSafe) shard 1/2", job.name);
+                try std.testing.expect(std.mem.find(u8, each.args, "-Dfeature=true -Dsdk=true") != null);
+                try std.testing.expectEqualStrings("ci-check", each.step);
+                steps += 1;
+            };
+            if (job.target != null or std.mem.find(u8, job.args, flag) != null) try std.testing.expectEqualStrings(hosts[2], job.os);
+        }
+        // The nightly's ReleaseSafe suite takes the runner's shards of that mode.
+        try std.testing.expectEqual(@as(usize, switch (tier) {
+            .ci => 1,
+            .nightly => 2,
+            .release, .fuzz => 0,
+        }), suites);
+        // The check in Debug and in ReleaseSmall, the link being the Debug suite's.
+        try std.testing.expectEqual(@as(usize, if (tier == .release) 2 else 0), steps);
+        try std.testing.expectEqual(@as(usize, @intFromBool(tier == .ci)), links);
+        try std.testing.expectEqual((try plan(a, without, tier)).len + suites, jobs.len);
+    }
+    // Where the runner's own Debug suite is the nightly's, so is the target's.
+    const late = try parseJson(a, "{\"nightly_suites\":[\"windows\"],\"targets\":[{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\"}]}");
+    for (try plan(a, late, .ci)) |job| try std.testing.expect(job.target == null);
+    var modes: usize = 0;
+    for (try plan(a, late, .nightly)) |job| modes += @intFromBool(job.target != null);
+    try std.testing.expectEqual(@as(usize, 2), modes);
+    // A target its system builds and cannot run is checked and linked alone, on a runner with no
+    // suite in the tier in a job of its own; with no other target, there is no cross job.
+    for ([_]struct { target: []const u8, system: []const u8, job: []const u8 }{
+        .{ .target = "aarch64-windows-msvc", .system = "x86_64-windows", .job = "test (windows-latest, ReleaseSafe)" },
+        .{ .target = "x86_64-windows-msvc", .system = "aarch64-windows", .job = "check and link x86_64-windows-msvc" },
+    }) |case| {
+        const only = try parseJson(a, try a.print("{{\"targets\":[{{\"target\":\"{s}\",\"built_on\":\"{s}\"}}]}}", .{ case.target, case.system }));
+        for ([_]Tier{ .ci, .nightly }) |tier| for (try plan(a, only, tier)) |job| try std.testing.expect(job.target == null);
+        var found = false;
+        for (try plan(a, only, .release)) |job| {
+            try std.testing.expect(job.operation != .objects and job.operation != .link);
+            if (!std.mem.eql(u8, job.name, case.job)) continue;
+            found = true;
+            const linked = if (std.mem.eql(u8, job.step, "ci-link")) job.args else job.then.?[0].args;
+            try std.testing.expect(std.mem.find(u8, linked, try a.print("-Dtarget={s}", .{case.target})) != null);
+        }
+        try std.testing.expect(found);
+    }
+    // The entry a step builds for, by its options.
+    try std.testing.expect(try soleTarget(a, config, "-Doptimize=debug " ++ flag) != null);
+    try std.testing.expect(try soleTarget(a, config, "-Dtarget=x86_64-windows-gnu") == null);
+    const twice = try parseJson(a, "{\"targets\":[\"x86_64-windows-msvc\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\",\"args\":[\"-Dsdk=true\"]}]}");
+    try std.testing.expect(try soleTarget(a, twice, "-Dci-lint=false " ++ flag) == null);
+    try std.testing.expect(try soleTarget(a, twice, "-Dci-lint=false " ++ flag ++ " -Dsdk=true") != null);
+    // On its runner's own ABI too, its suite is its own: no other job passes its options.
+    for ([_][3][]const u8{
+        .{ "x86_64-windows-gnu", "x86_64-windows", "windows-latest" },
+        .{ "x86_64-linux", "x86_64-linux", "ubuntu-latest" },
+        .{ "aarch64-macos", "aarch64-macos", "macos-latest" },
+    }) |own| {
+        const only = try parseJson(a, try a.print("{{\"targets\":[{{\"target\":\"{s}\",\"built_on\":\"{s}\",\"args\":[\"-Dsdk=true\"]}}]}}", .{ own[0], own[1] }));
+        for ([_]struct { Tier, []const u8 }{ .{ .ci, "Debug" }, .{ .nightly, "ReleaseSafe" } }) |each| {
+            const suite = try a.print("test ({s} on {s}, {s})", .{ own[0], own[2], each[1] });
+            const jobs = try plan(a, only, each[0]);
+            errdefer for (jobs) |job| std.debug.print("{s}\n", .{job.name});
+            try std.testing.expectEqual(@as(usize, 1), jobsNamed(jobs, suite));
+            for (jobs) |job| if (std.mem.eql(u8, job.name, suite)) try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dsdk=true"));
+        }
+    }
+    // Checked in a job of its own where its suite links elsewhere, it is named for the checks.
+    const arm = try plan(a, try parseJson(a, "{\"targets\":[{\"target\":\"aarch64-windows-msvc\",\"built_on\":\"aarch64-windows\"}]}"), .release);
+    const check = for (arm) |job| {
+        if (std.mem.eql(u8, job.name, "check aarch64-windows-msvc")) break job;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("ci-check", check.step);
+    try std.testing.expectEqual(@as(usize, 1), check.then.?.len);
+    // Refused by name: a system no hosted runner is, one the package leaves out, a key of no target.
+    for ([_]struct { config: []const u8, said: []const u8 }{
+        .{ .config = "{\"targets\":[{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"windows\"}]}", .said = "targets: x86_64-windows-msvc: built_on names the one system that builds it, one of x86_64-linux, " },
+        .{ .config = "{\"targets\":[{\"target\":\"x86_64-freebsd\",\"built_on\":\"x86_64-freebsd\"}]}", .said = "targets: x86_64-freebsd: built_on names the one system" },
+        .{ .config = "{\"systems\":[\"x86_64-linux\"],\"targets\":[{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\"}]}", .said = "targets: x86_64-windows-msvc: built_on names x86_64-windows, which `systems` leaves out" },
+        .{ .config = "{\"targets\":[{\"target\":\"x86_64-windows-msvc\",\"builton\":\"x86_64-windows\"}]}", .said = "targets: x86_64-windows-msvc: `builton` is no key of a target" },
+    }) |case| {
+        problem = "";
+        try std.testing.expectError(error.InvalidCrossTarget, plan(a, try parseJson(a, case.config), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, case.said));
+    }
 }
 
 test "owner SDK link jobs retain configured targets CPUs and feature arguments" {

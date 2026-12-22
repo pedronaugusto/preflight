@@ -113,8 +113,10 @@ fn install(c: src.Context, system: System, kind: Kind, packages: []const u8) !In
     // apt knows the package by name only after its index is read.
     const listed = kind == .riscv64 and succeeded(try system.run(c, "machine: apt looking for qemu-system-riscv", &(apt_cache ++ .{ "show", "qemu-system-riscv" })));
     const package = emulator(kind, listed);
+    // Archives dpkg stopped in the middle of leave packages unconfigured, over which apt installs
+    // nothing unless it may complete them (`--fix-broken`).
     const into = [_][]const u8{ "-o", try c.a.print("Dir::Cache::archives={s}/", .{packages}), "-o", "APT::Keep-Downloaded-Packages=true" };
-    const installed = try system.run(c, try c.a.print("machine: apt installing {s}", .{package}), try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &into, &.{ "install", "-y", "--no-install-recommends", package } }));
+    const installed = try system.run(c, try c.a.print("machine: apt installing {s}", .{package}), try std.mem.concat(c.a, []const u8, &.{ system.as, &apt_get, &into, &.{ "install", "-y", "--fix-broken", "--no-install-recommends", package } }));
     // An index apt could not read in part is a warning of the update's, and the reason here.
     if (!succeeded(installed)) return .{ .refused = try c.a.print("machine: apt could not install {s} from {s} ({s}):\n{s}{s}", .{ package, from, path, updated.stderr, installed.stderr }) };
     return .{ .package = package };

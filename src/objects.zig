@@ -63,11 +63,13 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         projection.shareLibc(module);
         if (!steps.semantic) _ = object.getEmittedBin();
         objects.dependOn(&object.step);
-        if (c_alone or !Projection.libcApplies(module)) continue;
+        if (c_alone or projection.module(module).link_libc == true or !Projection.libcApplies(module)) continue;
         const with_libc = b.addObject(.{ .name = "ci-root-libc", .root_module = libc.module(module) });
+        libc.shareLibc(module);
         if (!steps.semantic) _ = with_libc.getEmittedBin();
         objects.dependOn(&with_libc.step);
     }
+    projection.grantLibc();
     if (steps.semantic) if (steps.tool) |tool| for (package.modules.values()) |module| {
         const file = module.root_source_file orelse continue;
         if (file != .src_path or file.src_path.owner != package) continue;
@@ -103,6 +105,10 @@ const Projection = struct {
     /// The modules whose sources are taken to compile (`takeSources`), and those compiled apart
     /// from each (`sourcesObject`).
     compiled: std.AutoHashMapUnmanaged(*std.Build.Module, std.ArrayList(*std.Build.Module)) = .empty,
+    /// The modules some compile holds without libc, and those one holds without libc++
+    /// (`shareLibc`), of every projection: the first's alone are kept.
+    without_libc: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
+    without_libcpp: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
     steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     modules: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
     sdks: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
@@ -338,15 +344,17 @@ const Projection = struct {
         return !entry.found_existing;
     }
 
-    /// Gives the sources compiled apart from `root`'s modules the libc and libc++ a compile of
-    /// `root` gives them: Zig links each for a whole compile where any module of it, or of a
-    /// library it links, does. The modules' graphs are walked here, since std keeps the one it
-    /// reads (`getGraph`), which an import the package adds later would be missing from.
+    /// Gives `root`'s compile the libc and libc++ the build's own has: Zig links each for a whole
+    /// compile where any module of it, or of a library it links, does, and this graph leaves the
+    /// libraries out. Every other compile that holds `root` has them too, by the same rule, so its
+    /// one copy may say so. A module held by a compile that lacks one is noted for `grantLibc`.
+    /// The modules' graphs are walked here, since std keeps the one it reads (`getGraph`), which
+    /// an import the package adds later would be missing from.
     fn shareLibc(p: *Projection, root: *std.Build.Module) void {
         const held = compiled_roots.reachedBy(p.b, root);
         var linked: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
         for (held) |each| linked.put(p.b.allocator, each, {}) catch @panic("OOM");
-        var libc = false;
+        var libc = p.libc;
         var libcpp = false;
         var at: usize = 0;
         while (at < linked.count()) : (at += 1) {
@@ -357,13 +365,27 @@ const Projection = struct {
                 for (compiled_roots.reachedBy(p.b, link.other_step.root_module)) |other| linked.put(p.b.allocator, other, {}) catch @panic("OOM");
             };
         }
+        const copy = p.module(root);
+        if (libc) copy.link_libc = true;
+        if (libcpp) copy.link_libcpp = true;
+        const holder = p.first orelse p;
         for (held) |each| {
-            const apart = (p.first orelse p).compiled.get(each) orelse continue;
-            for (apart.items) |alone_module| {
-                if (libc) alone_module.link_libc = true;
-                if (libcpp) alone_module.link_libcpp = true;
-            }
+            if (!libc) holder.without_libc.put(p.b.allocator, each, {}) catch @panic("OOM");
+            if (!libcpp) holder.without_libcpp.put(p.b.allocator, each, {}) catch @panic("OOM");
         }
+    }
+
+    /// Links libc, and libc++, in the sources compiled apart from a module where every compile that
+    /// holds the module does (`shareLibc`): they compile once, as the barest of those does. A
+    /// public module is a compile of its own, so C that includes `<stdlib.h>` there fails unless
+    /// the module links libc itself, as it would in a consumer that does not. Called once every
+    /// compile is made.
+    fn grantLibc(p: *Projection) void {
+        var modules = p.compiled.iterator();
+        while (modules.next()) |entry| for (entry.value_ptr.items) |alone_module| {
+            if (!p.without_libc.contains(entry.key_ptr.*)) alone_module.link_libc = true;
+            if (!p.without_libcpp.contains(entry.key_ptr.*)) alone_module.link_libcpp = true;
+        };
     }
 
     fn coff(owner: *const std.Build.Module) bool {
@@ -402,8 +424,8 @@ const Projection = struct {
     }
 
     /// An object of `links`, sources of `owner`, alone: with its flags, include paths and
-    /// macros, and no Zig. `owner` is the projection's copy of `original`, whose compiles give
-    /// it their libc (`shareLibc`).
+    /// macros, and no Zig. `owner` is the projection's copy of `original`, whose compiles decide
+    /// its libc (`grantLibc`).
     fn sourcesObject(p: *Projection, owner: *const std.Build.Module, original: *std.Build.Module, links: []const std.Build.Module.LinkObject) *std.Build.Step.Compile {
         const solo = p.b.allocator.create(std.Build.Module) catch @panic("OOM");
         solo.* = owner.*;

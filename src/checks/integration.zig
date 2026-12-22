@@ -2226,6 +2226,62 @@ test "the semantic check compiles each C source of a target once, in Debug, and 
     try std.testing.expect(std.mem.find(u8, broken.stderr, "broken C") != null);
 }
 
+test "the cross check gives a module's C libc where every compile of the module links it: a public module's own compile does only where the module says so" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const Case = struct { file: []const u8, include: []const u8, flag: []const u8 };
+    for ([_]Case{
+        .{ .file = "heap.c", .include = "stdlib.h", .flag = "link_libc" },
+        .{ .file = "heap.cpp", .include = "cstddef", .flag = "link_libcpp" },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try fixture(a, tmp.dir);
+        // The module's tests link the library, and the module, which a consumer imports, does not.
+        // The C library beside it gets the library from the one it links alone.
+        try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n", try std.mem.concat(a, u8, &.{
+            "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+            "    const inner = b.addModule(\"inner\", .{ .root_source_file = b.path(\"src/inner.zig\"), .target = target, .optimize = optimize });\n",
+            "    inner.addCSourceFile(.{ .file = b.path(\"src/c/",
+            case.file,
+            "\") });\n",
+            "    step.dependOn(&b.addTest(.{ .name = \"inner\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/inner_test.zig\"), .target = target, .optimize = optimize, .",
+            case.flag,
+            " = true, .imports = &.{.{ .name = \"inner\", .module = inner }} }) }).step);\n",
+            "    const base = b.addLibrary(.{ .name = \"base\", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .",
+            case.flag,
+            " = true }) });\n",
+            "    base.root_module.addCSourceFile(.{ .file = b.path(\"src/c/base.c\") });\n",
+            "    const over = b.addLibrary(.{ .name = \"over\", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize }) });\n",
+            "    over.root_module.addCSourceFile(.{ .file = b.path(\"src/c/over_",
+            case.file,
+            "\") });\n",
+            "    over.root_module.linkLibrary(base);\n",
+            "    b.installArtifact(over);\n",
+        }));
+        try tmp.dir.createDirPath(io, "src/c");
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/inner.zig", .data = "pub const size = 1;\n" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/inner_test.zig", .data = "test \"inner\" {\n    _ = @import(\"inner\").size;\n}\n" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/c/base.c", .data = "int base(int x) { return x + 1; }\n" });
+        const source = try a.print("#include <{s}>\nint heap(int x) {{ return x + (int)sizeof(size_t); }}\n", .{case.include});
+        for ([_][]const u8{ "", "over_" }) |prefix| try tmp.dir.writeFile(io, .{ .sub_path = try std.mem.concat(a, u8, &.{ "src/c/", prefix, case.file }), .data = source });
+        for ([_]bool{ false, true }) |says| {
+            if (says) try edit(a, tmp.dir, "build.zig", "    inner.addCSourceFile(", try a.print("    inner.{s} = true;\n    inner.addCSourceFile(", .{case.flag}));
+            for ([_][]const u8{ "x86_64-linux-gnu", "x86_64-windows-gnu" }) |target| {
+                const result = try buildFixture(a, tmp.dir, &.{ "ci-check", try a.print("-Dtarget={s}", .{target}), "-Doptimize=debug", "-Dci-lint=false", "-Dci-semantic=true" });
+                errdefer std.debug.print("{s} {s}, the module {s}:\n{s}\n", .{ target, case.file, if (says) "links it" else "does not", result.stderr });
+                try std.testing.expectEqual(says, command.succeeded(result));
+                // The module's source alone is refused, for the header its tests alone would find.
+                const missing = try a.print("'{s}' file not found", .{case.include});
+                try std.testing.expectEqual(@as(usize, @intFromBool(!says)), std.mem.count(u8, result.stderr, missing));
+                try std.testing.expect(std.mem.find(u8, result.stderr, "over_heap") == null or says);
+            }
+        }
+    }
+}
+
 test "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

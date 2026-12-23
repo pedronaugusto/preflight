@@ -5,6 +5,8 @@ const builtin = @import("builtin");
 const aegis = @import("aegis");
 const conduit = @import("conduit");
 const src = @import("source.zig");
+const held = @import("../held/toolchain.zig");
+const tries = @import("../held/tries.zig");
 const phases = @import("phases.zig");
 const seam = @import("input.zig");
 
@@ -190,7 +192,7 @@ pub fn succeeded(result: seam.Ran) bool {
 /// A wait between attempts, in whole seconds.
 const Wait = aegis.units.Duration(.second, u32);
 
-/// The waits between attempts: 5 s, then 10 s.
+/// The waits between attempts the network did not refuse: 5 s, then 10 s.
 pub const backoff = [_]std.Io.Duration{ Wait.literal("5s").toIoDuration(), Wait.literal("10s").toIoDuration() };
 
 /// How long an attempt of a fetch may make no progress (its tree uses no CPU time) before it is
@@ -207,18 +209,28 @@ const stall_wait = Wait.literal("60s");
 pub const net_stall = net_stall_wait.toIoDuration();
 const net_stall_wait = Wait.literal("30s");
 
-/// Runs `argv` up to three times, waiting `backoff` on `c.io` between attempts, for a fetch the
-/// network may fail or stall: an attempt that makes no progress for `stall` fails. Each retry
-/// names the command it runs again.
+/// How long the tries of a fetch may wait out a network that refuses them (`held.fetchSeconds`).
+pub fn refusalsWithin(c: src.Context) !std.Io.Duration {
+    return .fromSeconds(try held.fetchSeconds(if (c.environ_map) |environ| environ.get("PREFLIGHT_JOB_TIMEOUT") else null));
+}
+
+/// Runs `argv` for a fetch the network may fail or stall, again after each failure until the
+/// waits are used (`tries.Tries`): up to three times, `backoff` between them on `c.io`, where an
+/// attempt that makes no progress for `stall` fails; and for as long as `refusalsWithin` where
+/// what it printed says the network refused it. Each retry names the command it runs again.
 pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
-    for (0..backoff.len + 1) |attempt| {
-        within(c, name, argv, stall) catch |err| {
-            if (attempt == backoff.len) return err;
-            c.report("preflight: {s} (`{s}`) failed or made no progress for {d} s; retry {d}/{d}\n", .{ name, try std.mem.join(c.a, " ", argv), stall_wait.raw(), attempt + 2, backoff.len + 1 });
-            try std.Io.sleep(c.io, backoff[attempt], .awake);
-            continue;
-        };
-        return;
+    var waits: tries.Tries = .init(c.io, &backoff, try refusalsWithin(c));
+    while (true) {
+        var said: []const u8 = "";
+        if (try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = stall, .said = &said })) return;
+        const failure = tries.read(said);
+        const wait = waits.next(failure) orelse return error.CommandFailed;
+        const whole = try std.mem.join(c.a, " ", argv);
+        switch (failure) {
+            .refused => c.report("preflight: {s} (`{s}`): the network refused it; try {d} in {f}\n", .{ name, whole, waits.failed() + 1, wait }),
+            .other => c.report("preflight: {s} (`{s}`) failed or made no progress for {d} s; try {d} in {f}\n", .{ name, whole, stall_wait.raw(), waits.failed() + 1, wait }),
+        }
+        try std.Io.sleep(c.io, wait, .awake);
     }
 }
 
@@ -319,6 +331,45 @@ test "a fetch is retried twice, after 5 s and then 10 s, on the context's clock"
     thread.join();
     try std.testing.expectError(error.CommandFailed, attempt.result);
     try std.testing.expectEqual(null, clock.nextDeadline());
+}
+
+test "a fetch the network refused waits longer than its short waits, on the context's clock, and is tried until it is let in" {
+    const Clock = @import("shakedown").Clock;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var clock: Clock = .init(std.testing.io, .{});
+    const Refusing = struct {
+        var calls: usize = 0;
+        /// Refused four times, one more than the short waits allow, as Zig says it.
+        fn run(_: src.Context, child: src.Child) anyerror!bool {
+            calls += 1;
+            if (calls == 5) return true;
+            child.said.?.* = "build.zig.zon:9:20: error: unable to discover remote git server capabilities: ProtocolError\n";
+            return false;
+        }
+    };
+    Refusing.calls = 0;
+    var held_text: std.Io.Writer.Allocating = .init(arena.allocator());
+    const c: src.Context = .{ .a = arena.allocator(), .io = clock.io(), .bound = &Refusing.run, .held = &held_text };
+    const Attempt = struct {
+        result: anyerror!void = {},
+        fn run(context: src.Context, attempt: *@This()) void {
+            attempt.result = retry(context, "fetch", &.{ "zig", "build", "--list-steps" });
+        }
+    };
+    var attempt: Attempt = .{};
+    const thread = try std.Thread.spawn(.{}, Attempt.run, .{ c, &attempt });
+    const barrier: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } };
+    for ([_]i64{ 10, 20, 40, 80 }) |least| {
+        try clock.awaitArmed(1, barrier);
+        const wait: std.Io.Duration = .{ .nanoseconds = clock.nextDeadline().?.raw.nanoseconds - clock.read(.awake).nanoseconds };
+        try std.testing.expect(wait.toSeconds() >= least and wait.toMilliseconds() <= 2 * least * 1000);
+        clock.advance(wait);
+    }
+    thread.join();
+    try attempt.result;
+    try std.testing.expectEqual(@as(usize, 5), Refusing.calls);
+    try std.testing.expect(std.mem.find(u8, held_text.written(), "(`zig build --list-steps`): the network refused it; try 5 in ") != null);
 }
 
 test "the fetch configures the job's build, first with no options, then with its own" {

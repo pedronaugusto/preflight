@@ -5,6 +5,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const src = @import("source.zig");
+const tries = @import("../held/tries.zig");
 
 /// What is asked: a GET of `url`.
 pub const Request = struct {
@@ -17,7 +18,12 @@ pub const Request = struct {
 };
 
 /// What the server said, its body whole, the context's allocator's.
-pub const Answer = struct { status: std.http.Status, body: []const u8 };
+pub const Answer = struct {
+    status: std.http.Status,
+    body: []const u8,
+    /// How long the server asked to be left alone (`Retry-After`), where it said so in seconds.
+    retry_after: ?std.Io.Duration = null,
+};
 
 /// How long a read may receive nothing, its connection and its answer's head included, before
 /// the try is ended. A transfer that moves is never ended: PortableGit is 60 MB.
@@ -80,6 +86,11 @@ fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic
     // Read here: the head's bytes are the body's once it is read.
     const status = response.head.status;
     const stated = response.head.content_length;
+    var retry_after: ?std.Io.Duration = null;
+    var fields = response.head.iterateHeaders();
+    while (fields.next()) |field| if (std.ascii.eqlIgnoreCase(field.name, "retry-after")) {
+        retry_after = tries.retryAfter(field.value);
+    };
     var output: std.Io.Writer.Allocating = .init(c.a);
     var transfer: [64]u8 = undefined;
     const body = response.reader(&transfer);
@@ -98,7 +109,7 @@ fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic
         c.report("{s}: {d} of the {d} bytes its response states, where the connection ended\n", .{ request.url, received.len, length });
         return error.ShortBody;
     };
-    return .{ .status = status, .body = received };
+    return .{ .status = status, .body = received, .retry_after = retry_after };
 }
 
 test "a body shorter than its response states is a failed transfer, a whole one is the body, and one past the most asked for is refused" {
@@ -174,4 +185,34 @@ pub fn serve(server: *std.Io.net.Server, body: []const u8, accepted: *?std.Io.ne
     try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{s}", .{body});
     try writer.interface.flush();
     try stream.shutdown(io, .send);
+}
+
+test "how long a server asks to be left alone is read with its refusal" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const c: src.Context = .{ .a = arena.allocator(), .io = io };
+    const Refusal = struct {
+        fn serve(server: *std.Io.net.Server, accepted: *?std.Io.net.Stream) !void {
+            const stream = try server.accept(io);
+            accepted.* = stream;
+            var out: [256]u8 = undefined;
+            var writer = stream.writer(io, &out);
+            try writer.interface.writeAll("HTTP/1.1 429 Too Many Requests\r\ncontent-length: 4\r\nRetry-After: 45\r\nconnection: close\r\n\r\nlate");
+            try writer.interface.flush();
+            try stream.shutdown(io, .send);
+        }
+    };
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var accepted: ?std.Io.net.Stream = null;
+    const serving = try std.Thread.spawn(.{}, Refusal.serve, .{ &server, &accepted });
+    const answered = read(&c, .{ .url = try c.a.print("http://127.0.0.1:{d}/git.tar.xz", .{server.socket.address.getPort()}), .most = 64 }, null);
+    serving.join();
+    if (accepted) |stream| stream.close(io);
+    const answer = try answered;
+    try std.testing.expectEqual(std.http.Status.too_many_requests, answer.status);
+    try std.testing.expectEqualStrings("late", answer.body);
+    try std.testing.expectEqual(@as(i64, 45), answer.retry_after.?.toSeconds());
 }

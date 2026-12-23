@@ -75,6 +75,9 @@ pub const Child = struct {
     /// How long its process tree may make no progress (use no CPU time) before the bound ends
     /// it, as a failure; null bounds it by the hosted job's deadline alone.
     limit: ?std.Io.Duration = null,
+    /// Where the bound puts the last a child printed that ended of itself, the context's
+    /// allocator's (`bounded.Said`); the plain run keeps none.
+    said: ?*[]const u8 = null,
 };
 
 /// A run's memory at its most, in bytes: its whole tree's, and any one process's of it.

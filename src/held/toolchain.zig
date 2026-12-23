@@ -11,6 +11,7 @@ const std = @import("std");
 const Io = std.Io;
 const tar_files = @import("../tar_files.zig");
 const input = @import("toolchain/input.zig");
+const tries = @import("tries.zig");
 const toolchain_name = @import("../toolchain_name.zig");
 
 /// Where a release's assets are downloaded from: `<releases>/<tag>/<asset>`.
@@ -32,14 +33,9 @@ pub fn location(a: std.mem.Allocator, base: []const u8, tag: []const u8, runner:
 /// or what Zig said where it failed otherwise.
 pub const Fetched = union(enum) { hash: []const u8, missing, failed: []const u8 };
 
-/// How many times a fetch is tried, the network failing it.
-pub const attempts = 3;
-/// The wait before each retry.
+/// The wait before each retry of a fetch the network did not refuse; a refused one waits as
+/// `tries.Tries` has it.
 pub const backoff = [_]Io.Duration{ .fromSeconds(5), .fromSeconds(15) };
-
-comptime {
-    std.debug.assert(backoff.len == attempts - 1);
-}
 
 /// The longest every try of a job's fetch before its first build takes together, in seconds.
 const fetch_seconds = 300;
@@ -64,7 +60,7 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 
 /// `at` fetched by `zig` (`zig fetch`, which hashes what it fetched as a package) with
 /// `environ` (this process's where null; its `ZIG_GLOBAL_CACHE_DIR` names the cache Zig keeps
-/// its archive in): its package hash, or what Zig said on the last of `attempts` tries. A hash is
+/// its archive in): its package hash, or what Zig said on the last try. A hash is
 /// Zig's answer about the bytes, and never asked again. The tries and their waits take `within` at
 /// the most (`fetchSeconds`), each two thirds of it at the most, as packages-fetch's: Zig's
 /// fetch bounds no connection and no read, and a try that waited on one held the job.
@@ -92,16 +88,20 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, unde
     var said: []const u8 = "";
     const one: Io.Duration = .{ .nanoseconds = @divTrunc(within.nanoseconds * 2, 3) };
     const end = Io.Timestamp.now(io, .awake).addDuration(within);
-    for (0..attempts) |attempt| {
-        if (attempt != 0) {
+    var waits: tries.Tries = .init(io, &backoff, within);
+    var failure: ?tries.Failure = null;
+    while (true) {
+        if (failure) |last| {
+            const wait = waits.next(last) orelse break;
             // No try is left the time to be made once its wait is over.
-            if (Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= backoff[attempt - 1].nanoseconds) break;
+            if (Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) break;
             if (retries) |w| {
-                try w.print("held-fetch: {s}: {s}\nheld-fetch: try {d}/{d}\n", .{ at, said, attempt + 1, attempts });
+                try w.print("held-fetch: {s}: {s}\nheld-fetch: try {d} in {f}\n", .{ at, said, waits.failed() + 1, wait });
                 try w.flush();
             }
-            try Io.sleep(io, backoff[attempt - 1], .awake);
+            try Io.sleep(io, wait, .awake);
         }
+        failure = .other;
         const left = Io.Timestamp.now(io, .awake).durationTo(end);
         const limit: Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
         var project: Project = try .make(io, under);
@@ -116,6 +116,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, unde
         if (ran.term == .exited and ran.term.exited == 0) if (try project.fetched(io, a)) |hash| return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
         if (absent(said)) return .missing;
+        failure = tries.read(said);
         if (said.len == 0) said = try a.print("zig fetch ended {any} and left no package", .{ran.term});
     }
     return .{ .failed = said };

@@ -30,6 +30,7 @@ const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
 const transfer = @import("transfer.zig");
+const tries = @import("../held/tries.zig");
 
 /// The recipe below, numbered: a change to how git or its libraries are built takes a new
 /// number, and so a new name in the store and in the hosted job's cache. 3: git keeps its
@@ -505,34 +506,44 @@ pub fn linkProblem(a: std.mem.Allocator, p: Platform, libraries: []const []const
     return null;
 }
 
-/// `url`'s bytes, checked against `sha256`, fetched up to three times. A transfer that fails,
-/// a body cut short among them (`transfer.fetch`), is retried; only a whole body whose hash
-/// differs is the pin's refusal, naming how many bytes came.
+/// `url`'s bytes, checked against `sha256`. A transfer that fails, a body cut short among them
+/// (`transfer.fetch`), is tried again (`tries.Tries`), a server that refuses waited out as long as
+/// it asks; only a whole body whose hash differs is the pin's refusal, naming how many bytes came.
 fn fetchChecked(c: *src.Context, url: []const u8, sha256: []const u8) ![]const u8 {
-    for (0..command.backoff.len + 1) |attempt| {
-        const bytes = fetch(c, url) catch |err| {
-            if (attempt == command.backoff.len) {
-                c.fail("held git: {s} could not be fetched: {t}, {d} times", .{ url, err, attempt + 1 });
+    var waits: tries.Tries = .init(c.io, &command.backoff, try command.refusalsWithin(c.*));
+    while (true) {
+        var failure: tries.Failure = .other;
+        const said = failed: {
+            const answer = transfer.fetch(c, .{ .url = url, .most = release_max }, transfer.quiet_limit) catch |err| {
+                switch (err) {
+                    error.ConnectionRefused, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.UnknownHostName, error.NameServerFailure => failure = .{ .refused = null },
+                    else => {},
+                }
+                break :failed try c.a.print("{t}", .{err});
+            };
+            if (answer.status == .ok) {
+                const found = digest(answer.body);
+                if (std.mem.eql(u8, &found, sha256)) return answer.body;
+                c.fail("held git: {s}: the whole body, {d} bytes, has sha256 {s}, and ci/workflow.json holds {s}: not the release the package names", .{ url, answer.body.len, &found, sha256 });
                 return error.CheckFailed;
             }
-            c.report("held git: {s} failed ({t}); retry {d}/{d}\n", .{ url, err, attempt + 2, command.backoff.len + 1 });
-            try std.Io.sleep(c.io, command.backoff[attempt], .awake);
-            continue;
+            const status = @backingInt(answer.status);
+            if (tries.refuses(status) or answer.retry_after != null) failure = .{ .refused = answer.retry_after };
+            break :failed try c.a.print("answered {d}", .{status});
         };
-        const found = digest(bytes);
-        if (!std.mem.eql(u8, &found, sha256)) {
-            c.fail("held git: {s}: the whole body, {d} bytes, has sha256 {s}, and ci/workflow.json holds {s}: not the release the package names", .{ url, bytes.len, &found, sha256 });
+        const wait = waits.next(failure) orelse {
+            c.fail("held git: {s} could not be fetched: {s}, {d} times", .{ url, said, waits.failed() });
             return error.CheckFailed;
-        }
-        return bytes;
+        };
+        c.report("held git: {s} failed ({s}); try {d} in {f}\n", .{ url, said, waits.failed() + 1, wait });
+        try std.Io.sleep(c.io, wait, .awake);
     }
-    unreachable;
 }
 
 /// The most bytes a release is read to: a portable build is under 100 MB.
 const release_max = 512 * 1024 * 1024;
 
-/// A release's bytes at `url`, whole.
+/// A release's bytes at `url`, whole, asked for once.
 fn fetch(c: *const src.Context, url: []const u8) ![]const u8 {
     const answer = try transfer.fetch(c, .{ .url = url, .most = release_max }, transfer.quiet_limit);
     return if (answer.status == .ok) answer.body else error.DownloadFailed;

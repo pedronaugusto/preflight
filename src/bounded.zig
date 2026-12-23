@@ -38,6 +38,8 @@ pub const Command = struct {
     /// under stderr's lock: builds run side by side write each its own block, where their
     /// lines would interleave. False forwards the output as it comes.
     whole: bool = false,
+    /// Where the last of what an ended run printed goes, for a caller that reads why it failed.
+    said: ?*Said = null,
     /// Whether a run that prints nothing for a while is named while it waits (`Quiet`); null
     /// names none, as a test's run does, whose stderr is the test's.
     quiet: ?Quiet = null,
@@ -54,6 +56,16 @@ pub const Quiet = struct {
     every: std.Io.Duration = .fromSeconds(60),
     /// Where the lines go; null: this process's stderr, under its lock.
     to: ?*std.Io.Writer = null,
+};
+
+/// The last a run printed, both its streams together: at most `tail_len` bytes.
+pub const Said = struct {
+    buffer: [Output.tail_len]u8 = undefined,
+    len: usize = 0,
+
+    pub fn text(s: *const Said) []const u8 {
+        return s.buffer[0..s.len];
+    }
 };
 
 /// How a run ended: of itself, or at its bound, named.
@@ -148,6 +160,7 @@ pub fn run(io: std.Io, command: Command) !Ended {
         try say(command, beside.watch.ending, wait, output.lastLine());
         return .expired;
     }
+    if (command.said) |said| output.copy(said);
     return .{ .exited = .{ .term = try waited, .status = status, .peak = beside.measure.peak } };
 }
 
@@ -483,6 +496,13 @@ pub const Output = struct {
         }
         @memcpy(output.tail[output.len..][0..kept.len], kept);
         output.len += kept.len;
+    }
+
+    fn copy(output: *Output, to: *Said) void {
+        output.mutex.lockUncancelable(output.io);
+        defer output.mutex.unlock(output.io);
+        @memcpy(to.buffer[0..output.len], output.tail[0..output.len]);
+        to.len = output.len;
     }
 
     fn lastLine(output: *Output) []const u8 {

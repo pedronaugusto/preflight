@@ -152,7 +152,7 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
                 return error.CheckFailed;
             },
             .failed => |said| {
-                c.fail("generate: {s} could not be fetched, {d} tries: {s}. A package pinned to preflight {s} runs the toolchain that release carries, so its GitHub Release must hold {s}: publish it with `bay release` at {s} in preflight, which attaches each runner's toolchain its proving runs offer, then generate again", .{ at, held.attempts, said, pinned, try held.assetName(c.a, runner), pinned });
+                c.fail("generate: {s} could not be fetched: {s}. A package pinned to preflight {s} runs the toolchain that release carries, so its GitHub Release must hold {s}: publish it with `bay release` at {s} in preflight, which attaches each runner's toolchain its proving runs offer, then generate again", .{ at, said, pinned, try held.assetName(c.a, runner), pinned });
                 return error.CheckFailed;
             },
         };

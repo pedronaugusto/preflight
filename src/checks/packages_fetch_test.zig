@@ -3,6 +3,7 @@
 //! and the build after it with no server to ask.
 const std = @import("std");
 const test_options = @import("test_options");
+const tries = @import("../held/tries.zig");
 const seam = @import("input.zig");
 const Fake = @import("carry_test.zig").Fake;
 const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
@@ -81,7 +82,7 @@ test "the packages a build asks for are fetched before it, a failed try made aga
     defer dropped(a, env.get("ZIG_GLOBAL_CACHE_DIR").?, hash);
     if (fetched.term != .exited or fetched.term.exited != 0) std.debug.print("{s}\n", .{fetched.stderr});
     try std.testing.expect(fetched.term == .exited and fetched.term.exited == 0);
-    try std.testing.expect(std.mem.find(u8, fetched.stderr, "packages-fetch: try 2/3") != null);
+    try std.testing.expect(std.mem.find(u8, fetched.stderr, "packages-fetch: try 2 in ") != null);
     try std.testing.expectEqual(@as(usize, 2), seen.items.len);
     // It built nothing.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "app/zig-out", .{}));
@@ -100,6 +101,24 @@ fn dropped(a: std.mem.Allocator, global: []const u8, hash: []const u8) void {
     std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch return;
 }
 
+test "the words a refused fetch is told by are the running Zig's own" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const env = try seam.build(a, io, .{ .argv = &.{ test_options.zig, "env" } });
+    try std.testing.expect(env.term == .exited and env.term.exited == 0);
+    // `.lib_dir = "<path>",`, of the Zig that fetches.
+    const from = (std.mem.find(u8, env.stdout, ".lib_dir = ") orelse return error.TestUnexpectedResult) + ".lib_dir = ".len;
+    const end = std.mem.findPos(u8, env.stdout, from, ",\n") orelse return error.TestUnexpectedResult;
+    const lib = try std.zig.string_literal.parseAlloc(a, env.stdout[from..end]);
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ lib, "compiler", "Maker", "Fetch.zig" }), a, .unlimited);
+    for (tries.zig_words ++ .{tries.zig_status}) |words| {
+        errdefer std.debug.print("Zig no longer says `{s}`\n", .{words});
+        try std.testing.expect(std.mem.find(u8, text, try a.print("\"{s}{{", .{words})) != null);
+    }
+}
+
 test "a fetch that fails every try says so, with Zig's own words" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -111,8 +130,8 @@ test "a fetch that fails every try says so, with Zig's own words" {
     var env = try environment(a);
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", test_options.zig, "--wait", "0", "--", "--build-file", "absent/build.zig" }, .cwd = .{ .path = root }, .environ_map = &env });
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: try 3/3\n") != null);
-    const last = std.mem.find(u8, ran.stderr, "packages-fetch: the packages preflight's build asks for could not be fetched, 3 of 3 tries within 300 s: ") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: try 3 in ") != null);
+    const last = std.mem.find(u8, ran.stderr, "packages-fetch: the packages preflight's build asks for could not be fetched, 3 tries within 300 s: ") orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.find(u8, ran.stderr[last..], "absent") != null);
 }
 
@@ -132,7 +151,7 @@ test "a network that answers nothing is tried again and ends the fetch at its bo
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "stalled" }), "--within", "3", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
     const took = began.durationTo(.now(io, .awake));
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, 2 of 3 tries within 3 s: no answer in ") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, 2 tries within 3 s: no answer in ") != null);
     // One stalled zig alone would have run for 60 s.
     try std.testing.expect(took.toSeconds() < 30);
 }
@@ -184,5 +203,5 @@ test "the tries' budget starts once Zig's Maker is compiled: a slow compile leav
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "slow" }), "--limit", "2", "--within", "4", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
     if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
     try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: no answer in 2 s\npackages-fetch: try 2/3\n") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: no answer in 2 s\npackages-fetch: try 2 in ") != null);
 }

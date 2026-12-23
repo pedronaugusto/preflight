@@ -3106,7 +3106,7 @@ fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !
 }
 
 /// The job that links the targets no suite links and no system's SDK is needed for.
-const other_links_name = "link (targets no suite runs)";
+const other_links_name = "link (targets with no job of their own)";
 
 /// Whether a suite of the ci, release or nightly tier links `target`, neither a Mac's nor
 /// Windows', as the entry has it: one in jobs of its own (`ownTargetJobs`), or a runner's or a
@@ -3128,6 +3128,15 @@ fn suiteLinks(config: src.Value, target: src.Value) !bool {
         else => return false,
     };
     return supports(config, leg);
+}
+
+/// Whether the job that links `target` runs its suite too: 32-bit x86 Linux on musl, whose static
+/// programs the x86_64 Linux runner executes as they are, where glibc's want a loader it has not.
+/// No runner is of that CPU, so no other job runs it. One that names a CPU is linked alone.
+pub fn runsWhereLinked(target: src.Value) !bool {
+    if (builtOn(target) != null or src.get(target, "cpu") != .null_value) return false;
+    const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
+    return query.cpu_arch == .x86 and query.os_tag == .linux and query.abi == .musl;
 }
 
 /// Whether Zig ships the libc a program for `target` links, by its CPU, system and ABI: where it
@@ -5280,6 +5289,25 @@ test "the targets no suite links share one release job on Linux, a package with 
         var named: std.ArrayList([]const u8) = .empty;
         for (try src.items(src.get(config, "targets"))) |target| if (try unlinked(config, target)) try named.append(a, try targetName(target));
         try std.testing.expectEqualStrings(case.unlinked, try std.mem.join(a, " ", named.items));
+    }
+}
+
+test "the job that links 32-bit x86 Linux on musl runs its suite, and no other target's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { []const u8, bool }{
+        .{ "\"x86-linux-musl\"", true },
+        .{ "{\"target\":\"x86-linux-musl\",\"args\":[\"-Dsimd=false\"]}", true },
+        .{ "{\"target\":\"x86-linux-musl\",\"cpu\":\"pentium4\"}", false },
+        .{ "\"x86-linux-gnu\"", false },
+        .{ "\"x86-linux\"", false },
+        .{ "\"x86_64-linux-musl\"", false },
+        .{ "\"arm-linux-musleabihf\"", false },
+        .{ "\"x86-windows-gnu\"", false },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try std.testing.expectEqual(case[1], try runsWhereLinked(try parseJson(a, case[0])));
     }
 }
 

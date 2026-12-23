@@ -1817,6 +1817,24 @@ test "a manifest whose version is not the changelog's newest release fails the l
     try std.testing.expect(std.mem.find(u8, result.stderr, "build.zig.zon: .version is 0.0.0 and CHANGELOG.md's newest release is 0.1.0") != null);
 }
 
+test "a package with a release behind it passes the lint: the module its build exports is the one its build.zig names, on every host" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n## [0.1.0] - 2026-10-21\n");
+    try edit(a, tmp.dir, "build.zig.zon", ".version = \"0.0.0\"", ".version = \"0.1.0\"");
+    try fixtureGit(a, tmp.dir, &.{ "init", "--quiet", "--initial-branch=main" });
+    try fixtureGit(a, tmp.dir, &.{ "add", "build.zig", "build.zig.zon", "src", "ci", "LICENSE", "README.md", "CHANGELOG.md" });
+    try fixtureGit(a, tmp.dir, &.{ "commit", "--quiet", "-m", "Release v0.1.0" });
+    try fixtureGit(a, tmp.dir, &.{ "tag", "v0.1.0" });
+    const result = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+}
+
 /// The fixture with no shakedown among its dependencies.
 fn withoutShakedown(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const shakedown = try shakedownPin(a);

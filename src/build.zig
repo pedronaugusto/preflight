@@ -919,13 +919,18 @@ fn passOptions(b: *std.Build, run: *std.Build.Step.Run, which: enum { all, own }
 
 /// `--module <name>=<root>` for each module `package` exports whose root is one of its files,
 /// and its `build.zig`, which a build that depends on it imports: the public surface a release
-/// that removes or changes a declaration of breaks.
+/// that removes or changes a declaration of breaks. A root is spelled with `/`, as the package's
+/// `build.zig` and Git spell it: on Windows `b.path` keeps it with `\`.
 fn exported(b: *std.Build, package: *std.Build, run: *std.Build.Step.Run) void {
     run.addArgs(&.{ "--module", "build.zig=build.zig" });
     for (package.modules.keys(), package.modules.values()) |name, module| {
         const root = module.root_source_file orelse continue;
         switch (root) {
-            .src_path => |path| if (path.owner == package) run.addArgs(&.{ "--module", b.fmt("{s}={s}", .{ name, path.sub_path }) }),
+            .src_path => |path| if (path.owner == package) {
+                const file = b.allocator.dupe(u8, path.sub_path) catch @panic("OOM");
+                std.mem.replaceScalar(u8, file, '\\', '/');
+                run.addArgs(&.{ "--module", b.fmt("{s}={s}", .{ name, file }) });
+            },
             else => {},
         }
     }

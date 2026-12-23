@@ -308,7 +308,7 @@ pub fn strings(a: std.mem.Allocator, v: Value) ![]const []const u8 {
 
 /// A module of the configured build: where its root file is, and which module
 /// each name its code imports leads to (an index into the same list).
-pub const BuildModule = @import("gantry.zig").build.Module;
+pub const BuildModule = gantry.zig_build.Module;
 
 /// Test files by name, wherever they sit.
 pub const test_files = [_][]const u8{ "*_test.zig", "test_*.zig", "tests.zig" };

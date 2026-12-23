@@ -636,7 +636,7 @@ test "api-docs gathers each module's docs into the tree, an index naming them, a
 test "a module's docs are NAME=DIR, its name one part of a path" {
     try std.testing.expectEqualStrings("warp", splitModule("warp=/c/o/1/docs").?.name);
     try std.testing.expectEqualStrings("/c/o/1/docs", splitModule("warp=/c/o/1/docs").?.dir);
-    try std.testing.expectEqualStrings("gantry.zig", splitModule("gantry.zig=d").?.name);
+    try std.testing.expectEqualStrings("frontend.zig", splitModule("frontend.zig=d").?.name);
     for ([_][]const u8{ "warp", "=d", "../x=d", "a/b=d", "..=d" }) |bad| try std.testing.expect(splitModule(bad) == null);
 }
 

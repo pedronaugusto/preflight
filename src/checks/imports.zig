@@ -591,7 +591,7 @@ test "an import of a module whose name ends in .zig is no missing file, and a co
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const root = try src.Source.parse(a, "src/root.zig", "const frontend = @import(\"gantry.zig\");\ntest { _ = frontend.scan; }\n");
+    const root = try src.Source.parse(a, "src/root.zig", "const frontend = @import(\"frontend.zig\");\ntest { _ = frontend.scan; }\n");
     var c: src.Context = .{ .a = a, .io = std.testing.io };
     try check(&c, &.{root}, &.{}, try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}"));
     try std.testing.expectEqual(@as(usize, 0), c.errors);

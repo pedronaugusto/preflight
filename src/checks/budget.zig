@@ -37,7 +37,7 @@ const least_left: Span = .literal("30s");
 /// The shortest a session counts as having taken, so that a pace is never a division by zero.
 const least_took: Span = .literal("1s");
 /// How long a session asked to end at the deadline has before it is ended outright.
-const ending_grace: conduit.Duration = .literal("10s");
+const ending_grace: std.Io.Duration = .fromSeconds(10);
 
 /// The minutes the job fuzzes for: `given` (`--minutes`), else `PREFLIGHT_FUZZ_MINUTES` (a
 /// dispatched run's `fuzz-minutes`) when set and not empty, else `fuzz_minutes` in the

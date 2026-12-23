@@ -520,5 +520,5 @@ test "coverage.json holds the totals and each file's lines and branches, in orde
     try std.testing.expectEqual(release_data.Coverage.Count{ .covered = 1, .total = 2 }, made.files[1].lines);
     const text = try release_data.writeCoverage(a, made);
     try std.testing.expectEqualDeep(made, try release_data.parseCoverage(a, text));
-    try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(release_data.Coverage, a, text, .{}, .{}));
+    try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(release_data.Coverage, a, text, .{}));
 }

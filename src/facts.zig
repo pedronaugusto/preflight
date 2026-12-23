@@ -413,7 +413,7 @@ pub fn unionModules(a: std.mem.Allocator, lists: []const []const src.BuildModule
 /// as an import and not among the table's is refused, as a table the build did not write.
 pub fn withBuildScripts(a: std.mem.Allocator, modules: []const src.BuildModule, text: []const u8) ![]const src.BuildModule {
     const Script = struct { script: []const u8, imports: []const struct { name: []const u8, script: []const u8 } };
-    const scripts = strand.json.parseLeaky([]const Script, a, text, .{}, .{}) catch return error.MalformedBuildScripts;
+    const scripts = strand.json.parseLeaky([]const Script, a, text, .{}) catch return error.MalformedBuildScripts;
     const out = try a.alloc(src.BuildModule, modules.len + scripts.len);
     @memcpy(out[0..modules.len], modules);
     for (scripts, out[modules.len..]) |script, *module| {

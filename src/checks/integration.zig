@@ -2758,7 +2758,7 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     var quick: ?f64 = null;
     var lines = std.mem.tokenizeScalar(u8, timed.written(), '\n');
     while (lines.next()) |line| {
-        const each = try strand.json.parseLeaky(times.Line, a, line, .{}, .{});
+        const each = try strand.json.parseLeaky(times.Line, a, line, .{});
         try std.testing.expectEqualStrings("pass", each.status);
         if (std.mem.endsWith(u8, each.test_name, "takes its time")) slow = each.seconds;
         if (std.mem.endsWith(u8, each.test_name, "is quick")) quick = each.seconds;
@@ -3222,7 +3222,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     var timed_lines = std.mem.tokenizeScalar(u8, job_times, '\n');
     var timed_count: usize = 0;
     while (timed_lines.next()) |timed_line| {
-        const each = try strand.json.parseLeaky(times.Line, a, timed_line, .{}, .{});
+        const each = try strand.json.parseLeaky(times.Line, a, timed_line, .{});
         try std.testing.expectEqualStrings("ci-test", each.step);
         try std.testing.expect(each.test_name.len != 0);
         // Its binary was compiled before the test ran, which the archive's file times keep, both
@@ -3236,7 +3236,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try std.testing.expect(timed_count != 0);
     // The suite's own line, with the job's steps before it, as a job that builds writes it.
     const job_steps = try carried.dir.readFileAlloc(io, "runner-temp/" ++ times.job_directory ++ "/" ++ times.steps_file, a, .limited(1024 * 1024));
-    const own_step = try strand.json.parseLeaky(times.Ran, a, std.mem.trimEnd(u8, job_steps, "\n"), .{}, .{});
+    const own_step = try strand.json.parseLeaky(times.Ran, a, std.mem.trimEnd(u8, job_steps, "\n"), .{});
     try std.testing.expectEqual(@as(usize, 0), own_step.suite);
     try std.testing.expect((own_step.setup orelse return error.TestUnexpectedResult) >= 39);
     // No build ran: the local cache holds the files the unpack left and no other, where a

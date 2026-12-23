@@ -152,7 +152,7 @@ pub fn check(c: *src.Context, env: *const std.process.Environ.Map) !void {
 /// does not have (February 31) is refused, never carried into the next month.
 pub fn seconds(text: []const u8) error{InvalidTimestamp}!i64 {
     if (!almanac.text.strict.isDateTime(text)) return error.InvalidTimestamp;
-    const at = almanac.text.parseTimestamp(.init(text), .{}) catch return error.InvalidTimestamp;
+    const at = almanac.text.parseTimestamp(text, .{}) catch return error.InvalidTimestamp;
     const whole = almanac.instant.convert(aegis.units.Instant(.real, .second, i64), at, .floor) catch return error.InvalidTimestamp;
     return whole.raw();
 }

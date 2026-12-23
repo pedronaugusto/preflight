@@ -26,14 +26,17 @@ pub fn parseValue(a: std.mem.Allocator, text: []const u8) !Value {
 
 /// The JSON `text` holds, owning its memory and every string: `deinit` frees it.
 pub fn parsedValue(gpa: std.mem.Allocator, text: []const u8) !strand.core.Parsed(Value) {
-    return strand.json.parseOwned(Value, gpa, text, .{}, .{});
+    return strand.json.parseOwned(Value, gpa, text, .{});
 }
 
 /// `value` written as JSON by strand's checked writer (a string that is no UTF-8 is refused),
-/// into memory of `a`'s.
+/// into memory of `a`'s, which also holds what the writer needs past its own storage: a value of
+/// any depth and with any number of members is written.
 pub fn writeJson(a: std.mem.Allocator, value: anytype, options: strand.json.WriteOptions) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
-    try strand.json.write(&out.writer, value, options);
+    var with_storage = options;
+    with_storage.gpa = options.gpa orelse a;
+    try strand.json.write(&out.writer, value, with_storage);
     return out.written();
 }
 
@@ -488,6 +491,16 @@ pub fn collectRoot(c: Context, root: []const u8, out: *std.ArrayList(Source)) !v
         std.mem.replaceScalar(u8, normalized, '\\', '/');
         try out.append(c.a, try Source.parse(c.a, normalized, try c.read(path)));
     }
+}
+
+test "a configuration with more members than the writer holds itself is written whole" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const members = try a.alloc(Member, 300);
+    for (members, 0..) |*member, i| member.* = .{ .key = try a.print("option_{d}", .{i}), .value = .{ .boolean = true } };
+    const back = try parseValue(a, try writeJson(a, Value{ .object = members }, .{ .whitespace = .indent_2 }));
+    try std.testing.expectEqualDeep(members, back.object);
 }
 
 test "a package's own path is inside it and in no fetched package, cache or output" {

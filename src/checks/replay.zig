@@ -24,7 +24,7 @@ const Client = std.zig.Client.Message;
 /// (`<caches>/preflight-runs/<suite>/<kind>/<run>.json`). Each path is written from the place it is in
 /// (`roots.zig`), and each other package one is in is carried; one in no place is refused.
 pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
-    var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}, .{}), .argv = &.{} };
+    var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
     const runs = std.Io.Dir.path.dirname(out) orelse return error.InvalidRecordPath;
     const cache = roots.cacheOf(runs);
     var places: roots.Roots = .{ .cache = if (cache.len == 0) cache else try std.Io.Dir.path.resolveAlloc(c.a, &.{cache}), .package = "", .preflight = try roots.programs(c) };
@@ -155,7 +155,7 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
     var tally: Tally = .{};
     for (names.items) |name| {
         const text = try input.file(c.io, opened, name, c.a, .record);
-        const named = try strand.json.parseLeaky(format.Recorded, c.a, text, .{}, .{});
+        const named = try strand.json.parseLeaky(format.Recorded, c.a, text, .{});
         const recorded = placedHere(c, places, named) catch |err| {
             if (err == error.NoZigForRun) c.report("preflight: {s}: names Zig, and this job has none on its path or at ZIG\n", .{named.spec.name});
             return err;

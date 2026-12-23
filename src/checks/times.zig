@@ -167,7 +167,7 @@ pub fn joined(a: std.mem.Allocator, out: *std.Io.Writer, text: []const u8, step:
     const whole = if (std.mem.findScalarLast(u8, text, '\n')) |last| text[0 .. last + 1] else return;
     var lines = std.mem.tokenizeScalar(u8, whole, '\n');
     while (lines.next()) |line| {
-        const timed = strand.json.parseLeaky(Timed, a, line, .{}, .{}) catch |err| switch (err) {
+        const timed = strand.json.parseLeaky(Timed, a, line, .{}) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => continue,
         };
@@ -213,7 +213,7 @@ test "a runner's lines join the job's with their step and place, and a line cut 
     try joined(a, &out.writer, text, "ci-test", 2, "sample/bay");
     const lines = out.written();
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, lines, "\n"));
-    const line = try strand.json.parseLeaky(Line, a, lines[0 .. lines.len - 1], .{}, .{});
+    const line = try strand.json.parseLeaky(Line, a, lines[0 .. lines.len - 1], .{});
     try std.testing.expectEqualStrings("ci-test", line.step);
     try std.testing.expectEqualStrings("sample/bay", line.directory);
     try std.testing.expectEqual(@as(usize, 2), line.suite);

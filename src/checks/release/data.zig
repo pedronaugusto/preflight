@@ -138,12 +138,12 @@ const written: strand.json.WriteOptions = .{ .whitespace = .indent_2, .nulls = .
 
 /// `site.json` read as a reader of this schema reads it: a field it does not know is ignored.
 pub fn parseSite(arena: std.mem.Allocator, text: []const u8) !Site {
-    return strand.json.parseLeaky(Site, arena, text, .{ .ignore_unknown_fields = true }, .{});
+    return strand.json.parseLeaky(Site, arena, text, .{ .ignore_unknown_fields = true });
 }
 
 /// `coverage.json` read as a reader of this schema reads it: a field it does not know is ignored.
 pub fn parseCoverage(arena: std.mem.Allocator, text: []const u8) !Coverage {
-    return strand.json.parseLeaky(Coverage, arena, text, .{ .ignore_unknown_fields = true }, .{});
+    return strand.json.parseLeaky(Coverage, arena, text, .{ .ignore_unknown_fields = true });
 }
 
 /// What the run that writes `site.json` gives it beside the package's files.
@@ -427,7 +427,7 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     // Written, it reads back as it was, and strictly: no field the schema does not hold.
     const text = try writeSite(a, made);
     try std.testing.expectEqualDeep(made, try parseSite(a, text));
-    try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(Site, a, text, .{}, .{}));
+    try std.testing.expectEqualDeep(made, try strand.json.parseLeaky(Site, a, text, .{}));
     // The same package and run, the same bytes.
     try std.testing.expectEqualStrings(text, try writeSite(a, try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_systems, sample_run)));
 }
@@ -475,10 +475,10 @@ test "a day is written YYYY-MM-DD, UTC" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqualStrings("1970-01-01", try day(a, try almanac.text.parseTimestamp(.init("1970-01-01T00:00:00Z"), .{})));
-    try std.testing.expectEqualStrings("2026-12-19", try day(a, try almanac.text.parseTimestamp(.init("2026-12-19T23:59:59Z"), .{})));
+    try std.testing.expectEqualStrings("1970-01-01", try day(a, try almanac.text.parseTimestamp("1970-01-01T00:00:00Z", .{})));
+    try std.testing.expectEqualStrings("2026-12-19", try day(a, try almanac.text.parseTimestamp("2026-12-19T23:59:59Z", .{})));
     // A time east of UTC that is already the next day there is still the day UTC gives.
-    try std.testing.expectEqualStrings("2026-12-19", try day(a, try almanac.text.parseTimestamp(.init("2026-12-20T01:00:00+02:00"), .{})));
+    try std.testing.expectEqualStrings("2026-12-19", try day(a, try almanac.text.parseTimestamp("2026-12-20T01:00:00+02:00", .{})));
 }
 
 test "the configuration's site is one-line text under three keys, and anything else is refused by what is wrong" {

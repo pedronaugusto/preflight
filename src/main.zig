@@ -388,7 +388,7 @@ fn jsonLines(c: *src.Context, dir: std.Io.Dir, artifact: []const u8, name: []con
     var out: std.ArrayList(T) = .empty;
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const parsed = strand.json.parseLeaky(T, c.a, line, .{}, .{}) catch |err| switch (err) {
+        const parsed = strand.json.parseLeaky(T, c.a, line, .{}) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => continue,
         };
@@ -1253,7 +1253,7 @@ fn recordSuite(c: src.Context, env: *const std.process.Environ.Map) !usize {
 /// job failing once all have run if any failed, naming each. Each is timed as the build's step
 /// is, and counted per root as it is.
 fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
-    const legs: []const checks.matrix.Job.Folded = if (env.get("PREFLIGHT_THEN")) |text| if (text.len == 0 or std.mem.eql(u8, text, "null")) &.{} else try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}, .{}) else &.{};
+    const legs: []const checks.matrix.Job.Folded = if (env.get("PREFLIGHT_THEN")) |text| if (text.len == 0 or std.mem.eql(u8, text, "null")) &.{} else try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}) else &.{};
     for (legs) |leg| if (leg.directory.len != 0 or !checks.matrix.replayedStep(leg.step)) {
         c.report("preflight: a replaying job replays each step folded into it, and {s}{s}{s} is no step a replay runs; the plan folds none such into it\n", .{ leg.step, if (leg.directory.len == 0) "" else " in ", leg.directory });
         return error.FoldedStepInReplay;
@@ -1338,7 +1338,7 @@ fn replayedSuite(c: src.Context, env: *std.process.Environ.Map, log: checks.phas
 fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log) !void {
     const text = env.get("PREFLIGHT_THEN") orelse return;
     if (text.len == 0 or std.mem.eql(u8, text, "null")) return;
-    const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{}, .{});
+    const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{});
     var failed: usize = 0;
     for (folded, 1..) |each, suite| foldedStep(c, env, log, each, suite) catch |err| {
         c.report("preflight: {s}{s}{s} failed ({t})\n", .{ each.step, if (each.directory.len == 0) "" else " in ", each.directory, err });

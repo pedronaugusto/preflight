@@ -23,6 +23,7 @@ const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
+const zon = @import("../zon.zig");
 
 /// How each remote is fetched: git's bound on a transfer, the run's on a tree that makes no
 /// progress (a connection that never completes, which git leaves to curl's 300 s), and the waits
@@ -41,16 +42,16 @@ pub const Patience = struct {
 /// ref it names, if any.
 pub const Pin = struct { name: []const u8, remote: []const u8, commit: []const u8, ref: ?[]const u8 = null };
 
-/// The git pins of the manifest's `dependencies` and `dev_dependencies`, read with Zig's parser:
-/// each entry whose `url` is a git URL naming a full commit.
+/// The git pins of the manifest's lists (`zon.lists`), read with Zig's parser: each entry whose
+/// `url` is a git URL naming a full commit.
 pub fn pins(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     var found: std.ArrayList(Pin) = .empty;
     for (try gitDependencies(a, text)) |pin| if (isCommit(pin.commit)) try found.append(a, pin);
     return found.items;
 }
 
-/// Every git URL of the manifest's `dependencies` and `dev_dependencies`, its fragment in
-/// `commit` whether or not it names one (`#main` names a branch).
+/// Every git URL of the manifest's lists (`zon.lists`), its fragment in `commit` whether
+/// or not it names one (`#main` names a branch).
 fn gitDependencies(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     var tree = try std.zig.Ast.parse(a, text, .{ .mode = .zon });
     if (tree.errors.len != 0) return error.InvalidManifest;
@@ -60,7 +61,9 @@ fn gitDependencies(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     const manifest = tree.fullStructInit(&buffer, root) orelse return error.InvalidManifest;
     for (manifest.ast.fields) |field| {
         const key = tree.tokenSlice(tree.firstToken(field) - 2);
-        if (!std.mem.eql(u8, key, "dependencies") and !std.mem.eql(u8, key, "dev_dependencies")) continue;
+        for (zon.lists) |list| {
+            if (std.mem.eql(u8, key, list)) break;
+        } else continue;
         var dependencies_buffer: [2]std.zig.Ast.Node.Index = undefined;
         const dependencies = tree.fullStructInit(&dependencies_buffer, field) orelse continue;
         for (dependencies.ast.fields) |dependency| {
@@ -217,17 +220,21 @@ test "a manifest's git pins are read by dependency, each with its remote and its
         \\        .local = .{ .path = ".." },
         \\    },
         \\    .dev_dependencies = .{
+        \\        .shakedown = .{ .url = "git+https://github.com/o/shakedown#163fb149437a6503855e782e047888e4e08ad7d2", .hash = "h" },
+        \\    },
+        \\    .tools = .{
         \\        .preflight = .{ .url = "git+https://github.com/o/preflight#5c92696b4502200896531a098465ac54beb31015", .hash = "h" },
         \\    },
         \\}
     );
-    try std.testing.expectEqual(@as(usize, 3), found.len);
+    try std.testing.expectEqual(@as(usize, 4), found.len);
     try std.testing.expectEqualStrings("strand", found[0].name);
     try std.testing.expectEqualStrings("https://github.com/o/strand", found[0].remote);
     try std.testing.expectEqualStrings("two-words", found[1].name);
     try std.testing.expectEqualStrings("https://github.com/o/two", found[1].remote);
     try std.testing.expectEqualStrings("0db3ec9e655576bb046cf21d2be41d67afb04452", found[1].commit);
-    try std.testing.expectEqualStrings("preflight", found[2].name);
+    try std.testing.expectEqualStrings("shakedown", found[2].name);
+    try std.testing.expectEqualStrings("preflight", found[3].name);
 }
 
 test "a pin to a commit no branch or tag of its remote holds is refused by name, and one a branch holds passes" {
@@ -321,6 +328,12 @@ test "a release pins each package at a tag whose commit is the pin's, naming eac
             try std.testing.expect(std.mem.find(u8, said.written(), case.says.?) != null);
         }
     }
+    // A tool is released as any other pin is.
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try a.print(".{{ .name = .sample, .tools = .{{ .fixture = .{{ .url = \"git+{s}#{s}\", .hash = \"h\" }} }} }}", .{ remote, later }) });
+    said.clearRetainingCapacity();
+    c.errors = 0;
+    try std.testing.expectError(error.UnreleasedPin, check(&c, "build.zig.zon", ".zig-cache/preflight-pins", true));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
     // The bare pin at a tagged commit names the tag to pin it by.
     try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try a.print(".{{ .name = .sample, .dependencies = .{{ .fixture = .{{ .url = \"git+{s}#{s}\", .hash = \"h\" }} }} }}", .{ remote, released }) });
     said.clearRetainingCapacity();

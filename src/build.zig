@@ -188,8 +188,9 @@ fn checksTool(held_program: ?[]const u8, b: *std.Build, pkg: *std.Build, host: s
 }
 
 /// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them): a project that depends
-/// on the package, built with nothing fetched; and `fetch-consumer`, which fetches what the
-/// check reads and which it waits on (`consumer.zig`).
+/// on the package, built with nothing fetched, and, for a package with a lazy dependency, one that
+/// calls none of its functions, built with none of its lazy packages there; and `fetch-consumer`,
+/// which fetches what the check reads and which it waits on (`consumer.zig`).
 pub fn addConsumerCheck(b: *std.Build, package: *std.Build, options: consumer.Options) void {
     if (b.pkg_hash.len != 0) return;
     const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;

@@ -43,11 +43,14 @@ pub const Output = enum {
     line,
     /// What a fetch says (`zig fetch`): its hash, or why it failed.
     report,
+    /// What a consumer's `zig build` says: nothing, or every error of a compile.
+    build,
 
     fn limit(output: Output) std.Io.Limit {
         return .limited(switch (output) {
             .line => 32 * 1024,
             .report => 1024 * 1024,
+            .build => 16 * 1024 * 1024,
         });
     }
 };

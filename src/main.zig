@@ -1446,17 +1446,14 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
 }
 
 /// Links the targets this job covers, `PREFLIGHT_TARGETS` by label, on the runner whose SDK or
-/// linker they need, or on Linux those that need none: `ci-link` once per target, configured for it.
-/// Then the Debug suite of each one this runner executes and no job of any tier runs
-/// (`matrix.runsWhereLinked`), after every link, so no test's failure hides one of them. A name the configuration
+/// linker they need, or on Linux for macOS's that need none: `ci-link` once per target, configured
+/// for it. The other targets' links are steps folded into the release's Linux jobs
+/// (`matrix.linkJobs`). A name the configuration
 /// lacks fails the job, since the generated workflow no longer matches `ci/workflow.json`.
 fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, config: src.Value) !void {
     const covered = try namedTargets(c, try src.items(src.get(config, "targets")), env.get("PREFLIGHT_TARGETS") orelse "");
     if (covered.len == 0) return error.MissingCrossTargets;
     for (covered) |each| try buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target)));
-    for (covered) |each| if (try checks.matrix.runsWhereLinked(each.target)) {
-        try buildStep(c, env, log, "ci-test", try c.a.print("-Doptimize=debug {s}", .{try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target))}));
-    };
 }
 
 /// Runs `child` under preflight's bound (`bounded.zig`), whose bound here is the hosted job's

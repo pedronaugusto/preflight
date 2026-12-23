@@ -2635,10 +2635,9 @@ fn ownRunner(target: src.Value) !?Runner {
 /// the cross job and the links leave out: run within that system's first test job, after its
 /// suite, or in a job of their own where the tier has none there (the ARM runners', the Intel
 /// Mac's). The checks, in Debug and in ReleaseSmall as the cross job's, are Zig's analysis alone,
-/// which reaches each public module's whole API. The link, which compiles the target's tests and
-/// its C and assembly sources in Debug, is here for a target no runner runs the suite of: the
-/// Debug suite of any other links in the ci tier or the nightly (`ownTargetJobs`), which a release
-/// does not wait for: on its head such a target is checked, and linked by those tiers' runs.
+/// which reaches each public module's whole API. The link compiles the target's tests, benchmarks
+/// and helpers and its C and assembly sources: its suites are the ci tier's and the nightly's
+/// (`ownTargetJobs`), which a release does not wait for.
 fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayList(Job)) !void {
     const targets = try src.items(src.get(config, "targets"));
     for (targets, 0..) |target, index| {
@@ -2649,19 +2648,17 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
             .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=debug", .{options}), .setup = false },
             .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=small", .{options}), .setup = false },
         };
-        const runs = try ownRunner(target) != null;
-        const steps: []const Job.Folded = if (runs) all[1..] else &all;
         for (jobs.items) |*job| {
             if (!std.mem.eql(u8, job.os, system.runner) or !std.mem.eql(u8, job.step, "ci-test") or job.operation != .execute) continue;
-            job.then = try std.mem.concat(a, Job.Folded, &.{ job.then orelse &.{}, steps });
+            job.then = try std.mem.concat(a, Job.Folded, &.{ job.then orelse &.{}, &all });
             break;
         } else try jobs.append(a, single(.release, .{
             .os = system.runner,
-            .name = try a.print("{s} {s}", .{ if (runs) "check" else "check and link", try targetLabel(a, targets, index) }),
-            .step = steps[0].step,
-            .args = steps[0].args,
+            .name = try a.print("check and link {s}", .{try targetLabel(a, targets, index)}),
+            .step = all[0].step,
+            .args = all[0].args,
             .setup = true,
-            .then = try a.dupe(Job.Folded, steps[1..]),
+            .then = try a.dupe(Job.Folded, all[1..]),
         }));
     }
 }
@@ -3125,19 +3122,22 @@ fn knownSystems(a: std.mem.Allocator) ![]const u8 {
     return a.print("{s} or {s}", .{ try std.mem.join(a, ", ", names[0 .. names.len - 1]), names[names.len - 1] });
 }
 
-/// The links of the configured targets no other job links. Those that need a system's SDK or
+/// The release tier's links: of every configured target no suite of that tier links
+/// (`releaseSuiteLinks`), as a release waits for no other tier. One the ci tier or the nightly
+/// runs the suite of is linked here too: aarch64-linux-gnu and x86_64-linux-musl were left to the
+/// nightly, and so tagged with no link on the tagged commit. Those that need a system's SDK or
 /// linker are one job per target: Windows' on the Windows runner, and macOS's on a Mac when one
 /// of them links a framework, else on Linux (Zig links any other macOS program there with the
 /// libSystem it ships). One job held a system's links one after another, and relic's two Windows
 /// links outran it (release run 49440296505: 9m03 for the first, the second cut 6m30 in). Every
-/// other target no suite links (`suiteLinks`) and Zig ships a libc for (`shipsLibc`) is linked
-/// on Linux, all of them in one job (`other_links_name`), so that a package's plan holds one
-/// more job however many it declares. The cross job names those Zig ships no libc for
+/// other target Zig ships a libc for (`shipsLibc`) is linked on Linux within the jobs there that
+/// end first (`linking_steps`), so that no plan holds a job for them: relic's and aegis's release
+/// runs hold the fourteen jobs a release may. The cross job names those Zig ships no libc for
 /// (`unlinked`).
 fn linkJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     var windows: std.ArrayList([]const u8) = .empty;
     var macos: std.ArrayList([]const u8) = .empty;
-    var others: std.ArrayList([]const u8) = .empty;
+    var others: std.ArrayList(src.Value) = .empty;
     var framework = false;
     const targets = try src.items(src.get(inputs.config, "targets"));
     for (targets, 0..) |target, index| {
@@ -3152,43 +3152,56 @@ fn linkJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !voi
                 try macos.append(a, try targetLabel(a, targets, index));
             },
             .windows => try windows.append(a, try targetLabel(a, targets, index)),
-            else => if (!try suiteLinks(inputs.config, target) and try shipsLibc(target)) try others.append(a, try targetLabel(a, targets, index)),
+            else => if (!try releaseSuiteLinks(inputs.config, target) and try shipsLibc(target)) try others.append(a, target),
         }
     }
     try linkEach(a, out, hosts[2], "SDK link (Windows)", windows.items);
     try linkEach(a, out, if (framework) hosts[1] else hosts[0], if (framework) "SDK link (macOS)" else "link (macOS)", macos.items);
-    if (others.items.len != 0) try linkEach(a, out, hosts[0], other_links_name, &.{try std.mem.join(a, " ", others.items)});
+    try foldLinksOnLinux(a, inputs.config, others.items, out.items);
 }
 
-/// The job that links the targets no suite links and no system's SDK is needed for.
-const other_links_name = "link (targets with no job of their own)";
+/// The steps of the release's Linux jobs the links there are dealt over, in turn: the documented
+/// snippets and the source checks, which end first of a release's jobs. Of 16 packages' release
+/// runs of 2026-12 none spent more than 4.0 minutes in either, where the Linux legs took up to
+/// 14.9 and the cross job up to 11.8. A link of relic's, the longest of them all, takes 7.8.
+const linking_steps = [_][]const u8{ "snippets", "lint" };
 
-/// Whether a suite of the ci, release or nightly tier links `target`, neither a Mac's nor
-/// Windows', as the entry has it: one in jobs of its own (`ownTargetJobs`), or a runner's or a
-/// machine's suite, which passes none of an entry's options and so links only one that has none.
-fn suiteLinks(config: src.Value, target: src.Value) !bool {
-    if (try ownRunner(target)) |runner| return supports(config, runner.name);
+/// Links `targets` within the Linux jobs of `linking_steps`, each target's `ci-link` a step of its
+/// own after the job's, and the suite of each one that job executes and no other job runs
+/// (`runsWhereLinked`) after every link there, so no test's failure hides one. Each runs whatever
+/// the job's own step and the others did.
+fn foldLinksOnLinux(a: std.mem.Allocator, config: src.Value, targets: []const src.Value, jobs: []Job) !void {
+    for (linking_steps, 0..) |step, turn| {
+        var steps: std.ArrayList(Job.Folded) = .empty;
+        var suites: std.ArrayList(Job.Folded) = .empty;
+        var next = turn;
+        while (next < targets.len) : (next += linking_steps.len) {
+            const options = try std.mem.join(a, " ", try crossOptions(a, config, targets[next]));
+            try steps.append(a, .{ .directory = "", .step = "ci-link", .args = options, .setup = steps.items.len == 0 });
+            if (try runsWhereLinked(targets[next])) try suites.append(a, .{ .directory = "", .step = "ci-test", .args = try a.print("-Doptimize=debug {s}", .{options}), .setup = false });
+        }
+        if (steps.items.len == 0) continue;
+        const job = for (jobs) |*job| {
+            if (!job.declared and std.mem.eql(u8, job.step, step) and std.mem.eql(u8, job.os, hosts[0])) break job;
+        } else unreachable; // every release plans both (`ciJobs`)
+        job.then = try std.mem.concat(a, Job.Folded, &.{ job.then orelse &.{}, steps.items, suites.items });
+    }
+}
+
+/// Whether a suite of the release tier links `target`, neither a Mac's nor Windows', as the entry
+/// has it: the x86_64 Linux runner's, which passes none of an entry's options and so links only
+/// one that has none, on the runner's own ABI, naming no version of its system or of glibc.
+fn releaseSuiteLinks(config: src.Value, target: src.Value) !bool {
     if (src.get(target, "cpu") != .null_value or (try src.items(src.get(target, "args"))).len != 0) return false;
     const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
-    // One that names a version of its system or of glibc is not the build the suite runs.
     if (query.glibc_version != null or query.os_version_min != null or query.os_version_max != null) return false;
-    const leg = switch (query.os_tag orelse return error.InvalidCrossTarget) {
-        .linux => switch (query.cpu_arch orelse return error.InvalidCrossTarget) {
-            .x86_64 => if ((query.abi orelse .gnu) == .gnu) host_names[0] else return false,
-            .aarch64 => if ((query.abi orelse .gnu) == .gnu) arm_host_names[0] else return false,
-            .riscv64 => if (query.abi == .musl) emulated_host_name else return false,
-            else => return false,
-        },
-        .freebsd => if (query.cpu_arch == .x86_64) freebsd_host_name else return false,
-        else => return false,
-    };
-    return supports(config, leg);
+    return query.os_tag == .linux and query.cpu_arch == .x86_64 and (query.abi orelse .gnu) == .gnu and supports(config, host_names[0]);
 }
 
 /// Whether the job that links `target` runs its suite too: 32-bit x86 Linux on musl, whose static
 /// programs the x86_64 Linux runner executes as they are, where glibc's want a loader it has not.
 /// No runner is of that CPU, so no other job runs it. One that names a CPU is linked alone.
-pub fn runsWhereLinked(target: src.Value) !bool {
+fn runsWhereLinked(target: src.Value) !bool {
     if (builtOn(target) != null or src.get(target, "cpu") != .null_value) return false;
     const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
     return query.cpu_arch == .x86 and query.os_tag == .linux and query.abi == .musl;
@@ -3205,14 +3218,14 @@ fn shipsLibc(target: src.Value) !bool {
     return std.zig.target.canBuildLibC(&.{ .cpu = .baseline(arch, range), .os = range, .abi = abi, .ofmt = .default(os, arch), .dynamic_linker = .none });
 }
 
-/// Whether no job of any tier links the package's programs for `target`, one Zig ships no libc
-/// for: the release's cross job, which compiles it, says so.
+/// Whether no job of the release tier links the package's programs for `target`, one Zig ships no
+/// libc for: that tier's cross job, which compiles it, says so.
 pub fn unlinked(config: src.Value, target: src.Value) !bool {
     if (builtOn(target) != null) return false;
     const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
     return switch (query.os_tag orelse return error.InvalidCrossTarget) {
         .macos, .windows => false,
-        else => !try suiteLinks(config, target) and !try shipsLibc(target),
+        else => !try releaseSuiteLinks(config, target) and !try shipsLibc(target),
     };
 }
 
@@ -4244,9 +4257,13 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, release_legs[1].job));
     // Its macOS links share one job: a link to macOS is seconds on Linux. Its Windows links,
     // which link with the Windows SDK on the slowest runner the plan holds, stay a job each.
-    for (release) |job| if (job.operation == .link and !std.mem.eql(u8, job.name, other_links_name)) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
-    // No runner is powerpc64: its programs link in the job of the targets no suite runs.
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, other_links_name));
+    for (release) |job| if (job.operation == .link) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
+    // Its other targets link within the two short Linux jobs, two in each: no job is added.
+    for (linking_steps) |step| for (release) |job| if (std.mem.eql(u8, job.step, step)) {
+        var links: usize = 0;
+        for (job.then.?) |each| links += @intFromBool(std.mem.eql(u8, each.step, "ci-link"));
+        try std.testing.expectEqual(@as(usize, 2), links);
+    };
     _ = try plan(a, try allowed(a, inputs, .ci, 8, 2), .ci);
     _ = try plan(a, try allowed(a, inputs, .release, 14, 3), .release);
     // Its nightly, its legs in pairs, ran 22 jobs of 19 with the release's cross jobs and links,
@@ -5093,7 +5110,7 @@ test "a target one system alone builds runs its suite there, Debug in the ci tie
                 }
                 try std.testing.expectEqualStrings("test (windows-latest, ReleaseSafe) shard 1/2", job.name);
                 try std.testing.expect(std.mem.find(u8, each.args, "-Dfeature=true -Dsdk=true") != null);
-                try std.testing.expectEqualStrings("ci-check", each.step);
+                try std.testing.expectEqualStrings(if (steps == 0) "ci-link" else "ci-check", each.step);
                 steps += 1;
             };
             if (job.target != null or std.mem.find(u8, job.args, flag) != null) try std.testing.expectEqualStrings(hosts[2], job.os);
@@ -5104,8 +5121,8 @@ test "a target one system alone builds runs its suite there, Debug in the ci tie
             .nightly => 2,
             .release, .fuzz => 0,
         }), suites);
-        // The check in Debug and in ReleaseSmall, the link being the Debug suite's.
-        try std.testing.expectEqual(@as(usize, if (tier == .release) 2 else 0), steps);
+        // The link, which the ci tier's Debug suite makes too, and the check in Debug and in ReleaseSmall.
+        try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), steps);
         try std.testing.expectEqual(@as(usize, @intFromBool(tier == .ci)), links);
         try std.testing.expectEqual((try plan(a, without, tier)).len + suites, jobs.len);
     }
@@ -5154,13 +5171,13 @@ test "a target one system alone builds runs its suite there, Debug in the ci tie
             for (jobs) |job| if (std.mem.eql(u8, job.name, suite)) try std.testing.expect(std.mem.endsWith(u8, job.args, " -Dsdk=true"));
         }
     }
-    // Checked in a job of its own where its suite links elsewhere, it is named for the checks.
+    // One whose suite is the nightly's is linked in the release too, in a job of its own there.
     const arm = try plan(a, try parseJson(a, "{\"targets\":[{\"target\":\"aarch64-windows-msvc\",\"built_on\":\"aarch64-windows\"}]}"), .release);
     const check = for (arm) |job| {
-        if (std.mem.eql(u8, job.name, "check aarch64-windows-msvc")) break job;
+        if (std.mem.eql(u8, job.name, "check and link aarch64-windows-msvc")) break job;
     } else return error.TestUnexpectedResult;
-    try std.testing.expectEqualStrings("ci-check", check.step);
-    try std.testing.expectEqual(@as(usize, 1), check.then.?.len);
+    try std.testing.expectEqualStrings("ci-link", check.step);
+    try std.testing.expectEqual(@as(usize, 2), check.then.?.len);
     // Refused by name: a system no hosted runner is, one the package leaves out, a key of no target.
     for ([_]struct { config: []const u8, said: []const u8 }{
         .{ .config = "{\"targets\":[{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"windows\"}]}", .said = "targets: x86_64-windows-msvc: built_on names the one system that builds it, one of x86_64-linux, " },
@@ -5377,36 +5394,48 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
     for (try plan(a, try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}"), .release)) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "preflight-link"));
 }
 
-test "the targets no suite links share one release job on Linux, a package with none gets no such job, and one Zig ships no libc for is named" {
+test "every target the release tier's own suites do not link is linked within its two short Linux jobs, in turn, and one Zig ships no libc for is named" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_]struct { targets: []const u8, systems: []const u8 = "", linked: ?[]const u8 = null, unlinked: []const u8 = "" }{
-        // The runners' and the machines' suites link these.
-        .{ .targets = "\"x86_64-linux-gnu\",\"aarch64-linux\",\"x86_64-linux-musl\",\"aarch64-linux-musl\",\"riscv64-linux-musl\",\"x86_64-freebsd\"" },
-        .{ .targets = "\"x86_64-linux-gnu\",\"x86_64-netbsd\"", .linked = "x86_64-netbsd" },
-        .{ .targets = "\"x86_64-openbsd\",\"x86_64-macos\",\"x86_64-netbsd\",\"x86_64-windows-gnu\"", .linked = "x86_64-openbsd x86_64-netbsd" },
-        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .linked = "x86-linux-musl powerpc64-linux-musl riscv64-linux-gnu" },
+    for ([_]struct { targets: []const u8, systems: []const u8 = "", snippets: []const u8 = "", lint: []const u8 = "", unlinked: []const u8 = "" }{
+        // The release's own Debug suite links the first. The others' suites are the nightly's, which a release does not wait for.
+        .{ .targets = "\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"riscv64-linux-musl\",\"x86_64-freebsd\"", .snippets = "aarch64-linux-gnu riscv64-linux-musl", .lint = "x86_64-linux-musl x86_64-freebsd" },
+        .{ .targets = "\"x86_64-linux-gnu\"" },
+        .{ .targets = "\"x86_64-linux\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd" },
+        .{ .targets = "\"x86_64-openbsd\",\"x86_64-macos\",\"x86_64-netbsd\",\"x86_64-windows-gnu\"", .snippets = "x86_64-openbsd", .lint = "x86_64-netbsd" },
+        // The suite of the one the runner executes runs after the links.
+        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .snippets = "x86-linux-musl riscv64-linux-gnu test:x86-linux-musl", .lint = "powerpc64-linux-musl" },
         // Zig ships no libc for DragonFly, and a target with no system has no program.
         .{ .targets = "\"x86_64-dragonfly\",\"wasm32-freestanding\"", .unlinked = "x86_64-dragonfly wasm32-freestanding" },
-        .{ .targets = "\"x86_64-dragonfly\",\"x86_64-netbsd\"", .linked = "x86_64-netbsd", .unlinked = "x86_64-dragonfly" },
+        .{ .targets = "\"x86_64-dragonfly\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd", .unlinked = "x86_64-dragonfly" },
         // The runner's suite passes no entry's options, so it links another build than these.
-        .{ .targets = "{\"target\":\"x86_64-linux-gnu\",\"args\":[\"-Dsimd=true\"]},{\"target\":\"aarch64-linux-gnu\",\"cpu\":\"cortex_a72\"},\"x86_64-linux-gnu.2.28\"", .linked = "x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-gnu.2.28" },
-        // A system the package does not run on has no suite there.
-        .{ .targets = "\"aarch64-linux-gnu\",\"x86_64-freebsd\",\"aarch64-linux-musl\"", .systems = ",\"systems\":[\"x86_64-linux\"]", .linked = "aarch64-linux-gnu x86_64-freebsd aarch64-linux-musl" },
+        .{ .targets = "{\"target\":\"x86_64-linux-gnu\",\"args\":[\"-Dsimd=true\"]},{\"target\":\"aarch64-linux-gnu\",\"cpu\":\"cortex_a72\"},\"x86_64-linux-gnu.2.28\"", .snippets = "x86_64-linux-gnu x86_64-linux-gnu.2.28", .lint = "aarch64-linux-gnu" },
+        // A package that does not run on x86_64 Linux has no suite there.
+        .{ .targets = "\"x86_64-linux-gnu\"", .systems = ",\"systems\":[\"aarch64-macos\"]", .snippets = "x86_64-linux-gnu" },
     }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.targets});
         const inputs = try parseJson(a, try a.print("{{\"targets\":[{s}]{s}}}", .{ case.targets, case.systems }));
-        var linked: ?[]const u8 = null;
-        for (try plan(a, inputs, .release)) |job| if (std.mem.eql(u8, job.name, other_links_name)) {
-            try std.testing.expectEqual(null, linked);
-            try std.testing.expect(job.operation == .link);
-            try std.testing.expectEqualStrings("preflight-link", job.step);
-            try std.testing.expectEqualStrings(hosts[0], job.os);
-            try std.testing.expectEqual(jobMinutes(.release), job.job_timeout);
-            linked = job.targets;
-        };
-        try std.testing.expectEqualDeep(case.linked, linked);
-        for ([_]Tier{ .ci, .nightly }) |tier| try std.testing.expectEqual(@as(usize, 0), jobsNamed(try plan(a, inputs, tier), other_links_name));
+        const release = try plan(a, inputs, .release);
+        for (linking_steps, [_][]const u8{ case.snippets, case.lint }) |step, wanted| {
+            var linked: std.ArrayList([]const u8) = .empty;
+            var setups: usize = 0;
+            for (release) |job| if (std.mem.eql(u8, job.step, step)) for (job.then orelse &.{}) |each| {
+                const test_run = std.mem.eql(u8, each.step, "ci-test");
+                if (!test_run and !std.mem.eql(u8, each.step, "ci-link")) continue;
+                const at = std.mem.find(u8, each.args, "-Dtarget=").? + "-Dtarget=".len;
+                const target = std.mem.sliceTo(each.args[at..], ' ');
+                try linked.append(a, if (test_run) try a.print("test:{s}", .{target}) else target);
+                setups += @intFromBool(each.setup);
+            };
+            try std.testing.expectEqualStrings(wanted, try std.mem.join(a, " ", linked.items));
+            // The package's external tools are installed once, before the job's first link.
+            try std.testing.expectEqual(@as(usize, @intFromBool(wanted.len != 0)), setups);
+        }
+        // No job is added for them, and no other tier links any.
+        const without = try plan(a, try parseJson(a, try a.print("{{\"targets\":[\"x86_64-linux-gnu\"]{s}}}", .{case.systems})), .release);
+        if (std.mem.find(u8, case.targets, "-macos\"") == null) try std.testing.expectEqual(without.len, release.len);
+        for ([_]Tier{ .ci, .nightly }) |tier| for (try plan(a, inputs, tier)) |job| for (job.then orelse &.{}) |each| try std.testing.expect(!std.mem.eql(u8, each.step, "ci-link"));
         var named: std.ArrayList([]const u8) = .empty;
         for (try src.items(src.get(inputs.config, "targets"))) |target| if (try unlinked(inputs.config, target)) try named.append(a, try targetName(target));
         try std.testing.expectEqualStrings(case.unlinked, try std.mem.join(a, " ", named.items));

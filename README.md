@@ -850,10 +850,11 @@ compiles it held 17.
   suite on Linux, the one cross job, one link job per system whose
   SDK a target needs
   (`SDK link (Windows)` on the Windows runner; `SDK link (macOS)` on a Mac where a macOS
-  target's build links a framework, else `link (macOS)` on Linux), one link job on Linux for every
-  other target no suite links (`link (targets with no job of their own)`: `x86_64-netbsd`, say, and `x86-linux-musl`, whose Debug suite
-  it runs too, once all are linked; the cross job
-  names a target Zig ships no libc for, which no job links), the hardened safety-on run,
+  target's build links a framework, else `link (macOS)` on Linux), a link of every other target
+  but the Linux runner's own, in turn within the documented snippets' job and the source
+  checks', which end first (the ones whose suite is the nightly's too, as a release waits for no
+  nightly; `x86-linux-musl`'s Debug suite runs there as well, once the job's links are made; the
+  cross job names a target Zig ships no libc for, which no job links), the hardened safety-on run,
   and the package's own jobs that name the tier.
 - **nightly**: the heavy legs, nightly at the package's own minute and on any head it is
   dispatched for: the suites of the ARM runners (Linux

@@ -1,9 +1,9 @@
 //! The held toolchain: a preflight release carries, for each hosted runner, the toolchain its
 //! release tier ran (preflight's checks and bay, as `zig build toolchain` installs them under
 //! the runner's directory), packed as `toolchain-<runner>-zig-<version>.tar.gz` and attached at the tag from
-//! that run, never built again. A package pinned to a release by its tag records each asset's
-//! Zig package hash in `ci/workflow.json` (`toolchain`, which `generate` writes when the pin
-//! moves), and its runs' toolchain job fetches the asset with `zig fetch` and refuses one
+//! that run, never built again, beside `toolchains.json`, which names each asset's Zig package
+//! hash. A package pinned to a release by its tag records those of the runners its jobs take in
+//! `ci/workflow.json` (`toolchain`, which `generate` writes when the pin moves), and its runs' toolchain job fetches the asset with `zig fetch` and refuses one
 //! whose hash differs (`held_fetch.zig`); a package pinned to a commit builds the toolchain.
 //! Std alone: the toolchain job runs `held_fetch.zig` with `zig run` before any of
 //! preflight's dependencies is fetched, and `generate` records with the same names here.

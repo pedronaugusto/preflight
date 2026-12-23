@@ -16,6 +16,7 @@ pub const campaign = @import("checks/campaign.zig");
 pub const budget = @import("checks/budget.zig");
 pub const heldgit = @import("checks/heldgit.zig");
 pub const heldpins = @import("checks/heldpins.zig");
+pub const heldtoolchain = @import("checks/heldtoolchain.zig");
 pub const integration = @import("checks/integration.zig");
 pub const runners = @import("checks/runners.zig");
 pub const paths = @import("checks/paths.zig");

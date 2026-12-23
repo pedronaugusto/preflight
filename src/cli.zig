@@ -23,6 +23,7 @@ pub const Cli = struct {
         skip: Skip,
         attest,
         runners,
+        toolchains: Toolchains,
         fuzz_campaign: Campaign,
         fuzz_budget: Budget,
         coverage: Coverage,
@@ -409,6 +410,18 @@ pub const HeldGit = struct {
     };
 };
 
+pub const Toolchains = struct {
+    archives: []const u8,
+    out: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Write the package hash of each toolchain a preflight release carries, by its runner, of the archives its run offers: one for each of PREFLIGHT_TOOLCHAINS, a JSON list",
+        .options = .{
+            .archives = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "Where the run's toolchain-<runner>.tar.gz archives are" },
+            .out = .{ .positional = true, .value_name = "FILE", .hint = .file, .help = "The file to write, which the release carries as toolchains.json" },
+        },
+    };
+};
+
 pub const HeldGitPin = struct {
     version: []const u8,
     config: []const u8 = "ci/workflow.json",
@@ -578,6 +591,7 @@ test "the hosted workflows' commands" {
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "skip", "attest", "runners", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
+    try std.testing.expectEqualStrings("toolchains.json", (try parsed(a, &.{ "toolchains", "archives", "toolchains.json" })).command.toolchains.out);
     try std.testing.expect((try parsed(a, &.{ "prepare", "--held-git" })).command.prepare.held_git);
     try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.held_git);
     try std.testing.expect((try parsed(a, &.{ "prepare", "--find-git" })).command.prepare.find_git);

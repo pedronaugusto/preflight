@@ -2,15 +2,18 @@
 //! `ci/workflow.json`, `"toolchain": {"tag": "v0.20.1", "hashes": {"linux-zig-0.17.1": ..., ...}}`:
 //! the release, and the package hash of the asset that holds each toolchain, a runner's for a
 //! Zig, for every one the package's jobs take theirs from (`held/toolchain.zig` names the
-//! assets). The record follows the pin: `generate` fetches and records it whenever the release
+//! assets). The record follows the pin: `generate` reads the hashes from the release, which
+//! carries them in `toolchains.json` beside the assets, and records them whenever the release
 //! the manifest pins is not the one recorded, or a runner the jobs take is missing, and lets it
 //! go under a commit pin, which builds the toolchain; elsewhere it is read, never fetched. The
 //! caller carries it to the toolchain job (`held-toolchain`), which fetches each asset and
 //! refuses one whose hash differs; a record that does not follow the pin is refused by name.
 const std = @import("std");
-const aegis = @import("aegis");
 const src = @import("source.zig");
+const command = @import("command.zig");
+const transfer = @import("transfer.zig");
 const held = @import("../held/toolchain.zig");
+const tries = @import("../held/tries.zig");
 
 /// The record's key in `ci/workflow.json`.
 pub const key = "toolchain";
@@ -114,11 +117,71 @@ pub fn caller(a: std.mem.Allocator, recorded: ?Record, tag: ?[]const u8, runners
     return text.written();
 }
 
+/// The file of a preflight release that names each toolchain's package hash by its runner's
+/// label, `{"linux-zig-0.17.1": "N-V-...", ...}`, one entry for each toolchain the release holds.
+/// preflight's release run makes it of the very archives it offers (`hashesOf`).
+pub const hashes_name = "toolchains.json";
+
+/// The most bytes `hashes_name` is read to: a label and a hash are under 200.
+const hashes_most = 64 * 1024;
+
+/// The text of `hashes_name` for the archives in `directory`, one for each of `labels`: the
+/// package hash `zig fetch` gives each, as the toolchain job asks it of the release's. A label
+/// with no archive there, or whose archive Zig cannot read, is refused by name.
+pub fn hashesOf(c: *src.Context, directory: []const u8, labels: []const []const u8) ![]const u8 {
+    if (labels.len == 0) {
+        c.fail("toolchains: no toolchain is named, and a release carries at least one", .{});
+        return error.CheckFailed;
+    }
+    const before = c.errors;
+    var hashes: std.ArrayList(src.Member) = .empty;
+    for (labels) |label| {
+        const at = try std.Io.Dir.path.join(c.a, &.{ directory, try held.assetName(c.a, label) });
+        switch (try held.fetch(c.io, c.a, c.zig, at, c.directory(), c.environ_map, try command.refusalsWithin(c.*), null)) {
+            .hash => |hash| try hashes.append(c.a, .{ .key = label, .value = .{ .string = hash } }),
+            .missing => c.fail("toolchains: {s} is not there: the run offers every toolchain it names", .{at}),
+            .failed => |said| c.fail("toolchains: {s} has no package hash: {s}", .{ at, said }),
+        }
+    }
+    if (c.errors != before) return error.CheckFailed;
+    return std.mem.concat(c.a, u8, &.{ try src.writeJson(c.a, src.Value{ .object = hashes.items }, .{ .whitespace = .indent_2 }), "\n" });
+}
+
+/// What `hashes_name` of release `tag` under `releases` says, a URL or a directory that holds the
+/// same tree (a test's).
+fn released(c: *src.Context, releases: []const u8, tag: []const u8) !src.Value {
+    const at = try c.a.print("{s}/{s}/{s}", .{ releases, tag, hashes_name });
+    c.report("generate: {s}\n", .{at});
+    var waits: tries.Tries = .init(c.io, &command.backoff, try command.refusalsWithin(c.*));
+    const got: transfer.Body = if (std.mem.find(u8, at, "://") != null)
+        try transfer.fetchBody(c, "generate", at, hashes_most, &waits)
+    else if (std.Io.Dir.cwd().readFileAlloc(c.io, at, c.a, .limited(hashes_most))) |text|
+        .{ .body = text }
+    else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound => .missing,
+        else => .{ .failed = @errorName(err) },
+    };
+    switch (got) {
+        .body => |text| {
+            const value = src.parseValue(c.a, text) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => .null_value,
+            };
+            if (value == .object) return value;
+            c.fail("generate: {s} is no object of runners and package hashes", .{at});
+        },
+        .missing => c.fail("generate: preflight {s}'s release holds no {s} ({s}), which names its toolchains' hashes: re-pin preflight to a release that carries it, or, where {s} is this preflight's own release, publish it with `bay release` at {s} in preflight", .{ tag, hashes_name, at, tag, tag }),
+        .failed => |said| c.fail("generate: {s} could not be fetched: {s}", .{ at, said }),
+    }
+    return error.CheckFailed;
+}
+
 /// The configuration at `path` made to follow the pin, written where it changed: under a
-/// release's `tag`, each of `runners`' assets fetched from `releases` with `c.zig` and
-/// recorded; under a commit pin, the record let go. Returns the record as it now is, null for
-/// none, for the configuration the caller is generated from. A fetch that fails stops it,
-/// naming the asset and what Zig said.
+/// release's `tag`, the hash of each of `runners`' assets, as the release under `releases` names
+/// it, recorded; under a commit pin, the record let go. Returns the record as it now is, null for
+/// none, for the configuration the caller is generated from. No asset is fetched: a run's
+/// toolchain job proves the one it takes against the hash recorded.
 pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []const []const u8, releases: []const u8) !?src.Value {
     const config = try c.options(path);
     // A record that cannot be read is made again, or let go, as a stale one is.
@@ -138,25 +201,19 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
         c.report("generate: {s} lets its toolchain record go: preflight is pinned by commit, and its runs build the toolchain\n", .{path});
         return null;
     };
+    const names = try released(c, releases, pinned);
     var hashes: std.ArrayList(src.Member) = .empty;
     for (runners) |runner| {
-        const at = try held.location(c.a, releases, pinned, runner);
-        c.report("generate: {s}\n", .{at});
-        const hash = switch (try held.fetch(c.io, c.a, c.zig, at, c.directory(), c.environ_map, aegis.units.Duration(.second, u32).fromRaw(try held.fetchSeconds(null)).toIoDuration(), null)) {
-            .hash => |hash| hash,
-            // The release holds none by this name: a release before toolchains were named by
-            // their Zig (`<runner>-zig-<version>`), pinned while a newer
-            // preflight generates (a workspace's), or one whose toolchains are still to publish.
-            .missing => {
-                c.fail("generate: preflight {s}'s release holds no {s} ({s}): re-pin preflight to a release that carries it, or, where {s} is this preflight's own release, publish its toolchains with `bay release` at {s} in preflight", .{ pinned, try held.assetName(c.a, runner), at, pinned, pinned });
-                return error.CheckFailed;
-            },
-            .failed => |said| {
-                c.fail("generate: {s} could not be fetched: {s}. A package pinned to preflight {s} runs the toolchain that release carries, so its GitHub Release must hold {s}: publish it with `bay release` at {s} in preflight, which attaches each runner's toolchain its proving runs offer, then generate again", .{ at, said, pinned, try held.assetName(c.a, runner), pinned });
-                return error.CheckFailed;
-            },
-        };
-        try hashes.append(c.a, .{ .key = runner, .value = .{ .string = hash } });
+        const hash = src.get(names, runner);
+        if (hash == .null_value) {
+            c.fail("generate: preflight {s}'s release holds no toolchain for {s} ({s} names none): re-pin preflight to a release that carries it", .{ pinned, runner, hashes_name });
+            return error.CheckFailed;
+        }
+        if (hash != .string or !held.isHash(hash.string)) {
+            c.fail("generate: {s} of preflight {s}'s release gives {s} no package hash", .{ hashes_name, pinned, runner });
+            return error.CheckFailed;
+        }
+        try hashes.append(c.a, .{ .key = runner, .value = hash });
     }
     const value: src.Value = .{ .object = try c.a.dupe(src.Member, &.{ .{ .key = "tag", .value = .{ .string = pinned } }, .{ .key = "hashes", .value = .{ .object = hashes.items } } }) };
     try write(c, path, try src.with(c.a, config, key, value));

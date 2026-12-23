@@ -12,8 +12,8 @@ prove raw-pointer lifetimes.
 
 ## Install
 
-Requires Zig 0.17. Add preflight as a development dependency with bay at a release tag,
-`bay add --dev git+https://github.com/pedronaugusto/preflight?ref=v0.24.0`, which pins the tag
+Requires Zig 0.17. Add preflight as a tool with bay (0.4.2 or newer) at a release tag,
+`bay add --tool git+https://github.com/pedronaugusto/preflight?ref=v0.24.0`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -31,12 +31,13 @@ See [the design](docs/design.md) for ownership and invariants.
 
 ## Usage
 
-preflight is a development tool, so it belongs in a package's development dependencies:
-[bay](https://github.com/pedronaugusto/bay) keeps those out of what the package ships, and a
-project that depends on yours never sees preflight. With bay, adopting it takes three steps
-and no configuration file:
+preflight is a program a package's development build runs, so it belongs in the package's
+`.tools`. [bay](https://github.com/pedronaugusto/bay) keeps those out of what the package ships: a
+project that depends on yours never sees preflight. It gives each a graph of its own: the
+packages preflight is built from may be at other versions than the package's. With bay, adopting
+it takes three steps and no configuration file:
 
-1. `bay add --dev git+https://github.com/pedronaugusto/preflight#<commit>`.
+1. `bay add --tool git+https://github.com/pedronaugusto/preflight#<commit>`.
 2. In `build.zig`, the gate goes in `dev`, over the package as a dependency of the
    development build:
 
@@ -52,11 +53,12 @@ and no configuration file:
 3. Generate the hosted workflow: `bay generate`.
 
 `bay ci` runs the gate locally. The hosted gate builds bay beside the checks and runs
-every step of a package that declares `.dev_dependencies` as `bay dev <step>`, so a
-step named like one of bay's commands is still the step; one without runs `zig build`.
-[sample/bay](sample/bay) is such a package: it ships with aegis and tests on shakedown,
-passing aegis's types between them, so it compiles only when its build links one aegis,
-which bay makes whatever revisions the two pin.
+every step of a package that declares `.tools` or `.dev_dependencies` as `bay dev <step>`, so a
+step named like one of bay's commands is still the step; one with neither runs `zig build`.
+[sample/bay](sample/bay) is such a package: it ships with aegis and tests on shakedown, a
+library its tests compile against and so a dev dependency, passing aegis's types between them,
+so it compiles only when its build links one aegis, which bay makes whatever revisions the two
+pin. preflight pinned in `.dev_dependencies` works too: its packages are then in that one graph.
 
 Without bay, preflight is a lazy dependency, and `build` adds the gate over its own package:
 pin it with `zig fetch --save=preflight git+https://github.com/pedronaugusto/preflight#<commit>`,
@@ -78,7 +80,7 @@ glint: the packages' lint_rules could not be read (InvalidSelection): two packag
 Pin the revision preflight builds with: aegis's and almanac's are in preflight's
 `build.zig.zon`, and airlock comes with the strand it pins. shakedown brings aegis too: beside
 this preflight it is 0.8.1 or newer, as 0.8.0 pins aegis 0.5.0. Or develop with bay and preflight
-in `.dev_dependencies`, as above: bay builds one revision of each version line.
+in `.tools`, as above: the packages preflight is built from are then no part of what glint reads.
 
 In `addCi(b, package, config)`, `b` is the build the steps and their `-D` options belong to,
 and the one whose dependencies hold `preflight` and `shakedown`; `package` is the package
@@ -996,9 +998,9 @@ would run an older preflight than the build calls. So does a git pin of the mani
 dependency's, that no branch or tag of its remote holds: a host serves such a commit only as
 long as it keeps it, so a pin to a deleted branch's commit builds until the host collects it,
 then fails to fetch in every consumer at once. Each remote is fetched once, its commits alone.
-A release run (`--release`) also holds each git pin, `dependencies` and `dev_dependencies`
-alike, to a release of its package: `git+<remote>?ref=<tag>#<commit>`, the tag's commit the
-pin's. A bare commit, a branch, or a tag at another commit is refused by name, with the tag at
+A release run (`--release`) also holds each git pin, `dependencies`, `dev_dependencies` and
+`tools` alike, to a release of its package: `git+<remote>?ref=<tag>#<commit>`, the tag's commit
+the pin's. A bare commit, a branch, or a tag at another commit is refused by name, with the tag at
 the pinned commit where there is one; an archive's pin is judged by its hash.
 Every action `zig.yml` and its
 composite actions use is pinned by commit, its release in a comment beside it, and the gate

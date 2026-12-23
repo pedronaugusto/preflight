@@ -808,11 +808,12 @@ the command's name.
 
 A package that pins preflight by a release tag (`?ref=vX.Y.Z#<commit>`) runs the checks and
 bay that release carries, the ones its release tier ran, and builds none of them. preflight's
-own release and nightly runs pack each runner's toolchain for each Zig release CI proves as
-`toolchain-<runner>-zig-<version>.tar.gz`, and `bay release` attaches each to the GitHub
-Release. `bay generate` records the release's tag and the package hash of each toolchain the
-package's jobs take in `ci/workflow.json`, fetching the assets once when the pin moves to
-another tag:
+own release run packs each runner's toolchain for each Zig release CI proves as
+`toolchain-<runner>-zig-<version>.tar.gz`, names the package hash of each in `toolchains.json`,
+and `bay release` attaches them to the GitHub Release. When the pin moves to another tag,
+`bay generate` reads that file, no toolchain, and records in `ci/workflow.json` the release's
+tag and the hash of each toolchain the package's jobs take. A release without the file, or
+whose file names no toolchain for a runner the package needs, stops it, named:
 
 ```json
 {"toolchain": {"tag": "v0.24.0", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}

@@ -468,12 +468,55 @@ test "under a tag pin the toolchain job fetches the release's toolchain and refu
         try contains(step, "inputs.held == ''");
     }
     try std.testing.expect(built_steps >= 3);
-    // preflight's release and nightly runs pack each runner's toolchain and offer it as
-    // `release-toolchain-<runner>.tar.gz`, which bay release attaches as that file.
-    const own = "github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')";
+    // preflight's release run packs each runner's toolchain and offers it as
+    // `release-toolchain-<runner>.tar.gz`, which bay release attaches as that file. No other
+    // tier's offers one: a release's toolchains and the hashes it names are one run's.
+    const own = "github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'";
     try contains(built, try a.print("if: {s}\n", .{own}));
     try contains(built, "zig run .preflight/src/carry.zig -- release .preflight-bin \"$RUNNER\" \"$RUNNER_TEMP\"\n");
     try contains(built, "name: release-toolchain-${{ matrix.runner }}.tar.gz");
+    const last = try job(workflow, "runners");
+    const hashes = last[std.mem.find(u8, last, "        run: preflight runners\n") orelse return error.MissingRunners ..];
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, hashes, try a.print("        if: {s}\n", .{own})));
+    try contains(hashes, "          pattern: release-toolchain-*\n");
+    try contains(hashes, "          PREFLIGHT_TOOLCHAINS: ${{ inputs.release-runners }}\n");
+    try contains(hashes, "          name: release-" ++ @import("heldtoolchain.zig").hashes_name ++ "\n");
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, workflow, "name: release-toolchain-"));
+}
+
+test "no release of preflight is proved without its release run, whose toolchains it carries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const own = try read(a, ".github/workflows/ci.yml");
+    var others: std.ArrayList(src.Value) = .empty;
+    for ([_][]const u8{ "ci", "nightly" }) |tier| try others.appendSlice(a, try jobsOf(a, own, tier));
+    // What a job runs, as bay compares one: every key that says what, none that names it.
+    const same = struct {
+        fn of(one: src.Value, other: src.Value) bool {
+            for ([_][]const u8{ "os", "step", "args", "shard", "operation", "zig" }) |name| if (!std.mem.eql(u8, src.get(one, name).string, src.get(other, name).string)) return false;
+            return true;
+        }
+    }.of;
+    const alone = for (try jobsOf(a, own, "release")) |one| {
+        for (others.items) |other| {
+            if (same(one, other)) break;
+        } else break true;
+    } else false;
+    try std.testing.expect(alone);
+}
+
+/// The jobs of `tier`'s matrices in a caller.
+fn jobsOf(a: std.mem.Allocator, text: []const u8, tier: []const u8) ![]const src.Value {
+    var found: std.ArrayList(src.Value) = .empty;
+    for ([_][]const u8{ "", "-compiled", "-compile" }) |kind| {
+        const lead = try a.print("\n      {s}{s}-matrix: >-\n", .{ tier, kind });
+        const at = std.mem.find(u8, text, lead) orelse continue;
+        const rest = text[at + lead.len ..];
+        const line = std.mem.trim(u8, rest[0 .. std.mem.findScalar(u8, rest, '\n') orelse rest.len], " ");
+        try found.appendSlice(a, try src.items(src.get(try src.parseValue(a, line), "include")));
+    }
+    return if (found.items.len == 0) error.MissingJobs else found.items;
 }
 
 test "hosted prepare makes one attempt and a prepared gate keeps before-tests without repeating setup" {

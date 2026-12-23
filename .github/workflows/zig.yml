@@ -175,19 +175,20 @@ jobs:
           path: ${{ runner.temp }}/toolchain-carried/toolchain.tar
           retention-days: ${{ github.repository == 'pedronaugusto/preflight' && 90 || 1 }}
           overwrite: true
-      # preflight's release and nightly runs offer each runner's toolchain, the one their jobs
-      # take, to the release cut from their commit: `bay release` attaches each `release-<file>`
-      # of the runs a release names as its proof to its GitHub Release, never built again, and a
-      # package pinned to the release fetches it by the package hash it records. Either run
-      # builds every runner's (a release run every one, `generate` lists them for preflight's
-      # own caller), whichever of them the proof names.
+      # preflight's release run offers each runner's toolchain, the one its jobs take, to the
+      # release cut from its commit: `bay release` attaches each `release-<file>` of the runs a
+      # release names as its proof to its GitHub Release, never built again, and a package pinned
+      # to the release fetches it by the package hash it records. The release run alone offers
+      # them: it takes every runner's (`generate` lists them for preflight's own caller), no
+      # release of preflight is proved without it, and the hashes the `runners` job offers beside
+      # them are of these bytes. v0.23.4 had its toolchains from two runs.
       - name: Pack the toolchain the release carries
-        if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
+        if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
         env:
           RUNNER: ${{ matrix.runner }}
         run: zig run .preflight/src/carry.zig -- release .preflight-bin "$RUNNER" "$RUNNER_TEMP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.repository == 'pedronaugusto/preflight' && (inputs.tier == 'release' || inputs.tier == 'nightly')
+        if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
         with:
           name: release-toolchain-${{ matrix.runner }}.tar.gz
           path: ${{ runner.temp }}/toolchain-${{ matrix.runner }}.tar.gz
@@ -1088,3 +1089,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: preflight runners
+      # What each toolchain of the release hashes to, of the archives this run offers, for
+      # `generate` to record without fetching one (`toolchains.json`).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
+        with:
+          pattern: release-toolchain-*
+          path: ${{ runner.temp }}/toolchains
+          merge-multiple: true
+      - name: Name the hash of each toolchain the release carries
+        if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
+        env:
+          PREFLIGHT_TOOLCHAINS: ${{ inputs.release-runners }}
+        run: preflight toolchains "$RUNNER_TEMP/toolchains" "$RUNNER_TEMP/toolchains.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'
+        with:
+          name: release-toolchains.json
+          path: ${{ runner.temp }}/toolchains.json
+          retention-days: 90
+          overwrite: true

@@ -25,6 +25,40 @@ pub const Answer = struct {
     retry_after: ?std.Io.Duration = null,
 };
 
+/// What came of `fetchBody`: the body; `missing`, the server holding no such file (404), which no
+/// retry changes; or what the last try said.
+pub const Body = union(enum) { body: []const u8, missing, failed: []const u8 };
+
+/// `url`'s whole body, of at most `most` bytes. A transfer that fails, a body cut short among
+/// them, is tried again while `waits` has a wait, a server that refuses waited out as long as it
+/// asks. Each retry is said, `lead` before it.
+pub fn fetchBody(c: *src.Context, lead: []const u8, url: []const u8, most: usize, waits: *tries.Tries) !Body {
+    while (true) {
+        var failure: tries.Failure = .other;
+        const said = failed: {
+            const answer = fetch(c, .{ .url = url, .most = most }, quiet_limit) catch |err| {
+                switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.ConnectionRefused, error.ConnectionResetByPeer, error.HttpConnectionClosing, error.UnknownHostName, error.NameServerFailure => failure = .{ .refused = null },
+                    else => {},
+                }
+                break :failed try c.a.print("{t}", .{err});
+            };
+            switch (answer.status) {
+                .ok => return .{ .body = answer.body },
+                .not_found => return .missing,
+                else => {},
+            }
+            const status = @backingInt(answer.status);
+            if (tries.refuses(status) or answer.retry_after != null) failure = .{ .refused = answer.retry_after };
+            break :failed try c.a.print("answered {d}", .{status});
+        };
+        const wait = waits.next(failure) orelse return .{ .failed = said };
+        c.report("{s}: {s} failed ({s}); try {d} in {f}\n", .{ lead, url, said, waits.failed() + 1, wait });
+        try std.Io.sleep(c.io, wait, .awake);
+    }
+}
+
 /// How long a read may receive nothing, its connection and its answer's head included, before
 /// the try is ended. A transfer that moves is never ended: PortableGit is 60 MB.
 pub const quiet_limit = aegis.units.Duration(.second, u32).literal("30s").toIoDuration();

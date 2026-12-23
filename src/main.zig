@@ -77,6 +77,12 @@ pub fn main(init: std.process.Init) !void {
         .api_docs => |args| try apiDocsCommand(&c, init.environ_map, args),
         .pages => |args| try pagesCommand(&c, init, args),
         .held_git => |args| try heldGitCommand(&c, init.environ_map, args),
+        .toolchains => |args| {
+            c.environ_map = init.environ_map;
+            const named = try src.parseValue(a, environment(init.environ_map, "PREFLIGHT_TOOLCHAINS") orelse return error.MissingToolchains);
+            const text = try checks.heldtoolchain.hashesOf(&c, args.archives, try src.strings(a, named));
+            try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = text });
+        },
         .held_git_pin => |args| try checks.heldgit.pin(&c, args.config, args.version),
         .pin => |args| {
             try checks.workflow.checkPin(&c, args.manifest, args.config, args.ref);

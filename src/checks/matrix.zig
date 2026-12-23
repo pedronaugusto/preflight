@@ -455,7 +455,7 @@ fn shardName(a: std.mem.Allocator, index: usize, count: usize) ![]const u8 {
 
 /// A field left at null is no field, so a job that sets none is written, and keyed, as it
 /// was before the field was.
-const job_json: strand.json.WriteOptions = .{ .nulls = .omit };
+pub const job_json: strand.json.WriteOptions = .{ .nulls = .omit };
 
 /// A declared job's `zig`: a Zig release `zig_version.zig` verifies other than the package's,
 /// which a job that names none builds with; null when it names none.
@@ -522,14 +522,19 @@ fn artifactCheck(job: Job) bool {
     return job.operation == .objects or job.operation == .link;
 }
 
-/// `jobs` as a hosted caller's matrix, each naming the toolchain its runner takes.
+/// `jobs` as a hosted caller's matrix.
 pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
-    const named = try a.alloc(Job, jobs.len);
-    for (named, jobs) |*job, each| {
-        job.* = try planless(a, each);
-        job.toolchain = try toolchainName(a, job.*);
-    }
-    return src.writeJson(a, .{ .include = named }, job_json);
+    const entries = try a.alloc(Job, jobs.len);
+    for (entries, jobs) |*each, job| each.* = try matrixEntry(a, job);
+    return src.writeJson(a, .{ .include = entries }, job_json);
+}
+
+/// `job` as an entry of its matrix, written with `job_json`: naming the toolchain its runner
+/// takes, and with none of what is the plan's alone.
+pub fn matrixEntry(a: std.mem.Allocator, job: Job) !Job {
+    var each = try planless(a, job);
+    each.toolchain = try toolchainName(a, each);
+    return each;
 }
 
 /// The toolchain's names for the hosted runners (`zig build toolchain`'s), in its order.
@@ -2072,7 +2077,7 @@ fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
 /// replace the compiles, not the gate's jobs, which nothing makes end first: a gate job that
 /// outlasts the compiles holds its runner beside the later phase. So the gate's jobs and the
 /// more of the two phases after them.
-fn heldAtOnce(jobs: []const Job, system: ?std.Target.Os.Tag) usize {
+pub fn heldAtOnce(jobs: []const Job, system: ?std.Target.Os.Tag) usize {
     const apart = compilesApart(jobs);
     var early: usize = 0;
     var compiles: usize = 0;

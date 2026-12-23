@@ -689,7 +689,7 @@ const Program = union(enum) { compiled: *std.Build.Step.Compile, prebuilt: []con
 
 /// The steps that run one of the program's subcommands in `root`.
 fn addCommands(b: *std.Build, executable: Program, root: []const u8) void {
-    for ([_][]const u8{ "plan", "setup", "prepare", "fetch", "run", "cache", "docs", "attest", "skip", "maker", "save", "machine" }) |name| {
+    for ([_][]const u8{ "plan", "setup", "prepare", "fetch", "run", "cache", "docs", "skip", "maker", "save", "machine" }) |name| {
         if (b.top_level_steps.contains(name)) continue;
         const command = switch (executable) {
             .compiled => |compiled| b.addRunArtifact(compiled),

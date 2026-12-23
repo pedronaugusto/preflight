@@ -1,6 +1,6 @@
 //! A read of GitHub's API with the job's token. Zig 0.17's http client keeps a request's
 //! `privileged_headers` and never writes them (std/http/Client.zig writes `extra_headers`
-//! alone), so a token given there never reached GitHub, and attest's and runners' reads went
+//! alone), so a token given there never reached GitHub, and the checks' reads went
 //! without it: at the API's limit for an address, which a hosted runner shares, and blind to
 //! a private repository. The token goes as the request's authorization header, and the read
 //! follows no redirect, so it never reaches a host it was not given for.

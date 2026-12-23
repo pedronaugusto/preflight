@@ -103,7 +103,8 @@ on the machine at hand: the source checks and its tests.
 Every option has a default: `ci/preflight.json` chooses what the source checks read and
 hold, `ci/workflow.json` what the hosted gate runs, and `ci/layers.zig` a source layering
 to enforce; a project needs none of them to start. `ci/preflight.lock.json` is preflight's own
-record beside them ([The lock](#the-lock)): commit it, and edit none of it. [sample/zero](sample/zero) is such a
+record beside them ([The lock](#the-lock)), and `ci/plan.json` what the hosted jobs are, for
+other tools to read ([docs/plan.md](docs/plan.md)): commit both, and edit neither. [sample/zero](sample/zero) is such a
 project, and preflight's own gate runs it on every host.
 
 `addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
@@ -661,8 +662,7 @@ Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` 
 ### Test runs
 
 A green run's `proof` job uploads the proof artifact, `preflight-<tier>-<sha>`, named for the
-tier and the exact commit it tested: `bay release` finds a head's green runs by it, of whatever
-tier, and `attest` its release and nightly ones.
+tier and the exact commit it tested: a tag needs the release and nightly tiers'.
 A red run uploads none.
 
 The run's last job, `runners`, names each job GitHub never gave a runner. A job queued
@@ -991,11 +991,9 @@ compile's red, as each waited on every compile.
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.
 
-A release needs every job of its release tier green on the head it is cut from, in any run. Each
-green run leaves its proof, `preflight-<tier>-<sha>`, by which `bay release` finds it; `preflight
-attest` asks for more, a green release run and a green nightly. No release
-waits for a nightly: what the nightly alone runs is read after the next scheduled one, unless it
-is dispatched on the release's head.
+A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
+`preflight-release-<sha>` and `preflight-nightly-<sha>`, which `bay release` looks for and
+`bay audit releases` reads.
 
 The matrix is fixed: each job is the one this list names, each suite in the jobs `shards` gives
 its host. Each tier holds its share of the account's 20 runners and 5 macOS ones, so the
@@ -1252,6 +1250,13 @@ every package of the repository that has a caller; and
 `CHANGELOG.md merge=union`, so two changes that add entries under one group both keep them.
 The lint and the gate hold the file to what `generate` makes, as they hold the caller.
 
+It writes the plan file too, `ci/plan.json` in the package's directory: each tier's jobs, what each
+does as a hash equal in two tiers where the work is, the runners a run holds at once, and the
+name of the artifact a green run leaves. bay reads it at a commit to know which runs prove a
+release. The format is its own, with a version, and described in [docs/plan.md](docs/plan.md):
+another CI that writes the file is read the same. The lint and the gate refuse one that is not the
+caller's plan.
+
 The generator reads the manifest's full immutable preflight URL pin; it never uses an old
 workflow's pin. It refuses to replace a caller holding a job the configuration does not
 declare, naming it, so nothing is dropped unseen; `--drop <job>`, repeated, lets go of a job
@@ -1271,14 +1276,14 @@ zig build generate -- --self --config sample/ci/workflow.json --working-director
 
 `zig build plan -- --tier <tier> --output <file>` emits a tier's matrix records for
 inspecting a plan; it appends hosted-output records. Consumer repositories keep only
-declarative inputs and their generated caller, never copied planner code or consumer plan
-dumps.
+declarative inputs, their generated caller and its plan file, never copied planner code.
 
 ### Releasing
 
 preflight verifies; it neither versions, tags nor pushes. A package releases with bay
 (`bay release`), which writes the release from `CHANGELOG.md`'s `[Unreleased]` section and
-tags it only once every job of the release tier ran green on the head it is cut from. The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
+tags it only once the full and nightly tiers have run green on that commit (`ci/plan.json` names
+the tiers, their jobs and each run's proof). The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
 in seconds what a release needs beside that run, each refusal naming its fix:
 
 1. the caller and `.gitattributes` are what `generate` makes for the package's pins and

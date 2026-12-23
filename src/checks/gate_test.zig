@@ -7,6 +7,7 @@
 const std = @import("std");
 const seam = @import("input.zig");
 const src = @import("source.zig");
+const plan_file = @import("plan_file.zig");
 const matrix = @import("matrix.zig");
 const test_options = @import("test_options");
 const workflow = @import("workflow.zig");
@@ -53,6 +54,7 @@ const Package = struct {
         // The plan is made from the manifest's Zig too, as `workflow.inputs` reads it.
         const inputs: matrix.Inputs = .{ .config = try src.parseValue(a, config), .facts = .{ .policy = .adapt, .zig = "0.17.0", .fuzzed = false, .sdk_targets = &.{} } };
         try p.write(".github/workflows/ci.yml", try workflow.render(a, inputs, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
+        try p.write(plan_file.path, try plan_file.render(a, inputs, "ci.yml"));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, &problem));
         try p.git(&.{ "add", "-A" });
@@ -217,6 +219,26 @@ test "lint refuses a stale caller before a push, not first at a release's gate, 
     }
 }
 
+test "an edited plan fails the lint, a missing one the gate, and generate makes it again" {
+    const p = try Package.init();
+    defer p.deinit();
+    const made = try p.text(plan_file.path);
+    // A tier said to run by no dispatch.
+    const edited = try std.mem.replaceOwned(u8, p.arena.allocator(), made, "\"dispatch\": true", "\"dispatch\": false");
+    try std.testing.expect(!std.mem.eql(u8, made, edited));
+    try p.write(plan_file.path, edited);
+    try p.git(&.{ "commit", "-q", "-am", "The plan changed by hand" });
+    const linted = try p.preflight(&.{ "lint", "--half", "source" });
+    try std.testing.expect(linted.term == .exited and linted.term.exited != 0);
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "ci/plan.json is not what generate makes for this package's ci/workflow.json: run `bay generate`") != null);
+    try p.git(&.{ "rm", "-q", plan_file.path });
+    try p.git(&.{ "commit", "-q", "-m", "No plan" });
+    try refused(try p.gate(), "ci/plan.json is missing: what generate makes");
+    const generated = try p.preflight(&.{"generate"});
+    try std.testing.expect(generated.term == .exited and generated.term.exited == 0);
+    try std.testing.expectEqualStrings(made, try p.text(plan_file.path));
+}
+
 test "a package of a repository whose ci.yml is another package's caller has its own made beside it" {
     const p = try Package.init();
     defer p.deinit();
@@ -232,6 +254,8 @@ test "a package of a repository whose ci.yml is another package's caller has its
     }
     const own = try p.text(".github/workflows/ci-b.yml");
     try std.testing.expect(std.mem.find(u8, own, "      working-directory: \"b\"\n") != null);
+    // Its plan file is in its own directory, and names its own workflow.
+    try std.testing.expect(std.mem.find(u8, try p.text("b/ci/plan.json"), "\"workflow\": \"ci-b.yml\"") != null);
     // Its runs are its own: neither package's cancels the other's.
     try std.testing.expect(std.mem.find(u8, own, "\n  group: ci-b-${{") != null);
     try std.testing.expect(std.mem.find(u8, first, "\n  group: ci-${{") != null);

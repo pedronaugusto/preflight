@@ -13,7 +13,8 @@ const lock = @import("lock.zig");
 const family = @import("../family.zig");
 const heldgit = @import("heldgit.zig");
 
-fn read(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+/// The repository's file at `path`.
+pub fn read(a: std.mem.Allocator, path: []const u8) ![]const u8 {
     return std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.Io.Dir.path.join(a, &.{ root, path }), a, .limited(1024 * 1024));
 }
 
@@ -384,7 +385,7 @@ test "no workflow or action installs a Zig it names itself: every Zig is the job
 }
 
 /// What preflight's own plan is made from, as `plan` reads it, and the Zig its sample builds with.
-fn ownInputs(a: std.mem.Allocator) !struct { matrix.Inputs, []const u8 } {
+pub fn ownInputs(a: std.mem.Allocator) !struct { matrix.Inputs, []const u8 } {
     // The Zig the sample builds with, its manifest's, which the caller hands every job.
     const manifest = try read(a, "sample/build.zig.zon");
     const field = ".minimum_zig_version = \"";

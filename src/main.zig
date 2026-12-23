@@ -92,7 +92,6 @@ pub fn main(init: std.process.Init) !void {
         .measured => |args| try measuredCommand(&c, args),
         .run => try runGate(c, init.environ_map),
         .skip => |args| try skipCommand(&c, init.environ_map, args),
-        .attest => try checks.attest.run(c, init.environ_map),
         .docs => |args| {
             const config = try c.options(args.config);
             if (args.zig_exe) |zig| c.zig = zig;
@@ -313,8 +312,8 @@ fn buildOptions(c: *src.Context, config: src.Value, directory: []const u8) anyer
 /// for that run: the caller as `plan` generates it, the manifest's version as the
 /// CHANGELOG's newest release, and the CHANGELOG naming what the public API changed since
 /// the last tag. Each refusal names its fix. The jobs are the hosted tiers': a push runs the
-/// ci tier, and bay releases a head once every job of its release tier ran green there, in any
-/// run; `bay ci` is the ci tier's checks here (the source checks and this machine's tests).
+/// ci tier, and a tag needs green full and nightly runs on its commit (`ci/plan.json` names them); `bay ci` is the
+/// ci tier's checks here (the source checks and this machine's tests).
 ///
 /// `--working-directory <dir>` reads the caller of a package whose planned jobs run in
 /// `dir` (preflight's own runs its sample there); `--config` defaults to `dir`'s.

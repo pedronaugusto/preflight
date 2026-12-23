@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "workflow": "ci.yml",
+  "proof": "preflight-{tier}-{commit}",
+  "tiers": [
+    {
+      "name": "ci",
+      "dispatch": true,
+      "at_once": {
+        "jobs": 8,
+        "macos": 1
+      },
+      "jobs": [
+        {
+          "name": "source checks",
+          "os": "ubuntu-latest",
+          "work": "b759bfdaa21f7bb858547440e762871e8e012f402c5433cd1469ee52f7d0f4e0"
+        },
+        {
+          "name": "documented snippets",
+          "os": "ubuntu-latest",
+          "work": "c8c08f6b09e9e47b1368c3d078500485fe6cbbf5e2ed8dad16d9b1b4fbd61d15"
+        },
+        {
+          "name": "test (ubuntu-latest, Debug)",
+          "os": "ubuntu-latest",
+          "work": "215e02f65712b04b0701efeb950787ec68526cb786da86c6dccd98335707b571"
+        },
+        {
+          "name": "test (macos-latest, Debug)",
+          "os": "macos-latest",
+          "work": "42c0313685da57305a6b1c0543d7d3b473f96e82d016cfe70c12e147bf786c9f"
+        },
+        {
+          "name": "test (windows-latest, Debug)",
+          "os": "windows-latest",
+          "work": "76d9b3ac5bfbff0c8ff53fc4aec569c2827cc36c258c15172a484af990e7b4e2"
+        },
+        {
+          "name": "preflight's own suite, a smoke",
+          "os": "ubuntu-latest",
+          "work": "247ad76f05e1ed307a0b96eb289f8711abc06ecaf3b6df57dc31ac194a8b2fe1"
+        },
+        {
+          "name": "preflight's own lint",
+          "os": "ubuntu-latest",
+          "work": "640f347262e7cf088681622df9f7e7cb2b4600986c1269f23613f2875c070935"
+        },
+        {
+          "name": "a project with no configuration",
+          "os": "ubuntu-latest",
+          "work": "0b13f402cc51e45b292a92a7c01a38368e40cf0a45ce2ab81af8088e4cc29f56"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "dispatch": true,
+      "at_once": {
+        "jobs": 9,
+        "macos": 1
+      },
+      "jobs": [
+        {
+          "name": "source checks",
+          "os": "ubuntu-latest",
+          "work": "6ed2eca8176224862a1cc46be6e0a011905616d9e552348d45ac05cb4124938c"
+        },
+        {
+          "name": "documented snippets",
+          "os": "ubuntu-latest",
+          "work": "de0062a1399e9e4925fac6adc39510db4d4e4f912a4f41f1760e6ff88e4d0085"
+        },
+        {
+          "name": "test (ubuntu-latest, Debug)",
+          "os": "ubuntu-latest",
+          "work": "215e02f65712b04b0701efeb950787ec68526cb786da86c6dccd98335707b571"
+        },
+        {
+          "name": "test (macos-latest, ReleaseSafe)",
+          "os": "macos-latest",
+          "work": "2614405d999e3b0b2a0f02901591c4adffd1997b15ffa207783e22c3685940d5"
+        },
+        {
+          "name": "test (windows-latest, ReleaseSafe)",
+          "os": "windows-latest",
+          "work": "a736549d62363896a525d96c21b5af3d3600fbcf0635094cd9ca6cb6d649e692"
+        },
+        {
+          "name": "Cross compile",
+          "os": "ubuntu-latest",
+          "work": "487fd4950ed3a88d3d3f276e10b99a0c33e707b144425e86e1da108dc2bb1649"
+        },
+        {
+          "name": "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",
+          "os": "ubuntu-latest",
+          "work": "056ca2993e016daf1117bd4a0a2ed229fd714ebe7a1f61e1452a6b619e1f43e1"
+        },
+        {
+          "name": "SDK link (Windows)",
+          "os": "windows-latest",
+          "work": "e59ee95a24d1bad17d4b4ba880a6a926156ac5942a6e1eb36a0f8be73103fb13"
+        },
+        {
+          "name": "link (macOS)",
+          "os": "ubuntu-latest",
+          "work": "c3a7742bd874caa1260abe3acb0bf1308f9e979581f31dcb17b1ffca19122e6f"
+        }
+      ]
+    },
+    {
+      "name": "nightly",
+      "dispatch": true,
+      "at_once": {
+        "jobs": 18,
+        "macos": 1
+      },
+      "jobs": [
+        {
+          "name": "source checks",
+          "os": "ubuntu-latest",
+          "work": "d8e2c557efb9cb84404c44c2f3ffd9bb5c11459585d797e1d1f3f3d9f1635fc9"
+        },
+        {
+          "name": "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)",
+          "os": "ubuntu-latest",
+          "work": "cae466a5c46987525f5c8d3a970159b9dc119d32b39c13565c0a5b0e59b23c49"
+        },
+        {
+          "name": "test (macos-latest, ReleaseSafe)",
+          "os": "macos-latest",
+          "work": "47c5856d616303bf3bdd711d047246cba1b310d3dd8e85a543a7039bea9da4c4"
+        },
+        {
+          "name": "test (windows-latest, ReleaseSafe)",
+          "os": "windows-latest",
+          "work": "1ba6b7b3afa81d281dd2808344b3cec3b23e283ee325cef21ac280eddb89da04"
+        },
+        {
+          "name": "test (ubuntu-24.04-arm, Debug)",
+          "os": "ubuntu-24.04-arm",
+          "work": "48ffc84f4d04aec0c342ab2b533fc1e32b05162cd95239bc97a3d2e896d718b3"
+        },
+        {
+          "name": "test (windows-11-arm, ReleaseSafe)",
+          "os": "windows-11-arm",
+          "work": "692f2b62b447aeea3d029962b245de58c156cb2a51e200d5e95e7a5b2fa7f8b2"
+        },
+        {
+          "name": "test (x86_64-linux-musl on ubuntu-latest, Debug)",
+          "os": "ubuntu-latest",
+          "work": "7b16c304c3bd2ef2ac38c459b1af37b0f1af5b468e0639a03f90bae9a982c21d"
+        },
+        {
+          "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
+          "os": "ubuntu-latest",
+          "work": "ed6f3b122fcefbfef5803f53e01f08a3d04baf066ee272aae6b6264ec3f51d75"
+        },
+        {
+          "name": "test (x86_64-freebsd on its kernel under KVM, Debug)",
+          "os": "ubuntu-latest",
+          "work": "f1843705fe36faba3a2046107c25b2dea7d41fec424f55c5c905528cc34986f1"
+        },
+        {
+          "name": "hardened-tsan",
+          "os": "ubuntu-latest",
+          "work": "f59237b59cbf944ad0bed4c1ea11ddcf6e79d91d526c01cf98795c344265dede"
+        },
+        {
+          "name": "hardened-fuzz",
+          "os": "ubuntu-latest",
+          "work": "620783ee0a4545268e907574a9f3e097e772eac12094c8b6779bbc76d3802885"
+        },
+        {
+          "name": "fuzz",
+          "os": "ubuntu-latest",
+          "work": "64017b5ab496b4f4ac6f21e0e284f2a88dae94ea5af6708239a6e2eb1ebdfc43"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 1 of 7",
+          "os": "windows-latest",
+          "work": "d1035ae6de81f88853f1eca6697d5857c8c005a72a6ca561e5dea547db2bf0b7"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 2 of 7",
+          "os": "windows-latest",
+          "work": "10193ba228dcef8f3757dbe9c9bdceeab83461f7ea993bcaa104e6d6e79f535b"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 3 of 7",
+          "os": "windows-latest",
+          "work": "0ba6b1f315122ae53c5439c1d36c298d8d33c6f4ee86804cae10af930221d60f"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 4 of 7",
+          "os": "windows-latest",
+          "work": "3f091df2986281ee76c13786aa595c2871ea7d1051b2febb579c7a4a7c4871a8"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 5 of 7",
+          "os": "windows-latest",
+          "work": "dcc81e9766da5c4f2df017bd49d3a1986d7b348baf0f207c1d73ab6897a2fc14"
+        },
+        {
+          "name": "preflight's own suite on Windows, part 7 of 7",
+          "os": "windows-latest",
+          "work": "f8d4a4aebea70aa5a17f5366b981f9a8439417cc59c5d47876cddc42836bfc38"
+        }
+      ]
+    }
+  ]
+}

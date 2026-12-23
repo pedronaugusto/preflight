@@ -12,6 +12,7 @@ const matrix = @import("matrix.zig");
 const attributes = @import("attributes.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const lock_file = @import("lock.zig");
+const plan_file = @import("plan_file.zig");
 const held_toolchain = @import("../held/toolchain.zig");
 
 /// What only the package's build says, read by the program that plans (main.zig) from the build in
@@ -337,9 +338,9 @@ const called = "pedronaugusto/preflight/.github/workflows/zig.yml@";
 /// What preflight's own caller names as the preflight it runs: the commit under test.
 const own_ref = "preflight-ref: ${{ github.sha }}\n";
 
-/// What `generate` makes for a package's pins and configuration: its caller, and the lock the
-/// caller is planned with.
-const Made = struct { text: []const u8, lock: lock_file.Lock };
+/// What `generate` makes for a package's pins and configuration: its caller, the plan file of
+/// the same plan (plan_file.zig), and the lock both are planned with.
+const Made = struct { text: []const u8, plan: []const u8, lock: lock_file.Lock };
 
 /// The caller at `path` (from the repository's top), `existing` if there is one, as
 /// `generate` makes it now for the package's pins and configuration. With `releases`, where
@@ -385,7 +386,7 @@ fn followed(c: *src.Context, given: matrix.Inputs, build: ?Build, gate: []const 
     if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, inputs, tier))});
     // Each option value a tier's job cannot hold alone, and where it compiles.
     if (reported) for (try matrix.optionsNotes(c.a, inputs.lock)) |note| c.report("generate: {s}\n", .{note});
-    return .{ .text = text, .lock = inputs.lock };
+    return .{ .text = text, .plan = try plan_file.render(c.a, inputs, found.name), .lock = inputs.lock };
 }
 
 /// The lock `inputs` holds, brought up to date with the package: the option values its build
@@ -414,7 +415,7 @@ fn atTop(c: *src.Context, top: std.Io.Dir) src.Context {
     return at_top;
 }
 
-/// Refuses a caller that is not what `generate` makes for the package's pins and
+/// Refuses a caller or a plan file that is not what `generate` makes for the package's pins and
 /// configuration: a release that left it so would have the hosted runs check the package
 /// with another preflight than it pins, or other jobs than ci/workflow.json declares.
 fn requireCurrentCaller(c: *src.Context, found: Caller, build: ?Build) !void {
@@ -425,8 +426,13 @@ fn requireCurrentCaller(c: *src.Context, found: Caller, build: ?Build) !void {
     const existing = try at_top.read(path);
     const own = std.mem.find(u8, existing, own_ref) != null;
     const before = c.errors;
-    if (!std.mem.eql(u8, existing, (try generateCaller(c, found, build, path, existing, own, "build.zig.zon", &.{}, null, false)).text))
+    const wanted_now = try generateCaller(c, found, build, path, existing, own, "build.zig.zon", &.{}, null, false);
+    if (!std.mem.eql(u8, existing, wanted_now.text))
         c.fail("{s} is not what generate makes for this package's pins and {s}: run `{s}` and commit it", .{ path, found.config, c.stepCommand("generate") });
+    // Who reads the plan file at a commit reads what the workflow there runs, or is told wrong.
+    const planned: ?[]const u8 = if (try c.exists(plan_file.path)) try c.read(plan_file.path) else null;
+    if (if (planned) |text| !std.mem.eql(u8, text, wanted_now.plan) else true)
+        c.fail("{s} is {s} what generate makes for this package's {s}: run `{s}` and commit it", .{ plan_file.path, if (planned == null) "missing:" else "not", found.config, c.stepCommand("generate") });
     // The checkout's line endings are generate's too: a repository without the file, or with
     // another, has a Windows checkout write CRLF into what its tests read.
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
@@ -534,9 +540,9 @@ pub const Request = struct { working_directory: ?[]const u8 = null, config: ?[]c
 
 /// `generate`: the package's caller made again where it is, or, when it has none, made at
 /// `.github/workflows/ci.yml` at the repository's top, or beside another package's caller there
-/// (`freshName`), its jobs run in the package's directory (or the request's), and the lock beside
-/// the configuration brought up to date with it. Writes nothing when both are current; returns the
-/// caller's path from the top.
+/// (`freshName`), its jobs run in the package's directory (or the request's), the plan file
+/// (plan_file.zig) of what it runs, and the lock beside the configuration brought up to date with
+/// them. Writes nothing that is current; returns the caller's path from the top.
 pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
     var found = (try findCaller(c, request.working_directory)) orelse fresh: {
         const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
@@ -554,6 +560,11 @@ pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
     const made = try generateCaller(c, found, build, path, existing, own, request.manifest, request.drops, request.releases, true);
     if (try lock_file.write(c.*, found.config, made.lock)) c.report("generate: wrote {s}\n", .{try lock_file.path(c.a, found.config)});
+    if (if (try c.exists(plan_file.path)) !std.mem.eql(u8, try c.read(plan_file.path), made.plan) else true) {
+        try c.directory().createDirPath(c.io, std.Io.Dir.path.dirname(plan_file.path).?); // safe: a path in `ci`
+        try c.directory().writeFile(c.io, .{ .sub_path = plan_file.path, .data = made.plan });
+        c.report("generate: wrote {s}\n", .{plan_file.path});
+    }
     // The repository's .gitattributes beside it, made again where it is not what it should be.
     const wanted = try attributesFor(c, at_top, found);
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;

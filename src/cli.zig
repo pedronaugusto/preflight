@@ -21,7 +21,6 @@ pub const Cli = struct {
         fetch: Fetch,
         run,
         skip: Skip,
-        attest,
         runners,
         toolchains: Toolchains,
         fuzz_campaign: Campaign,
@@ -56,7 +55,6 @@ pub const Cli = struct {
         .commands = .{
             .setup = .{ .help = "A hosted job's setup: the macOS SDK and Zig's global cache, written to the job's environment" },
             .run = .{ .help = "Run a hosted job: STEP with BUILD_ARGS, its setup first, timed" },
-            .attest = .{ .help = "Whether the commit has green full and nightly runs, by their proof artifacts: more than bay release asks, which is every job of the release tier" },
             .runners = .{ .help = "The run's jobs GitHub never gave a runner, each named with its minutes queued, read from the Actions API with GITHUB_TOKEN: the run's last job fails on any" },
         },
     };
@@ -590,7 +588,7 @@ test "the hosted workflows' commands" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for ([_][]const u8{ "skip", "attest", "runners", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
+    for ([_][]const u8{ "skip", "runners", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
     try std.testing.expectEqualStrings("toolchains.json", (try parsed(a, &.{ "toolchains", "archives", "toolchains.json" })).command.toolchains.out);
     try std.testing.expect((try parsed(a, &.{ "prepare", "--held-git" })).command.prepare.held_git);
     try std.testing.expect(!(try parsed(a, &.{"prepare"})).command.prepare.held_git);

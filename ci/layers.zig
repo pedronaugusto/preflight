@@ -69,7 +69,7 @@ const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named depen
 pub const references: []const gantry.rules.ReferenceRule = &package_references;
 
 /// preflight's callers own asynchronous work. (Durability is airlock's, held by the
-/// default policy's P006 in every package.)
+/// declared rules in every package that imports it.)
 pub const owned: []const gantry.rules.TokenRule = &.{
     .{ .name = "async belongs to the caller", .sequences = &.{&.{ "io", ".", "async", "(" }} },
 };

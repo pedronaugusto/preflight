@@ -22,7 +22,7 @@ preflight is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor 
 to 0.20): its CHANGELOG entry under `### Breaking` says what changed and lists the steps a
 package takes. A patch release never breaks. A key of `ci/preflight.json` or
 `ci/workflow.json` that the release does not read is refused by name, as an unknown key, with
-the nearest key it does read; no release keeps a table of keys an earlier one read. The hosted
+the file it belongs in or the nearest key it does read; no release keeps a table of keys an earlier one read. The hosted
 workflow a package commits is generated from its pinned preflight, and a run whose caller is
 older than the pin stops before it builds (`preflight pin`), so a re-pin is followed by
 `bay generate`.
@@ -100,7 +100,8 @@ and on any head it is dispatched for. `bay release` tags a head once every job o
 ran green there, in any run: its release run, or its ci and nightly runs where the nightly runs
 every job the release tier has beside ci's. Locally, `bay ci` (`zig build ci`) is the ci tier's checks
 on the machine at hand: the source checks and its tests.
-Every option has a default: `ci/preflight.json` chooses what the source checks read and
+Every option has a default: `glint.json` says what the package's sources and its test code are
+and how a finding of the lint weighs, `ci/preflight.json` what the other source checks
 hold, `ci/workflow.json` what the hosted gate runs, and `ci/layers.zig` a source layering
 to enforce; a project needs none of them to start. `ci/preflight.lock.json` is preflight's own
 record beside them ([The lock](#the-lock)), and `ci/plan.json` what the hosted jobs are, for
@@ -130,12 +131,12 @@ file, as shakedown's did, fails `check` and not first the hardened job. Each cos
 the plain build is compiled (3 to 4 on preflight warm, 12 to 15 cold). One that defines `check` before `addCi` keeps its own, with these added, and one
 without gets preflight's. Each target is a build of its own, which takes every core unless
 `PREFLIGHT_JOBS=N` in the environment holds it to N jobs (`-jN`), and with it every build preflight
-starts: the lint's compiled roots and `extra_checks`, a consumer's build, a nested one. `-j` given
+starts: the lint's compiled roots and the package's own `checks`, a consumer's build, a nested one. `-j` given
 to the outer build reaches none of them, since Zig keeps it in the program that runs the steps
 and tells neither the build script nor a run, so a machine short of memory needs both. A planned job leaves them to the
 release tier's cross-compile jobs.
 
-`zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. Its `extra_checks` (`ci/preflight.json`, each a `zig build` of steps the package names) run after the lint, as a run of their own: one build of every check's steps that share their options, whose steps Zig's build runner runs side by side; a check with options of its own builds alone, as they would reach every other step. A passing lint prints each stage's phase (`preflight: phase glint: …`), and the extra checks' build its own, where a hosted job's log keeps them. `zig build ci` checks sources before running
+`zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. The package's own checks run after it: `checks` in `ci/preflight.json` names steps of the package's build (`"checks": ["check-assets", "check-32-bit"]`), and `check-consumer` joins them wherever the build calls `addConsumerCheck`. They are one build, whose steps Zig's build runner runs side by side, and it runs only where the lint passed. A name the build has no step for is refused, and so is a step the lint itself sits under (`test`), which would run it again without end; a check that needs options or arguments of its own is a step that gives them. A passing lint prints each stage's phase (`preflight: phase glint: …`), and the checks' build its own, where a hosted job's log keeps them. `zig build ci` checks sources before running
 tests. A watchdog in the shared test runner fails a test that makes no progress for
 120 s, its Io teardown included, by name, phase and seed, in local runs too: progress is
 the CPU time of the test's process tree, every process it started included, read from outside
@@ -203,7 +204,7 @@ program runs every point once at its smallest size. A repository with a `bench/`
 directory and no `.bench` fails its tests by name.
 
 `preflight.addConsumerCheck(b, package, .{ .package = "name", .program = package.path("ci/consumer.zig") })`
-adds `check-consumer`: it builds a generated project that depends on the package
+adds `check-consumer`, which the lint runs with the package's other checks: it builds a generated project that depends on the package
 by path with fetching off and a Zig cache of its own, so the build a consumer gets
 cannot reach the package's CI dependencies or anything cached for them. Its packages are what a
 fetch of the package brings, read from the package's manifest. `.modules` names the modules the
@@ -290,15 +291,15 @@ both read. Under it:
 
 - the hardened profile runs for every package, on shakedown's quarantine (so `hardened` is
   no key of its `ci/workflow.json`, and a hardened run with no shakedown declared is refused);
-- `rules` may only raise a rule;
+- `glint.json` holds every rule at glint's profile `strict` or above, so it names that profile;
 - what the build installs is ReleaseSafe unless `Config.release_fast` says why;
 - the CHANGELOG is checked in bay's format (it is too for a package developed with bay);
 - benchmarks measure through shakedown.
 
 Without it, the full and nightly tiers run the hardened profile when `ci/workflow.json` says
 `"hardened": true`, on shakedown's quarantine when shakedown is declared and on std's allocator
-otherwise. A rule may be set below its default, `off` included, and the lint shows each one so
-set. ReleaseFast installs are the project's choice. The CHANGELOG is the project's own, unless
+otherwise. A rule may be set below what its profile gives it, `off` included, and the lint shows
+each one so set. ReleaseFast installs are the project's choice. The CHANGELOG is the project's own, unless
 it releases with bay. Benchmarks without shakedown are built, smoke-run and run, with nothing
 compared. Any other value of `policy` is refused by name. Messages name the command the project
 has: `bay generate` under bay, `zig build generate` without it.
@@ -315,7 +316,7 @@ reach a higher layer than its file. A glob such as `src/report/**` covers the
 production files under it and passes over the test files beside them; a literal
 pattern naming a test file fails. An entry that is test code fails too, since the
 entry rule reads only the production graph. Required paths, reference rules and owned
-tokens hold for every file. The runner walks the `sources` roots, as lint does. An
+tokens hold for every file. The runner walks the `sources` directories of `glint.json`, as lint does. An
 import gantry marks dead, in a declaration nothing reaches from a public, exported
 or comptime member, a field, `main` or a test, is unused and fails. A file gantry
 could not read as its language fails too, since it gave the graph none of its imports.
@@ -330,9 +331,9 @@ packages only its tests may import in `ci/preflight.json` `test_dependencies`, s
 as a library of test doubles taken as a lazy dependency; an import of one outside
 test code fails.
 
-Test code has one definition, shared by the source checks and the structure
+Test code has one definition, glint's, shared by the source checks and the structure
 runner: files named `*_test.zig`, `test_*.zig` or `tests.zig`, and the
-`test_support` patterns (`src/testing/**` by default). Gantry classifies the
+`test_support` patterns of `glint.json` (`src/testing/**` by default). Gantry classifies the
 rest: an import inside a test block, or in a declaration only tests reach, is a
 test edge. Every path pattern uses gantry's dialect, git's globs as sweep reads them: `*`,
 `?` and brackets stay within one path component, `**` standing as a whole component
@@ -340,15 +341,15 @@ spans components (`src/**` is what lies under `src`), `\` escapes, and a pattern
 `/` matches the file name. A layer pattern with no wildcard, bracket or escape names one
 file. The structure check compiles each pattern once.
 
-`ci/preflight.json` names source directories, test roots, test support, README
-regions and extra repository checks. A `vendored` file is an upstream's file kept
-unchanged: its entry names the upstream, how the upstream's copy is verified and that
-copy's SHA-256 (`{"upstream": ..., "verification": ..., "sha256": ...}`). Its text
+`ci/preflight.json` names test roots, README regions and the package's own checks. What the
+package's sources are is `glint.json`'s: `sources`, the directories they are in (`src` by
+default), `test_support`, and `vendored`, each entry an upstream's file kept unchanged, with
+its path, the upstream, how the upstream's copy is verified and that copy's SHA-256
+(`{"path": ..., "upstream": ..., "verification": ..., "sha256": ...}`). Its text
 is its upstream's, so the house style and dead code (the Zig style rules, P003, Z016, D001
 and Z013) leave it out; the rules on what it does or whether it builds hold it.
-Function exceptions name an exact file and function,
-a reason and the current line ceiling; growth fails once P003 is gated. The normal limit
-is 120, with lower per-path `function_limits` for shared folds.
+`function_exceptions` names an exact file and function, a reason and the current line ceiling;
+growth fails once P003 is gated. The normal limit is `max_function_lines`, 120.
 
 A namespace containing two or more implementation files has one adjacent entry:
 `src/parser.zig` beside `src/parser/`. Case-insensitive matching accommodates
@@ -363,7 +364,7 @@ in a file with no test of its own too. A container only named (`_ = Options;`, o
 test is seen to use so: one used only in a function no test calls, or through a method called on a
 value, which reading does not follow, until a test block names it. A root is the root file of a test artifact some run runs under a step CI runs:
 `ci`, which holds the tests, the steps the fuzzer and the hardened profile run, the
-steps of the full and nightly tiers' own jobs and those `extra_checks` run. Zig runs a binary's
+steps of the full and nightly tiers' own jobs and those `checks` names. Zig runs a binary's
 tests only when a run runs it, so a test artifact only compiled (for `check`, say) is
 no root, and the lint names it: its tests never run. One compiled again beside a run
 of the same root file, for another target or with libc, is the run's.
@@ -397,7 +398,7 @@ no child process stands between a finding and the gate.
 
 **Files.** Every Zig file the package ships (`build.zig.zon`'s `.paths`), those under
 `examples`, `ci`, `conformance` and `bench` where they exist, and `build.zig`.
-`glint_paths` adds files and directories to that, never narrows it; a path it names
+`paths` of `glint.json` adds files and directories to that, never narrows it; a path it names
 that is not there fails. Benchmarks, examples and CI code are linted and gated without
 shipping.
 
@@ -409,21 +410,23 @@ Each file is the package of the nearest `build.zig.zon` above it, by name and
 fingerprint. That is how glint recognizes aegis in a program: by its identity,
 under whatever name the build gives it, at any revision that keeps its public names.
 
-**Policy.** preflight's default, which a repository amends:
+**Policy.** The package's `glint.json`, which `glint` on the command line, an editor and this lint
+read alike. It names one of glint's profiles, `standard` where it names none:
 
-| Rule | Weight |
-|---|---|
-| Z003 syntax, Z013 dead import, Z026 discarded error | gate |
-| Z011 deprecated call, P005 debug print | finding: any finding fails, and a call glint cannot resolve is counted, not a verdict |
-| P007 unchecked operations, P008 same-typed ids, P009 frame pointer carried out: glint's shipped bans | finding under the family's policy; report elsewhere |
-| the rules the program's packages declare in their `lint_rules` (aegis's A001, A004, A007-A013, A015, A021) | each by its own default: a ban a finding, hygiene a report, an opt-in rule off until named |
-| P003 function length, Z012, Z016, Z001, Z005, Z006, Z009, Z014, Z031, Z032 | report, until a package is clean under them and gates them itself |
-| Z024 line length | off |
-| D001 dead declarations | report |
-| P006 disallowed declarations | gate: what `disallowed` adds. A package's own doors (airlock's durability, aegis's whole-file read) are its declared rules, which bind where it is imported |
+| Rule | `standard` | `strict` |
+|---|---|---|
+| Z003 syntax, Z013 dead import, Z026 discarded error, Z011 deprecated call, Z034 what the next Zig refuses, P005 debug print | gate | gate |
+| P006 disallowed declarations: what `disallowed` adds. A package's own doors (airlock's durability, aegis's whole-file read) are its declared rules, which bind where it is imported | gate | gate |
+| P007 unchecked operations, P008 same-typed ids, P009 frame pointer carried out: glint's shipped bans | report | gate |
+| the rules the program's packages declare in their `lint_rules` (aegis's A001, A004, A007-A013, A015, A021) | a ban a gate, hygiene a report, an opt-in rule off until named | the same |
+| P003 function length, D001 dead declarations, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031, Z032 | report, until a package is clean under them and gates them itself | the same |
+| Z024 line length | off | off |
 
-`gate` is glint's: a finding fails the run. A *finding* rule fails on what glint finds; a
-*report* prints and never fails. glint leaves no site undecided: a site is a finding, a
+glint's other profiles are `core`, `reviewed` and `none`; the family's policy takes nothing below
+`strict`.
+
+A rule at `gate` fails the run on what it finds; one at `report` prints and never fails, but for
+the shipped bans, which the release tier fails on. glint leaves no site undecided: a site is a finding, a
 report or nothing, and a run error (a file it cannot parse, an import no mapping names, a
 budget run out, a configuration naming nothing) stops the run. The lint maps the modules of
 the build for every target `ci/workflow.json` names, so a module only one target adds is read
@@ -438,35 +441,24 @@ sites carry, and changed, it fails the run. Every rule takes one suppression,
 findings of each rule (every one in `.zig-cache/preflight-lint/findings.txt` when there are
 more) and a line of the shipped bans' findings.
 
-**A repository amends the policy** in the `glint` object of `ci/preflight.json`:
-
-```json
-"glint": {
-  "rules": [{"id": "A004", "level": "gate"}, {"id": "Z006", "level": "gate"}]
-}
-```
-
-glint's own code options have one home, the repository's `glint.json`, which a glint run without
-preflight reads too: `max_line_length`, `seams`, `test_inputs` and the declarations P006 refuses,
-the package's or std's:
+**A repository amends the policy** in the same file, the rest of glint's options beside it:
 
 ```json
 {
+  "profile": "strict",
+  "rules": [{"id": "A004", "level": "gate"}, {"id": "Z006", "level": "gate"}],
   "max_line_length": 100,
   "disallowed": [{"source": "std", "declaration": "Io.Dir.setTimestamps", "reason": "...", "replacement": "..."}]
 }
 ```
 
-`rules` raises a rule to `report` or `gate` above its default weight. Under the family's
-policy a level below it (`off` for a reported rule, `off` or `report` for a finding) fails by
-name, since a repository may only raise the family's bar; without it the level is the
-project's, and the lint names each rule set below its default. A package's rule (`A004`)
+`rules` sets a rule to `off`, `report` or `gate` over the profile's level. Under the family's
+policy a rule below what `strict` gives it fails by name; without it the level is the
+project's, and the lint names each rule set below its profile's. A package's rule (`A004`)
 resolves once the run reads the packages' `lint_rules`. An id that is neither glint's nor a
-package's fails by name ("`Z999` is not a rule glint has"). There is no profile:
-the default policy is preflight's, and a deviation is a visible line. `function_limit`
-(120), `function_limits` (a lower ceiling by path) and `function_exceptions` (an exact
-`path:function`, a ceiling and a reason; growth fails, and one that names no function
-fails) stay at the top level.
+package's fails by name ("`Z999` is not a rule glint has"). `function_exceptions` holds an exact
+`path` and `function`, its ceiling (`lines`) and a `reason`; growth fails, and one that names no
+function fails.
 
 **An analysis that did not finish is not a pass.** The run fails when a selected file
 does not parse or lower, when glint ran out of its fact budget, when a gating rule
@@ -476,7 +468,7 @@ never hides one of these.
 
 **Suppression** is glint's: one real comment, one site, a reason,
 `// glint-ignore: Z026 -- cleanup after a failure the caller already gets`. A key
-preflight does not read fails the run by name, so that no gate is believed that is not
+`glint.json` or `ci/preflight.json` does not have fails the run by name, so that no gate is believed that is not
 there. A malformed suppression or escape is named where it is and
 leaves the run incomplete.
 
@@ -533,7 +525,7 @@ every module they reach the same files with the same flags and options, are buil
 fuzzed step's kept. A filter given on the command line
 (`-Dtest-filter=NAME`) narrows the session instead, to the scanned tests it names. The suite
 jobs run every test. The lint refuses, by file and line, either call anywhere else in the package's test
-code (its test files, `test_support` and `tests/` roots) or in a test block: in a helper a test
+code (its test files, `glint.json`'s `test_support` and `tests/` roots) or in a test block: in a helper a test
 calls, taken as a value, in a test with no name, or through a name another file binds
 (`support.shake.check`); a library's or a program's own call, as
 shakedown's `check` makes, is no test's. That pass could not see it, and its
@@ -1576,8 +1568,9 @@ repository facts stay with the caller and common mechanics have one owner.
 
 ### Following a Zig release
 
-`zig build fix` writes glint's deterministic fixes into the sources, then reports what is
-left; `bay fix` runs it again until a pass changes nothing, as each pass compiles its types
+`zig build fix` writes glint's deterministic fixes into the sources, each file whole or not at
+all, then reports what is left, and names a file that changed while it ran, which it leaves as it
+is; `bay fix` runs it again until a pass changes nothing, as each pass compiles its types
 from the code the one before wrote. What the Zig release that builds the package deprecated
 is among them, as glint's Z011 reads it from std's own source: a deprecated alias becomes the
 declaration it stands for (`std.fs.path` becomes `std.Io.Dir.path`), a deprecated function
@@ -1600,7 +1593,7 @@ but a one-element array literal is named, line by line, for a person.
 |---|---|
 | `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
 | `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
-| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, over the modules `.modules` names and those `.functions` make, which refuses a package whose `build` asks for a lazy dependency, and `fetch-consumer`, which fetches what it reads |
+| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, which the lint runs after itself, over the modules `.modules` names and those `.functions` make, which refuses a package whose `build` asks for a lazy dependency, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
 | `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |
@@ -1625,7 +1618,7 @@ counted.
 - It does not format code: `zig fmt` does, and the gate checks the result.
 - It starts no containers and schedules no runs.
 - It rewrites code only when asked, with `zig build fix` (`bay fix`).
-- It does not pick the files a gate checks: `ci/preflight.json` names them.
+- It does not pick the files a gate checks: the package's `.paths` and `glint.json` name them.
 
 ## Built with
 
@@ -1635,7 +1628,7 @@ is built from.
 ## Testing
 
 Run `bay test` for the check regression suite, `cd sample && zig build ci` to exercise the helper on a tiny package without bay, and `cd sample/bay && bay ci` on one developed with it.
-preflight gates itself: `ci/layers.zig` and `ci/preflight.json` hold its own
+preflight gates itself: `ci/layers.zig`, `glint.json` and `ci/preflight.json` hold its own
 structure, and `zig build verify` runs its lint, tests and format check.
 Cross object validation retains a compile step's `expect_errors` and diagnostic
 limit. Zig matches the caller's expected diagnostics; wrong diagnostics and

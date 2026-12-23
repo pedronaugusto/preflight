@@ -95,13 +95,24 @@ test "a caller's first line says how it was generated, with no flags or with the
 }
 
 const repository = "git+https://github.com/pedronaugusto/preflight";
-/// A package pins preflight as a dev dependency with bay, or as a dependency without it.
-const Pinned = struct { preflight: ?struct { url: ?[]const u8 = null } = null };
+/// A package pins preflight as a tool or a dev dependency with bay, or as a dependency without it.
+const Pinned = struct { preflight: ?Entry = null };
+const Entry = struct { url: ?[]const u8 = null };
+/// What is read of a manifest: a field for each of `zon.lists`, by which `pinned` reads them.
 const Manifest = struct {
     dependencies: Pinned = .{},
     dev_dependencies: Pinned = .{},
+    tools: Pinned = .{},
     fingerprint: u64 = 0,
 };
+
+/// preflight's entry in `manifest`: one it is developed with before one its consumers fetch.
+fn preflightEntry(manifest: Manifest) ?Entry {
+    inline for (zon.development_lists ++ [_][]const u8{"dependencies"}) |list| {
+        if (@field(manifest, list).preflight) |entry| return entry;
+    }
+    return null;
+}
 
 /// The manifest's fingerprint, which seeds the package's nightly time; 0 for a manifest without one.
 pub fn fingerprint(c: src.Context, manifest_path: []const u8) !u64 {
@@ -130,7 +141,7 @@ pub fn pinned(c: src.Context, manifest_path: []const u8) !Pin {
         .diagnostics = &diagnostics,
         .ignore_unknown_fields = true,
     });
-    const entry = manifest.dev_dependencies.preflight orelse manifest.dependencies.preflight orelse return error.MissingPublishedPreflightPin;
+    const entry = preflightEntry(manifest) orelse return error.MissingPublishedPreflightPin;
     const url = entry.url orelse return error.MissingPublishedPreflightPin;
     if (!std.mem.startsWith(u8, url, repository)) return error.InvalidPreflightRepository;
     // A pin by release names the tag before the commit (`?ref=v0.2.0#<commit>`), as
@@ -547,9 +558,11 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     }
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dependencies = .{ .preflight = .{ .path = \"..\" } } }" });
     try std.testing.expectError(error.MissingPublishedPreflightPin, pinned(c, "build.zig.zon"));
-    // A package developed with bay pins preflight as a dev dependency.
-    try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dependencies = .{{}}, .dev_dependencies = .{{ .preflight = .{{ .url = \"{s}#{s}\" }} }} }}", .{ repository, first_pin }) });
-    try std.testing.expectEqualStrings(first_pin, (try pinned(c, "build.zig.zon")).commit);
+    // A package developed with bay pins preflight as a tool or a dev dependency.
+    for (zon.development_lists) |list| {
+        try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .dependencies = .{{}}, .{s} = .{{ .preflight = .{{ .url = \"{s}#{s}\" }} }} }}", .{ list, repository, first_pin }) });
+        try std.testing.expectEqualStrings(first_pin, (try pinned(c, "build.zig.zon")).commit);
+    }
     // A run's caller and its manifest name one preflight, or the run stops before it builds.
     var checked = c;
     try checkPin(&checked, "build.zig.zon", "ci/workflow.json", first_pin);

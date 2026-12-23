@@ -2,6 +2,7 @@ const std = @import("std");
 const jobs_given = @import("../jobs.zig");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
+const zon = @import("../zon.zig");
 const conduit = @import("conduit");
 const strand = @import("strand");
 const Io = std.Io;
@@ -90,7 +91,7 @@ pub const Context = struct {
     zig: []const u8 = "zig",
     /// The environment a child process gets; null passes this process's own.
     environ_map: ?*const std.process.Environ.Map = null,
-    /// bay, when the package is developed with it (its manifest has `.dev_dependencies`):
+    /// bay, when the package is developed with it (`developedWithBay`):
     /// its steps then run as `bay <step>`, and its whole configured build is `bay dev`'s.
     /// Null runs `zig build`.
     bay: ?[]const u8 = null,
@@ -134,9 +135,9 @@ pub const Context = struct {
         return c.a.print("{s} {s}", .{ if (c.bay != null) "bay" else "zig build", step }) catch @panic("OOM");
     }
 
-    /// bay, when the manifest here declares `.dev_dependencies`: `BAY`, which bay
-    /// sets for what it runs; else the one beside this program, as the hosted
-    /// toolchain puts it; else the bay on PATH. Null without the field.
+    /// bay, when the package here is developed with it (`developedWithBay`): `BAY`, which
+    /// bay sets for what it runs; else the one beside this program, as the hosted
+    /// toolchain puts it; else the bay on PATH. Null for any other package.
     pub fn bayFor(c: Context, environ: *const std.process.Environ.Map) ?[]const u8 {
         if (!c.developedWithBay()) return null;
         if (environ.get("BAY")) |bay| return bay;
@@ -146,8 +147,8 @@ pub const Context = struct {
         return beside;
     }
 
-    /// Whether the manifest here declares `.dev_dependencies`. One that does not parse declares
-    /// nothing: the command that needs it names its error.
+    /// Whether the manifest here declares a list only bay reads (`zon.development_lists`), empty
+    /// or not. One that does not parse declares nothing: the command that needs it names its error.
     pub fn developedWithBay(c: Context) bool {
         const text = c.read("build.zig.zon") catch return false;
         const source = c.a.dupeSentinel(u8, text, 0) catch @panic("OOM");
@@ -157,7 +158,7 @@ pub const Context = struct {
         var buffer: [2]std.zig.Ast.Node.Index = undefined;
         const fields = (tree.fullStructInit(&buffer, tree.nodeData(.root).node) orelse return false).ast.fields;
         for (fields) |field| {
-            if (std.mem.eql(u8, tree.tokenSlice(tree.firstToken(field) - 2), "dev_dependencies")) return true;
+            if (zon.development(tree.tokenSlice(tree.firstToken(field) - 2))) return true;
         }
         return false;
     }
@@ -585,7 +586,7 @@ test "a configuration value of the wrong type is refused; only an absent one tak
     try std.testing.expectEqual(@as(usize, 0), (try items(get(config, "absent"))).len);
 }
 
-test "a manifest that does not parse declares no bay, and one that does declares it by its field" {
+test "a manifest that does not parse declares no bay, and one that does declares it by a list only bay reads" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -596,7 +597,9 @@ test "a manifest that does not parse declares no bay, and one that does declares
         .{ ".{ .name = .x, .dev_dependencies = .{}", false },
         .{ "", false },
         .{ ".{ .name = .x }\n", false },
+        .{ ".{ .name = .x, .dependencies = .{} }\n", false },
         .{ ".{ .name = .x, .dev_dependencies = .{} }\n", true },
+        .{ ".{ .name = .x, .tools = .{} }\n", true },
     }) |case| {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = case[0] });
         try std.testing.expectEqual(case[1], c.developedWithBay());

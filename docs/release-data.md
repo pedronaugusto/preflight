@@ -68,10 +68,11 @@ A field that is absent means the package does not say it; a reader never sees `n
   `ci/preflight.json` (below). `license` is an SPDX expression, `NOASSERTION` where the
   package names none. Nothing is read from the README or the LICENSE file.
 - `repository`: the repository's page, from the run.
-- `dependencies`: build.zig.zon's `.dependencies`, then its `.dev_dependencies`, each in the
-  order written. `development` is true for a dev dependency, which a consumer never fetches.
-  `version` is the version its package hash names; `url` is where it is fetched from, up to the
-  `#`; `ref` is what follows the `#`, a commit. A path dependency has `path` in their place.
+- `dependencies`: build.zig.zon's `.dependencies`, then its `.dev_dependencies`, then its
+  `.tools`, each in the order written. `development` is true for one of the last two, which a
+  consumer never fetches. `version` is the version its package hash names; `url` is where it is
+  fetched from, up to the `#`; `ref` is what follows the `#`, a commit. A path dependency has
+  `path` in their place.
 - `systems`: each system the package runs on, `<arch>-<os>`, as `systems` in
   `ci/workflow.json` names them (every system preflight proves but x86_64-macos where it names
   none), with where the release's runs ran its suites: the hosted runner, or the kernel and

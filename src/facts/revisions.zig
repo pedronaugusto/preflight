@@ -430,3 +430,29 @@ test "packages taken by path are told apart by the names they give themselves, a
     try std.testing.expectEqualStrings("core", found[0].name);
     try std.testing.expectEqualStrings("../core", found[0].revisions[0].revision);
 }
+
+test "a tool's copy of a package linked into the package's own artifact is a second revision of it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // As bay's development build holds a tool's graph: each package of it a copy at a path of its
+    // own, at the version the package pins too.
+    const copy = "tools/preflight-0123456789abcdef/aegis-0.5.1";
+    try tmp.dir.createDirPath(io, ".zig-cache/bay/" ++ copy);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".zig-cache/bay/" ++ copy ++ "/build.zig.zon", .data = ".{ .name = .aegis, .version = \"0.5.1\" }" });
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(tmp.dir) };
+    var names: Names = .{ .c = &c, .build_root = ".zig-cache/bay" };
+    const pinned = "aegis-0.5.1-" ++ @as([44]u8, @splat('A'));
+    const links = [_]Link{
+        .{ .name = try names.of(pinned, "../../zig-pkg/" ++ pinned), .revision = pinned, .puller = "" },
+        .{ .name = try names.of(copy, copy), .revision = copy, .puller = "preflight" },
+    };
+    const found = try conflicts(a, &links, "app", &.{});
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("aegis", found[0].name);
+    try std.testing.expectEqualStrings(copy, found[0].revisions[1].revision);
+    try std.testing.expectEqualStrings("preflight", found[0].revisions[1].pullers[0]);
+}

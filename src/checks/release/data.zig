@@ -53,7 +53,8 @@ pub const Site = struct {
     repository: []const u8,
     /// The configuration's `site.category`; absent where it names none.
     category: ?[]const u8 = null,
-    /// build.zig.zon's `.dependencies`, then its `.dev_dependencies`, each in the order written.
+    /// build.zig.zon's `.dependencies`, then its `.dev_dependencies`, then its `.tools`, each in
+    /// the order written.
     dependencies: []const Dependency,
     /// The systems the package runs on (ci/workflow.json's `systems`), each with where the
     /// release's proving runs ran its suites; empty in a file written before they were named.
@@ -76,7 +77,8 @@ pub const Site = struct {
 pub const Dependency = struct {
     /// Its name in the manifest.
     name: []const u8,
-    /// Whether it is a dev dependency (`.dev_dependencies`), which a consumer never fetches.
+    /// Whether the package is developed with it (`.dev_dependencies` or `.tools`), so that a
+    /// consumer never fetches it.
     development: bool,
     /// Its version, as its package hash names it; absent for a path, or a hash that names none.
     version: ?[]const u8 = null,
@@ -270,14 +272,14 @@ fn readManifest(a: std.mem.Allocator, text: []const u8) !Manifest {
         else => return error.InvalidManifest,
     } else null;
     var dependencies: std.ArrayList(Dependency) = .empty;
-    for ([_][]const u8{ "dependencies", "dev_dependencies" }) |list| {
+    for (zon.lists) |list| {
         const pinned = field(zoir, top, list) orelse continue;
         if (pinned == .empty_literal) continue;
         if (pinned != .struct_literal) return error.InvalidManifest;
         for (pinned.struct_literal.names, 0..) |each, i| {
             const entry = pinned.struct_literal.vals.at(@intCast(i)).get(zoir); // safe: i < names.len, which is vals.len, a u32
             if (entry != .struct_literal) return error.InvalidManifest;
-            try dependencies.append(a, try dependency(zoir, entry, each.get(zoir), std.mem.eql(u8, list, "dev_dependencies")));
+            try dependencies.append(a, try dependency(zoir, entry, each.get(zoir), zon.development(list)));
         }
     }
     return .{ .name = name.enum_literal.get(zoir), .version = version.string_literal, .minimum_zig_version = minimum, .dependencies = dependencies.items };
@@ -376,6 +378,7 @@ const sample_manifest =
     \\            .hash = "shakedown-0.7.0-dev.3-BR8U42nOHACeWEaVduefdoCZ7pmy2kI55wo4oZwMGg5Q",
     \\        },
     \\    },
+    \\    .tools = .{ .preflight = .{ .path = "../preflight" } },
     \\    .paths = .{""},
     \\}
 ;
@@ -407,7 +410,7 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     try std.testing.expectEqualStrings("2026-12-19", made.released.?);
     try std.testing.expectEqualStrings("api-docs.tar.gz", made.docs.?);
     try std.testing.expectEqualStrings("knot_extra/", made.modules[1].docs);
-    try std.testing.expectEqual(@as(usize, 3), made.dependencies.len);
+    try std.testing.expectEqual(@as(usize, 4), made.dependencies.len);
     const strand_pin = made.dependencies[0];
     try std.testing.expectEqualStrings("git+https://github.com/o/strand", strand_pin.url.?);
     try std.testing.expectEqualStrings("163fb149437a6503855e782e047888e4e08ad7d2", strand_pin.ref.?);
@@ -417,6 +420,8 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     try std.testing.expect(made.dependencies[1].url == null and made.dependencies[1].version == null);
     try std.testing.expect(made.dependencies[2].development and made.dependencies[2].ref == null);
     try std.testing.expectEqualStrings("0.7.0-dev.3", made.dependencies[2].version.?);
+    try std.testing.expect(made.dependencies[3].development);
+    try std.testing.expectEqualStrings("preflight", made.dependencies[3].name);
     try std.testing.expectEqualStrings("riscv64-linux", made.systems[1].name);
     try std.testing.expectEqualStrings("ubuntu-latest", made.systems[0].runner);
     // Written, it reads back as it was, and strictly: no field the schema does not hold.

@@ -75,6 +75,11 @@ What preflight adds to an artifact obeys the same rule. The test runner, its sha
 watchdog link std alone; benchmarks and fuzzing measure through the package's own shakedown,
 declared by the package. Nothing of preflight's pins reaches a package's artifact.
 
+A package pins preflight in `.tools`, whose packages bay builds in a graph of their own, so
+the two may hold one package at two versions. The lint keeps them apart too: it reads the tool's
+package that a file of the package imports (gantry, from `ci/layers.zig`), and what that one is
+built on is external to it, so a package both graphs hold declares its `lint_rules` once.
+
 A `build.zig` function that calls `lazyImport` raises the branch quota before it: std compares every package of the tree at comptime, so the failure depends on the size of the tree and not on the code, and it appears in whichever function calls it. `lint` reads the function bodies and reports the call with no earlier `@setEvalBranchQuota`.
 
 A nested manifest (a fixture's, a conformance build's) pins each package the root also pins

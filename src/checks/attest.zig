@@ -1,12 +1,12 @@
-//! A tag requires a commit that passed the release and the nightly tiers: `bay release` asks this
-//! before it tags.
+//! Whether a commit passed both the release and the nightly tiers. It asks more than a release
+//! does: `bay release` needs every job of the release tier green, in any run, and does not call this.
 const std = @import("std");
 const src = @import("source.zig");
 const github = @import("github.zig");
 const transfer = @import("transfer.zig");
 
-/// The tiers whose successful runs, each with its proof artifact, stand together for a commit a
-/// tag may name: the release tier and the heavy legs.
+/// The tiers whose successful runs, each with its proof artifact, are asked of the
+/// commit: the release tier and the heavy legs.
 const proof_tiers = [_][]const u8{ "release", "nightly" };
 
 /// Whether `artifact` is `tier`'s proof for commit `sha`: `preflight-<tier>-<sha>`.
@@ -59,7 +59,7 @@ fn get(c: src.Context, token: []const u8, url: []const u8) !src.Value {
     return try src.parseValue(c.a, answer.body);
 }
 
-test "a tag requires the release and nightly tiers' proofs, each named for its exact commit" {
+test "a commit is attested by the release and nightly tiers' proofs, each named for its exact commit" {
     try std.testing.expect(proves("preflight-release-0f1e", "release", "0f1e"));
     try std.testing.expect(proves("preflight-nightly-0f1e", "nightly", "0f1e"));
     try std.testing.expect(!proves("preflight-nightly-0f1e", "release", "0f1e"));

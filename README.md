@@ -95,8 +95,10 @@ Every push to a `land/` branch and every pull request then runs the ci tier on t
 package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
 (`docs/**`, top-level Markdown), and a landing fast-forwards main only from a green head. main
 runs no ci of its own: it takes those fast-forwards, whose commits ran it already. The release tier, the release modes and links,
-and the nightly tier, the heavy legs, run on the head a release is cut from, the nightly tier
-nightly too, and a tag needs both green on its commit. Locally, `bay ci` (`zig build ci`) is the ci tier's checks
+runs on the head a release is cut from, and the nightly tier, the heavy legs, on main each night
+and on any head it is dispatched for. `bay release` tags a head once every job of its release tier
+ran green there, in any run: its release run, or its ci and nightly runs where the nightly runs
+every job the release tier has beside ci's. Locally, `bay ci` (`zig build ci`) is the ci tier's checks
 on the machine at hand: the source checks and its tests.
 Every option has a default: `ci/preflight.json` chooses what the source checks read and
 hold, `ci/workflow.json` what the hosted gate runs, and `ci/layers.zig` a source layering
@@ -658,7 +660,8 @@ Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` 
 ### Test runs
 
 A green run's `proof` job uploads the proof artifact, `preflight-<tier>-<sha>`, named for the
-tier and the exact commit it tested: a tag needs the release and nightly tiers' (`attest`).
+tier and the exact commit it tested: `bay release` finds a head's green runs by it, of whatever
+tier, and `attest` its release and nightly ones.
 A red run uploads none.
 
 The run's last job, `runners`, names each job GitHub never gave a runner. A job queued
@@ -858,8 +861,8 @@ compiles it held 17.
   it runs too, once all are linked; the cross job
   names a target Zig ships no libc for, which no job links), the hardened safety-on run,
   and the package's own jobs that name the tier.
-- **nightly**: the heavy legs, nightly at the package's own minute and on the head a release
-  is cut from: the suites of the ARM runners (Linux
+- **nightly**: the heavy legs, nightly at the package's own minute and on any head it is
+  dispatched for: the suites of the ARM runners (Linux
   on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
   Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
@@ -985,8 +988,11 @@ compile's red, as each waited on every compile.
 A compile job holds a runner of the tier's share as every other; a package without
 the key compiles in its test jobs and spends none.
 
-A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
-`preflight-release-<sha>` and `preflight-nightly-<sha>`, which `preflight attest` looks for.
+A release needs every job of its release tier green on the head it is cut from, in any run. Each
+green run leaves its proof, `preflight-<tier>-<sha>`, by which `bay release` finds it; `preflight
+attest` asks for more, a green release run and a green nightly. No release
+waits for a nightly: what the nightly alone runs is read after the next scheduled one, unless it
+is dispatched on the release's head.
 
 The matrix is fixed: each job is the one this list names, each suite in the jobs `shards` gives
 its host. Each tier holds its share of the account's 20 runners and 5 macOS ones, so the
@@ -1236,8 +1242,7 @@ dumps.
 
 preflight verifies; it neither versions, tags nor pushes. A package releases with bay
 (`bay release`), which writes the release from `CHANGELOG.md`'s `[Unreleased]` section and
-tags it only once the full and nightly tiers have run green on that commit (`preflight attest`
-finds each run's proof). The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
+tags it only once every job of the release tier ran green on the head it is cut from. The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
 in seconds what a release needs beside that run, each refusal naming its fix:
 
 1. the caller and `.gitattributes` are what `generate` makes for the package's pins and

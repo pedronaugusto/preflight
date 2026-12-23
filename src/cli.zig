@@ -55,7 +55,7 @@ pub const Cli = struct {
         .commands = .{
             .setup = .{ .help = "A hosted job's setup: the macOS SDK and Zig's global cache, written to the job's environment" },
             .run = .{ .help = "Run a hosted job: STEP with BUILD_ARGS, its setup first, timed" },
-            .attest = .{ .help = "Whether the commit has green full and nightly runs, by their proof artifacts: bay release asks it before it tags" },
+            .attest = .{ .help = "Whether the commit has green full and nightly runs, by their proof artifacts: more than bay release asks, which is every job of the release tier" },
             .runners = .{ .help = "The run's jobs GitHub never gave a runner, each named with its minutes queued, read from the Actions API with GITHUB_TOKEN: the run's last job fails on any" },
         },
     };

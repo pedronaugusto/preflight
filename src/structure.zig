@@ -4,22 +4,24 @@ const ensign = @import("ensign");
 const strand = @import("strand");
 const gantry = @import("gantry");
 const declared = @import("layers");
+const configure = @import("configure.zig");
 const source = @import("checks/source.zig");
 const structure = @import("structure/check.zig");
 const input = @import("structure/input.zig");
 
-/// Zig files under the configured source roots, and the directories on the
+/// Zig files under the package's source directories, and the directories on the
 /// way to them.
 fn keep(roots: []const []const u8, path: []const u8, kind: std.Io.File.Kind) bool {
+    if (kind == .directory and configure.generated(std.Io.Dir.path.basenamePosix(path))) return false;
     for (roots) |root| {
         if (kind == .directory and (within(path, root) or within(root, path))) return true;
         if (kind != .directory and within(path, root) and !std.mem.eql(u8, path, root) and std.mem.endsWith(u8, path, ".zig")) return true;
     }
     return false;
 }
-/// `path` is `dir` or below it.
+/// `path` is `dir`, `""` the package's own, or below it.
 fn within(path: []const u8, dir: []const u8) bool {
-    return std.mem.startsWith(u8, path, dir) and (path.len == dir.len or path[dir.len] == '/');
+    return dir.len == 0 or std.mem.startsWith(u8, path, dir) and (path.len == dir.len or path[dir.len] == '/');
 }
 
 /// `ci/layers.zig`'s `reexports`, each a `.{ .from, .to }`, when it declares them.
@@ -34,6 +36,7 @@ const reexports = if (@hasDecl(declared, "reexports")) blk: {
 const Arguments = struct {
     audit: bool = false,
     config: []const u8 = "ci/preflight.json",
+    sources: []const u8,
 
     pub const spec: ensign.Spec(@This()) = .{
         .name = "preflight-structure",
@@ -41,6 +44,7 @@ const Arguments = struct {
         .options = .{
             .audit = .{ .help = "Print the import graph as JSON (paths, edges, references) in place of checking it" },
             .config = .{ .hint = .file, .help = "The source checks' configuration" },
+            .sources = .{ .value_name = "FILE", .hint = .file, .help = "The package's source directories and the patterns of its test code, as preflight sources writes them" },
         },
     };
 };
@@ -58,6 +62,8 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
     const config = try source.parseValue(a, text);
+    // glint's to read, which the program that wrote this holds and this one does not.
+    const package = try source.parseValue(a, try input.file(init.io, std.Io.Dir.cwd(), args.sources, a, .configuration));
     const d: structure.Declared = .{
         .layers = declared.layers,
         .required = &declared.required,
@@ -65,11 +71,11 @@ pub fn main(init: std.process.Init) !void {
         .modules = declared.modules,
         .references = declared.references,
         .owned = if (@hasDecl(declared, "owned")) declared.owned else &.{},
-        .test_paths = try source.testPaths(a, config),
+        .test_paths = try source.strings(a, source.get(package, "test_paths")),
         .reexports = &reexports,
         .test_dependencies = try source.strings(a, source.get(config, "test_dependencies")),
     };
-    var paths = try gantry.walk(a, init.io, .cwd(), try source.roots(a, config), keep);
+    var paths = try gantry.walk(a, init.io, .cwd(), try source.strings(a, source.get(package, "sources")), keep);
     defer paths.deinit();
     const reader: gantry.DirReader = .{ .dir = .of(.cwd()) };
     var diagnostic = gantry.Diagnostics.init(a);

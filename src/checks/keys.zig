@@ -7,11 +7,8 @@ const src = @import("source.zig");
 
 /// The source checks' configuration, `ci/preflight.json`.
 pub const preflight = [_][]const u8{
-    "policy",              "sources",           "test_roots",     "test_dependencies",
-    "test_support",        "glint",             "glint_paths",    "extra_checks",
-    "docs",                "layout_exceptions", "function_limit", "function_limits",
-    "function_exceptions", "shipped",           "fuzz",           "vendored",
-    "binary",              "site",
+    "policy", "site",   "docs",    "layout_exceptions", "test_roots", "test_dependencies",
+    "fuzz",   "binary", "shipped", "extra_checks",
 };
 
 /// The options a package writes in `ci/workflow.json`.
@@ -25,6 +22,13 @@ pub const workflow = [_][]const u8{
 
 /// What `ci/preflight.lock.json` holds, of which only `shards` is a choice of the package's too.
 const recorded = [_][]const u8{ "toolchain", "setup_seconds", "legs_seconds", "options_seconds" };
+
+/// What a package writes in glint.json that `ci/preflight.json`'s checks ask too: what the
+/// package's sources and its test code are, and how a finding of the lint weighs.
+const lint = [_][]const u8{
+    "profile",             "rules",    "sources", "paths",               "test_support", "max_function_lines",
+    "function_exceptions", "vendored", "seams",   "strict_suppressions", "disallowed",
+};
 
 /// What the planner reads for itself (`matrix.Facts`), each with where: no file sets it.
 const facts = [_]struct { key: []const u8, from: []const u8 }{
@@ -49,6 +53,7 @@ pub fn hint(a: std.mem.Allocator, file: File, key: []const u8) ![]const u8 {
     for (recorded) |name| if (std.mem.eql(u8, name, key)) return a.print(": preflight writes it in ci/preflight.lock.json", .{});
     for (facts) |fact| if (std.mem.eql(u8, fact.key, key)) return a.print(": the planner reads it from {s}", .{fact.from});
     for (other) |name| if (std.mem.eql(u8, name, key)) return a.print(": `{s}` belongs in {s}", .{ key, other_name });
+    for (lint) |name| if (std.mem.eql(u8, name, key)) return a.print(": `{s}` belongs in glint.json", .{key});
     const own: []const []const u8 = switch (file) {
         .preflight => &preflight,
         .workflow => &workflow,
@@ -116,6 +121,9 @@ test "a key of the other file is told where it belongs; a misspelt one its neare
         .{ .file = .preflight, .key = "hardened", .said = ": `hardened` belongs in ci/workflow.json" },
         .{ .file = .workflow, .key = "test_roots", .said = ": `test_roots` belongs in ci/preflight.json" },
         .{ .file = .preflight, .key = "test_root", .said = "; the nearest key is `test_roots`" },
+        .{ .file = .preflight, .key = "sources", .said = ": `sources` belongs in glint.json" },
+        .{ .file = .preflight, .key = "test_support", .said = ": `test_support` belongs in glint.json" },
+        .{ .file = .preflight, .key = "vendored", .said = ": `vendored` belongs in glint.json" },
         .{ .file = .workflow, .key = "targetz", .said = "; the nearest key is `targets`" },
         .{ .file = .preflight, .key = "zzzzzzzz", .said = "" },
         .{ .file = .workflow, .key = "policy", .said = ": `policy` belongs in ci/preflight.json" },

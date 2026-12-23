@@ -43,6 +43,7 @@ pub const Cli = struct {
         recorded: Recorded,
         save: Save,
         docs: Docs,
+        sources: Sources,
         extra_checks: ExtraChecks,
         snippets: Snippets,
         poisoned: Poisoned,
@@ -265,6 +266,14 @@ pub const Pin = struct {
             .manifest = .{ .value_name = "FILE", .hint = .file, .help = "The manifest whose preflight pin is compared" },
             .config = .{ .value_name = "FILE", .hint = .file, .help = "The workflow configuration whose toolchain record is compared" },
         },
+    };
+};
+
+pub const Sources = struct {
+    out: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "The package's source directories and the patterns of its test code, as its glint.json gives them, written as JSON for the structure check",
+        .options = .{ .out = .{ .value_name = "FILE", .hint = .file, .help = "Where they are written" } },
     };
 };
 

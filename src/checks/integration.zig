@@ -18,7 +18,7 @@ const test_order = @import("preflight_order");
 fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const io = std.testing.io;
     for ([_][]const u8{ "src/testing", "ci" }) |path| try dir.createDirPath(io, path);
-    for ([_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" }) |path| {
+    for ([_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "glint.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" }) |path| {
         // The sample as the suite's warm run shaped it (src/testing/fixture_shape.zig): without
         // the benchmarks and the FreeBSD machine's tests, and built there by a warm run, so a
         // fixture's build finds what it compiles compiled.
@@ -184,7 +184,7 @@ test "structure runner rejects undeclared imports, production reaching tests and
     try std.testing.expect(reaches.term == .exited and reaches.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, reaches.stderr, "production reaches tests: src/sample.zig -> src/testing/cases.zig") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test {}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"sources\":[\"src\"],\"test_roots\":[\"src/sample.zig\"],\"test_support\":[\"src/other/**\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = "{\"profile\":\"strict\",\"test_support\":[\"src/other/**\"]}\n" });
     const configured = try run(a, tmp.dir);
     try std.testing.expect(configured.term == .exited and configured.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, configured.stderr, "src/testing/cases.zig: source has no named layer") != null);
@@ -266,7 +266,7 @@ test "structure runner walks every configured source root" {
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try tmp.dir.createDirPath(io, "lib");
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"sources\":[\"src\",\"lib\"],\"test_roots\":[\"src/sample.zig\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = "{\"profile\":\"strict\",\"sources\":[\"src\",\"lib\"]}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "lib/foo.zig", .data = "pub const helper = @import(\"foo_test.zig\");\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "lib/foo_test.zig", .data = "test {}\n" });
     const input = try std.Io.Dir.path.join(a, &.{ root, "sample/ci/layers.zig" });
@@ -1569,18 +1569,18 @@ test "a project's compiled glint rules run in its lint beside glint's, at the le
     try std.testing.expect(!command.succeeded(found));
     try std.testing.expect(std.mem.find(u8, found.stderr, "preflight-project-rule-marker") != null);
     // Off by its name, in the family's policy too: the lint passes, and the rule says nothing.
-    const config = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"glint\": {\"rules\": [{\"id\": \"{s}\", \"level\": \"off\"}]}}\n";
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = try std.mem.replaceOwned(u8, a, config, "{s}", "OWN_RULE") });
+    const document = "{\"profile\": \"strict\", \"rules\": [{\"id\": \"{s}\", \"level\": \"off\"}]}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = try std.mem.replaceOwned(u8, a, document, "{s}", "OWN_RULE") });
     const off = try lintFixture(a, tmp.dir);
     if (!command.succeeded(off)) std.debug.print("{s}\n", .{off.stderr});
     try std.testing.expect(command.succeeded(off));
     try std.testing.expect(std.mem.find(u8, off.stderr, "preflight-project-rule-marker") == null);
     // A name no rule of the run has is refused, as ever.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = try std.mem.replaceOwned(u8, a, config, "{s}", "OWN_RULX") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = try std.mem.replaceOwned(u8, a, document, "{s}", "OWN_RULX") });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
-    if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule glint has") == null) std.debug.print("{s}\n", .{misspelt.stderr});
-    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule glint has") != null);
+    if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") == null) std.debug.print("{s}\n", .{misspelt.stderr});
+    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") != null);
 }
 
 test "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" {
@@ -1590,10 +1590,10 @@ test "a key ci/preflight.json does not hold fails the lint by name, with where i
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"hardened\": true, \"test_suport\": []}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"hardened\": true, \"sources\": [\"src\"], \"test_rots\": []}\n" });
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
-    for ([_][]const u8{ "ci/preflight.json: `hardened` is not a key of this file: `hardened` belongs in ci/workflow.json", "ci/preflight.json: `test_suport` is not a key of this file; the nearest key is `test_support`" }) |said| {
+    for ([_][]const u8{ "ci/preflight.json: `hardened` is not a key of this file: `hardened` belongs in ci/workflow.json", "ci/preflight.json: `sources` is not a key of this file: `sources` belongs in glint.json", "ci/preflight.json: `test_rots` is not a key of this file; the nearest key is `test_roots`" }) |said| {
         if (std.mem.find(u8, result.stderr, said) == null) {
             std.log.err("the lint did not say:\n{s}\nit printed:\n{s}", .{ said, result.stderr });
             return error.TestUnexpectedResult;
@@ -1609,7 +1609,7 @@ test "an extra check that runs a step the lint sits under is refused by name bef
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"test\", \"-Dci-bench-smoke=false\"]]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"test\", \"-Dci-bench-smoke=false\"]]}\n" });
     const recursing = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(recursing));
     try std.testing.expect(std.mem.find(u8, recursing.stderr, "the extra check `zig build test -Dci-bench-smoke=false` runs the step `test`, which runs the lint") != null);
@@ -1629,7 +1629,7 @@ test "an extra check beside the lint runs and passes" {
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
     // Named twice, it is one build's step: the checks sharing their options are one build.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"], [\"zig\", \"build\", \"check-imports\"]]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"], [\"zig\", \"build\", \"check-imports\"]]}\n" });
     const beside = try lintFixture(a, tmp.dir);
     if (!command.succeeded(beside)) std.debug.print("{s}\n", .{beside.stderr});
     try std.testing.expect(command.succeeded(beside));
@@ -1668,7 +1668,7 @@ test "an extra check's build takes the preflight the lint's was given, and compi
         \\}
         \\
     }) });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"holds-preflight\"]]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"holds-preflight\"]]}\n" });
     // The step sees a compile where there is one: the same build, given no preflight.
     const compiling = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(compiling));
@@ -1842,9 +1842,11 @@ fn withoutShakedown(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     try edit(a, dir, "build.zig.zon", try a.print(", .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\", .lazy = true }}", .{ std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) }), "");
 }
 
-/// The fixture as a stranger's project: its configuration names no policy.
+/// The fixture as a stranger's project: its configuration names no policy, its glint.json no
+/// profile.
 fn adapting(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     try edit(a, dir, "ci/preflight.json", "\"policy\": \"family\", ", "");
+    try dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{}\n" });
 }
 
 test "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" {
@@ -1970,7 +1972,7 @@ test "without the family's policy a shipped ban reports and fails only the relea
     try std.testing.expect(!command.succeeded(release));
     try std.testing.expect(failedAt(release.stderr, "P007", "src/sample.zig:2:"));
     // A policy misspelt is refused by name, never read as none.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\", \"sources\": [\"src\"], \"test_roots\": [\"src/sample.zig\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\", \"test_roots\": [\"src/sample.zig\"]}\n" });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
     try std.testing.expect(std.mem.find(u8, misspelt.stderr, "the one policy is \"family\"") != null);

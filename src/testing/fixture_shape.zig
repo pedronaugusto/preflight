@@ -20,7 +20,7 @@ const Arguments = struct {
 };
 
 /// The sample's files a fixture takes.
-pub const files = [_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" };
+pub const files = [_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "glint.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" };
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;

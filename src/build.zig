@@ -93,8 +93,8 @@ pub const Config = struct {
     /// The project's own compiled glint rules: a module whose root declares
     /// `pub const rules: []const glint.ProjectRule`, given preflight's glint as its `glint`
     /// import. The lint and `fix` run them in the same glint run as glint's rules and those
-    /// the packages declare, each a finding by default, named in `ci/preflight.json`'s `rules`
-    /// to set it otherwise. They are compiled into preflight's program, so a build that gives
+    /// the packages declare, each at `gate` by default, named in `glint.json`'s `rules` to set it
+    /// otherwise. They are compiled into preflight's program, so a build that gives
     /// them compiles that program for its lint, where a hosted job holds one prebuilt
     /// (`-Dci-checks`) that has none.
     lint_rules: ?*std.Build.Module = null,
@@ -109,14 +109,6 @@ pub const ReleaseFast = struct { artifact: []const u8, reason: []const u8 };
 
 pub const TestTimeout = record.TestTimeout;
 pub const RunBound = run_bound.RunBound;
-
-/// The `lint_policy` module from `pkg`'s sources (src/lint_policy.zig): a package's glint
-/// configuration as preflight's lint resolves it, for the lint itself and for a tool that runs
-/// glint as the gate does (comlink's diagnostics). Built on the caller's `glint` and `gantry`,
-/// so the types it takes and gives are the caller's: a caller pins the glint preflight pins.
-pub fn lintPolicyModule(b: *std.Build, pkg: *std.Build, glint: *std.Build.Module, gantry: *std.Build.Module) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = pkg.path("src/lint_policy.zig"), .imports = &.{ .{ .name = "glint", .module = glint }, .{ .name = "gantry", .module = gantry } } });
-}
 
 /// The preflight program's root module from `pkg`'s sources, built in `b` for `target`:
 /// ReleaseSafe with gantry and glint, and ensign for its command line. `project_rules` is a
@@ -148,7 +140,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         // release run 47731935188, `api-docs` on Linux).
         .error_tracing = true,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules }, .{ .name = "lint_policy", .module = lintPolicyModule(b, pkg, glint.module("glint"), gantry) } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
     });
 }
 
@@ -546,12 +538,15 @@ const Steps = struct {
         }
         const format = b.addFmt(.{ .paths = package.pathList(format_paths.items), .exclude_paths = format_excluded.items, .check = true });
         const structure = b.addRunArtifact(checker);
+        const sources = packageSources(b, package, executable);
         structure.addArgs(&.{ "--config", config.config });
+        structure.addFileArg2(sources, .{ .prefix = "--sources=" });
         structure.setCwd(package.path("."));
         configure.claim(b, "check-imports", "Check declared source structure").dependOn(&structure.step);
         structure.addPassthruArgs();
         const lint_structure = b.addRunArtifact(checker);
         lint_structure.addArgs(&.{ "--config", config.config });
+        lint_structure.addFileArg2(sources, .{ .prefix = "--sources=" });
         lint_structure.setCwd(package.path("."));
         lint_structure.step.dependOn(&format.step);
         // glint's run, with the project's own rules where it gives them (`lintTool`).
@@ -614,6 +609,18 @@ const Steps = struct {
         const snippets_step = configure.claim(b, "snippets", "Check the documented snippets, each region as zig build docs renders it");
         snippets_step.dependOn(&snippets.step);
         return .{ .checks = .{ steps.lint, snippets_step }, .runs = .{ &lint_extras.step, &source_extras.step } };
+    }
+
+    /// The package's source directories and test patterns for the structure check, which holds no
+    /// glint: read by the checks' program, whose policy is the lint's, so a hosted job that holds
+    /// that program built fetches no glint for a structure check compiled there.
+    fn packageSources(b: *std.Build, package: *std.Build, executable: Tool) std.Build.LazyPath {
+        const run = executable.generate(b);
+        run.addArg("sources");
+        const written = run.addOutputFileArg2("sources.json", .{ .prefix = "--out=" });
+        for ([_][]const u8{ "glint.json", "build.zig.zon" }) |path| if (configure.exists(package, path)) run.addFileInput(package.path(path));
+        run.setCwd(package.path("."));
+        return written;
     }
 
     /// The configuration's `extra_checks`, run after `lint`, the lint's run, as a step of their

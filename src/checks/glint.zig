@@ -1,5 +1,5 @@
 //! The code rules are glint's. This is the linter that runs them for a
-//! repository: the default policy, amended, over the repository's files, in one
+//! repository: its glint.json's policy over the repository's files, in one
 //! project glint holds in memory, so that nothing stands between a finding
 //! and the gate, and a run that did not finish is not a run that passed.
 const std = @import("std");
@@ -7,9 +7,9 @@ const aegis = @import("aegis");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const families = @import("../family.zig");
-/// The package's glint configuration, resolved as comlink resolves it for the editor.
-pub const policy = @import("lint_policy");
+const family = @import("../family.zig");
+const lint_policy = @import("lint_policy.zig");
+const Policy = lint_policy.Policy;
 pub const assembly = @import("glint/assembly.zig");
 
 test {
@@ -18,14 +18,16 @@ test {
 
 pub const Inputs = struct {
     gpa: std.mem.Allocator,
-    /// `ci/preflight.json`'s bytes (or the file the lint was given in its place); null where the
-    /// package has none.
-    config: ?[]const u8,
+    /// The package's policy as its files give it (`lint_policy.read`), which the run gives the
+    /// rules its packages declare.
+    policy: *Policy,
+    /// Whose floor the policy is held to (`ci/preflight.json`'s `policy`).
+    held: family.Policy = .adapt,
     build: assembly.Build = .{},
     /// Apply the findings' fixes to the package's sources (`zig build fix`).
     fix: bool = false,
-    /// The release tier's bar: every shipped ban's finding fails, the reported ones too,
-    /// which the default policy only reports while a landing reads them.
+    /// The release tier's bar: every shipped ban's finding fails, the reported ones too, which
+    /// a landing only reads.
     release: bool = false,
     /// The package's compiled roots (`--compiled`): binaries its build compiled with Zig's
     /// self-hosted x86_64 backend, its test roots and the root that references its exported
@@ -45,13 +47,12 @@ const printed = 25;
 /// budget for, a site a gating rule could not decide, a suppression that
 /// suppresses nothing.
 pub fn check(c: *src.Context, inputs: Inputs) !void {
-    var chosen = (try resolvePolicy(c, inputs.config)) orelse return;
+    const chosen = inputs.policy;
     const paths = (try assembly.select(c, chosen)) orelse return;
     var assembled = (try assembly.assemble(c, inputs.gpa, chosen, paths, inputs.build)) orelse return;
     defer assembled.deinit();
     // The rules the program's packages declare join the policy, and every name glint itself
     // does not have resolves against them.
-    const errors = c.errors;
     const declared = glint.packageRules(c.a, &assembled.project) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -59,11 +60,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
             return;
         },
     };
-    var problems: policy.Problems = .{ .a = c.a };
-    const project_definitions = try policy.projectDefinitions(&problems, inputs.project_rules, declared);
-    try chosen.resolve(&problems, declared, project_definitions);
-    forward(c, problems);
-    if (c.errors != errors) return;
+    if (!try lint_policy.resolve(c, chosen, inputs.held, declared, inputs.project_rules)) return;
     var files: std.ArrayList(glint.FileConfig) = .empty;
     for (assembled.selected, 0..) |file, index| {
         try files.append(c.a, .{ .file = try assembled.project.fileAt(index), .config = try chosen.forFile(c.a, file.path) });
@@ -73,7 +70,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     const compiled: []*const glint.Compiled = try c.a.alloc(*const glint.Compiled, roots.len);
     for (compiled, roots) |*one, *root| one.* = root;
     var report = glint.run(inputs.gpa, &assembled.project, .{
-        .config = chosen.base,
+        .config = chosen.config(),
         .project_rules = inputs.project_rules,
         .files = files.items,
         .io = c.io,
@@ -89,54 +86,15 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     defer report.deinit();
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
-    judge(c, chosen, kept, &assembled.project, &report, inputs.release);
+    judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release);
     assertions(c, &assembled.project, &report);
-}
-
-/// The package's policy before its packages are read, from its files as `policy.read` takes
-/// them (`config` the configuration's bytes the lint read), as comlink resolves it for the
-/// editor. Null, its refusals failed, where one cannot be honoured.
-pub fn resolvePolicy(c: *src.Context, config: ?[]const u8) !?policy.Policy {
-    const manifest = c.read(policy.manifest_path) catch |err| switch (err) {
-        error.FileNotFound => {
-            c.fail("build.zig.zon: not found: what it ships is the danger rules' scope", .{});
-            return null;
-        },
-        else => return err,
-    };
-    const glint_json = seam.document(c.io, c.directory(), policy.glint_path, c.a, .source) catch |err| switch (err) {
-        error.FileNotFound => null,
-        else => return err,
-    };
-    var problems: policy.Problems = .{ .a = c.a };
-    const chosen = policy.read(&problems, .{ .config = config, .glint = glint_json, .manifest = manifest }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            forward(c, problems);
-            c.fail("glint: {s}: a setting is of the wrong type ({t})", .{ policy.config_path, err });
-            return null;
-        },
-    };
-    forward(c, problems);
-    return chosen;
-}
-
-/// Each problem the policy met, in its order: a refusal fails the run, a note is shown.
-fn forward(c: *src.Context, problems: policy.Problems) void {
-    for (problems.list.items) |problem| switch (problem.kind) {
-        .refusal => c.fail("{s}", .{problem.message}),
-        .note => {
-            c.report("{s}\n", .{problem.message});
-            c.notes += 1;
-        },
-    };
 }
 
 /// Writes each source glint's fixes change (`zig build fix`): the deterministic answers and an
 /// unused escape gone. The run's report is the one before them; the next lint reads what is
 /// left. An upstream's unchanged copy (`kept`) is left as its upstream wrote it: edited, it
 /// would be the package's own code, its entry's SHA-256 another file's.
-fn applyFixes(c: *src.Context, kept: []const policy.Vendored, project: *const glint.Project, report: *const glint.Report) !void {
+fn applyFixes(c: *src.Context, kept: []const Policy.Vendored, project: *const glint.Project, report: *const glint.Report) !void {
     const changed = try glint.Fix.apply(c.a, project, report);
     var made: usize = 0;
     for (changed) |file| {
@@ -145,13 +103,28 @@ fn applyFixes(c: *src.Context, kept: []const policy.Vendored, project: *const gl
             c.report("preflight: fix: {s}: {s}'s file, kept as it wrote it: its {d} sites are its upstream's to change\n", .{ path, entry.upstream, file.edits });
             continue;
         }
-        c.directory().writeFile(c.io, .{ .sub_path = path, .data = file.bytes }) catch |err| {
-            c.fail("glint: {s}: the fixed source was not written ({t})", .{ path, err });
-            continue;
-        };
+        if (!writeFixed(c, path, project.at(file.file).input.bytes, file.bytes)) continue;
         made += file.edits;
     }
     c.report("preflight: glint: fixed {d} sites in {d} files; what follows is the run before them\n", .{ made, changed.len });
+}
+
+/// Puts `fixed` in place of the package's source at `path`, whole, by glint's own write: one that
+/// fails, or a machine that stops, leaves the file as it was. Whether it was written: a file that
+/// is no longer `source`, what the fix was made from, is left, named.
+fn writeFixed(c: *src.Context, path: []const u8, source: []const u8, fixed: []const u8) bool {
+    const written = replace(c, path, source, fixed) catch |err| {
+        c.fail("fix: {s}: the fixed source was not written ({t})", .{ path, err });
+        return false;
+    };
+    if (!written) c.fail("fix: {s}: it changed since it was read, so it is left as it is; run fix again", .{path});
+    return written;
+}
+
+fn replace(c: *src.Context, path: []const u8, source: []const u8, fixed: []const u8) !bool {
+    // glint names the file from the working directory, which the package's need not be.
+    const at = try c.directory().realPathFileAlloc(c.io, path, c.a);
+    return glint.Fix.write(c.a, c.io, at, source, fixed);
 }
 
 /// `zig build fix`'s first act: each source in a form this Zig release took out of the language
@@ -159,7 +132,7 @@ fn applyFixes(c: *src.Context, kept: []const policy.Vendored, project: *const gl
 /// configured build or the compiled roots read it, as neither could. A site glint does not
 /// rewrite is named; the lint after it reports the file as Zig's parser does. An upstream's
 /// unchanged copy among `copies` is left as its upstream wrote it, and named.
-pub fn repairDropped(c: *src.Context, sources: []const src.Source, copies: []const policy.Vendored) !void {
+pub fn repairDropped(c: *src.Context, sources: []const src.Source, copies: []const Policy.Vendored) !void {
     var rewritten: usize = 0;
     var files: usize = 0;
     for (sources) |source| {
@@ -174,10 +147,7 @@ pub fn repairDropped(c: *src.Context, sources: []const src.Source, copies: []con
             c.report("preflight: fix: {s}:{d}: {s}\n", .{ source.path, line, site.form.byHand() });
         }
         if (repaired.rewritten == 0) continue;
-        c.directory().writeFile(c.io, .{ .sub_path = source.path, .data = repaired.text }) catch |err| {
-            c.fail("fix: {s}: the rewritten source was not written ({t})", .{ source.path, err });
-            continue;
-        };
+        if (!writeFixed(c, source.path, source.text, repaired.text)) continue;
         rewritten += repaired.rewritten;
         files += 1;
     }
@@ -204,7 +174,7 @@ fn assertions(c: *src.Context, project: *const glint.Project, report: *const gli
     appendTo(c.*, c.directory(), path, text.written()) catch |err| c.report("preflight: assertions: the job's summary {s} was not written ({t})\n", .{ path, err });
 }
 
-fn judge(c: *src.Context, chosen: policy.Policy, kept: []const policy.Vendored, project: *const glint.Project, report: *const glint.Report, release: bool) void {
+fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, kept: []const Policy.Vendored, project: *const glint.Project, report: *const glint.Report, release: bool) void {
     var failing: usize = 0;
     var warned: usize = 0;
     var shown: std.AutoHashMapUnmanaged(glint.Rule, usize) = .empty;
@@ -227,7 +197,7 @@ fn judge(c: *src.Context, chosen: policy.Policy, kept: []const policy.Vendored, 
             continue;
         }
         all.writer.writeByte('\n') catch @panic("OOM");
-        const fails = chosen.failing(d.rule, d.level, release);
+        const fails = chosen.fails(d.rule, d.level, release);
         const seen = shown.getOrPutValue(c.a, d.rule, 0) catch null;
         if (seen) |count| {
             count.value_ptr.* += 1;
@@ -287,7 +257,7 @@ fn judge(c: *src.Context, chosen: policy.Policy, kept: []const policy.Vendored, 
     }
     c.report("preflight: glint: {d} files, {d} findings fail, {d} reported, {d} suppressed, {d} incomplete\n", .{ project.count(), failing, warned, report.suppressed, unfinished });
     notReached(c, report.not_reached);
-    byRule(c, chosen, shown);
+    byRule(c, declared, shown);
 }
 
 /// The compiled roots at `paths`, each read by glint's one loader with its files named under
@@ -321,9 +291,9 @@ fn notReached(c: *src.Context, rules: []const glint.Report.RuleSites) void {
 /// The vendored files that are still their upstream's copy, by the SHA-256 their entries record.
 /// One that is not fails the run: changed, it is the package's own code, and its danger sites
 /// need their own reasons.
-fn upstreamCopies(c: *src.Context, chosen: policy.Policy) []const policy.Vendored {
-    var out: std.ArrayList(policy.Vendored) = .empty;
-    for (chosen.vendored) |entry| {
+fn upstreamCopies(c: *src.Context, chosen: *const Policy) []const Policy.Vendored {
+    var out: std.ArrayList(Policy.Vendored) = .empty;
+    for (chosen.vendored()) |entry| {
         const bytes = seam.document(c.io, c.directory(), entry.path, c.a, .whole) catch |err| {
             c.fail("vendored: {s}: not read ({t})", .{ entry.path, err });
             continue;
@@ -331,7 +301,7 @@ fn upstreamCopies(c: *src.Context, chosen: policy.Policy) []const policy.Vendore
         if (!entry.unchanged(bytes)) {
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-            c.fail("vendored: {s}: its SHA-256 is {x}, not the {x} of {s}'s file its entry records; changed, it is the package's own code", .{ entry.path, &digest, &entry.sha256, entry.upstream });
+            c.fail("vendored: {s}: its SHA-256 is {x}, not the {s} of {s}'s file its entry records; changed, it is the package's own code", .{ entry.path, &digest, &entry.sha256, entry.upstream });
             continue;
         }
         out.append(c.a, entry) catch @panic("OOM");
@@ -340,28 +310,28 @@ fn upstreamCopies(c: *src.Context, chosen: policy.Policy) []const policy.Vendore
 }
 
 /// The entry of `copies` whose file is `path`.
-fn copyOf(copies: []const policy.Vendored, path: []const u8) ?policy.Vendored {
+fn copyOf(copies: []const Policy.Vendored, path: []const u8) ?Policy.Vendored {
     for (copies) |entry| if (std.mem.eql(u8, entry.path, path)) return entry;
     return null;
 }
 
 /// Each shipped ban's findings, counted: the line a sizing or a review reads (P007, P008, P009,
 /// then the rules the packages declare).
-fn byRule(c: *src.Context, chosen: policy.Policy, shown: std.AutoHashMapUnmanaged(glint.Rule, usize)) void {
+fn byRule(c: *src.Context, declared: []const glint.RuleDefinition, shown: std.AutoHashMapUnmanaged(glint.Rule, usize)) void {
     var line: std.Io.Writer.Allocating = .init(c.a);
     var bans: std.ArrayList(glint.Rule) = .empty;
     bans.appendSlice(c.a, &.{ .P007, .P008, .P009 }) catch @panic("OOM");
-    for (chosen.declared) |definition| bans.append(c.a, definition.id) catch @panic("OOM");
+    for (declared) |definition| bans.append(c.a, definition.id) catch @panic("OOM");
     for (bans.items) |id| {
         const found = shown.get(id) orelse 0;
         if (found == 0) continue;
-        line.writer.print("{s}{s} {d}", .{ if (line.written().len == 0) "" else ", ", ruleName(chosen, id), found }) catch @panic("OOM");
+        line.writer.print("{s}{s} {d}", .{ if (line.written().len == 0) "" else ", ", ruleName(declared, id), found }) catch @panic("OOM");
     }
     if (line.written().len != 0) c.report("preflight: glint: shipped bans' findings: {s}\n", .{line.written()});
 }
 
-fn ruleName(chosen: policy.Policy, rule: glint.Rule) []const u8 {
-    for (chosen.declared) |definition| if (definition.id == rule) return definition.name;
+fn ruleName(declared: []const glint.RuleDefinition, rule: glint.Rule) []const u8 {
+    for (declared) |definition| if (definition.id == rule) return definition.name;
     return @tagName(rule);
 }
 
@@ -477,82 +447,26 @@ const Fixture = struct {
         }
         return objects.items;
     }
-    /// Runs the check on the files written so far, with the roots `compile` named compiled from
-    /// them; the errors it counted.
-    fn run(self: *Fixture, config: []const u8, build: assembly.Build) !usize {
-        self.c.errors = 0;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .config = config, .build = build, .compiled = try self.compiled() });
-        return self.c.errors;
+    /// Runs the check on the files written so far, `document` their glint.json, held to the
+    /// policy `held`, with the roots `compile` named compiled from them; the errors it counted.
+    fn run(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build) !usize {
+        return self.checked(held, document, build, false);
     }
     /// As `run`, with glint's fixes written (`zig build fix`); the errors of the run before them.
-    fn fixing(self: *Fixture, config: []const u8) !usize {
+    fn fixing(self: *Fixture, held: family.Policy, document: []const u8) !usize {
+        return self.checked(held, document, .{}, true);
+    }
+    fn checked(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build, fix: bool) !usize {
         self.c.errors = 0;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .config = config, .build = .{}, .compiled = try self.compiled(), .fix = true });
+        try self.file(Policy.document_path, document);
+        var chosen = (try lint_policy.read(&self.c, .all)) orelse return self.c.errors;
+        try check(&self.c, .{ .gpa = std.testing.allocator, .policy = &chosen, .held = held, .build = build, .compiled = try self.compiled(), .fix = fix });
         return self.c.errors;
     }
 };
 
-test "the policy's copies of the family's key and the test patterns are family.zig's and source.zig's, which builds without glint read" {
-    const samples = [_]std.json.Value{ .null, .{ .string = "family" }, .{ .string = "famliy" }, .{ .bool = true }, .{ .integer = 1 } };
-    for (samples) |value| {
-        const named: ?bool = if (families.of(value)) |kind| kind == .family else |_| null;
-        try std.testing.expectEqual(named, policy.familyOf(value));
-    }
-    try std.testing.expectEqualStrings(families.refusal, policy.family_refusal);
-    try std.testing.expectEqualStrings(families.key, "policy");
-    try std.testing.expectEqualDeep(&src.test_files, &policy.test_files);
-    try std.testing.expectEqualDeep(&src.default_support, &policy.default_support);
-}
-
-test "the lint and the editor's one function choose the same rules for every file of a real package" {
-    // preflight's own: the family's policy, glint.json's seams, rules raised by name and rules
-    // its packages declare (aegis's A001 and A004).
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var root = try std.Io.Dir.cwd().openDir(io, @import("test_options").root, .{});
-    defer root.close(io);
-    var c: src.Context = .{ .a = a, .io = io, .dir = .of(root) };
-    // The lint's way: its Context reads the package's files through the checks' input seam.
-    const config = try c.read(policy.config_path);
-    var linted = (try resolvePolicy(&c, config)).?;
-    try std.testing.expectEqual(@as(usize, 0), c.errors);
-    // The editor's way: the bytes as any reader reads them, into the same function.
-    const limit: std.Io.Limit = .limited(1 << 20);
-    var problems: policy.Problems = .{ .a = a };
-    var edited = (try policy.read(&problems, .{
-        .config = try root.readFileAlloc(io, policy.config_path, a, limit),
-        .glint = try root.readFileAlloc(io, policy.glint_path, a, limit),
-        .manifest = try root.readFileAlloc(io, policy.manifest_path, a, limit),
-    })).?;
-    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
-    try std.testing.expect(linted.family and edited.family);
-    try std.testing.expect(linted.base.seams.len != 0);
-    // The rules the run's packages declare, as glint reads them from aegis: the same table
-    // resolves both.
-    const declared = [_]glint.RuleDefinition{
-        .{ .id = @fromBackingInt(@intCast(2000)), .name = "A001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
-        .{ .id = @fromBackingInt(@intCast(2001)), .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true, .root = 0 } },
-    };
-    try linted.resolve(&problems, &declared, &.{});
-    try edited.resolve(&problems, &declared, &.{});
-    try std.testing.expectEqual(@as(usize, 0), problems.refusals());
-    try std.testing.expectEqualSlices(glint.Rule, linted.findings, edited.findings);
-    const paths = (try assembly.select(&c, linted)).?;
-    try std.testing.expect(paths.len > 100);
-    var rules: std.ArrayList(glint.Rule) = .empty;
-    try rules.appendSlice(a, std.enums.values(glint.Rule));
-    for (declared) |definition| try rules.append(a, definition.id);
-    for (paths) |path| {
-        const by_lint = try linted.forFile(a, path);
-        const by_editor = try edited.forFile(a, path);
-        try std.testing.expectEqual(by_lint.max_function_lines, by_editor.max_function_lines);
-        try std.testing.expectEqualDeep(by_lint.function_exceptions, by_editor.function_exceptions);
-        try std.testing.expectEqual(linted.kind(path), edited.kind(path));
-        for (rules.items) |rule| try std.testing.expectEqual(by_lint.level(rule), by_editor.level(rule));
-    }
-}
+/// The least glint.json the family's policy takes.
+const strict = "{\"profile\":\"strict\"}";
 
 test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
     var tmp = std.testing.tmpDir(.{});
@@ -571,6 +485,34 @@ test "fix rewrites a source in a form this Zig took out of the language before a
     try std.testing.expectError(error.FileNotFound, f.dir.get().access(f.c.io, "src/clean.zig", .{}));
 }
 
+test "fix puts a source's new bytes in place of the file whole, and leaves one that changed since it was read" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    const old = "const a = [_]u8{0} ** 4;\n";
+    try f.file("src/root.zig", old);
+    const sources = [_]src.Source{try .parse(f.c.a, "src/root.zig", old)};
+    // A reader that has the file open reads one of the two, never part of each.
+    const reading = try f.dir.get().openFile(f.c.io, "src/root.zig", .{});
+    defer reading.close(f.c.io);
+    try repairDropped(&f.c, &sources, &.{});
+    try std.testing.expectEqual(0, f.c.errors);
+    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\n", try f.c.read("src/root.zig"));
+    var buffer: [64]u8 = undefined;
+    const read = try reading.readPositionalAll(f.c.io, &buffer, 0);
+    try std.testing.expectEqualStrings(old, buffer[0..read]);
+    // The source given is no longer the file's: what was written meanwhile is kept, and named.
+    var held: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &held;
+    const newer = "const a = [_]u8{1} ** 4;\n";
+    try f.file("src/root.zig", newer);
+    try repairDropped(&f.c, &sources, &.{});
+    try std.testing.expectEqual(1, f.c.errors);
+    try std.testing.expectEqualStrings(newer, try f.c.read("src/root.zig"));
+    try std.testing.expect(std.mem.find(u8, held.written(), "fix: src/root.zig: it changed since it was read") != null);
+}
+
 test "a clean repository passes and one finding of the policy's gate fails it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -578,21 +520,21 @@ test "a clean repository passes and one finding of the policy's gate fails it" {
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     // A pointer conversion is P007's site: a suppression names it.
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
-    try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p); // glint-ignore: P007 -- the same type\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     // A discarded error fails unless its reason is written at the site; under the family's
     // policy a repository cannot lower it to a report, and without it the report is its choice.
     try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    f() catch {};\n}\n");
-    const reported = "{\"glint_paths\":[\"src\"],\"glint\":{\"rules\":[{\"id\":\"Z026\",\"level\":\"report\"}]}}";
-    try std.testing.expect(try f.run("{\"glint_paths\":[\"src\"]}", .{}) != 0);
-    try std.testing.expect(try f.run("{\"policy\":\"family\"," ++ reported[1..], .{}) != 0);
-    try std.testing.expectEqual(@as(usize, 0), try f.run(reported, .{}));
+    const reported = "\"rules\":[{\"id\":\"Z026\",\"level\":\"report\"}]}";
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
+    try std.testing.expect(try f.run(.family, "{\"profile\":\"strict\"," ++ reported, .{}) != 0);
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{" ++ reported, .{}));
     try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    // glint-ignore: Z026 -- cleanup after a failure the caller already gets\n    f() catch {};\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
 }
 
 test "the shipped bans are findings under the family's policy and reports elsewhere" {
@@ -602,10 +544,10 @@ test "the shipped bans are findings under the family's policy and reports elsewh
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
-    try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
-    // `glint.escapes` went with the escape form.
-    try std.testing.expect(try f.run("{\"glint_paths\":[\"src\"],\"glint\":{\"escapes\":{\"no-danger\":{\"P007\":1}}}}", .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
+    // Under the family's policy a document that holds them at a report is refused.
+    try std.testing.expect(try f.run(.family, "{}", .{}) != 0);
 }
 
 test "a clean run leaves its lists empty, not as the run before it wrote them" {
@@ -620,10 +562,10 @@ test "a clean run leaves its lists empty, not as the run before it wrote them" {
     try dirty.writer.writeAll("pub fn same(p: *const u8) *const u8 {\n    return @ptrCast(p); // glint-ignore: P007 -- the same type\n}\n");
     try dirty.writer.writeAll("pub fn plain() u32 {\n    return 1; // glint-ignore: P007 -- nothing here\n}\n");
     try f.file("src/root.zig", dirty.written());
-    try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
     for ([_][]const u8{ findings_path, sites_path }) |path| try std.testing.expect((try f.c.read(path)).len != 0);
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     for ([_][]const u8{ findings_path, sites_path }) |path| try std.testing.expectEqualStrings("", try f.c.read(path));
 }
 
@@ -633,8 +575,8 @@ test "style is reported and does not fail; a repository may gate it" {
     const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.file("src/root.zig", "pub const BadName = 1;\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
-    try std.testing.expect(try f.run("{\"glint_paths\":[\"src\"],\"glint\":{\"rules\":[{\"id\":\"Z006\",\"level\":\"gate\"}]}}", .{}) != 0);
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
+    try std.testing.expect(try f.run(.adapt, "{\"rules\":[{\"id\":\"Z006\",\"level\":\"gate\"}]}", .{}) != 0);
 }
 
 test "a shipped ban's site fails in production unless a suppression names it; tests are not shipped, a vendored file is" {
@@ -647,18 +589,17 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     try f.compile("src/testing/harness.zig");
     try f.compile("src/vendor/fiat.zig");
     const cast = "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
-    const paths = "{\"policy\":\"family\",\"glint_paths\":[\"src\"]}";
     try f.file("src/root.zig", cast);
-    try std.testing.expect(try f.run(paths, .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
     try f.file("src/root.zig", "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // glint-ignore: P007 -- p points at a u32 the kernel wrote\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(paths, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     // The old escape form is read no more: the run is incomplete until `zig build fix` rewrites it.
     try f.file("src/root.zig", "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // aegis: boundary(A019): p points at a u32 the kernel wrote\n}\n");
-    try std.testing.expect(try f.run(paths, .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
     try f.file("src/root.zig", "pub const x = 1;\n");
     try f.file("src/root_test.zig", cast);
     try f.file("src/testing/harness.zig", cast);
-    try std.testing.expectEqual(@as(usize, 0), try f.run(paths, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     try f.file("src/root_test.zig", "pub const t = 1;\n");
     try f.file("src/testing/harness.zig", "pub const h = 1;\n");
     // An upstream's file kept unchanged: its verification is the reason its danger sites carry,
@@ -666,14 +607,14 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     // carries as any other.
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(cast, &digest, .{});
-    const entry = "{{\"policy\":\"family\",\"glint_paths\":[\"src\"],\"vendored\":{{\"src/vendor/fiat.zig\":{{\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}}}}}";
+    const entry = "{{\"profile\":\"strict\",\"vendored\":[{{\"path\":\"src/vendor/fiat.zig\",\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}]}}";
     var buffer: [512]u8 = undefined;
     var vendored: std.Io.Writer = .fixed(&buffer);
     try vendored.print(entry, .{&digest});
     try f.file("src/vendor/fiat.zig", cast);
-    try std.testing.expectEqual(@as(usize, 0), try f.run(vendored.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, vendored.buffered(), .{}));
     try f.file("src/vendor/fiat.zig", cast ++ "pub const edited = 1;\n");
-    try std.testing.expect(try f.run(vendored.buffered(), .{}) != 0);
+    try std.testing.expect(try f.run(.family, vendored.buffered(), .{}) != 0);
     const unsure = "const flags = struct { var checked: bool = true; };\npub fn f() void {\n    @setRuntimeSafety(flags.checked);\n}\n";
     // Zig wants `@setRuntimeSafety`'s operand known at compile time, so no build compiles this
     // copy: no root holds it.
@@ -682,7 +623,7 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     try f.file("src/vendor/fiat.zig", unsure);
     vendored = .fixed(&buffer);
     try vendored.print(entry, .{&digest});
-    try std.testing.expectEqual(@as(usize, 0), try f.run(vendored.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, vendored.buffered(), .{}));
 }
 
 test "fix leaves an upstream's unchanged copy as its upstream wrote it, and every finding there is its upstream's" {
@@ -699,18 +640,18 @@ test "fix leaves an upstream's unchanged copy as its upstream wrote it, and ever
     std.crypto.hash.sha2.Sha256.hash(copy, &digest, .{});
     var buffer: [512]u8 = undefined;
     var config: std.Io.Writer = .fixed(&buffer);
-    try config.print("{{\"policy\":\"family\",\"glint_paths\":[\"src\"],\"vendored\":{{\"src/vendor/fiat.zig\":{{\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}}}}}", .{&digest});
+    try config.print("{{\"profile\":\"strict\",\"vendored\":[{{\"path\":\"src/vendor/fiat.zig\",\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}]}}", .{&digest});
     try f.file("src/vendor/fiat.zig", copy);
     try f.file("src/root.zig", deprecated);
-    _ = try f.fixing(config.buffered());
+    _ = try f.fixing(.family, config.buffered());
     // The package's own file takes the fix; the copy keeps the upstream's bytes, which its
     // entry's SHA-256 names: an edit of them would make it the package's own code.
     try std.testing.expectEqualStrings(copy, try f.c.read("src/vendor/fiat.zig"));
     try std.testing.expect(!std.mem.eql(u8, deprecated, try f.c.read("src/root.zig")));
-    try std.testing.expectEqual(@as(usize, 0), try f.run(config.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, config.buffered(), .{}));
     // The package's own deprecated spelling still fails.
     try f.file("src/root.zig", deprecated);
-    try std.testing.expect(try f.run(config.buffered(), .{}) != 0);
+    try std.testing.expect(try f.run(.family, config.buffered(), .{}) != 0);
 }
 
 test "fix leaves an upstream's unchanged copy in a form this Zig took out of the language as its upstream wrote it" {
@@ -723,7 +664,7 @@ test "fix leaves an upstream's unchanged copy in a form this Zig took out of the
     try f.file("src/root.zig", old);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(old, &digest, .{});
-    const copies = [_]policy.Vendored{.{ .path = "src/vendor/up.zig", .upstream = "up", .verification = "up's CI", .sha256 = digest }};
+    const copies = [_]Policy.Vendored{.{ .path = "src/vendor/up.zig", .upstream = "up", .verification = "up's CI", .sha256 = std.fmt.bytesToHex(digest, .lower) }};
     const sources = [_]src.Source{
         try .parse(f.c.a, "src/vendor/up.zig", old),
         try .parse(f.c.a, "src/root.zig", old),
@@ -750,8 +691,8 @@ test "the list of every finding names a vendored file's carried sites as carried
     try f.file("src/root.zig", own.written());
     var buffer: [512]u8 = undefined;
     var config: std.Io.Writer = .fixed(&buffer);
-    try config.print("{{\"policy\":\"family\",\"glint_paths\":[\"src\"],\"vendored\":{{\"src/vendor/fiat.zig\":{{\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}}}}}", .{&digest});
-    try std.testing.expect(try f.run(config.buffered(), .{}) != 0);
+    try config.print("{{\"profile\":\"strict\",\"vendored\":[{{\"path\":\"src/vendor/fiat.zig\",\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}]}}", .{&digest});
+    try std.testing.expect(try f.run(.family, config.buffered(), .{}) != 0);
     const list = try f.dir.get().readFileAlloc(f.c.io, findings_path, f.c.a, .limited(1 << 20));
     var lines = std.mem.splitScalar(u8, list, '\n');
     var carried: usize = 0;
@@ -776,7 +717,7 @@ test "a site a ban cannot decide is a finding" {
     defer f.deinit();
     // `@setRuntimeSafety` with a computed argument: P007 cannot show the checks stay on.
     try f.file("src/root.zig", "pub fn run(comptime on: bool) void {\n    @setRuntimeSafety(on);\n}\n");
-    try std.testing.expect(try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
 }
 
 test "a typed ban's site no compiled root holds is counted and not judged; where a root holds it, it is decided" {
@@ -786,21 +727,20 @@ test "a typed ban's site no compiled root holds is counted and not judged; where
     defer f.deinit();
     var held: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &held;
-    const family = "{\"policy\":\"family\",\"glint_paths\":[\"src\"]}";
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
     // No root holds the conversion: the run counts it, says so, and finds nothing of it.
-    try std.testing.expectEqual(@as(usize, 0), try f.run(family, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
     try std.testing.expect(std.mem.find(u8, held.written(), "preflight: glint: not reached (no compiled root holds them): P007 1") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "P007: src/root.zig:"));
     // Its file compiled as a root: P007 decides the site, a finding the family's policy fails.
     held.clearRetainingCapacity();
     try f.compile("src/root.zig");
-    try std.testing.expect(try f.run(family, .{}) != 0);
+    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
     try std.testing.expect(std.mem.find(u8, held.written(), "P007: src/root.zig:2:") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "not reached"));
 }
 
-test "function length: the limit, a per-path ceiling and a reasoned exception that cannot grow or go stale" {
+test "function length: the limit, and a reasoned exception that cannot grow or go stale" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
@@ -811,16 +751,16 @@ test "function length: the limit, a per-path ceiling and a reasoned exception th
     try body.appendSlice(f.c.a, "}\n");
     try f.file("src/root.zig", body.items);
     // A house style: reported until the package gates it.
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"],\"function_limit\":20}", .{}));
-    const paths = "\"glint_paths\":[\"src\"],\"glint\":{\"rules\":[{\"id\":\"P003\",\"level\":\"gate\"}]}";
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{" ++ paths ++ "}", .{}));
-    try std.testing.expect(try f.run("{" ++ paths ++ ",\"function_limit\":20}", .{}) != 0);
-    try std.testing.expect(try f.run("{" ++ paths ++ ",\"function_limits\":{\"src/**\":20}}", .{}) != 0);
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{" ++ paths ++ ",\"function_limit\":20,\"function_limits\":{\"bench/**\":10},\"function_exceptions\":{\"src/root.zig:long\":{\"lines\":32,\"reason\":\"a table\"}}}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{\"max_function_lines\":20}", .{}));
+    const gated = "{\"rules\":[{\"id\":\"P003\",\"level\":\"gate\"}]";
+    const long = gated ++ ",\"max_function_lines\":20,\"function_exceptions\":[{\"path\":\"src/root.zig\",\"function\":\"long\",\"reason\":\"a table\",\"lines\":";
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, gated ++ "}", .{}));
+    try std.testing.expect(try f.run(.adapt, gated ++ ",\"max_function_lines\":20}", .{}) != 0);
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, long ++ "32}]}", .{}));
     // Grown past its ceiling.
-    try std.testing.expect(try f.run("{" ++ paths ++ ",\"function_limit\":20,\"function_exceptions\":{\"src/root.zig:long\":{\"lines\":31,\"reason\":\"a table\"}}}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, long ++ "31}]}", .{}) != 0);
     // Named for a function that is gone: the exception is stale, and a stale one is not a pass.
-    try std.testing.expect(try f.run("{" ++ paths ++ ",\"function_exceptions\":{\"src/root.zig:gone\":{\"lines\":200,\"reason\":\"a table\"}}}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, gated ++ ",\"function_exceptions\":[{\"path\":\"src/root.zig\",\"function\":\"gone\",\"lines\":200,\"reason\":\"a table\"}]}", .{}) != 0);
 }
 
 test "a debug print and a deprecated call are findings the standard library's declarations decide; a file's sync is no rule of preflight's" {
@@ -835,7 +775,6 @@ test "a debug print and a deprecated call are findings the standard library's de
     // deprecated calls name its declarations. Each run maps it whole, so the files share runs,
     // and each finding is told by its file.
     const build: assembly.Build = .{ .std_dir = @import("test_options").zig_std };
-    const paths = "{\"glint_paths\":[\"src\"]}";
     var held: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &held;
     try f.file("src/root.zig", "const std = @import(\"std\");\npub fn run() void {\n    std.debug.print(\"hi\", .{});\n}\n");
@@ -843,21 +782,21 @@ test "a debug print and a deprecated call are findings the standard library's de
     // A file's own sync is airlock's to judge, by the rules airlock declares where it is
     // imported: preflight holds no list of its own, under any policy.
     try f.file("src/sync.zig", "const std = @import(\"std\");\npub fn flush(file: std.Io.File, io: std.Io) !void {\n    try file.sync(io);\n}\n");
-    try std.testing.expect(try f.run(paths, build) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", build) != 0);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/root.zig:") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/deprecated.zig:") != null);
     try std.testing.expect(std.mem.find(u8, held.written(), "src/sync.zig:") == null);
     try f.dir.get().deleteFile(f.c.io, "src/root.zig");
     try f.dir.get().deleteFile(f.c.io, "src/deprecated.zig");
     held.clearRetainingCapacity();
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"policy\":\"family\",\"glint_paths\":[\"src\"]}", build));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, build));
     try std.testing.expect(std.mem.find(u8, held.written(), "src/sync.zig:") == null);
     // Without the standard library the import names nothing the run maps: the run stops.
-    try std.testing.expect(try f.run(paths, .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
     // A print its site allows, and a test's own print, are no findings.
     try f.file("src/root.zig", "const std = @import(\"std\");\npub fn run() void {\n    std.debug.print(\"hi\", .{}); // glint-ignore: P005 -- the tool's one line of output\n}\n");
     try f.file("src/root_test.zig", "const std = @import(\"std\");\ntest {\n    std.debug.print(\"in a test\", .{});\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(paths, build));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", build));
 }
 
 test "an analysis glint did not finish is never a pass, whatever its findings" {
@@ -865,25 +804,22 @@ test "an analysis glint did not finish is never a pass, whatever its findings" {
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
     defer f.deinit();
-    const paths = "\"glint_paths\":[\"src\"]";
     // Source Zig's parser rejects.
     try f.file("src/root.zig", "pub fn broken( {\n");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
     // Source its lowering rejects.
     try f.file("src/root.zig", "pub fn twice() void {\n    const a = 1;\n    const a = 2;\n    _ = a;\n}\n");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
     // A key glint's configuration does not hold, refused as glint refuses it.
     try f.file("src/root.zig", "pub const x = 1;\n");
-    try f.file("glint.json", "{\"fact_budget\":4000000}");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
-    try f.file("glint.json", "{}");
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{" ++ paths ++ "}", .{}));
+    try std.testing.expect(try f.run(.adapt, "{\"fact_budget\":4000000}", .{}) != 0);
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
     // A suppression that suppresses nothing.
     try f.file("src/root.zig", "// glint-ignore: Z026 -- there is no empty catch here\npub const x = 1;\n");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
     // A finding its site allows does not hide what else is wrong.
     try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    // glint-ignore: Z026 -- cleanup after a failure the caller already gets\n    f() catch {};\n}\npub fn broken( {\n");
-    try std.testing.expect(try f.run("{" ++ paths ++ "}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
 }
 
 test "a run counts every incomplete site, prints the first ones and lists them all in the cache and the job's summary" {
@@ -895,7 +831,7 @@ test "a run counts every incomplete site, prints the first ones and lists them a
     var held: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &held;
     f.c.summary_path = "summary.md";
-    try std.testing.expect(try f.run("{\"glint_paths\":[\"src\"]}", .{}) != 0);
+    try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
     const out = held.written();
     try std.testing.expectEqual(@as(usize, printed), std.mem.count(u8, out, "glint: error: "));
     try std.testing.expect(std.mem.find(u8, out, "glint: 5 more incomplete sites; all 30: " ++ sites_path) != null);
@@ -933,7 +869,7 @@ test "assertions are counted by the declaration a call resolves to, never by its
     var held: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &held;
     f.c.summary_path = "summary.md";
-    _ = try f.run("{\"glint_paths\":[\"src\"]}", .{ .std_dir = "stdlib" });
+    _ = try f.run(.adapt, "{}", .{ .std_dir = "stdlib" });
     const out = held.written();
     try std.testing.expect(std.mem.find(u8, out, "preflight: assertions: 1 in 3 functions, 1 of them with one") != null);
     const summary = try f.c.read("summary.md");
@@ -955,13 +891,14 @@ test "a cancel while glint builds the project or runs its rules ends the check w
     const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.file("src/root.zig", "pub const x = 1;\n");
+    var chosen = (try lint_policy.read(&f.c, .all)).?;
     var canceled: Canceled = .init(std.testing.io, 0);
     f.c.io = canceled.io();
     f.c.errors = 0;
-    try std.testing.expectError(error.Canceled, check(&f.c, .{ .gpa = std.testing.allocator, .config = "{\"glint_paths\":[\"src\"]}" }));
+    try std.testing.expectError(error.Canceled, check(&f.c, .{ .gpa = std.testing.allocator, .policy = &chosen }));
     try std.testing.expect(f.c.errors == 0);
     f.c.io = std.testing.io;
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
 }
 
 test "a file that cannot be read fails the run with the cause, never a pass" {
@@ -972,14 +909,15 @@ test "a file that cannot be read fails the run with the cause, never a pass" {
     defer f.deinit();
     try f.file("src/root.zig", "pub const x = 1;\n");
     for ([_]anyerror{ error.AccessDenied, error.Canceled }) |failure| {
+        var chosen = (try lint_policy.read(&f.c, .all)).?;
         const faults = try FaultIo.init(std.testing.allocator, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .dirOpenFile, .n = 1 } }, .fault = .{ .fail = failure } }} });
         defer faults.deinit();
         f.c.io = faults.io();
         f.c.errors = 0;
-        const result = check(&f.c, .{ .gpa = std.testing.allocator, .config = "{\"glint_paths\":[\"src\"]}" });
+        const result = check(&f.c, .{ .gpa = std.testing.allocator, .policy = &chosen });
         try std.testing.expectError(failure, result);
         try std.testing.expectEqual(@as(u64, 1), faults.count(.dirOpenFile));
+        f.c.io = std.testing.io;
     }
-    f.c.io = std.testing.io;
-    try std.testing.expectEqual(@as(usize, 0), try f.run("{\"glint_paths\":[\"src\"]}", .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
 }

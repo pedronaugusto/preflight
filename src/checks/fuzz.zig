@@ -21,6 +21,7 @@
 const std = @import("std");
 const Ast = std.zig.Ast;
 const src = @import("source.zig");
+const Policy = @import("lint_policy.zig").Policy;
 const family = @import("../family.zig");
 const fuzz_calls = @import("../fuzz/calls.zig");
 
@@ -37,16 +38,15 @@ const verbs = [_][]const u8{ "parse", "decode", "deserialize", "unpack", "unmars
 const reach_depth = 8;
 
 /// `tests` are test roots the source checks do not walk (an integration suite under `tests/`):
-/// they hold fuzz targets, and their parsers are no package's.
-pub fn report(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value) !Report {
+/// they hold fuzz targets, and their parsers are no package's. `lint` tells test code from the rest.
+pub fn report(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value, lint: *const Policy) !Report {
     const fuzz = src.get(config, "fuzz");
     const named = try src.strings(a, src.get(fuzz, "parsers"));
     const trusted = src.get(fuzz, "trusted");
     var parsers: std.ArrayList(Parser) = .empty;
     var functions: Functions = .empty;
     for (sources) |*s| {
-        const test_code = try src.testCode(a, s.path, config);
-        if (!test_code) try collectParsers(a, s, named, trusted, &parsers);
+        if (lint.kind(s.path) == .production) try collectParsers(a, s, named, trusted, &parsers);
         try collectFunctions(a, s, &functions);
     }
     for (tests) |*s| try collectFunctions(a, s, &functions);
@@ -217,13 +217,13 @@ fn reach(a: std.mem.Allocator, s: *const src.Source, node: Ast.Node.Index, funct
 /// (`fuzz_calls.misplaced`).
 pub const Misplaced = struct { path: []const u8, line: usize, call: []const u8, reason: fuzz_calls.Misplaced.Reason };
 
-/// Each misplaced call, under any policy: in the package's test code (`src.testCode`: its test
-/// files and the `test_support` it declares, and `tests`, the test roots the source checks do not
+/// Each misplaced call, under any policy: in the package's test code (`Policy.kind`: its test
+/// files and the `test_support` its glint.json names, and `tests`, the test roots the source checks do not
 /// walk), and in a test block anywhere. A fuzzing build runs only the tests whose own body makes
 /// one (`fuzz.scanned`), so a property called from anywhere else would go unfuzzed, and none
 /// does unseen, one called through another file's name for shakedown or std among them. A
 /// library's or a program's function is no test's (shakedown's own `check`).
-pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value) ![]const Misplaced {
+pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, lint: *const Policy) ![]const Misplaced {
     // What the files name for each other, a name given on by a further file too.
     var exported: fuzz_calls.Names = .empty;
     var grew = true;
@@ -235,7 +235,7 @@ pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []con
     }
     var out: std.ArrayList(Misplaced) = .empty;
     for ([_][]const src.Source{ sources, tests }, [_]bool{ false, true }) |set, roots| for (set) |*s| {
-        const test_code = roots or try src.testCode(a, s.path, config);
+        const test_code = roots or lint.kind(s.path) != .production;
         for (try fuzz_calls.misplaced(a, s.tree, &exported)) |m| if (test_code or m.in_test) try out.append(a, .{
             .path = s.path,
             .line = s.tree.tokenLocation(0, m.token).line + 1,
@@ -248,9 +248,9 @@ pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []con
 
 /// Prints the report, and adds it to the job summary when there is one; fails on each misplaced
 /// fuzz call (`misplaced`).
-pub fn summary(c: *src.Context, sources: []const src.Source, tests: []const src.Source, config: src.Value, output: ?[]const u8) !void {
-    for (try misplaced(c.a, sources, tests, config)) |m| c.fail("fuzz: {s}:{d}: {s} {s}", .{ m.path, m.line, m.call, m.reason.text() });
-    const r = try report(c.a, sources, tests, config);
+pub fn summary(c: *src.Context, sources: []const src.Source, tests: []const src.Source, config: src.Value, lint: *const Policy, output: ?[]const u8) !void {
+    for (try misplaced(c.a, sources, tests, lint)) |m| c.fail("fuzz: {s}:{d}: {s} {s}", .{ m.path, m.line, m.call, m.reason.text() });
+    const r = try report(c.a, sources, tests, config, lint);
     const failing = fails(src.policy(config), r);
     c.report("preflight: fuzz: {d} parsers of untrusted input, {d} with no fuzz target\n", .{ r.parsers.len, r.unfuzzed.len });
     for (r.unfuzzed) |p| {
@@ -293,7 +293,7 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
     const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["read"],"trusted":{"parseOwnCache":"the package's own cache file"}}}
     );
-    const r = try report(a, &sources, &.{}, config);
+    const r = try report(a, &sources, &.{}, config, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 3), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
     try std.testing.expectEqualStrings("decodeFrame", r.unfuzzed[0].name);
@@ -314,7 +314,7 @@ test "a test that calls a function of its own named check, or another's fuzz, is
             \\test "another's" { try corpus.fuzz(codec.parseHeader); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null_value);
+    const r = try report(a, &sources, &.{}, .null_value, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
 }
@@ -338,7 +338,7 @@ test "a parser a property reaches through the package's pipeline, file to file, 
             \\test "scan" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null_value);
+    const r = try report(a, &sources, &.{}, .null_value, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
     try std.testing.expectEqualStrings("parseLockfile", r.unfuzzed[0].name);
@@ -369,7 +369,7 @@ test "a parser reached by a long path and then a short one is fuzzed, whichever 
             \\test "chain" { try shakedown.check(property, .{}); }
         ),
     };
-    const r = try report(a, &sources, &.{}, .null_value);
+    const r = try report(a, &sources, &.{}, .null_value, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }
@@ -400,11 +400,26 @@ test "parsers of one name are told apart by their container, in the configuratio
     const config = try src.parseValue(a,
         \\{"fuzz":{"parsers":["config.parse"],"trusted":{"Trailer.parse":"the package's own trailer"}}}
     );
-    const r = try report(a, &sources, &.{}, config);
+    const r = try report(a, &sources, &.{}, config, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 2), r.parsers.len);
     // The property's `Header.parse` reaches Header's alone: config's stays unfuzzed.
     try std.testing.expectEqual(@as(usize, 1), r.unfuzzed.len);
     try std.testing.expectEqualStrings("src/config.zig", r.unfuzzed[0].path);
+}
+
+test "a parser in what glint.json names as test support is none of the package's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sources = [_]src.Source{
+        try .parse(a, "src/wire.zig", "pub fn parseHeader(bytes: []const u8) !void { _ = bytes; }\n"),
+        try .parse(a, "src/fakes/wire.zig", "pub fn parseReply(bytes: []const u8) !void { _ = bytes; }\n"),
+    };
+    for ([_]struct { ?[]const u8, usize }{ .{ null, 2 }, .{ "{\"test_support\":[\"src/fakes/**\"]}", 1 } }) |case| {
+        const document, const parsers = case;
+        const lint = try Policy.read(a, document, null, .{});
+        try std.testing.expectEqual(parsers, (try report(a, &sources, &.{}, .null_value, &lint)).parsers.len);
+    }
 }
 
 test "a parser with no fuzz target fails the check under the family's policy, and is a report without it" {
@@ -435,8 +450,8 @@ test "a fuzz target in a test root the source checks do not walk reaches the pac
             \\test "fuzz: any bytes parse" { try shakedown.check(gpa, 0, parsesAnyBytes, .{}); }
         ),
     };
-    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null_value)).unfuzzed.len);
-    const r = try report(a, &sources, &tests, .null_value);
+    try std.testing.expectEqual(@as(usize, 1), (try report(a, &sources, &.{}, .null_value, &try Policy.read(a, null, null, .{}))).unfuzzed.len);
+    const r = try report(a, &sources, &tests, .null_value, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 1), r.parsers.len);
     try std.testing.expectEqual(@as(usize, 0), r.unfuzzed.len);
 }
@@ -472,7 +487,7 @@ test "a property called in a helper is refused by file and line in test code, on
         ),
         try .parse(a, "src/testing/support.zig", "pub const shake = @import(\"shakedown\");"),
     };
-    const found = try misplaced(a, &sources, &.{}, .null_value);
+    const found = try misplaced(a, &sources, &.{}, &try Policy.read(a, null, null, .{}));
     try std.testing.expectEqual(@as(usize, 3), found.len);
     try std.testing.expectEqualStrings("src/support_test.zig", found[2].path);
     try std.testing.expectEqual(fuzz_calls.Misplaced.Reason.elsewhere, found[2].reason);

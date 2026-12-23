@@ -28,7 +28,7 @@ const Arguments = struct {
 };
 
 /// The sample's files the package takes as they are: what its gate and its consumer check read.
-const copied = [_][]const u8{ "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md", "bench/sum.zig" };
+const copied = [_][]const u8{ "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "glint.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md", "bench/sum.zig" };
 
 /// What the package ships is `build`'s, with nothing but std; preflight, a tool, and shakedown, a
 /// dev dependency, are what `dev` wires, and Zig never shows a consumer either.

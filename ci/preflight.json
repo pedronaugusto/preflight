@@ -1,9 +1,6 @@
 {
   "site": {"description": "Shared CI workflows for Zig packages: cached builds, tiered checks, every OS", "category": "development", "license": "MIT"},
   "policy": "family",
-  "sources": [
-    "src"
-  ],
   "test_roots": [
     "src/checks.zig",
     "src/order_test.zig",
@@ -12,31 +9,6 @@
   "test_dependencies": [
     "shakedown"
   ],
-  "test_support": [
-    "src/testing/**",
-    "src/bench_driver.zig",
-    "src/vm/zig_argument.zig"
-  ],
-  "glint": {
-    "rules": [
-      {
-        "id": "A001",
-        "level": "gate"
-      },
-      {
-        "id": "A004",
-        "level": "gate"
-      },
-      {
-        "id": "Z026",
-        "level": "gate"
-      },
-      {
-        "id": "P003",
-        "level": "gate"
-      }
-    ]
-  },
   "fuzz": {
     "trusted": {
       "parseDeadline": "PREFLIGHT_DEADLINE is written by preflight's own run (watchdog.jobDeadline) and read by its test runner: the package's own input, not outside data",

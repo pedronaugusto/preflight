@@ -1,4 +1,10 @@
 {
+  "profile": "strict",
+  "rules": [
+    {"id": "A004", "level": "gate"},
+    {"id": "P003", "level": "gate"}
+  ],
+  "test_support": ["src/testing/**", "src/bench_driver.zig", "src/vm/zig_argument.zig"],
   "seams": [
     {"file": "src/vm/guest.zig", "rules": ["P007"], "reason": "the Linux guest's init: it is the system calls that bring the VM up"},
     {"file": "src/vm/freebsd/guest.zig", "rules": ["P007"], "reason": "the FreeBSD guest's init: it is the system calls that bring the VM up"},

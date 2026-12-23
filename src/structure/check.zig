@@ -4,10 +4,9 @@
 //! layer than its file. An import no build compiles is unused.
 const std = @import("std");
 const gantry = @import("gantry");
-const source = @import("../checks/source.zig");
 
 /// A package's declared structure, from its `ci/layers.zig` and the test
-/// code `ci/preflight.json` names.
+/// code `glint.json` names.
 pub const Declared = struct {
     /// Production sources, lowest layer first.
     layers: []const gantry.rules.Layer,
@@ -18,7 +17,7 @@ pub const Declared = struct {
     modules: []const gantry.NamedModule = &.{},
     references: []const gantry.rules.ReferenceRule = &.{},
     owned: []const gantry.rules.TokenRule = &.{},
-    /// Path patterns of test code, as `source.testPaths` returns them.
+    /// Path patterns of test code, as glint's `Policy.testPaths` gives them.
     test_paths: []const []const u8,
     /// Imports a namespace file makes to publish the files of its own
     /// directory, which layers and cycles do not read.
@@ -278,6 +277,9 @@ fn print(out: *std.Io.Writer, findings: []const gantry.rules.Violation) !usize {
     return findings.len;
 }
 
+/// Test code as a package with no glint.json names it.
+const test_paths = [_][]const u8{ "**/*_test.zig", "**/test_*.zig", "**/tests.zig", "src/testing/**" };
+
 const File = struct { path: []const u8, text: []const u8 };
 
 /// The test sources, read as gantry reads a file store.
@@ -299,7 +301,7 @@ fn expectReport(files: []const File, layers: []const gantry.rules.Layer, expecte
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = try source.testPaths(a, .null_value) };
+    const d: Declared = .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = &test_paths };
     var paths: std.ArrayList([]const u8) = .empty;
     for (files) |file| try paths.append(a, file.path);
     var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
@@ -448,7 +450,7 @@ test "an entry that is test code is reported, since no production rule reads it"
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = two_layers, .entries = &.{ "src/testing/helper.zig", "src/test_runner.zig" }, .test_paths = try source.testPaths(a, .null_value) };
+    const d: Declared = .{ .layers = two_layers, .entries = &.{ "src/testing/helper.zig", "src/test_runner.zig" }, .test_paths = &test_paths };
     const files = [_]File{
         .{ .path = "src/low.zig", .text = "pub const x = 1;\n" },
         .{ .path = "src/high.zig", .text = "pub const x = 1;\n" },
@@ -484,7 +486,7 @@ fn expectNamespaceReport(files: []const File, reexports: []const Reexport, expec
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = namespace_layers, .reexports = reexports, .test_paths = try source.testPaths(a, .null_value) };
+    const d: Declared = .{ .layers = namespace_layers, .reexports = reexports, .test_paths = &test_paths };
     var paths: std.ArrayList([]const u8) = .empty;
     for (files) |file| try paths.append(a, file.path);
     var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
@@ -529,7 +531,7 @@ test "a test-only dependency imported by production code fails" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = two_layers, .test_dependencies = &.{"shakedown"}, .test_paths = try source.testPaths(a, .null_value) };
+    const d: Declared = .{ .layers = two_layers, .test_dependencies = &.{"shakedown"}, .test_paths = &test_paths };
     const files = [_]File{
         .{ .path = "src/low.zig", .text = "const shakedown = @import(\"shakedown\");\npub fn f() void { _ = shakedown; }\n" },
         .{ .path = "src/high.zig", .text = "pub const x = 1;\ntest { _ = @import(\"shakedown\"); }\n" },

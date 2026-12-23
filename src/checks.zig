@@ -11,6 +11,7 @@ pub const archive = @import("checks/archive.zig");
 pub const machine = @import("checks/machine.zig");
 pub const caches = @import("checks/caches.zig");
 pub const glint = @import("checks/glint.zig");
+pub const lint_policy = @import("checks/lint_policy.zig");
 pub const fuzz = @import("checks/fuzz.zig");
 pub const campaign = @import("checks/campaign.zig");
 pub const budget = @import("checks/budget.zig");
@@ -110,6 +111,7 @@ test {
     _ = progress;
     _ = times;
     _ = glint;
+    _ = lint_policy;
     _ = fuzz;
     _ = coverage;
     _ = instrument;

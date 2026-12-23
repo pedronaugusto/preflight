@@ -434,9 +434,10 @@ test "a package carrying what a release needs passes the gate, which runs no job
 test "the documented snippets are checked on their own, a broken one named where the lint refuses its configuration" {
     const p = try Package.init();
     defer p.deinit();
-    // A configuration glint 0.8 refuses (A002 is a rule it no longer has), and a README block
+    // A glint.json that is refused (A002 is no rule of glint's), and a README block
     // that is not what its example makes: the snippets are judged all the same.
-    try p.write("ci/preflight.json", "{\"glint\":{\"rules\":[{\"id\":\"A002\",\"level\":\"gate\"}]},\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"pkg\"}}}\n");
+    try p.write("glint.json", "{\"rules\":[{\"id\":\"A002\",\"level\":\"gate\"}]}\n");
+    try p.write("ci/preflight.json", "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"region\":\"usage\",\"module\":\"pkg\"}}}\n");
     try p.write("usage.zig", "const pkg = @import(\"pkg\");\npub fn main() void {\n    // --- README:usage ---\n    pkg.run(1);\n    // --- README:usage ---\n}\n");
     try p.write("README.md", "<!-- BEGIN GENERATED usage -->\nstale\n<!-- END GENERATED -->\n");
     const stale = try p.preflight(&.{"snippets"});

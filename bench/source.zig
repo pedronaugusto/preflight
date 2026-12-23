@@ -10,14 +10,12 @@ const Context = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     dir: std.Io.Dir,
-    /// `ci/preflight.json`'s bytes.
-    config: []const u8,
     fn scan(c: *Context, units: u64) WorkloadError!void {
         for (0..units) |_| {
             // What the check says is held: a run prints nothing per unit.
             var held: std.Io.Writer.Allocating = .init(c.scratch.allocator());
             var context: checks.source.Context = .{ .a = c.scratch.allocator(), .io = c.io, .dir = .of(c.dir), .held = &held };
-            checks.glint.check(&context, .{ .gpa = c.gpa, .config = c.config }) catch |err| switch (err) {
+            lint(&context, c.gpa) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.CheckFailed,
             };
@@ -30,6 +28,11 @@ const Context = struct {
         }
     }
 };
+/// One lint step's reading of the package: its policy, then glint's run under it.
+fn lint(context: *checks.source.Context, gpa: std.mem.Allocator) !void {
+    var policy = (try checks.lint_policy.read(context, .all)) orelse return;
+    try checks.glint.check(context, .{ .gpa = gpa, .policy = &policy });
+}
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
@@ -47,7 +50,6 @@ pub fn main(init: std.process.Init) !void {
         .gpa = init.gpa,
         .io = init.io,
         .dir = dir,
-        .config = "{\"glint_paths\":[\"src\"],\"function_limits\":{\"src/**\":120}}",
     };
     defer context.scratch.deinit();
     var buffer: [4096]u8 = undefined;

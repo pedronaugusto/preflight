@@ -325,46 +325,12 @@ pub fn scopeOf(list: []const u8) gantry.Dependency.Scope {
     return entry.scope();
 }
 
-/// Test files by name, wherever they sit.
-pub const test_files = [_][]const u8{ "*_test.zig", "test_*.zig", "tests.zig" };
-/// Test support when `test_support` is not configured.
-pub const default_support = [_][]const u8{"src/testing/**"};
-
-/// Test file names are fixed package data; malformed caller patterns are
-/// compiled separately by `testCode`.
-pub fn testFile(path: []const u8) bool {
-    for (test_files) |pattern| {
-        const matched = gantry.rules.matches(pattern, path) catch |err| std.debug.panic("the fixed test file pattern {s} is malformed ({s})", .{ pattern, @errorName(err) });
-        if (matched) return true;
-    }
-    return false;
-}
-
 /// Writes to stderr, flushed; a failed write is the error stderr gave.
 fn toStderr(io: std.Io, comptime fmt: []const u8, args: anytype) std.Io.File.Writer.Error!void {
     var buffer: [1024]u8 = undefined;
     var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     writer.interface.print(fmt, args) catch return writer.err.?;
     writer.interface.flush() catch return writer.err.?;
-}
-
-/// The shared compiled definition of test code. Every pattern compiles before
-/// matching, so an invalid later pattern fails even if an earlier one matches.
-pub fn testCode(a: std.mem.Allocator, path: []const u8, config: Value) !bool {
-    var globs: gantry.rules.Globs = .{ .arena = a };
-    return gantry.rules.anyOf(try globs.list(.path, try testPaths(a, config)), path);
-}
-
-/// The patterns `testCode` matches, for gantry's `Options.test_paths`.
-pub fn testPaths(a: std.mem.Allocator, config: Value) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    try out.appendSlice(a, &test_files);
-    const patterns = get(config, "test_support");
-    if (patterns == .null_value) try out.appendSlice(a, &default_support) else for (try items(patterns)) |pattern| {
-        if (pattern != .string) return error.InvalidTestSupport;
-        try out.append(a, pattern.string);
-    }
-    return out.items;
 }
 
 /// A file's test blocks (`Source.testSpans`): top-level declarations, so none holds another.
@@ -439,19 +405,10 @@ pub const Source = struct {
     }
 };
 
-/// The source directories `sources` names, `src` when it names none: what
-/// lint and the structure check both walk.
-pub fn roots(a: std.mem.Allocator, config: Value) ![]const []const u8 {
-    const named = get(config, "sources");
-    if (named == .null_value) return &.{"src"};
-    const out = try a.alloc([]const u8, (try items(named)).len);
-    for (try items(named), out) |root, *path| path.* = try string(root, "src");
-    return out;
-}
-
-pub fn collect(c: Context, config: Value) ![]Source {
+/// Every Zig file under each of `sources`, the package's source directories (`Policy.sources`), by path.
+pub fn collect(c: Context, sources: []const []const u8) ![]Source {
     var out: std.ArrayList(Source) = .empty;
-    for (try roots(c.a, config)) |root| try collectRoot(c, root, &out);
+    for (sources) |root| try collectRoot(c, root, &out);
     std.mem.sort(Source, out.items, {}, struct {
         fn less(_: void, a: Source, b: Source) bool {
             return std.mem.lessThan(u8, a.path, b.path);
@@ -461,20 +418,18 @@ pub fn collect(c: Context, config: Value) ![]Source {
 }
 
 /// The directories a repository keeps code in beside what it ships: linted, and followed
-/// from the test roots under them, but never part of `sources`, the shipped roots
-/// `.paths` must list.
+/// from the test roots under them, but never among its sources, which `.paths` must list.
 pub const code_directories = [_][]const u8{ "examples", "ci", "conformance", "bench" };
 
 /// Every Zig file under each of `code_directories` that is there, is not a package of its
-/// own (a nested build with its own `build.zig.zon`) and is not a source root already.
-pub fn collectCode(c: Context, config: Value) ![]Source {
-    const shipped = try roots(c.a, config);
+/// own (a nested build with its own `build.zig.zon`) and is not one of `sources`.
+pub fn collectCode(c: Context, sources: []const []const u8) ![]Source {
     var out: std.ArrayList(Source) = .empty;
     for (code_directories) |directory| {
         if (!try c.exists(directory)) continue;
         if (try c.exists(try std.Io.Dir.path.join(c.a, &.{ directory, "build.zig.zon" }))) continue;
-        const listed = for (shipped) |root| {
-            if (samePath(root, directory)) break true;
+        const listed = for (sources) |root| {
+            if (root.len == 0 or samePath(root, directory)) break true;
         } else false;
         if (listed) continue;
         try collectRoot(c, directory, &out);
@@ -482,9 +437,10 @@ pub fn collectCode(c: Context, config: Value) ![]Source {
     return out.items;
 }
 
-/// Every Zig file under `root`, passing over the directories a build makes.
+/// Every Zig file under `root`, `""` the package's directory, passing over the directories a
+/// build makes.
 pub fn collectRoot(c: Context, root: []const u8, out: *std.ArrayList(Source)) !void {
-    var dir = try c.directory().openDir(c.io, root, .{ .iterate = true });
+    var dir = try c.directory().openDir(c.io, if (root.len == 0) "." else root, .{ .iterate = true });
     defer dir.close(c.io);
     var walker = try dir.walkSelectively(c.a);
     defer walker.deinit();
@@ -529,39 +485,6 @@ test "parser ignores imports and braces in literals, finds named test blocks" {
     try std.testing.expect(!spans.holds(0));
     try std.testing.expect(!spans.holds(@intCast(s.tree.tokens.len - 1)));
     try std.testing.expect(!try gantry.rules.matches("src/*.zig", "ci/a.zig"));
-}
-
-test "one dialect: a component star stays in its directory, test code has one definition" {
-    try std.testing.expect(!try gantry.rules.matches("src/*", "src/a/b.zig"));
-    try std.testing.expect(try gantry.rules.matches("src/**", "src/a/b.zig"));
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const defaults: Value = .null_value;
-    try std.testing.expect(try testCode(a, "src/deep/x_test.zig", defaults));
-    try std.testing.expect(try testCode(a, "src/test_x.zig", defaults));
-    try std.testing.expect(try testCode(a, "src/tests.zig", defaults));
-    try std.testing.expect(try testCode(a, "src/testing/lfs/transfer.zig", defaults));
-    try std.testing.expect(!try testCode(a, "src/testing.zig", defaults));
-    try std.testing.expect(!try testCode(a, "src/contest.zig", defaults));
-    const flat = (try parseValue(a, "{\"test_support\":[\"src/testing/*\"]}"));
-    try std.testing.expect(try testCode(a, "src/testing/clock.zig", flat));
-    try std.testing.expect(!try testCode(a, "src/testing/lfs/transfer.zig", flat));
-    const patterns = try testPaths(a, flat);
-    try std.testing.expectEqual(@as(usize, test_files.len + 1), patterns.len);
-    for ([_][]const u8{ "src/a_test.zig", "src/testing/clock.zig", "src/testing/lfs/transfer.zig", "src/a.zig" }) |path| {
-        var matched = false;
-        for (patterns) |pattern| matched = matched or try gantry.rules.matches(pattern, path);
-        try std.testing.expectEqual(try testCode(a, path, flat), matched);
-    }
-}
-
-test "malformed test support fails even after a matching pattern or with no sources" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const config = (try parseValue(a, "{\"test_support\":[\"**\",\"[\"]}"));
-    try std.testing.expectError(error.InvalidPattern, testCode(a, "src/a.zig", config));
 }
 
 /// Two relative paths naming the same file, whichever separator each was written with:

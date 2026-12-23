@@ -1,16 +1,15 @@
 const std = @import("std");
-const gantry = @import("gantry");
 const src = @import("source.zig");
+const Policy = @import("lint_policy.zig").Policy;
 const assembly = @import("glint/assembly.zig");
 
-/// The namespace layout of `sources`. A file the build roots a module at (`modules`, the build's
+/// The namespace layout of `sources`, the package's, whose directories and test code `lint` tells.
+/// A file the build roots a module at (`modules`, the build's
 /// configured modules) is no namespace's member: it is reached by its module's name, never
 /// through an entry file, so a directory of such roots (spectra's kernels, one module each for
 /// the CPU features its instructions need) needs no entry, and roots sharing a name's prefix
 /// belong in no directory of that name.
-pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, modules: []const src.BuildModule) !void {
-    var globs: gantry.rules.Globs = .{ .arena = c.a };
-    const tests = try globs.list(.path, try src.testPaths(c.a, config));
+pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, lint: *const Policy, modules: []const src.BuildModule) !void {
     var roots: std.StringHashMapUnmanaged(void) = .empty;
     for (modules) |module| {
         if (module.script) continue;
@@ -18,7 +17,7 @@ pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, m
     }
     var grouped: std.ArrayList(src.Source) = .empty;
     for (sources) |s| {
-        if (gantry.rules.anyOf(tests, s.path) or roots.contains(try assembly.normalize(c.a, s.path))) continue;
+        if (lint.kind(s.path) != .production or roots.contains(try assembly.normalize(c.a, s.path))) continue;
         try grouped.append(c.a, s);
     }
     var directories: std.StringHashMap(std.ArrayList([]const u8)) = .init(c.a);
@@ -32,7 +31,7 @@ pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, m
     while (iterator.next()) |entry| {
         const directory = entry.key_ptr.*;
         const members = entry.value_ptr.items;
-        if (members.len < 2 or try rootDirectory(directory, config)) continue;
+        if (members.len < 2 or rootDirectory(directory, lint)) continue;
         const exception = src.get(src.get(config, "layout_exceptions"), directory);
         if (try layoutException(members, exception)) continue;
         const parent = std.Io.Dir.path.dirname(directory) orelse ".";
@@ -73,10 +72,9 @@ fn flatNamespaces(c: *src.Context, grouped: []const src.Source, config: src.Valu
     }
 }
 
-fn rootDirectory(path: []const u8, config: src.Value) src.TypeError!bool {
-    const roots = src.get(config, "sources");
-    if (roots == .null_value) return std.mem.eql(u8, path, "src");
-    for (try src.items(roots)) |root| if (std.mem.eql(u8, path, try src.string(root, ""))) return true;
+/// Whether `path` is one of the package's source directories, which is no namespace.
+fn rootDirectory(path: []const u8, lint: *const Policy) bool {
+    for (lint.sources()) |root| if (std.mem.eql(u8, path, root)) return true;
     return false;
 }
 
@@ -92,4 +90,28 @@ fn layoutException(members: []const []const u8, exception: src.Value) src.TypeEr
         if (count != 1) return false;
     }
     return true;
+}
+
+test "a source directory needs no entry beside it, and test code no namespace, as glint.json names them" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sources = [_]src.Source{
+        try .parse(a, "lib/one.zig", "pub const x = 1;\n"),
+        try .parse(a, "lib/two.zig", "pub const x = 1;\n"),
+        try .parse(a, "lib/fakes/clock.zig", "pub const x = 1;\n"),
+        try .parse(a, "lib/fakes/disk.zig", "pub const x = 1;\n"),
+    };
+    for ([_]struct { []const u8, usize }{
+        .{ "{\"sources\":[\"lib\"],\"test_support\":[\"lib/fakes/**\"]}", 0 },
+        .{ "{\"sources\":[\"lib\"]}", 1 },
+        .{ "{\"test_support\":[\"lib/fakes/**\"]}", 1 },
+    }) |case| {
+        const document, const failures = case;
+        var held: std.Io.Writer.Allocating = .init(a);
+        var c: src.Context = .{ .a = a, .io = std.testing.io, .held = &held };
+        const lint = try Policy.read(a, document, null, .{});
+        try layout(&c, &sources, .null_value, &lint, &.{});
+        try std.testing.expectEqual(failures, c.errors);
+    }
 }

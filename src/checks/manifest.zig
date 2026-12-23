@@ -165,7 +165,8 @@ fn field(manifest: Parsed, wanted: []const u8) ?std.zig.Zoir.Node {
     return null;
 }
 
-pub fn paths(c: *src.Context, config: src.Value) !void {
+/// The manifest's `.paths` against what the package ships: `sources`, its source directories, among it.
+pub fn paths(c: *src.Context, config: src.Value, sources: []const []const u8) !void {
     const text = (try zon.source(c.a, try c.read("build.zig.zon"))) orelse {
         c.fail("build.zig.zon: not UTF-8", .{});
         return;
@@ -184,7 +185,7 @@ pub fn paths(c: *src.Context, config: src.Value) !void {
             return;
         },
     };
-    try check(c, manifest.paths, try src.roots(c.a, config), src.get(config, "shipped"));
+    try check(c, manifest.paths, sources, src.get(config, "shipped"));
 }
 
 /// `listed` is the manifest's `.paths`; `extra` maps each further path the

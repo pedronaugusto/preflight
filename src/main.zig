@@ -99,6 +99,9 @@ pub fn main(init: std.process.Init) !void {
             if (generator == .null_value) return error.UnknownDocumentationRegion;
             try stdout(c, try checks.docs.generate(c, generator));
         },
+        .sources => |args| if (try checks.lint_policy.read(&c, .refusals)) |policy| {
+            try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = try src.writeJson(a, .{ .sources = policy.sources(), .test_paths = policy.testPaths() }, .{}) });
+        },
         .extra_checks => |args| try extraChecksCommand(&c, init, args),
         .snippets => |args| {
             if (args.zig_exe) |zig| c.zig = zig;
@@ -436,10 +439,10 @@ fn planCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 
 /// What `fix` rewrites before any build reads it: the package's sources, what the repository
 /// keeps beside them, and its build script.
-fn fixedSources(c: *src.Context, config: src.Value) ![]const src.Source {
+fn fixedSources(c: *src.Context, directories: []const []const u8) ![]const src.Source {
     var all: std.ArrayList(src.Source) = .empty;
-    try all.appendSlice(c.a, try src.collect(c.*, config));
-    try all.appendSlice(c.a, try src.collectCode(c.*, config));
+    try all.appendSlice(c.a, try src.collect(c.*, directories));
+    try all.appendSlice(c.a, try src.collectCode(c.*, directories));
     if (try c.exists("build.zig")) try all.append(c.a, try src.Source.parse(c.a, "build.zig", try c.read("build.zig")));
     return all.items;
 }
@@ -448,13 +451,13 @@ fn fixedSources(c: *src.Context, config: src.Value) ![]const src.Source {
 fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     const a = c.a;
     var config = try c.options(args.config);
-    // The file as written, before the lint adds what it reads beside it: glint's policy reads
-    // these bytes, as comlink reads them for the editor.
-    const config_text: ?[]const u8 = if (try c.exists(args.config)) try c.read(args.config) else null;
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
     // What a release says of the package (`site.json`): refused at the lint, not first at a release.
     checks.release_data.check(c, args.config, config);
     if (args.zig_exe) |zig| c.zig = zig;
+    // What the package's sources and its test code are, and how a finding weighs: every check
+    // below asks this one policy.
+    var policy = (try checks.lint_policy.read(c, .all)) orelse return;
     // Each stage that runs a build is a phase, as the source checks are (`lint`).
     const log = checks.phases.Log.init(init.environ_map);
     // A caller other than generate makes would have the hosted runs check other jobs than
@@ -466,7 +469,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     }
     // `fix`: a form this Zig took out of the language does not parse, so neither the configured
     // build nor the compiled roots would read its file; glint's rewrite of it goes first.
-    if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, config), try checks.glint.policy.vendoredCopies(c.a, config_text));
+    if (args.fix) try checks.glint.repairDropped(c, try fixedSources(c, policy.sources()), policy.vendored());
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);
@@ -490,10 +493,10 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const steps = try testSteps(c, config, args.test_step, workflow);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
     var root_values: std.ArrayList(src.Value) = .empty;
-    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, config), try facts.generatedSources(c, a, snapshot, compiled_roots.step) });
+    const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, policy.sources()), try facts.generatedSources(c, a, snapshot, compiled_roots.step) });
     // A test root may be in what ships or in what the repository keeps beside it (its
     // checks under ci/, its benchmarks), which is linted and never shipped.
-    const code = try src.collectCode(c.*, config);
+    const code = try src.collectCode(c.*, policy.sources());
     // A test root neither walks, the package's own (an integration suite under `tests/`), is
     // read for the fuzz targets it holds: a target is a test wherever the package keeps it.
     var tests: std.ArrayList(src.Source) = .empty;
@@ -556,7 +559,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         defer timer.end(c.*, log);
         break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
     };
-    try lint(c, init.gpa, config, config_text, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
+    try lint(c, init.gpa, config, &policy, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
     // The build names its packages from its root, under bay the development build's.
     const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";
@@ -852,22 +855,22 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text: ?[]const u8, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
     if (c.errors != 0) return;
-    if (mode.half != .types) try checks.fuzz.summary(c, sources, tests, config, c.summary_path);
+    if (mode.half != .types) try checks.fuzz.summary(c, sources, tests, config, policy, c.summary_path);
     // Without glint (`-Dci-lint=false`, the source half) the rest of the source checks still
     // run; the types half is glint's alone.
     if (mode.half != .source) {
         const timer = stage(c, "glint");
-        try checks.glint.check(c, .{ .gpa = gpa, .config = config_text, .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
+        try checks.glint.check(c, .{ .gpa = gpa, .policy = policy, .held = src.policy(config), .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
         timer.end(c.*, log);
         if (c.errors != 0 or mode.half == .types) return;
     }
     var timer = stage(c, "namespace layout");
-    try checks.policy.layout(c, sources, config, build.modules);
+    try checks.policy.layout(c, sources, config, policy, build.modules);
     timer.end(c.*, log);
     if (c.errors != 0) return;
     // The documented snippets are a check of their own (`snippets`), which a lint
@@ -877,7 +880,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, config_text:
     timer.end(c.*, log);
     if (c.errors != 0) return;
     timer = stage(c, "package paths");
-    try checks.manifest.paths(c, config);
+    try checks.manifest.paths(c, config, policy.sources());
     timer.end(c.*, log);
     if (c.errors != 0) return;
     if (checks.release.held(c, src.policy(config))) {

@@ -10,7 +10,6 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "held toolchain", .patterns = &.{ "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig" } },
     .{ .name = "toolchain carriage", .patterns = &.{ "src/carry.zig", "src/published_fetch.zig" } },
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
-    .{ .name = "lint policy", .patterns = &.{"src/lint_policy.zig"} },
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },
     .{ .name = "fuzz calls", .patterns = &.{"src/fuzz/calls.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/cputime.zig", "src/runner/printed.zig", "src/whole.zig" } },
@@ -40,7 +39,6 @@ pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "checks", .path = "src/checks.zig" },
     .{ .name = "facts", .path = "src/facts.zig" },
     .{ .name = "preflight_project_rules", .path = "src/project_rules.zig" },
-    .{ .name = "lint_policy", .path = "src/lint_policy.zig" },
     .{ .name = "preflight_qemu", .path = "src/vm/qemu.zig" },
 };
 const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named dependencies", .unresolved_only = true, .except_targets = &.{

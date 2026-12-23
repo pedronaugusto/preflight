@@ -200,7 +200,7 @@ pub const Gate = struct {
     working_directory: ?[]const u8 = null,
     module: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "What a release needs beside its hosted full and nightly runs: the caller plan generates, the version the CHANGELOG's newest release, and the public API's changes named there",
+        .about = "What a release needs beside its hosted release run: the caller plan generates, the version the CHANGELOG's newest release, and the public API's changes named there",
         .options = .{ .zig_exe = zig_exe, .config = workflow_config, .working_directory = working_directory, .module = module },
     };
 };

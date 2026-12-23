@@ -171,7 +171,8 @@ pub const Tier = enum {
     /// that commit), the cross job checking every configured target in Debug and ReleaseSmall
     /// and building one per CPU no suite builds, the ReleaseSafe suite on Linux, so ReleaseSafe
     /// on every host, and the ReleaseFast one, the links in one job per system, the hardened
-    /// run and the package's own jobs that name it, each job within twenty minutes. A tag needs it green on its commit, and the last nightly run too.
+    /// run and the package's own jobs that name it, each job within twenty minutes. A release needs
+    /// every job of it green on the head it is cut from, in any run, and no other tier's.
     release,
     /// The heavy legs and the extra runners, nightly: the riscv64 suite on its kernel under QEMU
     /// and the hardened fuzz run, both in ReleaseSafe, FreeBSD's suite under KVM,
@@ -2608,8 +2609,8 @@ fn ownRunner(target: src.Value) !?Runner {
 /// Mac's). The checks, in Debug and in ReleaseSmall as the cross job's, are Zig's analysis alone,
 /// which reaches each public module's whole API. The link, which compiles the target's tests and
 /// its C and assembly sources in Debug, is here for a target no runner runs the suite of: the
-/// Debug suite of any other links on that commit in the ci tier or the nightly, both of which a
-/// tag needs (`ownTargetJobs`).
+/// Debug suite of any other links in the ci tier or the nightly (`ownTargetJobs`), which a release
+/// does not wait for: on its head such a target is checked, and linked by those tiers' runs.
 fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayList(Job)) !void {
     const targets = try src.items(src.get(config, "targets"));
     for (targets, 0..) |target, index| {

@@ -287,7 +287,7 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
     config.* = try src.with(c.a, config.*, "fuzzed", .{ .boolean = try checks.manifest.declares(&gate, "shakedown") });
 }
 
-/// `gate`: what a release needs beside its hosted full and nightly runs, before `bay release` asks
+/// `gate`: what a release needs beside its hosted release run, before `bay release` asks
 /// for that run: the caller as `plan` generates it, the manifest's version as the
 /// CHANGELOG's newest release, and the CHANGELOG naming what the public API changed since
 /// the last tag. Each refusal names its fix. The jobs are the hosted tiers': a push runs the

@@ -1300,6 +1300,39 @@ test "the modules a build exports are read from its literal addModule calls, and
     try std.testing.expectEqual(@as(?[]const Module, null), try declaredModules(a, "pub fn build(b: *@import(\"std\").Build) void {\n    _ = b.addModule(\"pkg\", .{ .root_source_file = root(b) });\n}\n"));
 }
 
+test "a module a public function of the build makes for its dependents is one the build exports, its declarations in the surface" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // parley's shape: the module's builder is the dependency the function is given.
+    const build =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.addModule("pkg", .{ .root_source_file = b.path("src/pkg.zig") });
+        \\}
+        \\pub fn extra(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    const d = dep.builder;
+        \\    if (d.modules.get("pkg.extra")) |made| return made;
+        \\    const net = d.dependencyLazy("net", .{}) catch return null;
+        \\    return d.addModule("pkg.extra", .{
+        \\        .root_source_file = d.path("src/extra.zig"),
+        \\        .imports = &.{.{ .name = "net", .module = net.module("net") }},
+        \\    });
+        \\}
+    ;
+    const modules = (try declaredModules(a, build)).?;
+    try std.testing.expectEqual(@as(usize, 3), modules.len);
+    try std.testing.expectEqualStrings("pkg.extra", modules[2].name);
+    try std.testing.expectEqualStrings("src/extra.zig", modules[2].root);
+    const before: Files = .{ .entries = &.{ .{ "build.zig", build }, .{ "src/pkg.zig", "pub const a: u8 = 1;\n" }, .{ "src/extra.zig", "pub fn connect() void {}\npub fn close() void {}\n" } } };
+    const after: Files = .{ .entries = &.{ .{ "build.zig", build }, .{ "src/pkg.zig", "pub const a: u8 = 1;\n" }, .{ "src/extra.zig", "pub fn connect() void {}\n" } } };
+    const then = try list(a, std.testing.allocator, std.testing.io, modules, before, Known{});
+    const now = try list(a, std.testing.allocator, std.testing.io, modules, after, Known{});
+    const gone = try removed(a, then, now);
+    try std.testing.expectEqual(@as(usize, 1), gone.len);
+    try std.testing.expect(std.mem.startsWith(u8, gone[0], "pkg.extra.close "));
+}
+
 test "a module put in the build's modules is read through the helper of the file that creates it; one the text cannot follow makes the exports unknown" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

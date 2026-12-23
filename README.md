@@ -322,10 +322,12 @@ existing Zig type namespaces; tests and configured test support do not count.
 Every file with tests is reached by a test block a configured root reaches, as Zig puts a
 file's tests in the binary: the test names the file (`_ = corpus;`, `@import("corpus.zig")`),
 uses a member of it (`corpus.seed()`, or `Key.a` of a `const Key = @import("event.zig").Key`),
-calls by its name a function of its own file that does, or runs `refAllDecls(@This())` over a
-public declaration that does. The lint refuses a file no test is seen to use so: one used only
-in a function no test calls, or through a method or another file's call, which reading does not
-follow, until a test block names it. A root is the root file of a test artifact some run runs under a step CI runs:
+calls by its name a function that does, of its own file or another's, or runs `refAllDecls(@This())` over a
+public declaration that does. A top-level `comptime` block of a file so reached counts as a test does,
+in a file with no test of its own too. A container only named (`_ = Options;`, or a public one under
+`refAllDecls`) does not reach the files its fields name; a value of it does. The lint refuses a file no
+test is seen to use so: one used only in a function no test calls, or through a method called on a
+value, which reading does not follow, until a test block names it. A root is the root file of a test artifact some run runs under a step CI runs:
 `ci`, which holds the tests, the steps the fuzzer and the hardened profile run, the
 steps of the full and nightly tiers' own jobs and those `extra_checks` run. Zig runs a binary's
 tests only when a run runs it, so a test artifact only compiled (for `check`, say) is

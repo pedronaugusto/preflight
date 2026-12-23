@@ -8,7 +8,8 @@
 //! one is left unnamed on every target: the targets it serves compile it through their tests. A
 //! declaration that names a refusing one (`pub const pipe = close_on_exec.pipe`, or an alias of
 //! that alias, through a file imported by path or a module by its name, where the import stands or
-//! by the name given it) refuses as it does, and is left unnamed too. Read lexically, from each module's
+//! by the name given it) refuses as it does, and is left unnamed too; one named through a
+//! conditional between files or containers is not followed. Read lexically, from each module's
 //! root file and the files it imports by path, and named as `@typeName` names a container (Zig
 //! 0.17): the file's path from its module root's directory, dotted, without `.zig`
 //! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each

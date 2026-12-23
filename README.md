@@ -1267,6 +1267,8 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    enum's tags and a tagged union's fields as one set, which every exhaustive switch names. A
    type is written as what it names, a container by the public path it is listed under, so
    respelling one through an alias is no change, and changing what a private alias names is.
+   Compared with a tag, a type is written by a path both sides have, so a second, shorter name
+   for it, or a private type made public, is an addition alone.
    Layout, comments and parameter names are not part of it (a type that names a parameter is
    written with its place, `#1`); an addition is no break, nor is a
    field given a default, and a constant's new value needs an entry, not a breaking one. `zig

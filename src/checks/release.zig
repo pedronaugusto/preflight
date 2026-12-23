@@ -398,24 +398,16 @@ fn must(c: *src.Context, argv: []const []const u8) ![]const u8 {
     return error.HistoryUnreadable;
 }
 
-/// What the public surface changed since `tag`, each surface read once.
-pub const Change = struct {
-    /// The lines `tag` had that the working tree does not: the public declarations removed or
-    /// changed since.
-    removed: []const []const u8,
-    /// The lines the working tree has that `tag` did not: declarations added, and constants
-    /// whose value changed.
-    added: []const []const u8,
-};
-
 /// The public surface's change since `tag`, each module read where `tag`'s `build.zig` rooted
 /// it, so a module moved or gone is compared too. `configured` is what the configured build
 /// exports now (`modulesSince`), and `builds` its modules, which a facade is read through.
-pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds) !Change {
+pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds) !surface.Change {
     const modules = try modulesSince(c, tag, configured);
-    const then = try surfaceAt(c, tag, modules.then, builds);
-    const now = try surfaceOf(c, modules.now, builds);
-    return .{ .removed = try surface.removed(c.a, then, now), .added = try surface.added(c.a, then, now) };
+    var then = try surfaceAt(c, tag, modules.then, builds);
+    defer then.deinit();
+    var now: surface.Reading = try .init(c.a, c.a, c.io, modules.now, Tree{ .c = c }, builds);
+    defer now.deinit();
+    return surface.compare(c.a, &then, &now);
 }
 
 /// The `addModule` the public surface reads a module from: its name and its root as literals.
@@ -473,9 +465,9 @@ pub fn surfaceOf(c: *src.Context, modules: []const surface.Module, builds: *Buil
 /// The public surface at `revision`, its files read there and a facade read through the
 /// modules the configured build binds now: what a module's name means is the build's, and a
 /// revision's build is not configured here.
-fn surfaceAt(c: *src.Context, revision: []const u8, modules: []const surface.Module, builds: *Builds) ![]const []const u8 {
+fn surfaceAt(c: *src.Context, revision: []const u8, modules: []const surface.Module, builds: *Builds) !surface.Reading {
     var files: ?std.StringHashMapUnmanaged(void) = null;
-    return surface.list(c.a, c.a, c.io, modules, Revision{ .c = c, .name = revision, .files = &files }, builds);
+    return .init(c.a, c.a, c.io, modules, Revision{ .c = c, .name = revision, .files = &files }, builds);
 }
 
 /// The package's files as the working tree holds them.

@@ -39,72 +39,173 @@ const max_depth = 32;
 /// imports none never configures the build. `io` is asked for a cancel before each file glint
 /// builds.
 pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) ![]const []const u8 {
-    var paths: std.ArrayList([]const u8) = .empty;
-    var texts: std.ArrayList([]const u8) = .empty;
-    var index: std.StringHashMapUnmanaged(u32) = .empty;
-    var edges: std.ArrayList(glint.Project.Import) = .empty;
-    // One read of each file, for the module map and the project alike.
-    var cache: std.StringHashMapUnmanaged(?[]const u8) = .empty;
-    const cached: Cached(@TypeOf(reader)) = .{ .reader = reader, .cache = &cache };
-    var map: ?assembly.ModuleMap = null;
-    for (modules) |module| _ = try load(a, cached, try normalize(a, "", module.root), &paths, &texts, &index);
-    // Each file's relative imports, read in turn: the files a module's root reaches.
-    var next: usize = 0;
-    while (next < paths.items.len) : (next += 1) {
-        var tree = try Ast.parse(a, try a.dupeSentinel(u8, texts.items[next], 0), .{});
-        defer tree.deinit(a);
-        for (tree.nodes.items(.tag), 0..) |tag, n| {
-            if (tag != .builtin_call_two and tag != .builtin_call_two_comma) continue;
-            const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
-            const spelling = importSpelling(&tree, node) orelse continue;
-            // A relative file, or a module's root wherever the build binds the name in this file.
-            const targets: []const []const u8 = if (std.mem.endsWith(u8, spelling, ".zig"))
-                &.{normalize(a, std.Io.Dir.path.dirname(paths.items[next]) orelse "", spelling) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    // A file outside the package is another package's, no part of its surface.
-                    error.OutsidePackage => continue,
-                }}
-            else if (!moduleName(spelling)) continue else switch (try (map orelse mapped: {
-                map = try assembly.ModuleMap.init(a, try reached(a, try builds.get(), modules), Own(@TypeOf(cached)){ .a = a, .gpa = gpa, .reader = cached });
-                break :mapped map.?;
-            }).bound(a, paths.items[next], spelling, .program)) {
-                .paths => |roots| roots,
-                .unbound, .unknown => continue,
-            };
-            for (targets) |target| {
-                // Another package's module is a line, not its surface.
-                if (!own(target)) continue;
-                const id = (try load(a, cached, target, &paths, &texts, &index)) orelse continue;
-                for (edges.items) |edge| {
-                    if (edge.from == next and edge.target == id and std.mem.eql(u8, edge.spelling, spelling)) break;
-                } else try edges.append(a, .{ .from = next, .spelling = spelling, .target = id });
-            }
-        }
-        if (paths.items.len > max_files) return error.SurfaceTooLarge;
-    }
-    const inputs = try a.alloc(glint.Project.Input, paths.items.len);
-    for (inputs, paths.items, texts.items) |*input, path, text| input.* = .{ .name = path, .bytes = text };
-    var project = try glint.Project.init(gpa, try migrated(a, gpa, io, inputs, edges.items), edges.items, .{ .lowering = false, .io = io });
-    defer project.deinit();
-
-    // Twice: first to learn the public path each container is listed under, then to list the
-    // lines, a container named in a signature by that path whatever it is spelled there.
-    var walk: Walk = .{ .a = a, .project = &project, .lines = .empty, .open = .empty, .naming = true };
-    for ([_]bool{ true, false }) |naming| {
-        walk.naming = naming;
-        walk.lines = .empty;
-        for (modules) |module| {
-            const root = try normalize(a, "", module.root);
-            const position = index.get(root) orelse continue;
-            try walk.container(module.name, try project.fileAt(position), .root, 0);
-        }
-    }
-    const lines = walk.lines.items;
-    std.mem.sort([]const u8, lines, {}, lessThan);
-    var unique: std.ArrayList([]const u8) = .empty;
-    for (lines) |line| if (unique.items.len == 0 or !std.mem.eql(u8, unique.items[unique.items.len - 1], line)) try unique.append(a, line);
-    return unique.items;
+    var surface: Reading = try .init(a, gpa, io, modules, reader, builds);
+    defer surface.deinit();
+    return surface.lines(null);
 }
+
+/// A surface read and not yet written: two of them are written for each other (`lines`), so
+/// that a comparison of the two sees what changed and not what a declaration came to be called.
+pub const Reading = struct {
+    a: std.mem.Allocator,
+    project: glint.Project,
+    /// The root file of each module, listed under the module's name.
+    roots: []const Exported,
+    /// Every public path each container is listed under, in the walk's order.
+    paths: std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = .empty,
+    /// Where the source declares each container that a constant names, `src/map.zig:Map.Entry`
+    /// (a file by its path alone), and the container declared there.
+    origins: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
+    declared: std.StringHashMapUnmanaged(void) = .empty,
+
+    const Exported = struct { name: []const u8, file: glint.Project.FileId };
+
+    /// `list`'s arguments.
+    pub fn init(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) !Reading {
+        var files: Loaded = try .init(a, gpa, modules, reader, builds);
+        var surface: Reading = .{
+            .a = a,
+            .project = try glint.Project.init(gpa, try migrated(a, gpa, io, files.inputs, files.edges), files.edges, .{ .lowering = false, .io = io }),
+            .roots = undefined,
+        };
+        errdefer surface.project.deinit();
+        var roots: std.ArrayList(Exported) = .empty;
+        for (modules) |module| {
+            const position = files.index.get(try normalize(a, "", module.root)) orelse continue;
+            try roots.append(a, .{ .name = module.name, .file = try surface.project.fileAt(position) });
+        }
+        surface.roots = roots.items;
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .learned = &surface.paths };
+        for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
+        for (files.inputs, 0..) |input, n| try surface.declare(try surface.project.fileAt(@intCast(n)), .root, input.name); // safe: Loaded stops past max_files
+        return surface;
+    }
+
+    pub fn deinit(surface: *Reading) void {
+        surface.project.deinit();
+    }
+
+    /// Records the container at `node` of `file` as declared at `origin`, and those its
+    /// constants name.
+    fn declare(surface: *Reading, file: glint.Project.FileId, node: Ast.Node.Index, origin: []const u8) !void {
+        try surface.origins.put(surface.a, .{ .file = file, .node = node }, origin);
+        try surface.declared.put(surface.a, origin, {});
+        const t = try surface.project.syntax(surface.project.handle(file));
+        var buffer: [2]Ast.Node.Index = undefined;
+        const members = if (node == .root) t.rootDecls() else (t.fullContainerDecl(&buffer, node) orelse return).ast.members;
+        for (members) |member| {
+            const constant = t.fullVarDecl(member) orelse continue;
+            const value = constant.ast.init_node.unwrap() orelse continue;
+            if (!isContainer(t, value)) continue;
+            const name = t.tokenSlice(constant.ast.mut_token + 1);
+            try surface.declare(file, value, try surface.a.print("{s}{s}{s}", .{ origin, if (node == .root) ":" else ".", name }));
+        }
+    }
+
+    /// The surface's lines, sorted and without repeats. A signature names a container by its
+    /// shortest public path. Written to be compared with `other`, by its shortest path that
+    /// `other` has as well, and where it has none, by where the source declares it if `other`
+    /// has a container declared there: a shorter alias added or taken away, or a private type
+    /// made public, changes no line of a declaration that names the type.
+    pub fn lines(surface: *const Reading, other: ?*const Reading) ![]const []const u8 {
+        const a = surface.a;
+        var shared: std.StringHashMapUnmanaged(void) = .empty;
+        if (other) |against| {
+            var each = against.paths.valueIterator();
+            while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, {});
+        }
+        var names: std.AutoHashMapUnmanaged(Place, []const u8) = .empty;
+        var containers = surface.paths.iterator();
+        while (containers.next()) |entry| {
+            try names.put(a, entry.key_ptr.*, shortest(entry.value_ptr.items, null).?); // safe: a container is recorded with a path
+        }
+        if (other) |against| {
+            var origins = surface.origins.iterator();
+            while (origins.next()) |entry| if (against.declared.contains(entry.value_ptr.*)) try names.put(a, entry.key_ptr.*, entry.value_ptr.*);
+            containers = surface.paths.iterator();
+            while (containers.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
+        }
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = &names };
+        for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
+        std.mem.sort([]const u8, walk.lines.items, {}, lessThan);
+        var unique: std.ArrayList([]const u8) = .empty;
+        for (walk.lines.items) |line| if (unique.items.len == 0 or !std.mem.eql(u8, unique.items[unique.items.len - 1], line)) try unique.append(a, line);
+        return unique.items;
+    }
+};
+
+/// The shortest of `paths`, the first in order of those as short; of those `among` holds, when
+/// it is given. Null when there is none.
+fn shortest(paths: []const []const u8, among: ?*const std.StringHashMapUnmanaged(void)) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    for (paths) |path| {
+        if (among) |held| if (!held.contains(path)) continue;
+        const current = best orelse {
+            best = path;
+            continue;
+        };
+        if (path.len < current.len or (path.len == current.len and std.mem.lessThan(u8, path, current))) best = path;
+    }
+    return best;
+}
+
+/// The files a surface is read from: those the modules' roots reach, and the imports between
+/// them.
+const Loaded = struct {
+    inputs: []glint.Project.Input,
+    edges: []const glint.Project.Import,
+    /// Each file's place in `inputs`, by its path.
+    index: std.StringHashMapUnmanaged(u32),
+
+    fn init(a: std.mem.Allocator, gpa: std.mem.Allocator, modules: []const Module, reader: anytype, builds: anytype) !Loaded {
+        var paths: std.ArrayList([]const u8) = .empty;
+        var texts: std.ArrayList([]const u8) = .empty;
+        var index: std.StringHashMapUnmanaged(u32) = .empty;
+        var edges: std.ArrayList(glint.Project.Import) = .empty;
+        // One read of each file, for the module map and the project alike.
+        var cache: std.StringHashMapUnmanaged(?[]const u8) = .empty;
+        const cached: Cached(@TypeOf(reader)) = .{ .reader = reader, .cache = &cache };
+        var map: ?assembly.ModuleMap = null;
+        for (modules) |module| _ = try load(a, cached, try normalize(a, "", module.root), &paths, &texts, &index);
+        // Each file's relative imports, read in turn: the files a module's root reaches.
+        var next: usize = 0;
+        while (next < paths.items.len) : (next += 1) {
+            var tree = try Ast.parse(a, try a.dupeSentinel(u8, texts.items[next], 0), .{});
+            defer tree.deinit(a);
+            for (tree.nodes.items(.tag), 0..) |tag, n| {
+                if (tag != .builtin_call_two and tag != .builtin_call_two_comma) continue;
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+                const spelling = importSpelling(&tree, node) orelse continue;
+                // A relative file, or a module's root wherever the build binds the name in this file.
+                const targets: []const []const u8 = if (std.mem.endsWith(u8, spelling, ".zig"))
+                    &.{normalize(a, std.Io.Dir.path.dirname(paths.items[next]) orelse "", spelling) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        // A file outside the package is another package's, no part of its surface.
+                        error.OutsidePackage => continue,
+                    }}
+                else if (!moduleName(spelling)) continue else switch (try (map orelse mapped: {
+                    map = try assembly.ModuleMap.init(a, try reached(a, try builds.get(), modules), Own(@TypeOf(cached)){ .a = a, .gpa = gpa, .reader = cached });
+                    break :mapped map.?;
+                }).bound(a, paths.items[next], spelling, .program)) {
+                    .paths => |roots| roots,
+                    .unbound, .unknown => continue,
+                };
+                for (targets) |target| {
+                    // Another package's module is a line, not its surface.
+                    if (!own(target)) continue;
+                    const id = (try load(a, cached, target, &paths, &texts, &index)) orelse continue;
+                    for (edges.items) |edge| {
+                        if (edge.from == next and edge.target == id and std.mem.eql(u8, edge.spelling, spelling)) break;
+                    } else try edges.append(a, .{ .from = next, .spelling = spelling, .target = id });
+                }
+            }
+            if (paths.items.len > max_files) return error.SurfaceTooLarge;
+        }
+        const inputs = try a.alloc(glint.Project.Input, paths.items.len);
+        for (inputs, paths.items, texts.items) |*input, path, text| input.* = .{ .name = path, .bytes = text };
+        return .{ .inputs = inputs, .edges = edges.items, .index = index };
+    }
+};
 
 /// `inputs` as this Zig spells them: Z011's fixes made, so a declaration a release respelt
 /// (`builtin.os` as `builtin.target.os`, which `bay fix` writes) is the one it was, read alike on
@@ -315,6 +416,23 @@ fn stringLiteral(a: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !
     };
 }
 
+/// What changed from the surface `before` to `after`, each written for the other.
+pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading) !Change {
+    const then = try before.lines(after);
+    const now = try after.lines(before);
+    return .{ .removed = try removed(a, then, now), .added = try added(a, then, now) };
+}
+
+/// A comparison's outcome.
+pub const Change = struct {
+    /// The lines the earlier surface had that the later does not: the public declarations
+    /// removed or changed since.
+    removed: []const []const u8,
+    /// The lines the later has that the earlier did not: declarations added, and constants
+    /// whose value changed.
+    added: []const []const u8,
+};
+
 /// The lines of `before` that `after` does not hold, as a consumer's build sees them: a
 /// declaration removed or changed, a breaking change. A constant's value changed is not one
 /// (`added` lists it), and neither is a struct that requires fewer fields than it did.
@@ -495,17 +613,20 @@ fn importSpelling(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     return literal[1 .. literal.len - 1];
 }
 
+/// A container, or an expression, of a file.
+const Place = struct { file: glint.Project.FileId, node: Ast.Node.Index };
+
 const Walk = struct {
     a: std.mem.Allocator,
     project: *const glint.Project,
     lines: std.ArrayList([]const u8),
     /// The containers being listed, so a container that reaches itself ends there.
     open: std.ArrayList(struct { file: glint.Project.FileId, node: Ast.Node.Index }),
-    /// The public path each container is listed under: the shortest, the first in order of
-    /// those as short. A signature names a container by it.
-    names: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
-    /// Whether this walk learns `names`, its lines then not yet the surface's.
-    naming: bool,
+    /// What a signature names each container by. Null while the walk learns the paths.
+    names: ?*const std.AutoHashMapUnmanaged(Place, []const u8) = null,
+    /// Where a walk that learns the containers' public paths puts them, its lines then not the
+    /// surface's.
+    learned: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// Each file's identifiers and field accesses by their last token (`chainNode`).
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
 
@@ -535,9 +656,9 @@ const Walk = struct {
         for (w.open.items) |open| if (open.file == file and open.node == node) return;
         try w.open.append(w.a, .{ .file = file, .node = node });
         defer _ = w.open.pop();
-        if (w.naming) {
-            const entry = try w.names.getOrPut(w.a, .{ .file = file, .node = node });
-            if (!entry.found_existing or prefix.len < entry.value_ptr.len or (prefix.len == entry.value_ptr.len and std.mem.lessThan(u8, prefix, entry.value_ptr.*))) entry.value_ptr.* = prefix;
+        if (w.learned) |learned| {
+            const entry = try learned.getOrPutValue(w.a, .{ .file = file, .node = node }, .empty);
+            try entry.value_ptr.append(w.a, prefix);
         }
         const t = try w.tree(file);
         const scope = (try w.scopeOf(file, node)) orelse return;
@@ -678,7 +799,6 @@ const Walk = struct {
         return w.span(place.file, t, t.firstToken(place.node), last, &.{}, 0);
     }
 
-    const Place = struct { file: glint.Project.FileId, node: Ast.Node.Index };
     const Resolved = union(enum) {
         /// A container the project holds: a container expression, or a file.
         container: Place,
@@ -762,7 +882,7 @@ const Walk = struct {
             if (t.tokenTag(token) == .doc_comment or t.tokenTag(token) == .container_doc_comment) continue;
             if (std.mem.findScalar(Ast.TokenIndex, skipped, token) != null) continue;
             if (out.written().len != 0) try out.writer.writeByte(' ');
-            const resolving = !w.naming and depth <= max_depth;
+            const resolving = w.names != null and depth <= max_depth;
             const chain = if (resolving) chainEnd(t, token, last) else token;
             if (resolving and nameStart(t, token)) {
                 try out.writer.writeAll(try w.canonical(file, t, token, chain, depth));
@@ -778,10 +898,11 @@ const Walk = struct {
     /// does not declare as it is spelled.
     fn canonical(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) ![]const u8 {
         const spelled = try w.span(file, t, first, last, &.{}, max_depth + 1);
+        const names = w.names orelse return spelled;
         if (depth > max_depth) return spelled;
         if (t.tokenTag(first) == .builtin) {
             const place = w.enclosing(file, first) orelse return spelled;
-            return w.names.get(place) orelse spelled;
+            return names.get(place) orelse spelled;
         }
         const found = try w.chainNode(file, t, first, last);
         if (try w.parameter(file, t, first, found != null)) |place| {
@@ -790,7 +911,7 @@ const Walk = struct {
         }
         const node = found orelse return spelled;
         return switch (w.resolve(file, node, depth)) {
-            .container => |place| w.names.get(place) orelse spelled,
+            .container => |place| names.get(place) orelse spelled,
             .expression => |place| if (place.file == file and place.node == node) spelled else {
                 const target = try w.tree(place.file);
                 return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
@@ -1237,6 +1358,54 @@ test "an import outside the package and a container that reaches itself end the 
         \\pub const Outside = @import("../../elsewhere.zig");
     }});
     try std.testing.expect(lines.len >= 3);
+}
+
+test "a shorter alias added or taken away, and a private type made public, change no declaration that names the type" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const nested =
+        \\pub const map = struct { pub const Options = struct { size: usize = 1, pub fn of(size: usize) Options { return .{ .size = size }; } }; };
+        \\pub fn run(options: map.Options) map.Options { return options; }
+        \\pub fn hold(hidden: Hidden) void { _ = hidden; }
+        \\
+    ;
+    const plain = nested ++ "const Hidden = struct { a: u8 };\n";
+    const aliased = nested ++ "const Hidden = struct { a: u8 };\npub const O = map.Options;\n";
+    // The listing alone names the type by the shorter path, which is what the comparison must not trip on.
+    const listed = try surfaceOf(a, &.{.{ "src/root.zig", aliased }});
+    for (listed) |line| {
+        if (std.mem.eql(u8, line, "pkg.run fn ( pkg.O ) pkg.O")) break;
+    } else return error.TestUnexpectedResult;
+
+    const alias_added = try compared(a, plain, aliased);
+    try std.testing.expectEqual(0, alias_added.removed.len);
+    for (alias_added.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.O"));
+    // Taken away, only the alias and its own members are gone.
+    const alias_gone = try compared(a, aliased, plain);
+    try std.testing.expect(alias_gone.removed.len != 0);
+    for (alias_gone.removed) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.O"));
+    try std.testing.expectEqual(0, alias_gone.added.len);
+
+    const published = try compared(a, plain, nested ++ "pub const Hidden = struct { a: u8 };\n");
+    try std.testing.expectEqual(0, published.removed.len);
+    for (published.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.Hidden"));
+    // The name kept over another type is a change still, its old type private or public.
+    const swapped = try compared(a, plain, nested ++ "const Hidden = Other;\npub const Other = struct { b: u8 };\n");
+    try std.testing.expectEqual(1, swapped.removed.len);
+    try std.testing.expect(std.mem.startsWith(u8, swapped.removed[0], "pkg.hold fn"));
+}
+
+/// What `after` changed from `before`, each the text of the package's root.
+fn compared(a: std.mem.Allocator, before: []const u8, after: []const u8) !Change {
+    var sides: [2]Reading = undefined;
+    for (&sides, [_][]const u8{ before, after }, 0..) |*side, text, n| {
+        errdefer for (sides[0..n]) |*read| read.deinit();
+        const files: Files = .{ .entries = &.{.{ "src/root.zig", text }} };
+        side.* = try .init(a, std.testing.allocator, std.testing.io, &.{.{ .name = "pkg", .root = "src/root.zig" }}, files, Known{});
+    }
+    defer for (&sides) |*side| side.deinit();
+    return compare(a, &sides[0], &sides[1]);
 }
 
 test "a tag or a field an exhaustive switch names, added or taken away, is a removed line; a non-exhaustive enum's is not" {

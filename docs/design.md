@@ -119,9 +119,10 @@ not linked into bay: the preflight that judges a package is the one its manifest
 
 ## Where a release is proven
 
-A release is proven by the hosted release and nightly tiers on the commit it tags: `bay release`
-dispatches both on a release's head and tags only once each run on that commit is green
-(`ci/plan.json` names the tiers, and the proof artifact each leaves). `gate` runs no job: it checks in seconds what a release
+A release is proven by the hosted runs of the head it is cut from: `bay release` tags once every
+job of the release tier ran green there, in any run, and names each job that did not with the
+command that dispatches its tier (`ci/plan.json` names the tiers, and the proof artifact each
+leaves). `gate` runs no job: it checks in seconds what a release
 needs beside those runs (the caller `generate` makes, the version the CHANGELOG's newest
 release, the public API's changes named there). Every push to main and to a `land/` branch and every pull request runs
 the ci tier, and `bay ci` runs its checks on the machine at hand. The nightly tier also runs

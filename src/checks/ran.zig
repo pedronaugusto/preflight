@@ -10,10 +10,10 @@
 //! of the file with no name, each container counting its own). A container Zig names itself, one a
 //! function returns (`Ring(u8,4)`), matches whatever that name is.
 //!
-//! The nightly is judged as it ends (`preflight ran`, in the job that writes its proof), as it
+//! The nightly is judged as it ends (`preflight ran`, in the `runners` job), as it
 //! alone runs the tests on every system the package names (`matrix.legInTier`), by each job's
-//! timings (`times.zig`), a line per test that ended. A block no job ran fails it, so nothing is
-//! tagged on its commit; a job of the plan whose timings are not there leaves the run without a
+//! timings (`times.zig`), a line per test that ended. A block no job ran fails it, and it
+//! leaves no proof; a job of the plan whose timings are not there leaves the run without a
 //! judgement, which fails too. A test that skipped itself in every job that ran it is named,
 //! and fails nothing. At the desk the count of a run's tests (`counts.zig`) says the same of the
 //! machine it ran on, as a note: a file another system's build imports has no test here.

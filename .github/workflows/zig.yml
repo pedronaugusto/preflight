@@ -1012,7 +1012,8 @@ jobs:
           steps: setup ${{ steps.setup.outcome || 'not run' }}, tool setup ${{ steps.tools1.outcome == 'success' && 'success' || steps.tools2.outcome == 'success' && 'success' || steps.tools3.outcome || steps.tools1.outcome || 'not run' }}
           note: a note for the next port
   # A green gate's proof, named for the tier and the exact commit it tested, as ci/plan.json's
-  # `proof` says: `bay release` tags a commit only with its release and nightly proofs.
+  # `proof` says: by it `bay release` finds a head's green runs, whose jobs must hold every job of
+  # the release tier.
   # After every job of the gate: the jobs GitHub never gave a runner. A job queued until GitHub cancelled it ("not
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is
   # no job's red, and the run could end with a platform's tests never run

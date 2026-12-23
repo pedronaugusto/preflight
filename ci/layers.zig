@@ -47,7 +47,6 @@ const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named depen
     "std",
     "builtin",
     "gantry",
-    "gantry.zig",
     "glint",
     "aegis",
     "almanac",

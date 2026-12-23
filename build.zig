@@ -274,9 +274,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const package = b.dependency("preflight", .{}).builder;
     // The tests' target: this machine's, or x86_64 Linux for the lint's compiled roots.
     const target = b.standardTargetOptions(.{ .default_target = ci.ciTarget(b).query });
-    const gantry_dep = package.dependencyLazy("gantry", .{ .target = target, .optimize = .debug }) catch return pending(b);
-    const gantry = ci.dependencyModule(gantry_dep, "gantry") orelse return pending(b);
-    const gantry_zig = ci.dependencyModule(gantry_dep, "gantry.zig") orelse return pending(b);
+    const gantry = (package.dependencyLazy("gantry", .{ .target = target, .optimize = .debug }) catch return pending(b)).module("gantry");
     // Code rules are glint's; the checks import it as a library. A module that
     // sets no optimize mode takes its importer's, so the tests, which build
     // aegis in Debug for themselves, take glint in Debug and share it.
@@ -310,7 +308,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The package's glint configuration as the lint resolves it, a module of its own that comlink
     // builds on its glint and gantry.
     const lint_policy = ci.lintPolicyModule(b, package, glint, gantry);
-    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_zig }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "lint_policy", .module = lint_policy } };
+    const suite_imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint }, .{ .name = "ensign", .module = ensign }, .{ .name = "shakedown", .module = shakedown }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "warp", .module = warp }, .{ .name = "hold", .module = hold }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "lint_policy", .module = lint_policy } };
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
@@ -508,7 +506,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // What preflight ships that its own gate builds on no path: the structure check over the
     // default layers (a consumer that declares none takes it). Compiled here, it is built, and
     // linted, on every host. So are the test machines' programs, which no package's check builds.
-    check.dependOn(&ci.structureChecker(b, package, target, package.path(ci.default_layers), gantry, gantry_zig, aegis, ensign, conduit, strand).step);
+    check.dependOn(&ci.structureChecker(b, package, target, package.path(ci.default_layers), gantry, aegis, ensign, conduit, strand).step);
     vm.addCheck(b, package, check);
     // preflight gates its own sources with the checks it ships: the preflight
     // the gate finds among this build's dependencies is this package.
@@ -709,19 +707,18 @@ const bench_imports: Bench.Imports = .{ .make = benchImports };
 fn benchImports(_: *const Bench.Imports, b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) []const std.Build.Module.Import {
     const package = b.dependency("preflight", .{}).builder;
     // Lazy, and fetched already: dev returns before addCi while gantry, glint or bay is not.
-    const gantry_dep = package.dependency("gantry", .{ .target = target, .optimize = optimize });
-    const gantry = gantry_dep.module("gantry");
+    const gantry = package.dependency("gantry", .{ .target = target, .optimize = optimize }).module("gantry");
     const glint = package.dependency("glint", .{ .target = target, .optimize = optimize }).module("glint");
     const changelog = package.dependency("bay", .{ .target = target, .optimize = optimize }).module("changelog");
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
     const conduit = package.dependency("conduit", .{ .target = target, .optimize = optimize }).module("conduit");
     const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) }, .{ .name = "lint_policy", .module = ci.lintPolicyModule(b, package, glint, gantry) } };
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint }, .{ .name = "changelog", .module = changelog }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "conduit", .module = conduit }, .{ .name = "strand", .module = strand }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = package.path("src/order.zig") }) }, .{ .name = "lint_policy", .module = ci.lintPolicyModule(b, package, glint, gantry) } };
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "checks", .module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         .{ .name = "facts", .module = b.createModule(.{ .root_source_file = package.path("src/facts.zig"), .target = target, .optimize = optimize, .imports = imports }) },
         // The configuration loader the benchmark measures is gantry's.
-        .{ .name = "gantry.zig", .module = gantry_dep.module("gantry.zig") },
+        .{ .name = "gantry", .module = gantry },
     }) catch @panic("OOM");
 }

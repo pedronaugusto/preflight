@@ -405,11 +405,11 @@ const Loader = struct {
 
     /// Where an import written in `from` leads, when the build says: `std`, a
     /// module the configuration binds the name to (whatever the name ends
-    /// with: gantry's Zig frontend is the module `gantry.zig`), or else a
-    /// relative file. The program and the build runner bind names apart: a file both
-    /// compile leads to each one's modules, an edge apiece. Two modules of one compilation
-    /// that both compile the file and bind the name to different files lead to each there, a
-    /// choice; a binding to a module with no root file leads nowhere in that compilation.
+    /// with, `.zig` too), or else a relative file. The program and the build runner
+    /// bind names apart: a file both compile leads to each one's modules, an edge
+    /// apiece. Two modules of one compilation that both compile the file and bind the
+    /// name to different files lead to each there, a choice; a binding to a module with
+    /// no root file leads nowhere in that compilation.
     fn lead(self: *Loader, from: []const u8, name: []const u8) !Lead {
         if (std.mem.eql(u8, name, "std")) return .{ .every = if (self.std_file) |file| try self.c.a.dupe([]const u8, &.{file}) else &.{} };
         const program = try self.bound(from, name, .program);

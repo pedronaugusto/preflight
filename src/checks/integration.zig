@@ -5184,9 +5184,28 @@ test "the consumer check calls the functions of the package's build.zig that mak
     if (std.mem.find(u8, refused.stderr, says) == null) std.debug.print("{s}\n", .{refused.stderr});
     try std.testing.expect(std.mem.find(u8, refused.stderr, says) != null);
     try std.testing.expect(std.mem.find(u8, refused.stderr, "check-consumer: extra of") == null);
+    // A function that makes its module anew at each call: two users would import two.
+    try edit(a, tmp.dir, "build.zig", ".functions = &.{ \"extra\", \"nothing\" }", ".functions = &.{ \"extra\", \"anew\" }");
+    const anew = try seam.packageFile(io, tmp.dir, "build.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        anew,
+        \\
+        \\/// A module made at each call.
+        \\pub fn anew(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    const core = dep.module("preflight_sample");
+        \\    return dep.builder.createModule(.{ .root_source_file = dep.builder.path("src/sample.zig"), .target = core.resolved_target.?, .optimize = core.optimize.? });
+        \\}
+        \\
+    }) });
+    const twice = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    try std.testing.expect(!command.succeeded(twice));
+    const another = "check-consumer: anew of preflight_sample's build.zig makes another module when it is asked again";
+    if (std.mem.find(u8, twice.stderr, another) == null) std.debug.print("{s}\n", .{twice.stderr});
+    try std.testing.expect(std.mem.find(u8, twice.stderr, another) != null);
+    try std.testing.expect(std.mem.find(u8, twice.stderr, "check-consumer: extra of") == null);
     // Null while a package is still to be fetched is Zig's to end: it names the package, which
     // the check, fetching nothing, has none of.
-    try edit(a, tmp.dir, "build.zig", ".functions = &.{ \"extra\", \"nothing\" }", ".functions = &.{\"unfetched\"}");
+    try edit(a, tmp.dir, "build.zig", ".functions = &.{ \"extra\", \"anew\" }", ".functions = &.{\"unfetched\"}");
     try edit(a, tmp.dir, "build.zig.zon", ".dependencies = .{ ", ".dependencies = .{ .absent = .{ .url = \"https://invalid.invalid/absent.tar.gz\", .hash = \"absent-0.0.0-" ++ @as([44]u8, @splat('A')) ++ "\", .lazy = true }, ");
     const waiting = try buildFixture(a, tmp.dir, &.{"check-consumer"});
     try std.testing.expect(!command.succeeded(waiting));

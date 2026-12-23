@@ -461,11 +461,35 @@ const Loader = struct {
         return true;
     }
 
-    /// What the modules of one compilation that compile `from` bind `name` to.
+    /// What the modules of one compilation that compile `from` bind `name` to. What a tool's
+    /// package is itself built on is external: a file of the package's that imports one
+    /// (`ci/layers.zig`, gantry) reads what it declares, and the tool's other packages are no part
+    /// of the package's program, which may hold the same ones at another version, each with the
+    /// rules it declares.
     fn bound(self: *Loader, from: []const u8, name: []const u8, in: ModuleMap.In) !ModuleMap.Bound {
-        return self.map.bound(self.c.a, from, name, in);
+        const found = try self.map.bound(self.c.a, from, name, in);
+        if (in == .build or found != .paths) return found;
+        const package = toolPackage(from) orelse return found;
+        const paths = try self.c.a.dupe([]const u8, found.paths);
+        for (paths) |*path| {
+            const other = toolPackage(path.*) orelse continue;
+            if (!std.mem.eql(u8, other, package)) path.* = try externalPath(self.c.a, name);
+        }
+        return .{ .paths = paths };
     }
 };
+
+/// Where bay's development build holds the packages of the manifest's `.tools`: each tool's graph
+/// in a directory of its own, and each package of it in one there, whole.
+const tool_graphs = ".zig-cache/bay/tools/";
+
+/// The directory of the tool's package that holds the file at `path`, null for any other file.
+fn toolPackage(path: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, path, tool_graphs)) return null;
+    const graph = std.mem.findScalarPos(u8, path, tool_graphs.len, '/') orelse return null;
+    const end = std.mem.findScalarPos(u8, path, graph + 1, '/') orelse return null;
+    return path[0..end];
+}
 
 /// Reads the selected files, the files they import, and records each import.
 /// Null when the selection cannot be read as a project, which is reported.
@@ -901,6 +925,54 @@ test "a build script reads a dependency's script by the dependency's name, and i
         } else return error.TestUnexpectedResult;
         try std.testing.expectEqual(expected[1], source.input.compilations);
     }
+}
+
+test "what a tool's package is built on is external, so a package it shares with the program declares its rules once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tool = ".zig-cache/bay/tools/preflight-0123456789abcdef/";
+    const rules = "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .A013, .name = \"contracts\", .kind = .ban, .reads = .replaces, .default = true, .purpose = \"p\" }} };\n";
+    try write(tmp.dir, "src/root.zig", "pub const aegis = @import(\"aegis\");\n");
+    try write(tmp.dir, "ci/layers.zig", "const gantry = @import(\"gantry\");\npub const layers = [_]gantry.Layer{};\n");
+    try write(tmp.dir, "build.zig.zon", ".{ .name = .pkg, .version = \"0.1.0\", .fingerprint = 0x1c0ffee, .paths = .{\"src\"} }\n");
+    try write(tmp.dir, "zig-pkg/aegis-0.6.0/src/root.zig", rules);
+    try write(tmp.dir, tool ++ "gantry-0.5.3/src/gantry.zig", "const aegis = @import(\"aegis\");\nconst names = @import(\"names\");\npub const Layer = struct { name: names.Name };\n");
+    try write(tmp.dir, tool ++ "gantry-0.5.3/src/names.zig", "pub const Name = []const u8;\n");
+    try write(tmp.dir, tool ++ "aegis-0.5.1/src/root.zig", rules);
+    const modules = [_]src.BuildModule{
+        .{ .root = "src/root.zig", .imports = &.{.{ .name = "aegis", .module = 1 }} },
+        .{ .root = "zig-pkg/aegis-0.6.0/src/root.zig", .imports = &.{} },
+        .{ .root = "ci/layers.zig", .imports = &.{.{ .name = "gantry", .module = 3 }} },
+        .{ .root = tool ++ "gantry-0.5.3/src/gantry.zig", .imports = &.{ .{ .name = "aegis", .module = 4 }, .{ .name = "names", .module = 5 } } },
+        .{ .root = tool ++ "aegis-0.5.1/src/root.zig", .imports = &.{} },
+        .{ .root = tool ++ "gantry-0.5.3/src/names.zig", .imports = &.{} },
+    };
+    var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
+    const config: []const u8 = "{\"glint_paths\":[\"src\"],\"test_support\":[]}";
+    const policy = (try testPolicy(&c, config)).?;
+    const paths = (try select(&c, policy)).?;
+    var assembly = (try assemble(&c, std.testing.allocator, policy, paths, .{ .modules = &modules })).?;
+    defer assembly.deinit();
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    const project = &assembly.project;
+    // Where each import of a module leads: the package's own graph whole, the tool's one package deep.
+    const leads = [_][3][]const u8{
+        .{ "src/root.zig", "aegis", "zig-pkg/aegis-0.6.0/src/root.zig" },
+        .{ "ci/layers.zig", "gantry", tool ++ "gantry-0.5.3/src/gantry.zig" },
+        .{ tool ++ "gantry-0.5.3/src/gantry.zig", "names", tool ++ "gantry-0.5.3/src/names.zig" },
+        .{ tool ++ "gantry-0.5.3/src/gantry.zig", "aegis", "<external aegis>" },
+    };
+    for (leads) |expected| {
+        const target = for (project.imports) |import| {
+            if (std.mem.eql(u8, project.at(import.from).input.name, expected[0]) and std.mem.eql(u8, import.spelling, expected[1])) break import.target;
+        } else return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(expected[2], project.at(target).input.name);
+    }
+    const declared = try glint.packageRules(c.a, project);
+    try std.testing.expectEqual(@as(usize, 1), declared.len);
+    try std.testing.expectEqualStrings("A013", declared[0].name);
 }
 
 test "a build script no selected file imports is read, unselected: bay's root, which binds the package's dev by the package's name" {

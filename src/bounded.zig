@@ -333,15 +333,15 @@ const Watch = struct {
         watch.tree.kill();
     }
 
-    /// The run's progress: its tree's CPU time. The watching thread is this process's, outside
+    /// The run's progress: its tree's CPU time, and its time waiting for a processor. The watching thread is this process's, outside
     /// the tree; it reads with an allocator of its own, the caller's being the caller's thread's.
     const Progress = struct {
         io: std.Io,
         tree: process_tree.Tree,
 
-        pub fn cpu(progress: Progress) !u64 {
+        pub fn read(progress: Progress) !cpu_time.Reading {
             const root = if (builtin.target.os.tag == .windows) progress.tree.job else progress.tree.group;
-            return cpu_time.tree(progress.io, std.heap.page_allocator, root);
+            return cpu_time.read(progress.io, std.heap.page_allocator, root);
         }
     };
 };

@@ -57,14 +57,16 @@ test "a job's deadline gives the run what is left of the job, and none once it h
     try std.testing.expectEqual(watchdog.Bound{ .limit = null, .job = .fromSeconds(0) }, watchdog.bound(io, null, 900));
 }
 
-/// A tree's CPU time as the test sets it, or a reading that fails.
+/// A tree's CPU time, and its time waiting for a processor, as the test sets them, or a reading
+/// that fails.
 const Tree = struct {
     ns: std.atomic.Value(u64) = .init(0),
+    waited: std.atomic.Value(u64) = .init(0),
     fails: bool = false,
 
-    pub fn cpu(tree: *Tree) !u64 {
+    pub fn read(tree: *Tree) !struct { cpu: u64, waited: u64 } {
         if (tree.fails) return error.ProcessTableUnread;
-        return tree.ns.load(.acquire);
+        return .{ .cpu = tree.ns.load(.acquire), .waited = tree.waited.load(.acquire) };
     }
 };
 
@@ -155,6 +157,51 @@ test "a test whose tree uses more than a tenth of a core runs on past any number
     w.done.set(io);
     thread.join();
     try std.testing.expectEqual(watchdog.Ending.done, w.ending.?);
+}
+
+test "a test kept waiting for a processor runs on however little CPU time it gets, and spends none of what it is given by waiting" {
+    var clock: Clock = .init(std.testing.io, .{});
+    const io = clock.io();
+    var tree: Tree = .{};
+    var w: Watched = .{};
+    const limit: std.Io.Duration = .fromMilliseconds(800);
+    const thread = try std.Thread.spawn(.{}, Watched.run, .{ &w, io, watchdog.Bound{ .limit = limit, .job = null, .floor = watchdog.testFloor(limit), .work = watchdog.testWork(limit) }, &tree });
+    // A niced process beside a load: 5 ms of CPU time in each reading, 5 % of a core and half the
+    // test's floor, and ready for the rest. Its waiting comes to 38 s, and 4 s of work are its due.
+    for (0..400) |_| {
+        try clock.awaitArmed(1, barrier);
+        try std.testing.expectEqual(null, w.ending);
+        _ = tree.ns.fetchAdd(5 * std.time.ns_per_ms, .acq_rel);
+        _ = tree.waited.fetchAdd(95 * std.time.ns_per_ms, .acq_rel);
+        _ = clock.advanceToNext();
+    }
+    try clock.awaitArmed(1, barrier);
+    try std.testing.expectEqual(null, w.ending);
+    w.done.set(io);
+    thread.join();
+    try std.testing.expectEqual(watchdog.Ending.done, w.ending.?);
+}
+
+test "a hung test whose sanitizer thread waits a while for a processor at each wake is ended once the whole limit has passed" {
+    var clock: Clock = .init(std.testing.io, .{});
+    const io = clock.io();
+    const start = clock.read(.awake);
+    var tree: Tree = .{};
+    var w: Watched = .{};
+    const limit: std.Io.Duration = .fromMilliseconds(800);
+    const thread = try std.Thread.spawn(.{}, Watched.run, .{ &w, io, watchdog.Bound{ .limit = limit, .job = null, .floor = watchdog.testFloor(limit) }, &tree });
+    // 2.4 % of a core, and ten times that waiting for one: ready for a quarter of the limit, past
+    // the floor of CPU time and short of half.
+    for (0..8) |_| {
+        try clock.awaitArmed(1, barrier);
+        try std.testing.expectEqual(null, w.ending);
+        _ = tree.ns.fetchAdd(2_400 * std.time.ns_per_us, .acq_rel);
+        _ = tree.waited.fetchAdd(24 * std.time.ns_per_ms, .acq_rel);
+        _ = clock.advanceToNext();
+    }
+    thread.join();
+    try std.testing.expectEqual(watchdog.Ending.stalled, w.ending.?);
+    try std.testing.expectEqual(@as(i96, 800 * std.time.ns_per_ms), start.durationTo(clock.read(.awake)).nanoseconds);
 }
 
 test "a tree that uses all the CPU time it is given is ended, and one that waits or whose processes leave uses none of it" {

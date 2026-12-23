@@ -29,6 +29,14 @@ pub fn groupPages(line: []const u8) ?struct { group: i64, pages: u64 } {
     return null;
 }
 
+/// How long a thread has waited, ready, for a processor, in nanoseconds, from its
+/// `/proc/<pid>/task/<tid>/schedstat`: the second of its three numbers (run, waited, times run).
+pub fn runDelay(line: []const u8) ?u64 {
+    var fields = std.mem.tokenizeAny(u8, line, " \n");
+    _ = fields.next() orelse return null;
+    return std.fmt.parseUnsigned(u64, fields.next() orelse return null, 10) catch null;
+}
+
 /// A process's parent and the CPU time it and the children it has waited for have used, in
 /// clock ticks, from its `/proc/<pid>/stat` line: fields 4 and 14 to 17 (user, system, and the
 /// waited-for children's user and system), counted after the command's closing parenthesis.

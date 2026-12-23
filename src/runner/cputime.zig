@@ -19,15 +19,34 @@ const os = builtin.target.os.tag;
 /// runner's supervisor reads the tests' tree so, from outside it.
 pub const Root = if (os == .windows) std.os.windows.HANDLE else std.posix.pid_t;
 
-/// Nanoseconds of CPU time `root` and every process under it have used, the ended ones their
-/// parents have waited for among them. A process that ends while the tree is read is counted
-/// with its parent once that parent has waited for it.
+/// What a tree has had of the machine's processors, in nanoseconds.
+pub const Reading = struct {
+    /// CPU time used, the ended processes' their parents have waited for among it.
+    cpu: u64,
+    /// Time the live processes' threads were ready to run while every processor was another's:
+    /// a busy machine's doing and not the tree's, which `cpu` alone reads as rest. A process that
+    /// ends takes its own along. 0 where `tells_waiting` is false.
+    waited: u64 = 0,
+};
+
+/// Whether this system counts the time a thread waits for a processor: Linux's run delay
+/// (`/proc/<pid>/task/<tid>/schedstat`; a kernel built without it reads as none) and macOS's
+/// runnable time. Windows and the BSDs say only what state a thread is in when asked.
+pub const tells_waiting = os == .linux or os == .macos;
+
+/// Nanoseconds of CPU time `root` and every process under it have used (`Reading.cpu`).
 pub fn tree(io: std.Io, gpa: std.mem.Allocator, root: Root) !u64 {
+    return (try read(io, gpa, root)).cpu;
+}
+
+/// What `root` and every process under it have had of the processors. A process that ends while
+/// the tree is read is counted with its parent once that parent has waited for it.
+pub fn read(io: std.Io, gpa: std.mem.Allocator, root: Root) !Reading {
     return switch (os) {
         .linux => Linux.tree(io, gpa, root),
         .macos => Darwin.tree(gpa, root),
-        .windows => Windows.tree(root),
-        .freebsd, .netbsd, .openbsd, .dragonfly => Bsd.tree(gpa, root),
+        .windows => .{ .cpu = try Windows.tree(root) },
+        .freebsd, .netbsd, .openbsd, .dragonfly => .{ .cpu = try Bsd.tree(gpa, root) },
         else => @compileError("preflight's watchdog has no reading of a process tree's CPU time on " ++ @tagName(os)),
     };
 }
@@ -60,13 +79,23 @@ const Process = struct { pid: std.posix.pid_t, parent: std.posix.pid_t, ns: u64 
 
 /// What `root` and every process whose parent links lead to it have used, of `table`.
 fn sum(gpa: std.mem.Allocator, table: []const Process, root: std.posix.pid_t) !u64 {
+    const taken = try under(gpa, table, root);
+    defer gpa.free(taken);
+    var total: u64 = 0;
+    for (table, taken) |process, is| if (is) {
+        total +|= process.ns;
+    };
+    return total;
+}
+
+/// Which processes of `table` are `root` or have parent links that lead to it.
+fn under(gpa: std.mem.Allocator, table: []const Process, root: std.posix.pid_t) ![]bool {
     var members: std.AutoHashMapUnmanaged(std.posix.pid_t, void) = .empty;
     defer members.deinit(gpa);
     try members.put(gpa, root, {});
     const taken = try gpa.alloc(bool, table.len);
-    defer gpa.free(taken);
+    errdefer gpa.free(taken);
     @memset(taken, false);
-    var total: u64 = 0;
     // One pass per generation: a process is taken once its parent is.
     var grew = true;
     while (grew) {
@@ -76,16 +105,15 @@ fn sum(gpa: std.mem.Allocator, table: []const Process, root: std.posix.pid_t) !u
             is.* = true;
             grew = true;
             try members.put(gpa, process.pid, {});
-            total +|= process.ns;
         }
     }
-    return total;
+    return taken;
 }
 
 const Linux = struct {
     const getauxval = if (builtin.link_libc) std.c.getauxval else std.os.linux.getauxval;
 
-    fn tree(io: std.Io, gpa: std.mem.Allocator, root: Root) !u64 {
+    fn tree(io: std.Io, gpa: std.mem.Allocator, root: Root) !Reading {
         const hz = getauxval(std.elf.AT.CLKTCK);
         if (hz == 0) return error.ClockTicksUnknown;
         var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
@@ -101,11 +129,52 @@ const Linux = struct {
             // Null for one that ended since the listing: what it used is its parent's once
             // waited for.
             const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
-            const read = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
-            const parent = std.math.cast(std.posix.pid_t, read.parent) orelse return error.ProcessStatUnread;
-            try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = read.ticks *| (std.time.ns_per_s / hz) });
+            const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
+            const parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread;
+            try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = stat.ticks *| (std.time.ns_per_s / hz) });
         }
-        return sum(gpa, table.items, root);
+        const taken = try under(gpa, table.items, root);
+        defer gpa.free(taken);
+        var reading: Reading = .{ .cpu = 0 };
+        for (table.items, taken) |process, is| if (is) {
+            reading.cpu +|= process.ns;
+            reading.waited +|= try waited(io, proc, process.pid);
+        };
+        return reading;
+    }
+
+    /// The run delay of `pid`'s threads together: a process's own `schedstat` is its first
+    /// thread's alone. What cannot be read (a thread that ended, a kernel that keeps none) counts
+    /// as none: waiting only ever lengthens a watch's patience, and the CPU time stands without it.
+    fn waited(io: std.Io, proc: std.Io.Dir, pid: std.posix.pid_t) std.Io.Cancelable!u64 {
+        var path: [32]u8 = undefined;
+        const name = std.mem.print(&path, "{d}/task", .{pid}) catch unreachable; // a 32-bit number and five bytes
+        var threads = proc.openDir(io, name, .{ .iterate = true }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return 0,
+        };
+        defer threads.close(io);
+        var total: u64 = 0;
+        var entries = threads.iterate();
+        while (entries.next(io) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return total,
+        }) |entry| {
+            total +|= threadDelay(io, threads, entry.name) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => continue,
+            };
+        }
+        return total;
+    }
+
+    fn threadDelay(io: std.Io, threads: std.Io.Dir, thread: []const u8) !u64 {
+        var path: [32]u8 = undefined;
+        const file = try threads.openFile(io, try std.mem.print(&path, "{s}/schedstat", .{thread}), .{});
+        defer file.close(io);
+        var text: [96]u8 = undefined;
+        const n = try file.readPositionalAll(io, &text, 0);
+        return proc_stat.runDelay(text[0..n]) orelse error.ScheduleUnread;
     }
 
     fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
@@ -121,8 +190,8 @@ const Linux = struct {
             if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
             const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
             const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
-            const read = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
-            try table.append(gpa, .{ .pid = pid, .parent = std.math.cast(std.posix.pid_t, read.parent) orelse return error.ProcessStatUnread });
+            const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
+            try table.append(gpa, .{ .pid = pid, .parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread });
         }
         // The root first, then each generation as its parent is taken.
         var members: std.ArrayList(std.posix.pid_t) = .empty;
@@ -206,8 +275,8 @@ const Linux = struct {
 /// children used by `proc_pid_rusage`, in the Mach timebase's units.
 const Darwin = struct {
     const ppid_only = 6; // PROC_PPID_ONLY
-    const rusage_info_v1 = 1; // RUSAGE_INFO_V1
-    /// `struct rusage_info_v1`.
+    const rusage_info_v4 = 4; // RUSAGE_INFO_V4
+    /// `struct rusage_info_v4`.
     const RusageInfo = extern struct {
         uuid: [16]u8,
         user_time: u64,
@@ -226,9 +295,13 @@ const Darwin = struct {
         child_interrupt_wkups: u64,
         child_pageins: u64,
         child_elapsed_abstime: u64,
+        _0: [18]u64,
+        /// How long its threads were running or ready to run.
+        runnable_time: u64,
     };
     comptime {
-        std.debug.assert(@sizeOf(RusageInfo) == 144);
+        std.debug.assert(@sizeOf(RusageInfo) == 296);
+        std.debug.assert(@offsetOf(RusageInfo, "runnable_time") == 288);
     }
     extern "c" fn proc_listpids(kind: u32, info: u32, buffer: ?*anyopaque, size: c_int) c_int;
     extern "c" fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *RusageInfo) c_int;
@@ -284,7 +357,7 @@ const Darwin = struct {
         return try joined(gpa, buffer[start..at]);
     }
 
-    fn tree(gpa: std.mem.Allocator, root: Root) !u64 {
+    fn tree(gpa: std.mem.Allocator, root: Root) !Reading {
         var timebase: std.c.mach_timebase_info_data = undefined;
         if (std.c.mach_timebase_info(&timebase) != 0 or timebase.denom == 0) return error.TimebaseUnread;
         var pending: std.ArrayList(std.posix.pid_t) = .empty;
@@ -294,10 +367,13 @@ const Darwin = struct {
         defer children.deinit(gpa);
         try children.resize(gpa, 64);
         var ticks: u128 = 0;
+        var waited: u128 = 0;
         while (pending.pop()) |pid| {
             var info: RusageInfo = undefined;
-            if (proc_pid_rusage(pid, rusage_info_v1, &info) == 0) {
-                ticks +|= @as(u128, info.user_time) + info.system_time + info.child_user_time + info.child_system_time;
+            if (proc_pid_rusage(pid, rusage_info_v4, &info) == 0) {
+                const own = @as(u128, info.user_time) + info.system_time;
+                ticks +|= own + info.child_user_time + info.child_system_time;
+                waited +|= info.runnable_time -| own;
             } else switch (std.posix.errno(-1)) {
                 // It ended since its parent listed it: its parent counts it once it has waited.
                 .SRCH => continue,
@@ -321,6 +397,10 @@ const Darwin = struct {
                 break;
             }
         }
+        return .{ .cpu = nanoseconds(ticks, timebase), .waited = nanoseconds(waited, timebase) };
+    }
+
+    fn nanoseconds(ticks: u128, timebase: std.c.mach_timebase_info_data) u64 {
         return std.math.cast(u64, ticks * timebase.numer / timebase.denom) orelse std.math.maxInt(u64);
     }
 };

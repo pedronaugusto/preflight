@@ -226,7 +226,7 @@ pub const Options = struct {
             .zig_exe = zig_exe,
             .config = workflow_config,
             .planned = .{ .negatable = false, .help = "Run in a planned job too, the options job the plan gives it (ci-options); any other planned job leaves it" },
-            .part = .{ .value_name = "I/N", .help = "Compile only the I-th of N parts of the values, dealt by their measured seconds (options_seconds in ci/workflow.json), as a tier's planned options jobs do where it deals them into N" },
+            .part = .{ .value_name = "I/N", .help = "Compile only the I-th of N parts of the values, dealt by their measured seconds (options_seconds in ci/preflight.lock.json), as a tier's planned options jobs do where it deals them into N" },
             .tier = .{ .value_name = "TIER", .help = "Leave the values the tier's plan leaves, each measured past its options job alone (ci, release), as that tier's planned options jobs do; they compile in a tier with room" },
         },
     };
@@ -245,7 +245,7 @@ pub const Measured = struct {
     config: []const u8 = "ci/workflow.json",
     artifacts: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "The planner's sizes (setup_seconds, legs_seconds, options_seconds, shards) written into ci/workflow.json from a hosted run's timings artifacts, as gh run download leaves them, from the jobs that ran cold; each change printed, and each step left out named with why",
+        .about = "The planner's sizes (setup_seconds, legs_seconds, options_seconds, shards) written into ci/preflight.lock.json from a hosted run's timings artifacts, as gh run download leaves them, from the jobs that ran cold; each change printed, and each step left out named with why",
         .options = .{
             .zig_exe = zig_exe,
             .config = workflow_config,

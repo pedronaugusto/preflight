@@ -35,6 +35,7 @@ pub const counts = @import("checks/counts.zig");
 pub const progress = @import("checks/progress.zig");
 pub const times = @import("checks/times.zig");
 pub const measured = @import("checks/measured.zig");
+pub const lock = @import("checks/lock.zig");
 pub const coverage = @import("checks/coverage.zig");
 pub const instrument = @import("checks/instrument.zig");
 pub const pages = @import("checks/pages.zig");
@@ -62,6 +63,7 @@ test {
     _ = @import("checks/github.zig");
     _ = @import("checks/counts.zig");
     _ = @import("checks/measured.zig");
+    _ = lock;
     _ = @import("checks/input.zig");
     _ = @import("vm.zig");
     _ = @import("vm/cpio.zig");

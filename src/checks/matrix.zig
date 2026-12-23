@@ -3,28 +3,46 @@ const src = @import("source.zig");
 const strand = @import("strand");
 const keys = @import("keys.zig");
 const heldgit = @import("heldgit.zig");
-const heldtoolchain = @import("heldtoolchain.zig");
+const Lock = @import("lock.zig").Lock;
 const family = @import("../family.zig");
 const zig_version = @import("../zig_version.zig");
 const toolchain_name = @import("../toolchain_name.zig");
 
-/// The configuration's key for the Zig the package builds with (`manifest.buildZig`, bay's
-/// rule), which the planner adds as it reads the file (`workflow.configuration`): every job
-/// builds with it, a job that declares another verified release (`zig`) aside.
-pub const zig_key = "zig";
+/// What the planner reads of the package beside `ci/workflow.json`: each fact is read where it is
+/// decided, and none is a key of that file.
+pub const Facts = struct {
+    /// Whose policy the package keeps: `policy` in the `ci/preflight.json` beside the file.
+    policy: family.Policy,
+    /// The Zig the package builds with, as its manifest names it (`manifest.buildZig`), or null
+    /// where it names none. Every job builds with it, a job that declares another verified
+    /// release (`zig`) aside.
+    zig: ?[]const u8,
+    /// Whether the package has fuzz tests to fuzz: its manifest declares shakedown.
+    fuzzed: bool,
+    /// The macOS targets whose build links a framework, each configured for itself: only a Mac,
+    /// with Apple's SDK, links them, and Zig links any other macOS target on Linux.
+    sdk_targets: []const []const u8,
+};
 
-/// The package's Zig, as the configuration carries it: a release preflight verifies.
-pub fn packageZig(a: std.mem.Allocator, config: src.Value) ![]const u8 {
-    const given = src.get(config, zig_key);
-    if (given != .string) {
+/// What a plan is made from: `ci/workflow.json` as the package writes it, `ci/preflight.lock.json`
+/// as preflight does (lock.zig), and the facts read beside them.
+pub const Inputs = struct {
+    config: src.Value,
+    lock: Lock = .{},
+    facts: Facts,
+};
+
+/// The package's Zig: a release preflight verifies.
+pub fn packageZig(a: std.mem.Allocator, facts: Facts) ![]const u8 {
+    const given = facts.zig orelse {
         problem = "build.zig.zon names no Zig: set .minimum_zig_version (bay builds with exactly it, and so do the hosted jobs)";
         return error.InvalidWorkflowConfig;
-    }
-    if (!verifiedRelease(given.string)) {
-        problem = try a.print("build.zig.zon names Zig {s}, which is no Zig release preflight verifies ({s})", .{ given.string, zig_version.supported });
+    };
+    if (!verifiedRelease(given)) {
+        problem = try a.print("build.zig.zon names Zig {s}, which is no Zig release preflight verifies ({s})", .{ given, zig_version.supported });
         return error.InvalidWorkflowConfig;
     }
-    return given.string;
+    return given;
 }
 
 /// `zig_version.releases` as versions, read as preflight compiles: a release that is no version
@@ -45,8 +63,8 @@ const verified_versions = versions: {
 /// `--fuzz` (lib/compiler/Maker/WebServer.zig), and panicked in some nights' campaigns of
 /// every 0.17.0 package (morse's, visor's); 0.17.1 frees them once. The suites, checks,
 /// compiles and links keep the package's Zig, which they prove.
-pub fn toolZig(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
-    const package = try packageZig(a, config);
+pub fn toolZig(a: std.mem.Allocator, facts: Facts) !?[]const u8 {
+    const package = try packageZig(a, facts);
     const own = std.SemanticVersion.parse(package) catch return null;
     var newest: ?std.SemanticVersion = null;
     var chosen: ?[]const u8 = null;
@@ -384,34 +402,26 @@ pub const max_fuzz_minutes = 10;
 /// last session are given and 10 to spare.
 pub const max_dispatched_fuzz_minutes = 330;
 
-/// Whether the package declares shakedown, whose fuzz tests its fuzz runs fuzz (`fuzzed`, which
-/// the planner adds from the build).
-fn declaresFuzzing(config: src.Value) !bool {
-    const fuzzed = src.get(config, "fuzzed");
-    if (fuzzed != .null_value and fuzzed != .boolean) return error.InvalidWorkflowConfig;
-    return fuzzed == .boolean and fuzzed.boolean;
-}
-
 /// Whether the package's nightly fuzzes, in the fuzz job and the hardened campaign alike: it
 /// declares shakedown and its `fuzz_minutes` are not 0. One that takes shakedown for its benchmarks
 /// alone says 0: its campaign has nothing to fuzz, and leaves no corpora for its job to keep.
-fn fuzzes(config: src.Value) !bool {
-    return try fuzzMinutes(config) > 0 and try declaresFuzzing(config);
+fn fuzzes(inputs: Inputs) !bool {
+    return try fuzzMinutes(inputs.config) > 0 and inputs.facts.fuzzed;
 }
 
 /// The fuzz job: the package's properties under the fuzzer for its minutes (`ci-fuzz`), where
 /// the build has the step, which it has when the package declares shakedown, and its minutes
 /// are not 0. The nightly tier runs it, and a dispatched fuzz run runs it alone. It shares no
 /// job: its corpora are its job's.
-fn fuzzJob(a: std.mem.Allocator, config: src.Value, tier: Tier) !?Job {
-    if (!try fuzzes(config)) return null;
+fn fuzzJob(a: std.mem.Allocator, inputs: Inputs, tier: Tier) !?Job {
+    if (!try fuzzes(inputs)) return null;
     return single(tier, .{
         .os = hosts[0],
         .name = "fuzz",
         .step = "ci-fuzz",
-        .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(config, "build_args"))}),
+        .args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(inputs.config, "build_args"))}),
         .setup = true,
-        .zig = try toolZig(a, config),
+        .zig = try toolZig(a, inputs.facts),
     });
 }
 
@@ -665,14 +675,14 @@ pub const advisory_ending = "non-blocking)";
 
 /// The jobs of `tier`, as the hosted caller's matrix, each as it runs, within the run's bounds
 /// (`bounded`).
-pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
-    try validate(a, config);
-    const package = try packageZig(a, config);
+pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
+    try validate(a, inputs);
+    const package = try packageZig(a, inputs.facts);
     var base: std.ArrayList(Job) = .empty;
     if (tier == .fuzz) {
-        if (try fuzzJob(a, config, tier)) |job| try base.append(a, job);
-    } else try tierJobs(a, config, tier, &base);
-    try addSuiteArgs(a, config, tier, base.items);
+        if (try fuzzJob(a, inputs, tier)) |job| try base.append(a, job);
+    } else try tierJobs(a, inputs, tier, &base);
+    try addSuiteArgs(a, inputs.config, tier, base.items);
     // The Linux legs fold into the fewest jobs their measured seconds fit in the tier's
     // (`legs_seconds`, in pairs where none are measured), and each link is a job of its own, as
     // the release tier runs and measures them, unless the package declares otherwise
@@ -680,13 +690,13 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
     // fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in release
     // 49907134409 and out of time in one nightly job (49907767939), and four Linux legs in one
     // job ran out of a nightly's twenty minutes cold in chronicle, cloak and bay.
-    const together = try linksInOneJob(a, config);
+    const together = try linksInOneJob(a, inputs.config);
     var jobs = base;
-    if (tier == .release or tier == .nightly) try releaseLegs(a, config, tier, &jobs);
+    if (tier == .release or tier == .nightly) try releaseLegs(a, inputs.lock, tier, &jobs);
     if (together.macos) try foldLinks(a, &jobs, "macOS");
     if (together.windows) try foldLinks(a, &jobs, "Windows");
-    try kindCpus(a, config, tier, jobs.items);
-    if (tier != .fuzz) try compiledApart(a, config, tier, &jobs);
+    try kindCpus(a, inputs, tier, jobs.items);
+    if (tier != .fuzz) try compiledApart(a, inputs, tier, &jobs);
     // Every job builds with the package's Zig, as bay builds it on the machine, or the release
     // it declares: a job naming none would take whatever the workflow fell back to.
     for (jobs.items) |*job| {
@@ -699,7 +709,7 @@ pub fn plan(a: std.mem.Allocator, config: src.Value, tier: Tier) ![]Job {
         }
     }
     // After the keys, which it leaves as they were: the store is cached apart from Zig's caches.
-    if (src.get(config, "git") != .null_value) for (jobs.items) |*job| {
+    if (src.get(inputs.config, "git") != .null_value) for (jobs.items) |*job| {
         if (job.machine != .none and job.replay != true) job.guest_git = true;
     };
     if (tier != .fuzz) bounded(a, tier, jobs.items) catch |err| {
@@ -792,7 +802,7 @@ fn replaysFolded(then: ?[]const Job.Folded) bool {
 /// system, at its own paths: each hosted runner of a kind has the same ones. Windows and Linux
 /// compile on their own runner. macOS compiles on Linux, for `macos_target` (`-Dtarget`, which
 /// its jobs take too), with both caches at one path, as POSIX paths are alike (consolidate-2's
-/// proof); only where its build links no framework (`sdk_targets`), as only a Mac has Apple's
+/// proof); only where its build links no framework (`Facts.sdk_targets`), as only a Mac has Apple's
 /// SDK, else on the Mac.
 ///
 /// Each suite job's build, and each step folded into it, for its runner kind's CPU (`kindCpu`,
@@ -801,12 +811,9 @@ fn replaysFolded(then: ?[]const Job.Folded) bool {
 /// job as the nightly does. A job of the package's own builds as it says, a target's suite for
 /// the target's CPU, a machine's for the machine's, and a Mac's compiled apart on Linux for the
 /// Mac's target (`compiledApart`).
-fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !void {
-    const apart = tier != .fuzz and try compileMinutes(a, config) != null;
-    const read = src.get(config, "sdk_targets");
-    const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
-        if (std.mem.eql(u8, target, macos_target)) break false;
-    } else true;
+fn kindCpus(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: []Job) !void {
+    const apart = tier != .fuzz and try compileMinutes(a, inputs.config) != null;
+    const mac_on_linux = !linksFramework(inputs.facts, macos_target);
     for (jobs) |*job| {
         if (job.declared or job.operation != .execute or job.target != null or job.machine != .none) continue;
         if (!compiledStep(job.step)) continue;
@@ -871,13 +878,10 @@ fn kindCpus(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job) !v
 /// boots them and replays its runs (`recording.zig`). It takes no runner kind's CPU: it builds
 /// for the machine's target. Its compile wave runs before its shards' as every compile's does,
 /// so it holds no more runners at once than the shards did, one job more in all.
-fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
-    const minutes = try compileMinutes(a, config);
-    const read = src.get(config, "sdk_targets");
-    const mac_on_linux = read == .array and for (try src.strings(a, read)) |target| {
-        if (std.mem.eql(u8, target, macos_target)) break false;
-    } else true;
-    const builds_first = src.get(config, "before_tests_step") == .string;
+fn compiledApart(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+    const minutes = try compileMinutes(a, inputs.config);
+    const mac_on_linux = !linksFramework(inputs.facts, macos_target);
+    const builds_first = src.get(inputs.config, "before_tests_step") == .string;
     var compiles: std.ArrayList(Job) = .empty;
     for (jobs.items) |*job| {
         if (job.declared or job.operation != .execute) continue;
@@ -909,7 +913,7 @@ fn compiledApart(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std
         for (job.then orelse &.{}) |leg| if (compiledStep(leg.step)) try whole.append(a, leg);
         var shared = false;
         for (whole.items, 0..) |suite, index| {
-            const pieces = try compileJobsOf(a, config, job.*, suite);
+            const pieces = try compileJobsOf(a, inputs.config, job.*, suite);
             shared = shared or pieces > 1;
             for (0..pieces) |piece| {
                 const share = if (pieces == 1) "" else try a.print(" {s}={d}/{d}", .{ compile_part_flag, piece + 1, pieces });
@@ -1087,8 +1091,8 @@ const release_legs = [_]struct { job: []const u8, label: []const u8 }{
 /// The seconds a job of `tier` gives its Linux legs, which run one after another: its minutes
 /// less what the job spends outside them (`jobOwnSeconds`). A release or nightly job of a
 /// package that measured no setup gives 855.
-pub fn legsBudget(config: src.Value, tier: Tier) u64 {
-    return workSeconds(tier, setupSeconds(config));
+pub fn legsBudget(lock: Lock, tier: Tier) u64 {
+    return workSeconds(tier, setupSeconds(lock));
 }
 
 /// The seconds a job of `tier` gives its work where its steps before its gate take `setup`.
@@ -1104,8 +1108,8 @@ pub fn workSeconds(tier: Tier, setup: u64) u64 {
 /// an options job from relic's job off the default branch, whose watchdog left 56 s, it let
 /// glint's four 285 to 300 s values into a ci job that met its watchdog 277 s into their build
 /// (scheduled ci 50780115901).
-pub fn jobOwnSeconds(config: src.Value) u64 {
-    return setupSeconds(config) + save_seconds + build_end_seconds;
+pub fn jobOwnSeconds(lock: Lock) u64 {
+    return setupSeconds(lock) + save_seconds + build_end_seconds;
 }
 
 /// A job's steps before its gate, as the package's cold jobs took them (`setup_seconds`, which
@@ -1113,8 +1117,8 @@ pub fn jobOwnSeconds(config: src.Value) u64 {
 /// build, and a compile's unpack. Where none is measured, 150: glint's options job 156706048833
 /// took 142 s cold (its Maker, Zig's products, its compile and its tools restored none), relic's
 /// nightly legs job 155693931323 96 s.
-pub fn setupSeconds(config: src.Value) u64 {
-    const given = src.integer(src.get(config, setup_key)) orelse return default_setup_seconds;
+pub fn setupSeconds(lock: Lock) u64 {
+    const given = src.integer(lock.size(setup_key)) orelse return default_setup_seconds;
     return @intCast(given); // safe: checkSetupSeconds holds it a whole number from 1
 }
 
@@ -1132,8 +1136,8 @@ const build_end_seconds = 15;
 pub const most_setup_seconds = 300;
 
 /// Refuses a `setup_seconds` that is not a whole number of seconds from 1 to 300.
-fn checkSetupSeconds(a: std.mem.Allocator, config: src.Value) !void {
-    const given = src.get(config, setup_key);
+fn checkSetupSeconds(a: std.mem.Allocator, lock: Lock) !void {
+    const given = lock.size(setup_key);
     if (given == .null_value) return;
     if (src.integer(given)) |seconds| if (seconds >= 1 and seconds <= most_setup_seconds) return;
     problem = try a.print("setup_seconds: a job's steps before its gate, as its cold jobs measured them (`preflight measured`), a whole number of seconds from 1 to {d}", .{most_setup_seconds});
@@ -1149,8 +1153,8 @@ fn legNamed(label: []const u8) ?usize {
 /// Refuses a `legs_seconds` that is not an object of the legs' measured seconds, by label
 /// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`), each a whole number from 1, or that
 /// names a leg past a job's budget alone, which no job holds.
-fn checkLegsSeconds(a: std.mem.Allocator, config: src.Value) !void {
-    const measured = src.get(config, "legs_seconds");
+fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
+    const measured = lock.size("legs_seconds");
     if (measured == .null_value) return;
     if (measured == .object) {
         // Every member a leg's whole seconds, or the loop breaks to the refusal.
@@ -1158,9 +1162,9 @@ fn checkLegsSeconds(a: std.mem.Allocator, config: src.Value) !void {
             const seconds = src.integer(member.value) orelse break;
             if (seconds < 1 or legNamed(member.key) == null) break;
         } else {
-            const most = legsBudget(config, .release);
+            const most = legsBudget(lock, .release);
             for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
-                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(config) });
+                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(lock) });
                 return error.LegPastEveryJob;
             };
             return;
@@ -1178,13 +1182,13 @@ fn checkLegsSeconds(a: std.mem.Allocator, config: src.Value) !void {
 /// three (677 s), its nightly two of its four (922). With none measured, two jobs of two,
 /// ReleaseSafe with hardened and ReleaseFast with coverage, the layout nine of the family's
 /// packages fit their nightly in. Fixed by the file, never tuned by a run.
-fn legGroups(a: std.mem.Allocator, config: src.Value, tier: Tier, present: []const usize) ![]const []const usize {
-    const measured = src.get(config, "legs_seconds");
+fn legGroups(a: std.mem.Allocator, lock: Lock, tier: Tier, present: []const usize) ![]const []const usize {
+    const measured = lock.size("legs_seconds");
     if (measured != .object) return &.{ &.{ 0, 2 }, &.{ 1, 3 } };
     const labels = try a.alloc([]const u8, present.len);
     for (labels, present) |*label, leg| label.* = release_legs[leg].label;
     const weights = try legWeights(a, labels, measured);
-    const budget = legsBudget(config, tier);
+    const budget = legsBudget(lock, tier);
     // Each leg alone fits (`checkLegsSeconds`), so as many jobs as legs always do.
     for (1..@max(1, present.len) + 1) |count| {
         const dealt = try dealLongestFirst(a, labels, weights, count);
@@ -1279,7 +1283,7 @@ pub const release_legs_name = "Linux release legs";
 /// failing if any did. A group of which the tier plans one leg keeps its job. A leg split into
 /// shards keeps its jobs, and is no leg the groups deal. A leg's job's own steps (`within`) go
 /// with the leg, after it.
-fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, jobs: *std.ArrayList(Job)) !void {
     var present: std.ArrayList(usize) = .empty;
     for (release_legs, 0..) |leg, index| for (jobs.items) |*job| {
         if (!planLeg(job.*, leg.job)) continue;
@@ -1287,7 +1291,7 @@ fn releaseLegs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: *std.A
         break try present.append(a, index);
     };
     var gone: std.ArrayList(usize) = .empty;
-    for (try legGroups(a, config, tier, present.items)) |group| {
+    for (try legGroups(a, lock, tier, present.items)) |group| {
         var held: std.ArrayList(usize) = .empty;
         var labels: std.ArrayList([]const u8) = .empty;
         for (group) |leg| for (jobs.items, 0..) |job, i| {
@@ -1467,22 +1471,20 @@ fn validNightlySuites(a: std.mem.Allocator, config: src.Value) !void {
 }
 
 /// The jobs of a tier that runs on its own account: ci, release or nightly.
-fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.ArrayList(Job)) !void {
-    const policy = family.of(src.get(config, family.key)) catch {
-        problem = family.refusal;
-        return error.UnknownPolicy;
-    };
-    // Under the family's policy the hardened profile is every package's (aegis's design §7):
-    // there is no opting out, and a package with nothing to fuzz says so in its build's
-    // profile. Without it a package runs the profile when it says `"hardened": true`.
-    const hardened = src.get(config, "hardened");
-    if (hardened != .null_value and hardened != .boolean) return error.InvalidHardenedProfile;
+fn tierJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayList(Job)) !void {
+    // Under the family's policy the hardened profile is every package's (aegis's design §7), and
+    // a package with nothing to fuzz says so in its build's profile. Without it a package runs
+    // the profile when it says `"hardened": true`.
+    const policy = inputs.facts.policy;
     const profiled = switch (policy) {
-        .family => if (hardened == .null_value or hardened.boolean) true else return error.InvalidHardenedProfile,
-        .adapt => hardened == .boolean and hardened.boolean,
+        .family => true,
+        .adapt => hardened: {
+            const given = src.get(inputs.config, "hardened");
+            break :hardened given == .boolean and given.boolean;
+        },
     };
     // The hardened runs, ThreadSanitizer's and the fuzz campaign among them, are Linux's.
-    if (profiled and !supports(config, host_names[0])) {
+    if (profiled and !supports(inputs.config, host_names[0])) {
         problem = if (policy == .family)
             "systems: the hardened profile, every package's under the family's policy, runs on x86_64 Linux, which `systems` leaves out"
         else
@@ -1491,15 +1493,15 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
     }
     switch (tier) {
         .ci => {
-            try ciJobs(a, config, out, .ci);
-            try ownTargetJobs(a, config, out, .ci);
+            try ciJobs(a, inputs, out, .ci);
+            try ownTargetJobs(a, inputs, out, .ci);
         },
         .release => {
-            try ciJobs(a, config, out, .release);
-            try releaseSuites(a, config, out, .release);
-            try linkJobs(a, config, out);
-            try checkSoleTargets(a, config, out);
-            if (profiled) try hardenedJobs(a, config, out, .release);
+            try ciJobs(a, inputs, out, .release);
+            try releaseSuites(a, inputs, out, .release);
+            try linkJobs(a, inputs, out);
+            try checkSoleTargets(a, inputs.config, out);
+            if (profiled) try hardenedJobs(a, inputs, out, .release);
         },
         .nightly => {
             // Each check lives in one tier. The nightly runs every suite the release tier runs
@@ -1511,25 +1513,25 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
             // run nothing, and are the release run's alone, before every release: run again
             // each night they took the runners its runtime checks need (relic's nightly asked
             // for 27 jobs of 19, its links and cross job among them).
-            try out.append(a, try lintJob(a, config, .nightly, .release));
-            try releaseSuites(a, config, out, .nightly);
-            if (profiled) try hardenedJobs(a, config, out, .release);
-            for (hosts[1..], host_names[1..]) |host, host_name| if (supports(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
-            for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
-            for (arm_hosts, arm_host_names) |host, host_name| if (supports(config, host_name)) try hostJobs(a, config, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
+            try out.append(a, try lintJob(a, inputs.config, .nightly, .release));
+            try releaseSuites(a, inputs, out, .nightly);
+            if (profiled) try hardenedJobs(a, inputs, out, .release);
+            for (hosts[1..], host_names[1..]) |host, host_name| if (supports(inputs.config, host_name)) try hostJobs(a, inputs, out, .nightly, host, host_name, &.{suiteMode(host, .release)});
+            for (hosts[1..], host_names[1..]) |host, host_name| if (inNightly(inputs.config, host_name)) try hostJobs(a, inputs, out, .nightly, host, host_name, &.{suiteMode(host, .ci)});
+            for (arm_hosts, arm_host_names) |host, host_name| if (supports(inputs.config, host_name)) try hostJobs(a, inputs, out, .nightly, host, host_name, &.{suiteMode(host, .nightly)});
             // The Intel Mac's suite, as the ARM runners': an extra runner's, in the nightly
             // tier, for the package that declares the system.
-            if (supports(config, intel_mac_name)) try hostJobs(a, config, out, .nightly, intel_mac_host, intel_mac_name, &.{suiteMode(intel_mac_host, .nightly)});
-            try ownTargetJobs(a, config, out, .nightly);
-            if (supports(config, emulated_host_name)) try emulatedJobs(a, config, out);
-            if (supports(config, freebsd_host_name)) try freebsdJobs(a, config, out);
-            if (profiled) try hardenedJobs(a, config, out, .nightly);
-            if (try fuzzJob(a, config, tier)) |job| try out.append(a, job);
-            if (supports(config, host_names[0])) try out.append(a, try coverageJob(a, config));
+            if (supports(inputs.config, intel_mac_name)) try hostJobs(a, inputs, out, .nightly, intel_mac_host, intel_mac_name, &.{suiteMode(intel_mac_host, .nightly)});
+            try ownTargetJobs(a, inputs, out, .nightly);
+            if (supports(inputs.config, emulated_host_name)) try emulatedJobs(a, inputs, out);
+            if (supports(inputs.config, freebsd_host_name)) try freebsdJobs(a, inputs, out);
+            if (profiled) try hardenedJobs(a, inputs, out, .nightly);
+            if (try fuzzJob(a, inputs, tier)) |job| try out.append(a, job);
+            if (supports(inputs.config, host_names[0])) try out.append(a, try coverageJob(a, inputs.config));
         },
         .fuzz => unreachable,
     }
-    try declaredJobs(a, config, tier, out);
+    try declaredJobs(a, inputs, tier, out);
 }
 
 /// The source checks, each host's suite in its mode for `tier` (`suiteMode`: Debug on every
@@ -1537,16 +1539,16 @@ fn tierJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.Array
 /// compile in each configuration: what every push and pull request runs, and what the release tier runs
 /// first, its source checks at the release bar, with the object compile of every configured
 /// target (`crossJobs`), the release tier's alone.
-fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
-    try out.append(a, try lintJob(a, config, tier, tier));
-    try out.append(a, try snippetsJob(a, config, tier));
+fn ciJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
+    try out.append(a, try lintJob(a, inputs.config, tier, tier));
+    try out.append(a, try snippetsJob(a, inputs.config, tier));
     for (hosts, host_names) |host, host_name| {
-        if (!supports(config, host_name)) continue;
-        if (tier == .ci and inNightly(config, host_name)) continue;
-        try hostJobs(a, config, out, tier, host, host_name, &.{suiteMode(host, tier)});
+        if (!supports(inputs.config, host_name)) continue;
+        if (tier == .ci and inNightly(inputs.config, host_name)) continue;
+        try hostJobs(a, inputs, out, tier, host, host_name, &.{suiteMode(host, tier)});
     }
-    try crossJobs(a, config, out, tier);
-    try configurationJobs(a, config, out, tier);
+    try crossJobs(a, inputs, out, tier);
+    try configurationJobs(a, inputs.config, out, tier);
     // The compile of each option value (`options`), of a package that lists any, as the lint
     // holds it to (`listsOptions`), runs in jobs of its own (`ci-options`), never beside a job's own
     // work, whose minutes count only that work: beside the Linux suite, glint's four values,
@@ -1555,9 +1557,8 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
     // (null), they compile in one; measured, in the fewest whose parts each fit the
     // tier's job (`optionsTier`), and a value past it alone compiles in the tiers it fits, the
     // tier's jobs told to leave it (`-Dci-options-tier`).
-    try checkOptionsSeconds(a, config);
-    if (!listsOptions(config)) return;
-    const deal = try optionsTier(a, config, tier);
+    if (!listsOptions(inputs.lock)) return;
+    const deal = try optionsTier(a, inputs.lock, tier);
     const leaving: []const u8 = if (deal.left.len > 0) try a.print(" -D{s}={t}", .{ options_tier_option, tier }) else "";
     if (deal.parts == 1) {
         try out.append(a, single(tier, .{
@@ -1580,8 +1581,8 @@ fn ciJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tie
 
 /// Whether the package lists option values (`options_seconds`), which the lint holds to every
 /// value its build declares (`unlistedOptions`): measured or not, they compile in jobs of their own.
-pub fn listsOptions(config: src.Value) bool {
-    const listed = src.get(config, "options_seconds");
+pub fn listsOptions(lock: Lock) bool {
+    const listed = lock.size("options_seconds");
     return listed == .object and listed.object.len != 0;
 }
 
@@ -1589,8 +1590,8 @@ pub fn listsOptions(config: src.Value) bool {
 /// declares (`optionValues`, `-D<name>=<value>`): each declared value it does not list, which a
 /// plan would compile in no job, and each it lists that the build no longer declares or a
 /// configuration gives, which no options job compiles. Null where it lists exactly them.
-pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, config: src.Value) !?[]const u8 {
-    const listed = src.get(config, "options_seconds");
+pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, lock: Lock) !?[]const u8 {
+    const listed = lock.size("options_seconds");
     var missing: std.ArrayList([]const u8) = .empty;
     for (values) |value| {
         const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
@@ -1606,12 +1607,12 @@ pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, config:
     if (missing.items.len == 0 and stale.items.len == 0) return null;
     var out: std.Io.Writer.Allocating = .init(a);
     if (missing.items.len != 0) {
-        try out.writer.print("options_seconds lists no entry for these option values the build declares, so no job would compile them: add each, its measured seconds or null until measured (`\"{s}\": null`):", .{missing.items[0]});
+        try out.writer.print("options_seconds lists no entry for these option values the build declares, so no job would compile them:", .{});
         for (missing.items) |name| try out.writer.print(" {s}", .{name});
     }
     if (stale.items.len != 0) {
         if (missing.items.len != 0) try out.writer.writeAll("; and ");
-        try out.writer.writeAll("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: remove");
+        try out.writer.writeAll("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles:");
         for (stale.items) |name| try out.writer.print(" {s}", .{name});
     }
     return out.written();
@@ -1655,8 +1656,8 @@ pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, conf
 /// The seconds a job of `tier` gives the compile of its option values: its minutes less what the
 /// job spends outside them (`jobOwnSeconds`). For a package that measured no setup, a ci job
 /// gives 255 s and a release job 855.
-pub fn optionsBudget(config: src.Value, tier: Tier) u64 {
-    return jobMinutes(tier) * 60 - jobOwnSeconds(config);
+pub fn optionsBudget(lock: Lock, tier: Tier) u64 {
+    return jobMinutes(tier) * 60 - jobOwnSeconds(lock);
 }
 
 /// How many values a hosted options job compiles at once: as the cross job's builds share a
@@ -1674,10 +1675,10 @@ pub const options_tiers = [_]Tier{ .ci, .release };
 /// as each job deals them (`optionPart`), and the values it leaves, `left` (`name=value`),
 /// each past that budget alone, which a tier with room compiles. With none measured, one part.
 /// Fixed by the file, never tuned by a run.
-pub fn optionsTier(a: std.mem.Allocator, config: src.Value, tier: Tier) !struct { parts: usize, left: []const []const u8 } {
-    const measured = src.get(config, "options_seconds");
+pub fn optionsTier(a: std.mem.Allocator, lock: Lock, tier: Tier) !struct { parts: usize, left: []const []const u8 } {
+    const measured = lock.size("options_seconds");
     if (measured != .object) return .{ .parts = 1, .left = &.{} };
-    const budget = optionsBudget(config, tier);
+    const budget = optionsBudget(lock, tier);
     var kept: std.ArrayList([]const u8) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
     for (measured.object) |member| {
@@ -1685,7 +1686,7 @@ pub fn optionsTier(a: std.mem.Allocator, config: src.Value, tier: Tier) !struct 
         const seconds: u64 = if (member.value == .null_value) 0 else @intCast(src.integer(member.value).?); // safe: checkOptionsSeconds holds each null or a whole number from 1
         try (if (seconds > budget) &left else &kept).append(a, member.key);
     }
-    const weights = try optionWeights(a, kept.items, config);
+    const weights = try optionWeights(a, kept.items, lock);
     // Each value alone fits, so as many parts as values always do.
     for (1..@max(1, kept.items.len) + 1) |count| {
         const dealt = try dealLongestFirst(a, kept.items, weights, count);
@@ -1714,8 +1715,8 @@ fn sideBySide(a: std.mem.Allocator, values: []const []const u8, weights: []const
 /// Each value's measured seconds (`options_seconds`, by `name=value`), a value with none the mean
 /// of those measured, so a new value lands in one part as any other does; with none measured,
 /// each weighs alike.
-fn optionWeights(a: std.mem.Allocator, values: []const []const u8, config: src.Value) ![]u64 {
-    const measured = src.get(config, "options_seconds");
+fn optionWeights(a: std.mem.Allocator, values: []const []const u8, lock: Lock) ![]u64 {
+    const measured = lock.size("options_seconds");
     const weights = try a.alloc(u64, values.len);
     var known: u64 = 0;
     var total: u64 = 0;
@@ -1764,8 +1765,8 @@ fn dealLongestFirst(a: std.mem.Allocator, values: []const []const u8, weights: [
 
 /// The values a planned options job of `tier` compiles of `values` (each `-Dname=value`): all but
 /// those its plan leaves (`optionsTier`'s `left`), each past the tier's budget alone.
-pub fn optionsOfTier(a: std.mem.Allocator, values: []const []const u8, config: src.Value, tier: Tier) ![]const []const u8 {
-    const left = (try optionsTier(a, config, tier)).left;
+pub fn optionsOfTier(a: std.mem.Allocator, values: []const []const u8, lock: Lock, tier: Tier) ![]const []const u8 {
+    const left = (try optionsTier(a, lock, tier)).left;
     var out: std.ArrayList([]const u8) = .empty;
     for (values) |value| {
         const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
@@ -1778,12 +1779,12 @@ pub fn optionsOfTier(a: std.mem.Allocator, values: []const []const u8, config: s
 
 /// What the plan says of the option values a tier leaves (`optionsTier`): each value, its seconds,
 /// the tiers that compile it and the budget it is past, one line each.
-pub fn optionsNotes(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
+pub fn optionsNotes(a: std.mem.Allocator, lock: Lock) ![]const []const u8 {
     var notes: std.ArrayList([]const u8) = .empty;
-    const ci = try optionsTier(a, config, .ci);
+    const ci = try optionsTier(a, lock, .ci);
     for (ci.left) |name| {
-        const seconds = src.integer(src.get(src.get(config, "options_seconds"), name)).?; // safe: a measured value
-        try notes.append(a, try a.print("options: {s} ({d} s) compiles in the release tier alone, past the {d} s a ci job gives its values", .{ name, seconds, optionsBudget(config, .ci) }));
+        const seconds = src.integer(src.get(lock.size("options_seconds"), name)).?; // safe: a measured value
+        try notes.append(a, try a.print("options: {s} ({d} s) compiles in the release tier alone, past the {d} s a ci job gives its values", .{ name, seconds, optionsBudget(lock, .ci) }));
     }
     return notes.items;
 }
@@ -1808,14 +1809,13 @@ pub const OptionsPart = struct {
 };
 
 /// The values (`optionValues`, each `-Dname=value`) that `part` compiles: each value in one part,
-/// dealt by its measured seconds (`options_seconds` in ci/workflow.json, by `name=value`), the
+/// dealt by its measured seconds (the lock's `options_seconds`, by `name=value`), the
 /// longest first, each to the part with the fewest seconds so far, the first of those on a tie,
 /// equal seconds taken by name. A value with no measured seconds weighs the mean of those
 /// measured, so a new value lands in one part as any other does; with none measured, each weighs
 /// alike. Fixed by the file, never tuned by a run: each job deals the same parts.
-pub fn optionPart(a: std.mem.Allocator, values: []const []const u8, config: src.Value, part: OptionsPart) ![]const []const u8 {
-    try checkOptionsSeconds(a, config);
-    const weights = try optionWeights(a, values, config);
+pub fn optionPart(a: std.mem.Allocator, values: []const []const u8, lock: Lock, part: OptionsPart) ![]const []const u8 {
+    const weights = try optionWeights(a, values, lock);
     const dealt = try dealLongestFirst(a, values, weights, part.count);
     // The part's values longest first, as its builds start side by side (`sideBySide`).
     const order = try a.alloc(usize, values.len);
@@ -1827,8 +1827,8 @@ pub fn optionPart(a: std.mem.Allocator, values: []const []const u8, config: src.
 }
 
 /// Refuses an `options_seconds` that is not an object of whole seconds from 1, each a value's.
-pub fn checkOptionsSeconds(a: std.mem.Allocator, config: src.Value) !void {
-    const measured = src.get(config, "options_seconds");
+fn checkOptionsSeconds(a: std.mem.Allocator, lock: Lock) !void {
+    const measured = lock.size("options_seconds");
     if (measured == .null_value) return;
     if (measured == .object) {
         // Every member a value's whole seconds, or the loop breaks to the refusal.
@@ -1840,9 +1840,9 @@ pub fn checkOptionsSeconds(a: std.mem.Allocator, config: src.Value) !void {
             if (seconds < 1) break;
         } else {
             // A value past every tier's budget alone compiles in no job: refused by name.
-            const most = optionsBudget(config, options_tiers[options_tiers.len - 1]);
+            const most = optionsBudget(lock, options_tiers[options_tiers.len - 1]);
             for (measured.object) |member| if (member.value != .null_value and @as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each null or a whole number from 1
-                problem = try a.print("options_seconds: {s} takes {d} s, past every tier's options job ({d} s, the release tier's {d} minutes less the {d} s the job spends outside its values): compile it faster, or give it a configuration of its own", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(config) });
+                problem = try a.print("options_seconds: {s} takes {d} s, past every tier's options job ({d} s, the release tier's {d} minutes less the {d} s the job spends outside its values): compile it faster, or give it a configuration of its own", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(lock) });
                 return error.OptionsPastEveryTier;
             };
             return;
@@ -1889,15 +1889,15 @@ test "each value of each boolean and enum option of the package's, less those a 
         .{ .name = "ci-lint", .kind = .flag },
         .{ .name = "optimize", .kind = .{ .choice = &.{ "Debug", "ReleaseSafe" } } },
     };
-    const none = try optionValues(a, &declared, try parseJson(a, "{}"));
+    const none = try optionValues(a, &declared, (try parseJson(a, "{}")).config);
     try std.testing.expectEqual(@as(usize, 5), none.len);
     for ([_][]const u8{ "-Dhttp=true", "-Dhttp=false", "-Dmode=fast", "-Dmode=small", "-Dmode=broken" }, none) |want, got| try std.testing.expectEqualStrings(want, got);
     // Every job's `build_args` compiles its value already.
-    const given = try optionValues(a, &declared, try parseJson(a, "{\"build_args\": [\"-Dhttp=false\"]}"));
+    const given = try optionValues(a, &declared, (try parseJson(a, "{\"build_args\": [\"-Dhttp=false\"]}")).config);
     try std.testing.expectEqual(@as(usize, 4), given.len);
     try std.testing.expectEqualStrings("-Dhttp=true", given[0]);
     try std.testing.expectEqualStrings("-Dmode=fast", given[1]);
-    const some = try optionValues(a, &declared, try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true}}, {\"name\": \"small\", \"options\": {\"http\": false, \"mode\": \"small\"}}]}"));
+    const some = try optionValues(a, &declared, (try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true}}, {\"name\": \"small\", \"options\": {\"http\": false, \"mode\": \"small\"}}]}")).config);
     try std.testing.expectEqual(@as(usize, 2), some.len);
     try std.testing.expectEqualStrings("-Dmode=fast", some[0]);
     try std.testing.expectEqualStrings("-Dmode=broken", some[1]);
@@ -1930,18 +1930,18 @@ test "listed option values compile in jobs of their own, measured or not, whatev
         "{\"options_seconds\":{\"x=true\":null},\"sdk_targets\":[],\"compile_timeout_minutes\":19}",
     };
     for (shapes) |shape| {
-        const config = try parseJson(a, shape);
+        const inputs = try parseJson(a, shape);
         // Each tier's plan stays within its limit on jobs (`plan` refuses one past it).
         for ([_]Tier{ .ci, .release, .nightly }) |tier| {
             var own: usize = 0;
-            for (try plan(a, config, tier)) |job| {
+            for (try plan(a, inputs, tier)) |job| {
                 try std.testing.expect(std.mem.find(u8, job.args, "-Dci-options=") == null);
                 if (!std.mem.eql(u8, job.name, "options")) continue;
                 own += 1;
                 try std.testing.expectEqualStrings("ci-options", job.step);
                 try std.testing.expectEqualStrings(hosts[0], job.os);
                 // A tier that leaves a value past its job tells its build so.
-                const leaves = (try optionsTier(a, config, tier)).left.len != 0;
+                const leaves = (try optionsTier(a, inputs.lock, tier)).left.len != 0;
                 try std.testing.expectEqualStrings(if (leaves) try a.print("-Dci-lint=false -Dci-bench-smoke=false -D{s}={t}", .{ options_tier_option, tier }) else "-Dci-lint=false -Dci-bench-smoke=false", job.args);
             }
             try std.testing.expectEqual(@as(usize, if (tier == .nightly) 0 else 1), own);
@@ -1959,15 +1959,15 @@ test "the lint holds options_seconds to the option values the build declares: ea
     defer arena.deinit();
     const a = arena.allocator();
     const declared: []const []const u8 = &.{ "-Dmode=fast", "-Dmode=small", "-Dhttp=false" };
-    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, declared, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=small\":null,\"http=false\":null}}")));
-    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, &.{}, try parseJson(a, "{}")));
-    // A new option's values, unlisted, each named, the first in the form to add.
-    const unlisted = (try unlistedOptions(a, declared, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40}}"))).?;
-    try std.testing.expect(std.mem.startsWith(u8, unlisted, "options_seconds lists no entry for these option values the build declares, so no job would compile them: add each, its measured seconds or null until measured (`\"mode=small\": null`): mode=small http=false"));
-    try std.testing.expect(std.mem.find(u8, (try unlistedOptions(a, declared, try parseJson(a, "{}"))).?, "mode=fast mode=small http=false") != null);
+    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, declared, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=small\":null,\"http=false\":null}}")).lock));
+    try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, &.{}, (try parseJson(a, "{}")).lock));
+    // A new option's values, unlisted, each named.
+    const unlisted = (try unlistedOptions(a, declared, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40}}")).lock)).?;
+    try std.testing.expect(std.mem.startsWith(u8, unlisted, "options_seconds lists no entry for these option values the build declares, so no job would compile them: mode=small http=false"));
+    try std.testing.expect(std.mem.find(u8, (try unlistedOptions(a, declared, (try parseJson(a, "{}")).lock)).?, "mode=fast mode=small http=false") != null);
     // One the build no longer declares, or a configuration gives (`optionValues` leaves it out).
-    const stale = (try unlistedOptions(a, &.{"-Dmode=fast"}, try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=gone\":12}}"))).?;
-    try std.testing.expectEqualStrings("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: remove mode=gone", stale);
+    const stale = (try unlistedOptions(a, &.{"-Dmode=fast"}, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=gone\":12}}")).lock)).?;
+    try std.testing.expectEqualStrings("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: mode=gone", stale);
 }
 
 /// The suites the release tier adds to the ci tier's, which the nightly runs too: the
@@ -1984,19 +1984,19 @@ test "the lint holds options_seconds to the option values the build declares: ea
 /// release tier's artifact checks are the release's: relic's release ReleaseFast suite took
 /// 16.8 of its 19 minutes, its benchmarks' compiles (regressions 4 min, rows 3) beside its
 /// 12-minute suite part on four cores.
-fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
+fn releaseSuites(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
     // Linux's ReleaseSafe and ReleaseFast suites, for a package that runs there.
-    if (!supports(config, host_names[0])) return;
-    for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, config, out, .release, host, host_name, &.{.safe});
+    if (!supports(inputs.config, host_names[0])) return;
+    for (hosts, host_names) |host, host_name| if (suiteMode(host, .release) != .safe) try hostJobs(a, inputs, out, .release, host, host_name, &.{.safe});
     const name = try a.print("test ({s}, {s})", .{ hosts[0], title(.fast) });
-    const own = try legSuiteArgs(a, config, host_names[0]);
+    const own = try legSuiteArgs(a, inputs.config, host_names[0]);
     const fast: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgsUnder(a, config, own), own }),
+        .args = try a.print("-Doptimize={t} -Dci-lint=false -Dci-bench-smoke={s}{s}{s}", .{ Mode.fast, if (tier == .nightly) "true" else "false", try buildArgsUnder(a, inputs.config, own), own }),
         .setup = true,
     };
-    try suiteJobs(a, config, out, .release, fast, name, host_names[0], .fast);
+    try suiteJobs(a, inputs, out, .release, fast, name, host_names[0], .fast);
 }
 
 /// The hardened profile's runs, each the suite as the Linux test jobs run it: the safety-on run
@@ -2004,21 +2004,21 @@ fn releaseSuites(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
 /// in the nightly tier. The fuzz campaign is a job of its own: its corpora are its job's. A
 /// package that declares no shakedown has no fuzz tests (`fuzzed`, as `fuzzJob` reads it), and
 /// no campaign: shakedown's own nightly ran one every night that found none to fuzz.
-fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
-    const args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(config, "build_args"))});
+fn hardenedJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
+    const args = try a.print("-Dci-lint=false -Dci-bench-smoke=false{s}", .{try buildArgs(a, src.get(inputs.config, "build_args"))});
     const base: Job = .{ .os = hosts[0], .name = "", .args = args, .setup = true };
     if (tier == .release) {
         var job = base;
         job.step = "hardened";
-        try suiteJobs(a, config, out, tier, job, "hardened", host_names[0], .debug);
+        try suiteJobs(a, inputs, out, tier, job, "hardened", host_names[0], .debug);
         return;
     }
     // The heavy runs are a tool's (`toolZig`); the release tier's safety-on run is the suite's.
     var tsan = base;
-    tsan.zig = try toolZig(a, config);
+    tsan.zig = try toolZig(a, inputs.facts);
     tsan.step = "hardened-tsan";
-    try suiteJobs(a, config, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
-    if (!try fuzzes(config)) return;
+    try suiteJobs(a, inputs, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
+    if (!try fuzzes(inputs)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
     var fuzz = tsan;
@@ -2030,8 +2030,8 @@ fn hardenedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job
 
 /// A suite's jobs, as many as `shards` gives its host and mode (`shardsOf`), each running its
 /// share (`PREFLIGHT_SHARD`) of `base`, each naming that entry (`Job.sharded`).
-fn suiteJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, base: Job, name: []const u8, host: []const u8, mode: Mode) !void {
-    const count = try shardsOf(a, config, host, mode);
+fn suiteJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier, base: Job, name: []const u8, host: []const u8, mode: Mode) !void {
+    const count = try shardsOf(a, inputs, host, mode);
     for (0..count) |i| {
         const shard = try shardName(a, i, count);
         var job = base;
@@ -2130,8 +2130,8 @@ pub fn report(a: std.mem.Allocator, tier: Tier, jobs: []const Job) ![]const u8 {
 /// `shards` splits a test step over that many jobs per host, as the hosts' own test jobs are
 /// split: each runs the share `PREFLIGHT_SHARD` names, by its tests' names. `timeout` is at
 /// most the minutes of each tier it runs in (its own, when shorter).
-fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.ArrayList(Job)) !void {
-    const declared = src.get(config, "jobs");
+fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayList(Job)) !void {
+    const declared = src.get(inputs.config, "jobs");
     if (declared == .null_value) return;
     if (declared != .array) return error.InvalidDeclaredJob;
     var names: std.ArrayList([]const u8) = .empty;
@@ -2160,7 +2160,7 @@ fn declaredJobs(a: std.mem.Allocator, config: src.Value, tier: Tier, out: *std.A
             return error.InvalidDeclaredJob;
         }
         const advisory = marked == .boolean and marked.boolean;
-        const zig = try declaredZig(a, name, src.get(entry, "zig"), try packageZig(a, config));
+        const zig = try declaredZig(a, name, src.get(entry, "zig"), try packageZig(a, inputs.facts));
         const within = try withinOf(a, entry, name, advisory or zig != null);
         var wanted = false;
         var tiers_named: std.ArrayList(Tier) = .empty;
@@ -2350,17 +2350,17 @@ fn configurationJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayLis
 }
 
 /// The test jobs of one host: each mode's suite, in the jobs `shards.<host>` gives it.
-fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier, host: []const u8, host_name: []const u8, modes: []const Mode) !void {
-    const own = try legSuiteArgs(a, config, host_name);
+fn hostJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier, host: []const u8, host_name: []const u8, modes: []const Mode) !void {
+    const own = try legSuiteArgs(a, inputs.config, host_name);
     for (modes) |mode| {
         const name = try a.print("test ({s}, {s})", .{ host, title(mode) });
         const base: Job = .{
             .os = host,
             .name = name,
-            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgsUnder(a, config, own), own }),
+            .args = try a.print("-Doptimize={t} -Dci-lint=false{s}{s}", .{ mode, try buildArgsUnder(a, inputs.config, own), own }),
             .setup = true,
         };
-        try suiteJobs(a, config, out, tier, base, name, host_name, mode);
+        try suiteJobs(a, inputs, out, tier, base, name, host_name, mode);
     }
 }
 
@@ -2370,26 +2370,27 @@ fn hostJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), t
 /// user-mode emulator's. Emulated, a suite takes several times as long as on a runner:
 /// `shards.riscv64` splits it, and it runs in ReleaseSafe, safety kept, where warp's and
 /// xenoglyph's Debug suites ran out at 16 to 18 minutes (nightly runs 46654453850, 46603428260).
-fn emulatedJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+fn emulatedJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     const name = "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)";
-    const own = try legSuiteArgs(a, config, emulated_host_name);
+    const own = try legSuiteArgs(a, inputs.config, emulated_host_name);
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}{s}", .{ try buildArgsUnder(a, config, own), own }),
+        .args = try a.print("-Doptimize=safe -Dci-lint=false -Dtarget=riscv64-linux-musl -Dci-vm{s}{s}", .{ try buildArgsUnder(a, inputs.config, own), own }),
         .setup = true,
         .machine = .riscv64,
     };
-    try suiteJobs(a, config, out, .nightly, base, name, emulated_host_name, .safe);
+    try suiteJobs(a, inputs, out, .nightly, base, name, emulated_host_name, .safe);
 }
 
 /// The jobs a host's suite in `mode` runs in: `shards.<host>`, a count for every mode, or the
-/// counts by mode's name (`{"Debug": 2}`), one job for a mode it leaves out; one where the
-/// package says none. A mode's suite takes its own time (warp's Windows Debug 411 s, its
+/// counts by mode's name (`{"Debug": 2}`), one job for a mode it leaves out: what the package
+/// chose in `ci/workflow.json`, or else what was measured (the lock's), or one. A mode's suite takes its own time (warp's Windows Debug 411 s, its
 /// ReleaseSafe 188 s), so its jobs are its own. The cross job's builds have no one mode
 /// (`mode` null): its count is a number.
-pub fn shardsOf(a: std.mem.Allocator, config: src.Value, host: []const u8, mode: ?Mode) !usize {
-    return countOf(a, config, "shards", host, mode);
+pub fn shardsOf(a: std.mem.Allocator, inputs: Inputs, host: []const u8, mode: ?Mode) !usize {
+    const chosen = src.get(src.get(inputs.config, "shards"), host) != .null_value;
+    return countOf(a, if (chosen) inputs.config else inputs.lock.measured, "shards", host, mode);
 }
 
 /// A count `field` gives a host and mode, as `shards` does (`shardsOf`): one for every mode, or
@@ -2424,17 +2425,17 @@ fn countOf(a: std.mem.Allocator, config: src.Value, comptime section: []const u8
 /// runner and run on FreeBSD's own kernel under KVM (`-Dci-vm`), so that what a package
 /// claims of FreeBSD (kqueue, its sockets and kernel TLS) has a kernel's evidence, not a
 /// cross-compile's.
-fn freebsdJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+fn freebsdJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     const name = "test (x86_64-freebsd on its kernel under KVM, Debug)";
-    const own = try legSuiteArgs(a, config, freebsd_host_name);
+    const own = try legSuiteArgs(a, inputs.config, freebsd_host_name);
     const base: Job = .{
         .os = hosts[0],
         .name = name,
-        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}{s}", .{ try buildArgsUnder(a, config, own), own }),
+        .args = try a.print("-Doptimize=debug -Dci-lint=false -Dtarget=x86_64-freebsd -Dci-vm{s}{s}", .{ try buildArgsUnder(a, inputs.config, own), own }),
         .setup = true,
         .machine = .freebsd,
     };
-    try suiteJobs(a, config, out, .nightly, base, name, freebsd_host_name, .debug);
+    try suiteJobs(a, inputs, out, .nightly, base, name, freebsd_host_name, .debug);
 }
 
 /// The hosted runners by the system and architecture each one is, and its `shards` key.
@@ -2559,20 +2560,20 @@ test "a hosted runner's label names its system and CPU, so an x86_64 runner is n
 /// release: its suites are that system's, Debug in the ci tier (the nightly's where the runner's
 /// own is, `nightly_suites`) and ReleaseSafe in the nightly. The Debug suite's first job then links
 /// the target's benchmarks and helpers, its tests' objects made already.
-fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
-    const targets = try src.items(src.get(config, "targets"));
+fn ownTargetJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
+    const targets = try src.items(src.get(inputs.config, "targets"));
     for (targets, 0..) |target, index| {
         const runner = (try ownRunner(target)) orelse continue;
         // A target of a system the package does not run on is compiled (the cross job), not run.
-        if (!supports(config, runner.name)) continue;
+        if (!supports(inputs.config, runner.name)) continue;
         const sole = builtOn(target) != null;
-        const late = inNightly(config, runner.name);
+        const late = inNightly(inputs.config, runner.name);
         for ([_]Mode{ .debug, .safe }) |mode| {
             const planned: Tier = if (mode == .debug and sole and !late) .ci else .nightly;
             if (planned != tier or (mode == .safe and !sole)) continue;
             var options: std.Io.Writer.Allocating = .init(a);
             defer options.deinit();
-            for (try crossOptions(a, config, target)) |arg| try options.writer.print(" {s}", .{arg});
+            for (try crossOptions(a, inputs.config, target)) |arg| try options.writer.print(" {s}", .{arg});
             const suite = try a.print("test ({s} on {s}, {s})", .{ try targetLabel(a, targets, index), runner.host, title(mode) });
             const base: Job = .{
                 .os = runner.host,
@@ -2582,7 +2583,7 @@ fn ownTargetJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Jo
                 .target = try targetName(target),
             };
             const first = out.items.len;
-            try suiteJobs(a, config, out, tier, base, suite, runner.name, mode);
+            try suiteJobs(a, inputs, out, tier, base, suite, runner.name, mode);
             if (sole and mode == .debug) out.items[first].then = try std.mem.concat(a, Job.Folded, &.{ out.items[first].then orelse &.{}, &.{.{ .directory = "", .step = "ci-link", .args = base.args, .setup = false }} });
         }
     }
@@ -2794,14 +2795,14 @@ pub fn labelledTarget(a: std.mem.Allocator, targets: []const src.Value, label: [
 /// warp's nine targets, one built to objects, outran one job's 17 minutes (release run
 /// 47725080938), and dealt by their count of builds the job with that build outran them again
 /// (47731935188).
-fn crossJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job), tier: Tier) !void {
-    const all = try src.items(src.get(config, "targets"));
+fn crossJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
+    const all = try src.items(src.get(inputs.config, "targets"));
     if (tier != .release or all.len == 0) return;
     // The targets Linux builds: one that a single system does is checked there (`checkSoleTargets`).
     var crossed: usize = 0;
     for (all) |target| crossed += @intFromBool(builtOn(target) == null);
     if (crossed == 0) return;
-    const count = try shardsOf(a, config, cross_name, null);
+    const count = try shardsOf(a, inputs, cross_name, null);
     if (count > crossed) {
         problem = try a.print("shards.cross: {d} jobs for {d} targets; each job takes a target's builds whole", .{ count, crossed });
         return error.InvalidShardCount;
@@ -2921,7 +2922,7 @@ pub fn crossShares(cores: u32, memory: ?u64, builds: usize) struct { at_once: u3
 /// the macOS and Windows targets, which `zig build check` compiles on any host; one that a single
 /// system builds (`builtOn`) it leaves out on another.
 pub fn fastTargets(a: std.mem.Allocator, config: src.Value) ![]src.Value {
-    try validate(a, config);
+    try validateConfig(a, config);
     var targets: std.ArrayList(src.Value) = .empty;
     try targets.appendSlice(a, try src.items(src.get(config, "targets")));
     for ([_][]const u8{ "aarch64-macos", "x86_64-windows-gnu" }) |native| {
@@ -2934,14 +2935,64 @@ pub fn fastTargets(a: std.mem.Allocator, config: src.Value) ![]src.Value {
     return targets.items;
 }
 
-fn validate(a: std.mem.Allocator, config: src.Value) !void {
+/// Refuses what a plan is not made from: a configuration that says what the file does not hold or
+/// a fact decides, and settings the facts make no use of.
+fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
+    try validateConfig(a, inputs.config);
+    try checkLock(a, inputs.lock);
+    const hardened = src.get(inputs.config, "hardened");
+    if (hardened != .null_value and inputs.facts.policy == .family) {
+        problem = "hardened: every package's under `\"policy\": \"family\"` (ci/preflight.json), so it is not set here; drop it";
+        return error.InvalidHardenedProfile;
+    }
+    if (hardened != .null_value and hardened != .boolean) {
+        problem = "hardened: true where the package runs the hardened profile, false or left out where it does not";
+        return error.InvalidHardenedProfile;
+    }
+    if (!supports(inputs.config, host_names[0]) and try fuzzes(inputs)) {
+        problem = "systems: the fuzz job runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or set `fuzz_minutes` to 0";
+        return error.InvalidSystems;
+    }
+}
+
+/// Refuses a lock whose sizes no plan can be made by: `setup_seconds`, `legs_seconds`,
+/// `options_seconds` or `shards` of another form than `preflight measured` writes, or a leg or
+/// option value past every job alone.
+pub fn checkLock(a: std.mem.Allocator, lock: Lock) !void {
+    try checkSetupSeconds(a, lock);
+    try checkLegsSeconds(a, lock);
+    try checkOptionsSeconds(a, lock);
+    try checkShards(a, lock.measured);
+}
+
+/// Refuses a `shards` of `given`, `ci/workflow.json` or a lock's sizes, that is not a count, or the
+/// counts by mode, for each host it names.
+fn checkShards(a: std.mem.Allocator, given: src.Value) !void {
+    const shards = src.get(given, "shards");
+    if (shards != .null_value and shards != .object) return error.InvalidShardCount;
+    for (shard_hosts) |host| {
+        if (std.mem.eql(u8, host, cross_name)) {
+            _ = try countOf(a, given, "shards", host, null);
+        } else for (std.enums.values(Mode)) |mode| {
+            _ = try countOf(a, given, "shards", host, mode);
+        }
+    }
+    if (shards == .object) for (shards.object) |member| {
+        const host = member.key;
+        for (shard_hosts) |known| {
+            if (std.mem.eql(u8, known, host)) break;
+        } else {
+            problem = try a.print("shards: `{s}` is no host", .{host});
+            return error.InvalidShardCount;
+        }
+    };
+}
+
+/// Refuses a `ci/workflow.json` that holds a key it does not, or a setting that says nothing it can.
+fn validateConfig(a: std.mem.Allocator, config: src.Value) !void {
     if (config != .object) return error.InvalidWorkflowConfig;
     _ = heldgit.parse(config) catch |err| {
         problem = heldgit.problem;
-        return err;
-    };
-    _ = heldtoolchain.parse(a, config) catch |err| {
-        if (err == error.InvalidHeldToolchain) problem = heldtoolchain.problem;
         return err;
     };
     for (config.object) |member| {
@@ -2955,8 +3006,6 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     }
     _ = try fuzzMinutes(config);
     _ = try compileMinutes(a, config);
-    try checkSetupSeconds(a, config);
-    try checkLegsSeconds(a, config);
     _ = try linksInOneJob(a, config);
     _ = try publishesPages(config);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
@@ -2973,24 +3022,7 @@ fn validate(a: std.mem.Allocator, config: src.Value) !void {
     _ = try validatedArgs(a, src.get(config, "build_args"));
     try validSuiteArgs(a, config);
     try validNightlySuites(a, config);
-    const shards = src.get(config, "shards");
-    if (shards != .null_value and shards != .object) return error.InvalidShardCount;
-    for (shard_hosts) |host| {
-        if (std.mem.eql(u8, host, cross_name)) {
-            _ = try shardsOf(a, config, host, null);
-        } else for (std.enums.values(Mode)) |mode| {
-            _ = try shardsOf(a, config, host, mode);
-        }
-    }
-    if (shards == .object) for (shards.object) |member| {
-        const host = member.key;
-        for (shard_hosts) |known| {
-            if (std.mem.eql(u8, known, host)) break;
-        } else {
-            problem = try a.print("shards: `{s}` is no host", .{host});
-            return error.InvalidShardCount;
-        }
-    };
+    try checkShards(a, config);
     // The compile jobs of a runner's suite, by its host and mode, as its shards.
     const compile_jobs = src.get(config, "compile_jobs");
     if (compile_jobs != .null_value) {
@@ -3056,15 +3088,6 @@ fn validSystems(a: std.mem.Allocator, config: src.Value) !void {
         problem = try a.print("nightly_suites: `{s}` is a system `systems` leaves out, which no job runs; drop it", .{named.string});
         return error.InvalidSystems;
     };
-    if (supports(config, host_names[0])) return;
-    if (src.get(config, "legs_seconds") != .null_value) {
-        problem = "legs_seconds: the Linux release legs' seconds, and `systems` leaves out x86_64-linux, which runs them; drop it";
-        return error.InvalidSystems;
-    }
-    if (try fuzzes(config)) {
-        problem = "systems: the fuzz job runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or set `fuzz_minutes` to 0";
-        return error.InvalidSystems;
-    }
 }
 
 /// The systems' names, for a message: "x86_64-linux, ... or x86_64-macos".
@@ -3083,25 +3106,25 @@ fn knownSystems(a: std.mem.Allocator) ![]const u8 {
 /// on Linux, all of them in one job (`other_links_name`), so that a package's plan holds one
 /// more job however many it declares. The cross job names those Zig ships no libc for
 /// (`unlinked`).
-fn linkJobs(a: std.mem.Allocator, config: src.Value, out: *std.ArrayList(Job)) !void {
+fn linkJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     var windows: std.ArrayList([]const u8) = .empty;
     var macos: std.ArrayList([]const u8) = .empty;
     var others: std.ArrayList([]const u8) = .empty;
     var framework = false;
-    const targets = try src.items(src.get(config, "targets"));
+    const targets = try src.items(src.get(inputs.config, "targets"));
     for (targets, 0..) |target, index| {
         // One system's alone is linked there (`checkSoleTargets`).
         if (builtOn(target) != null) continue;
         const name = try targetName(target);
-        _ = try crossOptions(a, config, target);
+        _ = try crossOptions(a, inputs.config, target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         switch (query.os_tag orelse return error.InvalidCrossTarget) {
             .macos => {
-                framework = framework or try linksFramework(a, config, name);
+                framework = framework or linksFramework(inputs.facts, name);
                 try macos.append(a, try targetLabel(a, targets, index));
             },
             .windows => try windows.append(a, try targetLabel(a, targets, index)),
-            else => if (!try suiteLinks(config, target) and try shipsLibc(target)) try others.append(a, try targetLabel(a, targets, index)),
+            else => if (!try suiteLinks(inputs.config, target) and try shipsLibc(target)) try others.append(a, try targetLabel(a, targets, index)),
         }
     }
     try linkEach(a, out, hosts[2], "SDK link (Windows)", windows.items);
@@ -3177,13 +3200,9 @@ fn linkEach(a: std.mem.Allocator, out: *std.ArrayList(Job), host: []const u8, na
     }));
 }
 
-/// Whether the build for the macOS target `name` links a framework, as `sdk_targets` says.
-/// A configuration that does not say, one not read with its build, keeps the link on a Mac.
-fn linksFramework(a: std.mem.Allocator, config: src.Value, name: []const u8) !bool {
-    const listed = src.get(config, "sdk_targets");
-    if (listed == .null_value) return true;
-    if (listed != .array) return error.InvalidSdkTargets;
-    for (try src.strings(a, listed)) |target| if (std.mem.eql(u8, target, name)) return true;
+/// Whether the build for the macOS target `name` links a framework (`Facts.sdk_targets`).
+fn linksFramework(facts: Facts, name: []const u8) bool {
+    for (facts.sdk_targets) |target| if (std.mem.eql(u8, target, name)) return true;
     return false;
 }
 
@@ -3245,12 +3264,33 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
     return args.toOwnedSlice(a);
 }
 
-/// A configuration as `workflow.configuration` reads it: the file, and the package's Zig its
-/// manifest names (the oldest verified release here, unless the test names one).
-fn parseJson(a: std.mem.Allocator, text: []const u8) !src.Value {
-    const config = try src.parseValue(a, text);
-    if (config != .object or src.get(config, zig_key) != .null_value) return config;
-    return src.with(a, config, zig_key, .{ .string = zig_version.releases[0] });
+/// The inputs of a plan as one JSON object, for the tests: its `policy`, `zig`, `fuzzed` and
+/// `sdk_targets` are the facts (`Facts`), its `setup_seconds`, `legs_seconds` and
+/// `options_seconds` the lock's sizes, and the rest is `ci/workflow.json`. A test that names no
+/// Zig has the oldest verified release, and one that names no `sdk_targets` a build that links a
+/// framework for every macOS target.
+pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
+    const given = try src.parseValue(a, text);
+    var inputs: Inputs = .{ .config = given, .facts = .{ .policy = .adapt, .zig = zig_version.releases[0], .fuzzed = false, .sdk_targets = &.{} } };
+    if (given != .object) return inputs;
+    inputs.facts.policy = try family.of(src.get(given, family.key));
+    if (src.get(given, "zig") != .null_value) inputs.facts.zig = try src.string(src.get(given, "zig"), "");
+    inputs.facts.fuzzed = src.get(given, "fuzzed") == .boolean and src.get(given, "fuzzed").boolean;
+    if (src.get(given, "sdk_targets") != .null_value) {
+        inputs.facts.sdk_targets = try src.strings(a, src.get(given, "sdk_targets"));
+    } else {
+        var linking: std.ArrayList([]const u8) = .empty;
+        try linking.append(a, macos_target);
+        const targets = src.get(given, "targets");
+        if (targets == .array) for (targets.array) |target| try linking.append(a, targetName(target) catch continue);
+        inputs.facts.sdk_targets = linking.items;
+    }
+    for ([_][]const u8{ setup_key, "legs_seconds", "options_seconds" }) |size| {
+        inputs.lock = try inputs.lock.with(a, size, src.get(given, size));
+        inputs.config = try src.without(a, inputs.config, size);
+    }
+    for ([_][]const u8{ family.key, "zig", "fuzzed", "sdk_targets" }) |fact| inputs.config = try src.without(a, inputs.config, fact);
+    return inputs;
 }
 
 /// A job's name without its shard.
@@ -3327,7 +3367,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     try eight.appendSlice(a, "}}");
     const even = try parseJson(a, eight.items);
     for ([_]Tier{ .ci, .release }, [_]usize{ 2, 1 }) |tier, parts| {
-        try std.testing.expectEqual(parts, (try optionsTier(a, even, tier)).parts);
+        try std.testing.expectEqual(parts, (try optionsTier(a, even.lock, tier)).parts);
         var found: usize = 0;
         for (try plan(a, even, tier)) |job| {
             if (!std.mem.startsWith(u8, job.name, "options")) continue;
@@ -3344,19 +3384,19 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         }
         try std.testing.expectEqual(parts, found);
     }
-    try std.testing.expectEqual(@as(usize, 0), (try optionsNotes(a, even)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try optionsNotes(a, even.lock)).len);
     // relic's six values, each its seconds side by side (ci 50293610370): the four longest are
     // past ci's 255 alone, and ci compiles the other two in one job, which tells its build to
     // leave the four; the release tier compiles all six in one, 437 s.
     const relic = try parseJson(a,
         \\{"sdk_targets":[],"compile_timeout_minutes":19,"options_seconds":{"ref-formats=files":433,"large-objects=false":436,"ref-formats=reftable":389,"large-objects=true":389,"ref-formats=whole":47,"ref-formats=both":48}}
     );
-    const ci = try optionsTier(a, relic, .ci);
+    const ci = try optionsTier(a, relic.lock, .ci);
     try std.testing.expectEqual(@as(usize, 1), ci.parts);
     try std.testing.expectEqual(@as(usize, 4), ci.left.len);
     try std.testing.expectEqualStrings("ref-formats=files", ci.left[0]);
     try std.testing.expectEqualStrings("large-objects=false", ci.left[1]);
-    const release = try optionsTier(a, relic, .release);
+    const release = try optionsTier(a, relic.lock, .release);
     try std.testing.expectEqual(@as(usize, 1), release.parts);
     try std.testing.expectEqual(@as(usize, 0), release.left.len);
     for ([_]Tier{ .ci, .release }) |tier| {
@@ -3369,18 +3409,18 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         try std.testing.expectEqual(@as(usize, 1), found);
     }
     const values: []const []const u8 = &.{ "-Dref-formats=files", "-Dref-formats=reftable", "-Dref-formats=whole", "-Dref-formats=both", "-Dlarge-objects=true", "-Dlarge-objects=false" };
-    const in_ci = try optionsOfTier(a, values, relic, .ci);
+    const in_ci = try optionsOfTier(a, values, relic.lock, .ci);
     try std.testing.expectEqual(@as(usize, 2), in_ci.len);
     for (in_ci) |value| try std.testing.expect(std.mem.eql(u8, value, "-Dref-formats=whole") or std.mem.eql(u8, value, "-Dref-formats=both"));
-    try std.testing.expectEqual(values.len, (try optionsOfTier(a, values, relic, .release)).len);
-    const notes = try optionsNotes(a, relic);
+    try std.testing.expectEqual(values.len, (try optionsOfTier(a, values, relic.lock, .release)).len);
+    const notes = try optionsNotes(a, relic.lock);
     try std.testing.expectEqual(@as(usize, 4), notes.len);
     try std.testing.expectEqualStrings("options: large-objects=false (436 s) compiles in the release tier alone, past the 255 s a ci job gives its values", notes[1]);
     // Each part of two: the longest first, each to the part with fewer seconds, equal seconds by
     // name, 436 + 389 + 47 = 872 against 433 + 389 + 48 = 870; each part longest first, as its
     // builds start side by side.
-    const first = try optionPart(a, values, relic, .{ .index = 1, .count = 2 });
-    const second = try optionPart(a, values, relic, .{ .index = 2, .count = 2 });
+    const first = try optionPart(a, values, relic.lock, .{ .index = 1, .count = 2 });
+    const second = try optionPart(a, values, relic.lock, .{ .index = 2, .count = 2 });
     try std.testing.expectEqual(@as(usize, 3), first.len);
     try std.testing.expectEqualStrings("-Dlarge-objects=false", first[0]);
     try std.testing.expectEqualStrings("-Dref-formats=reftable", first[1]);
@@ -3393,7 +3433,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     const grown = try std.mem.concat(a, []const u8, &.{ values, &.{"-Dnew=true"} });
     var holding: usize = 0;
     for (1..3) |index| {
-        const part = try optionPart(a, grown, relic, .{ .index = index, .count = 2 });
+        const part = try optionPart(a, grown, relic.lock, .{ .index = index, .count = 2 });
         for (part) |value| if (std.mem.eql(u8, value, "-Dnew=true")) {
             holding += 1;
         };
@@ -3401,11 +3441,11 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     try std.testing.expectEqual(@as(usize, 1), holding);
     // One part of one is every value; with none measured, each part as many as the others, and
     // each tier one part that leaves none.
-    try std.testing.expectEqual(values.len, (try optionPart(a, values, relic, .{ .index = 1, .count = 1 })).len);
+    try std.testing.expectEqual(values.len, (try optionPart(a, values, relic.lock, .{ .index = 1, .count = 1 })).len);
     const unmeasured = try parseJson(a, "{}");
-    for (1..4) |index| try std.testing.expectEqual(@as(usize, 2), (try optionPart(a, values, unmeasured, .{ .index = index, .count = 3 })).len);
+    for (1..4) |index| try std.testing.expectEqual(@as(usize, 2), (try optionPart(a, values, unmeasured.lock, .{ .index = index, .count = 3 })).len);
     for ([_]Tier{ .ci, .release }) |tier| {
-        const deal = try optionsTier(a, unmeasured, tier);
+        const deal = try optionsTier(a, unmeasured.lock, tier);
         try std.testing.expectEqual(@as(usize, 1), deal.parts);
         try std.testing.expectEqual(@as(usize, 0), deal.left.len);
     }
@@ -3421,8 +3461,24 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     const glint = try parseJson(a,
         \\{"sdk_targets":[],"options_seconds":{"soundness-optimize=debug":300,"soundness-optimize=fast":290,"soundness-optimize=safe":285,"soundness-optimize=small":285,"unit-safe=false":19,"unit-shared=false":16,"unit-proof=true":13,"unit-safe=true":1,"unit-shared=true":1,"unit-proof=false":1}}
     );
-    try std.testing.expectEqual(@as(usize, 4), (try optionsTier(a, glint, .ci)).left.len);
-    try std.testing.expectEqual(@as(usize, 0), (try optionsTier(a, glint, .release)).left.len);
+    try std.testing.expectEqual(@as(usize, 4), (try optionsTier(a, glint.lock, .ci)).left.len);
+    try std.testing.expectEqual(@as(usize, 0), (try optionsTier(a, glint.lock, .release)).left.len);
+}
+
+test "a count chosen in ci/workflow.json is the plan's, and one measured is where none is chosen" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var inputs = try parseJson(a, "{\"shards\":{\"linux\":2}}");
+    inputs.lock = try inputs.lock.with(a, "shards", try src.parseValue(a, "{\"linux\":3,\"windows\":{\"ReleaseSafe\":2}}"));
+    try std.testing.expectEqual(2, try shardsOf(a, inputs, "linux", .debug));
+    try std.testing.expectEqual(2, try shardsOf(a, inputs, "windows", .safe));
+    try std.testing.expectEqual(1, try shardsOf(a, inputs, "windows", .debug));
+    try std.testing.expectEqual(1, try shardsOf(a, inputs, "macos", .safe));
+    try std.testing.expectEqual(2, jobsNamed(try plan(a, inputs, .nightly), "test (windows-latest, ReleaseSafe)"));
+    // The lock's are held to the same form.
+    inputs.lock = try inputs.lock.with(a, "shards", try src.parseValue(a, "{\"solaris\":2}"));
+    try std.testing.expectError(error.InvalidShardCount, plan(a, inputs, .ci));
 }
 
 /// How many of `jobs` are named `name` less their shard.
@@ -3436,27 +3492,27 @@ test "every job of a tier ends within its minutes: ten in ci, twenty in release 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"policy\":\"family\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"configurations\":[{\"name\":\"plain\"}],\"jobs\":[{\"name\":\"own\",\"step\":\"own\",\"tiers\":[\"ci\",\"release\",\"nightly\"]}]}");
+    const inputs = try parseJson(a, "{\"policy\":\"family\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"configurations\":[{\"name\":\"plain\"}],\"jobs\":[{\"name\":\"own\",\"step\":\"own\",\"tiers\":[\"ci\",\"release\",\"nightly\"]}]}");
     for ([_]Tier{ .ci, .release, .nightly, .fuzz }) |tier| {
-        for (try plan(a, config, tier)) |job| try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
+        for (try plan(a, inputs, tier)) |job| try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
     }
     try std.testing.expectEqual(@as(usize, 10), jobMinutes(.ci));
     try std.testing.expectEqual(@as(usize, 20), jobMinutes(.release));
     try std.testing.expectEqual(@as(usize, 20), jobMinutes(.nightly));
     // No job passes a test timeout: the watchdog bounds each test.
-    for (try plan(a, config, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
+    for (try plan(a, inputs, .release)) |job| try std.testing.expect(std.mem.find(u8, job.args, "test-timeout") == null);
 }
 
 test "each tier runs the lint's two halves once each, at its bar: the source half in the source checks, the types half after the snippets, or in the nightly after the source checks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"build_args\":[\"-Dx=1\"]}");
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"build_args\":[\"-Dx=1\"]}");
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         const bar = if (tier == .ci) "" else " -Dci-release";
         var sources: usize = 0;
         var types: usize = 0;
-        for (try plan(a, config, tier)) |job| {
+        for (try plan(a, inputs, tier)) |job| {
             if (std.mem.eql(u8, job.step, "lint")) {
                 sources += 1;
                 try std.testing.expectEqualStrings("source checks", job.name);
@@ -3479,8 +3535,8 @@ test "the ci tier is the source checks, the suite in Debug on every host, the co
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"hardened\":true,\"fuzzed\":true,\"configurations\":[{\"name\":\"plain\"}]}");
-    const jobs = try plan(a, config, .ci);
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"],\"hardened\":true,\"fuzzed\":true,\"configurations\":[{\"name\":\"plain\"}]}");
+    const jobs = try plan(a, inputs, .ci);
     try expectNames(a, jobs, &.{ "source checks", "documented snippets", "test (ubuntu-latest, Debug)", "test (macos-latest, Debug)", "test (windows-latest, Debug)", "check (plain)" });
     for (jobs) |job| {
         if (std.mem.startsWith(u8, job.name, "test (")) {
@@ -3499,7 +3555,7 @@ test "the ci tier is the source checks, the suite in Debug on every host, the co
     }
     for (jobs, 0..) |x, i| for (jobs[i + 1 ..]) |y| try std.testing.expect(!std.mem.eql(u8, x.cache_key, y.cache_key));
     // The ci tier's Linux Debug and the release tier's are one suite, as one job runs it.
-    for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, Debug)")) {
+    for (try plan(a, inputs, .release)) |job| if (std.mem.eql(u8, baseName(job.name), "test (ubuntu-latest, Debug)")) {
         try std.testing.expectEqualStrings(jobs[2].args, job.args);
     };
 }
@@ -3509,9 +3565,9 @@ test "a generated ci tier runs its suite in Debug on every host, and the release
     defer arena.deinit();
     const a = arena.allocator();
     // relic's shards: two macOS jobs and three Windows ones, each tier within its runners.
-    const config = try parseJson(a, "{\"shards\":{\"macos\":2,\"windows\":3},\"policy\":\"family\"}");
+    const inputs = try parseJson(a, "{\"shards\":{\"macos\":2,\"windows\":3},\"policy\":\"family\"}");
     for ([_]Tier{ .ci, .release }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         for (hosts) |host| {
             var debug: usize = 0;
             var safe: usize = 0;
@@ -3537,10 +3593,10 @@ test "a generated ci tier runs its suite in Debug on every host, and the release
             }
         }
     }
-    const ci = try plan(a, config, .ci);
+    const ci = try plan(a, inputs, .ci);
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (macos-latest, Debug)"));
     try std.testing.expectEqual(@as(usize, 3), jobsNamed(ci, "test (windows-latest, Debug)"));
-    const release = try plan(a, config, .release);
+    const release = try plan(a, inputs, .release);
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(release, "test (macos-latest, ReleaseSafe)"));
     try std.testing.expectEqual(@as(usize, 3), jobsNamed(release, "test (windows-latest, ReleaseSafe)"));
 }
@@ -3550,8 +3606,8 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
-    const jobs = try plan(a, config, .release);
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
+    const jobs = try plan(a, inputs, .release);
     try expectNames(a, jobs, &.{
         "source checks",                      "documented snippets",
         "test (ubuntu-latest, Debug)",        "test (macos-latest, ReleaseSafe)",
@@ -3581,7 +3637,7 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     }
     // The nightly's Linux ReleaseFast suite runs each once, as it is built to run; every other
     // suite leaves their smoke run to it.
-    try expectSmokeInLegs(try plan(a, config, .nightly));
+    try expectSmokeInLegs(try plan(a, inputs, .nightly));
     // Its source checks hold the release bar.
     for (jobs) |job| if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(std.mem.find(u8, job.args, "-Dci-release") != null);
 }
@@ -3596,16 +3652,16 @@ test "the toolchain is built for the runners a tier's jobs run on, and Linux, on
         .{ .os = hosts[1], .name = "on macOS" },
         .{ .os = hosts[1], .name = "on macOS again" },
     }, "0.17.0"));
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
     // The ci tier runs nothing on ARM, so its run builds no ARM toolchain; the nightly takes all.
-    try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, config, .ci), "0.17.0"), "arm") == null);
+    try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, inputs, .ci), "0.17.0"), "arm") == null);
     // The nightly's fuzz campaigns and ThreadSanitizer run take 0.17.1's (`toolZig`).
-    try std.testing.expectEqualStrings("[\"linux-zig-0.17.0\",\"linux-zig-0.17.1\",\"linux-arm-zig-0.17.0\",\"macos-zig-0.17.0\",\"windows-zig-0.17.0\",\"windows-arm-zig-0.17.0\"]", try toolchainRunners(a, try plan(a, config, .nightly), "0.17.0"));
+    try std.testing.expectEqualStrings("[\"linux-zig-0.17.0\",\"linux-zig-0.17.1\",\"linux-arm-zig-0.17.0\",\"macos-zig-0.17.0\",\"windows-zig-0.17.0\",\"windows-arm-zig-0.17.0\"]", try toolchainRunners(a, try plan(a, inputs, .nightly), "0.17.0"));
     // Each job of the caller's matrix names its runner's toolchain, which the gate downloads.
-    const written = try include(a, try plan(a, config, .nightly));
+    const written = try include(a, try plan(a, inputs, .nightly));
     try std.testing.expect(std.mem.find(u8, written, "\"os\":\"windows-11-arm\"") != null);
     try std.testing.expect(std.mem.find(u8, written, "\"toolchain\":\"windows-arm-zig-0.17.0\"") != null);
-    for (try plan(a, config, .nightly)) |job| try std.testing.expect(job.toolchain == null);
+    for (try plan(a, inputs, .nightly)) |job| try std.testing.expect(job.toolchain == null);
 }
 
 test "the nightly tier is the heavy legs: the release suites on macOS and Windows, the ARM runners, riscv64 and FreeBSD on their kernels, ThreadSanitizer, the fuzz runs" {
@@ -3613,8 +3669,8 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
-    const jobs = try plan(a, config, .nightly);
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
+    const jobs = try plan(a, inputs, .nightly);
     try expectNames(a, jobs, &.{
         "source checks",
         "test (ubuntu-latest, ReleaseSafe)",
@@ -3650,9 +3706,9 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2,\"windows\":2},\"compile_timeout_minutes\":19}");
+    const inputs = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2,\"windows\":2},\"compile_timeout_minutes\":19}");
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         var compiles: usize = 0;
         var runs: usize = 0;
         var windows_runs: usize = 0;
@@ -3741,7 +3797,7 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
         try std.testing.expectError(error.InvalidCompileMinutes, plan(a, try parseJson(a, try a.print("{{\"compile_timeout_minutes\":{s}}}", .{minutes})), .release));
     }
     // Without the key, no compile apart: every suite compiles in its own jobs, a Mac's on the Mac.
-    try std.testing.expectEqual(@as(?usize, null), try compileMinutes(a, try parseJson(a, "{}")));
+    try std.testing.expectEqual(@as(?usize, null), try compileMinutes(a, (try parseJson(a, "{}")).config));
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         for (try plan(a, try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"shards\":{\"macos\":2}}"), tier)) |job| {
             try std.testing.expect(job.operation != .compile);
@@ -3830,7 +3886,7 @@ test "a job run within another runs in the job that holds it once the legs or li
     // aegis's: contracts-choices within hardened, which the default pairs fold beside the
     // ReleaseSafe suite, and a release-only ThreadSanitizer within the ReleaseFast suite, a job the
     // nightly runs too (67c59be: the first ran in no tier, the second in the nightly).
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"hardened":true,"targets":["x86_64-windows-gnu","aarch64-windows-gnu"],"sdk_targets":[],"links_in_one_job":["windows"],"jobs":[
         \\ {"name":"Contracts (choices)","step":"contracts-choices","tiers":["release"],"setup":false,"within":"hardened"},
         \\ {"name":"ThreadSanitizer","step":"test","args":["-Dthread-sanitizer=true"],"tiers":["release"],"within":"test (ubuntu-latest, ReleaseFast)"},
@@ -3846,7 +3902,7 @@ test "a job run within another runs in the job that holds it once the legs or li
             return null;
         }
     }.of;
-    const release = try plan(a, config, .release);
+    const release = try plan(a, inputs, .release);
     // In the ReleaseSafe legs' job, after hardened, its leg.
     const choices = placed(release, "contracts-choices") orelse return error.TestExpectedPlaced;
     try std.testing.expectEqualStrings(release_legs_name ++ " (ReleaseSafe, hardened)", choices.job);
@@ -3857,7 +3913,7 @@ test "a job run within another runs in the job that holds it once the legs or li
     const linked = placed(release, "linked-check") orelse return error.TestExpectedPlaced;
     try std.testing.expectEqualStrings("SDK link (Windows)", linked.job);
     // The nightly runs the release legs but not the release-only checks within them.
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     try std.testing.expect(placed(nightly, "contracts-choices") == null);
     try std.testing.expect(placed(nightly, "test") == null);
     try std.testing.expect(placed(nightly, "both-check") != null);
@@ -3867,14 +3923,14 @@ test "a job of the package's own runs as declared whatever its name, a Linux leg
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"zig":"0.17.1","jobs":[
         \\ {"name":"coverage","step":"own-coverage","directory":"tools","os":["macos-latest"],"setup":"cov-setup","tiers":["release","nightly"],"timeout":9},
         \\ {"name":"hardened","step":"own-hardened","tiers":["release","nightly"],"zig":"0.17.0"}]}
     );
     for ([_]Tier{ .release, .nightly }) |tier| {
         var found: usize = 0;
-        for (try plan(a, config, tier)) |job| {
+        for (try plan(a, inputs, tier)) |job| {
             for (job.then orelse &.{}) |leg| try std.testing.expect(!std.mem.startsWith(u8, leg.step, "own-"));
             if (!job.declared) continue;
             found += 1;
@@ -3894,7 +3950,7 @@ test "a job of the package's own runs as declared whatever its name, a Linux leg
         try std.testing.expectEqual(@as(usize, 2), found);
     }
     // The nightly's own coverage leg still folds beside the ReleaseFast suite.
-    try std.testing.expect(runsStep(try plan(a, config, .nightly), "ci-coverage"));
+    try std.testing.expect(runsStep(try plan(a, inputs, .nightly), "ci-coverage"));
 }
 
 test "the Linux legs fold into the fewest jobs their measured seconds fit in each tier, in pairs where none are measured; links_in_one_job lays out the links; a plan past the runners is refused by name, never folded" {
@@ -3914,10 +3970,12 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     try std.testing.expectEqual(@as(usize, 2), foldedLegs(nightly));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseFast, hardened)"));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseSafe, coverage)"));
-    try std.testing.expectEqual(@as(u64, 855), legsBudget(relic, .nightly));
+    try std.testing.expectEqual(@as(u64, 855), legsBudget(relic.lock, .nightly));
     // Its measured setup, 96 s, leaves its legs 909; one past five minutes is refused.
-    try std.testing.expectEqual(@as(u64, 909), legsBudget(try src.with(a, relic, setup_key, .{ .number = "96" }), .nightly));
-    try std.testing.expectError(error.InvalidSetupSeconds, plan(a, try src.with(a, relic, setup_key, .{ .number = "301" }), .ci));
+    try std.testing.expectEqual(@as(u64, 909), legsBudget(try relic.lock.with(a, setup_key, .{ .number = "96" }), .nightly));
+    var long = relic;
+    long.lock = try relic.lock.with(a, setup_key, .{ .number = "301" });
+    try std.testing.expectError(error.InvalidSetupSeconds, plan(a, long, .ci));
     // Two legs past half a job's budget each take a job of their own; a leg with no seconds
     // weighs the mean of those measured.
     const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);
@@ -3973,14 +4031,14 @@ test "a package that compiles apart takes every suite job's build from a compile
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,
         \\"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"shards":{"macos":1,"windows":1}}
     );
     // relic's nightly 49907767939: hardened-fuzz compiled its ReleaseSafe suite in its own job and
     // ran out before its first input; the fuzz job, the machines' suites in one job and the musl
     // suite compiled in theirs.
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     var seen: std.ArrayList([]const u8) = .empty;
     for (nightly) |job| {
         if (job.declared or job.operation != .execute or !compiledStep(job.step)) continue;
@@ -4064,12 +4122,12 @@ test "each suite job compiled apart takes its own compiles and no other's, so a 
     const a = arena.allocator();
     // relic's nightly 50059428287: its hardened-fuzz compile failed, and every suite job of the
     // run was skipped, each waiting on every compile.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"fuzzed":true,
         \\"shards":{"macos":2,"windows":2,"riscv64":2},"compile_jobs":{"macos":{"ReleaseSafe":2}}}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         for (jobs) |*failed| {
             if (failed.operation != .compile) continue;
             // Were this compile to fail, the suites short of an archive are those that take it,
@@ -4097,11 +4155,11 @@ test "compile_jobs splits a leg of the Linux legs' job by Linux's key and the le
     const a = arena.allocator();
     // relic's form: its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19
     // minutes (nightly 50059428287), the Mac's two ReleaseSafe parts past one runner's memory.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"shards":{"macos":2,"riscv64":2},
         \\"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2},"riscv64":{"ReleaseSafe":2}}}
     );
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     var fast: usize = 0;
     var safe_leg: usize = 0;
     var riscv64: usize = 0;
@@ -4150,8 +4208,8 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
         \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":4,"cross":2},"links_in_one_job":["macos"],
         \\"jobs":[{"name":"sizes","step":"check-sizes","tiers":["ci","release"],"setup":false}]
     ;
-    const config = try parseJson(a, shape ++ "}");
-    const release = try plan(a, config, .release);
+    const inputs = try parseJson(a, shape ++ "}");
+    const release = try plan(a, inputs, .release);
     // ReleaseSafe beside hardened, and ReleaseFast alone, as the release tier runs no coverage.
     try std.testing.expectEqual(@as(usize, 1), foldedLegs(release));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, release_legs_name ++ " (ReleaseSafe, hardened)"));
@@ -4161,10 +4219,10 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     for (release) |job| if (job.operation == .link and !std.mem.eql(u8, job.name, other_links_name)) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
     // No runner is powerpc64: its programs link in the job of the targets no suite runs.
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, other_links_name));
-    for ([_]Tier{ .ci, .release }) |tier| try std.testing.expect(fits(tier, try plan(a, config, tier)));
+    for ([_]Tier{ .ci, .release }) |tier| try std.testing.expect(fits(tier, try plan(a, inputs, tier)));
     // Its nightly, its legs in pairs, ran 22 jobs of 19 with the release's cross jobs and links,
     // refused; without them it fits with its four riscv64 shards.
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     try std.testing.expect(fits(.nightly, nightly));
     for (nightly) |job| try std.testing.expect(job.operation != .link and job.operation != .objects);
 }
@@ -4176,10 +4234,10 @@ test "a machine's sharded suite compiles once, for the machine, and its shards b
     // uplink's riscv64 nightly: 4 shards, each of which compiled the whole suite for 418 s
     // before its first boot (job 152499485395); FreeBSD in one job, which compiles as before.
     for ([_]usize{ 1, 4 }) |riscv64| {
-        const config = try parseJson(a, try a.print(
+        const inputs = try parseJson(a, try a.print(
             \\{{"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{{"riscv64":{d}}}}}
         , .{riscv64}));
-        const jobs = try plan(a, config, .nightly);
+        const jobs = try plan(a, inputs, .nightly);
         var compiles: usize = 0;
         var shards: usize = 0;
         for (jobs) |job| {
@@ -4226,10 +4284,10 @@ test "a job that makes a machine's image builds the machine's held git, and says
         \\"git":{"version":"2.56.1","sha256":"0000000000000000000000000000000000000000000000000000000000000000","windows":{"x86_64":"0000000000000000000000000000000000000000000000000000000000000000","aarch64":"0000000000000000000000000000000000000000000000000000000000000000"}},
     ;
     for ([_][]const u8{ git, "" }) |held| {
-        const config = try parseJson(a, try a.print(
+        const inputs = try parseJson(a, try a.print(
             \\{{{s}"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{{"riscv64":4}}}}
         , .{held}));
-        const jobs = try plan(a, config, .nightly);
+        const jobs = try plan(a, inputs, .nightly);
         var guests: usize = 0;
         for (jobs) |job| {
             const builds = job.machine != .none and job.replay != true;
@@ -4258,14 +4316,14 @@ test "the runner kind's CPU is only a suite's: what a package releases, its cros
     const a = arena.allocator();
     // relic's shape, a release target whose CPU the package names, and a step of its own that
     // builds what people download.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"compile_step":"install","targets":["x86_64-linux-gnu",{"target":"x86_64-linux-musl","cpu":"znver4"},"x86_64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":1,"windows":1,"linux_arm":1,"windows_arm":1,"tsan":1},
         \\"jobs":[{"name":"release binaries","step":"dist","args":["-Doptimize=fast"],"tiers":["release","nightly"]}]}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         var floors: usize = 0;
         var dists: usize = 0;
         var crosses: usize = 0;
@@ -4297,8 +4355,8 @@ test "the runner kind's CPU is only a suite's: what a package releases, its cros
     }
     // Each release target builds as the package names it: its own CPU where it gives one, else
     // none, so Zig's default for the target, never a runner kind's.
-    for (src.get(config, "targets").array) |target| {
-        const options = try crossOptions(a, config, target);
+    for (src.get(inputs.config, "targets").array) |target| {
+        const options = try crossOptions(a, inputs.config, target);
         const named = target == .object;
         var cpus: usize = 0;
         for (options) |option| if (std.mem.startsWith(u8, option, "-Dcpu=")) {
@@ -4315,13 +4373,13 @@ test "a suite that compiles in its own job builds for its runner kind's CPU too,
     const a = arena.allocator();
     // hull's shape: no compile minutes, so every suite compiles in its own job. Its ci Linux job
     // on a znver4 found nothing of an emeraldrapids run's and compiled for 3m50 (49973723720).
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"targets":["x86_64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-macos"],"sdk_targets":[],"hardened":true,"fuzzed":true,
         \\"shards":{"windows":2,"riscv64":2},"jobs":[{"name":"sizes","step":"check-sizes","args":["-Dsizes=true"]}]}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
         var pinned: usize = 0;
-        for (try plan(a, config, tier)) |job| {
+        for (try plan(a, inputs, tier)) |job| {
             var parts: std.ArrayList(Job.Folded) = .empty;
             try parts.append(a, .{ .directory = job.directory, .step = job.step, .args = job.args });
             for (job.then orelse &.{}) |leg| try parts.append(a, leg);
@@ -4353,7 +4411,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
     // ReleaseSafe suite is one LLVM module of about 15 minutes hosted (release run 47720115330).
     // Two Windows shards, not its three: its ci's options compile in a job of their own, as its
     // Linux suite's first job is its compile (ci job 153945113842), and take the eighth runner.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1},
@@ -4361,7 +4419,7 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         \\"jobs":[{"name":"Objects past 4 GiB (Linux)","step":"test","args":["-Doptimize=safe","-Dci-lint=false","-Dlarge-objects=true","-Dtest-filter=GiB"],"tiers":["nightly"],"timeout":20}]}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         var compiles: usize = 0;
         for (jobs) |job| if (job.operation == .compile) {
             compiles += 1;
@@ -4445,10 +4503,10 @@ test "every suite the release tier runs and the ci tier does not runs nightly to
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\",\"aarch64-macos\",\"powerpc64-linux-musl\"],\"policy\":\"family\",\"jobs\":[{\"name\":\"report formats\",\"step\":\"check-reports\",\"tiers\":[\"release\"]},{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}");
-    const ci = try plan(a, config, .ci);
-    const release = try plan(a, config, .release);
-    const nightly = try plan(a, config, .nightly);
+    const inputs = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\",\"aarch64-macos\",\"powerpc64-linux-musl\"],\"policy\":\"family\",\"jobs\":[{\"name\":\"report formats\",\"step\":\"check-reports\",\"tiers\":[\"release\"]},{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}");
+    const ci = try plan(a, inputs, .ci);
+    const release = try plan(a, inputs, .release);
+    const nightly = try plan(a, inputs, .nightly);
     var artifacts: usize = 0;
     for (release) |job| {
         const in_ci = for (ci) |other| {
@@ -4540,13 +4598,13 @@ test "a tier that compiles apart runs its artifact checks beside its suites, onc
     // Linux's ReleaseFast and Windows' ReleaseSafe, and its cross job in two shards, beside its
     // three links (the Mac's in one job, as it declares): 3 gate jobs, 9 compiles, 5 artifact
     // checks and 6 suite jobs, 17 at once counted as before.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
         \\"shards":{"linux":1,"macos":2,"windows":2,"linux_arm":1,"windows_arm":1,"tsan":1,"cross":2},
         \\"compile_jobs":{"macos":{"ReleaseSafe":2},"linux":{"ReleaseFast":2},"windows":{"ReleaseSafe":2}}}
     );
-    const jobs = plan(a, config, .release) catch |err| {
+    const jobs = plan(a, inputs, .release) catch |err| {
         std.debug.print("{s}\n", .{problem});
         return err;
     };
@@ -4662,12 +4720,12 @@ test "a host's shards are counted by mode where the package names one: its slow 
     const a = arena.allocator();
     // warp's Windows Debug suite (411 s against ReleaseSafe's 188) outran a cold ci job; two
     // jobs for every mode put its nightly past its 19 jobs.
-    const config = try parseJson(a, "{\"shards\":{\"windows\":{\"Debug\":2},\"macos\":{\"Debug\":2,\"ReleaseSafe\":1}}}");
-    const ci = try plan(a, config, .ci);
+    const inputs = try parseJson(a, "{\"shards\":{\"windows\":{\"Debug\":2},\"macos\":{\"Debug\":2,\"ReleaseSafe\":1}}}");
+    const ci = try plan(a, inputs, .ci);
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (windows-latest, Debug)"));
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "test (macos-latest, Debug)"));
     for ([_]Tier{ .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         try std.testing.expectEqual(@as(usize, 1), jobsNamed(jobs, "test (windows-latest, ReleaseSafe)"));
         try std.testing.expectEqual(@as(usize, 1), jobsNamed(jobs, "test (macos-latest, ReleaseSafe)"));
     }
@@ -4682,40 +4740,40 @@ test "the cross bundle retains every target, CPU and caller compile step" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"compile_step":"install","targets":["x86_64-macos",{"target":"aarch64-linux-gnu","cpu":"cortex_a72"}]}
     );
     var bundles: usize = 0;
-    for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, job.step, "preflight-cross-release")) {
+    for (try plan(a, inputs, .release)) |job| if (std.mem.eql(u8, job.step, "preflight-cross-release")) {
         bundles += 1;
         try std.testing.expectEqualStrings("x86_64-macos aarch64-linux-gnu", job.targets);
     };
     try std.testing.expectEqual(@as(usize, 1), bundles);
-    const targets = try src.items(src.get(config, "targets"));
-    const first = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check", "debug", null);
-    const second = try crossArgs(a, &.{ "zig", "build" }, config, targets[1], "ci-check", "small", null);
+    const targets = try src.items(src.get(inputs.config, "targets"));
+    const first = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "debug", null);
+    const second = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[1], "ci-check", "small", null);
     try std.testing.expectEqualStrings("ci-check", first[2]);
     try std.testing.expectEqualStrings("-Dtarget=x86_64-macos", first[4]);
     try std.testing.expectEqualStrings("ci-check", second[2]);
     try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[4]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[5]);
-    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, config, .null_value, "ci-check", "debug", null));
+    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, inputs.config, .null_value, "ci-check", "debug", null));
 }
 
 test "each entry of one triple is a target of its own: checked, linked and run with its own CPU and arguments" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"sdk_targets":[],"targets":[
         \\"x86_64-linux-musl",{"target":"x86_64-linux-musl","cpu":"znver4","args":["-Dsimd=true"]},
         \\"x86_64-windows-gnu",{"target":"x86_64-windows-gnu","args":["-Dconsole=true"]},{"target":"x86_64-windows-gnu","cpu":"znver4"}]}
     );
-    const targets = try src.items(src.get(config, "targets"));
-    const compiled = try fastTargets(a, config);
+    const targets = try src.items(src.get(inputs.config, "targets"));
+    const compiled = try fastTargets(a, inputs.config);
     var cross: std.ArrayList([]const u8) = .empty;
     var linked: std.ArrayList([]const u8) = .empty;
-    const release = try plan(a, config, .release);
+    const release = try plan(a, inputs, .release);
     for (release) |job| {
         const into = switch (job.operation) {
             .objects => &cross,
@@ -4726,19 +4784,19 @@ test "each entry of one triple is a target of its own: checked, linked and run w
         var labels = std.mem.tokenizeScalar(u8, job.targets, ' ');
         while (labels.next()) |label| {
             const target = (try labelledTarget(a, compiled, label)) orelse return error.TestExpectedTarget;
-            try into.append(a, try std.mem.join(a, " ", try crossOptions(a, config, target)));
+            try into.append(a, try std.mem.join(a, " ", try crossOptions(a, inputs.config, target)));
         }
     }
     try std.testing.expectEqual(targets.len, cross.items.len);
-    for (targets, cross.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, config, target)), options);
+    for (targets, cross.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, inputs.config, target)), options);
     try std.testing.expectEqual(@as(usize, 3), linked.items.len);
-    for (targets[2..], linked.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, config, target)), options);
+    for (targets[2..], linked.items) |target, options| try std.testing.expectEqualStrings(try std.mem.join(a, " ", try crossOptions(a, inputs.config, target)), options);
     // The first entry of a triple keeps its name, and no two jobs of a run share one.
     try std.testing.expectEqualStrings("x86_64-linux-musl", try targetLabel(a, targets, 0));
     try std.testing.expectEqualStrings("x86_64-linux-musl#2", try targetLabel(a, targets, 1));
     try std.testing.expectEqualStrings("x86_64-windows-gnu#3", try targetLabel(a, targets, 4));
     try std.testing.expect(try labelledTarget(a, targets, "x86_64-linux-musl#3") == null);
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     for ([_][]const Job{ release, nightly }) |jobs| for (jobs, 0..) |job, i| for (jobs[i + 1 ..]) |other| {
         try std.testing.expect(!std.mem.eql(u8, job.name, other.name));
     };
@@ -4749,16 +4807,16 @@ test "a cross-compile job names the configured targets and the macOS and Windows
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"compile_step":"install","targets":[{"target":"aarch64-linux-gnu","cpu":"cortex_a72"}]}
     );
-    const targets = try fastTargets(a, config);
+    const targets = try fastTargets(a, inputs.config);
     try std.testing.expectEqual(@as(usize, 3), targets.len);
-    const args = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check", "debug", null);
+    const args = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "debug", null);
     try std.testing.expectEqualStrings("ci-check", args[2]);
     try std.testing.expectEqualStrings("-Dcpu=cortex_a72", args[5]);
     try std.testing.expectEqualStrings("-Doptimize=debug", args[6]);
-    const small = try crossArgs(a, &.{ "zig", "build" }, config, targets[0], "ci-check", "small", null);
+    const small = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "small", null);
     try std.testing.expectEqualStrings("-Doptimize=small", small[6]);
 }
 
@@ -4769,15 +4827,15 @@ test "the release tier's one cross job checks every target and builds one per CP
     var jobs: std.ArrayList(Job) = .empty;
     // warp's targets.
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\",{\"target\":\"riscv64-linux-musl\",\"cpu\":\"baseline_rv64\"},\"powerpc64-linux-gnu\"]";
-    const config = try parseJson(a, "{\"targets\":" ++ triples ++ "}");
+    const inputs = try parseJson(a, "{\"targets\":" ++ triples ++ "}");
     // The ci tier: none.
-    try crossJobs(a, config, &jobs, .ci);
+    try crossJobs(a, inputs, &jobs, .ci);
     try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
     // The release tier, its suites planned on Linux, macOS and Windows (x86_64 and aarch64):
     // every target checked, and one target of each other CPU built, the first configured.
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
+    for (hosts, host_names) |host, host_name| try hostJobs(a, inputs, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const suites = jobs.items.len;
-    try crossJobs(a, config, &jobs, .release);
+    try crossJobs(a, inputs, &jobs, .release);
     try std.testing.expectEqual(suites + 1, jobs.items.len);
     const cross = jobs.items[suites];
     try std.testing.expectEqualStrings("Cross compile", cross.name);
@@ -4788,7 +4846,7 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expectEqualStrings("powerpc64-linux-musl riscv64-linux-musl", cross.built.?);
     // With no suite planned, each CPU's first target is built.
     var bare: std.ArrayList(Job) = .empty;
-    try crossJobs(a, config, &bare, .release);
+    try crossJobs(a, inputs, &bare, .release);
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-linux-gnu powerpc64-linux-musl riscv64-linux-musl", bare.items[0].built.?);
     // A job of the package's own, or one with a target of its own, is no suite of the runner's.
     bare.clearRetainingCapacity();
@@ -4800,7 +4858,7 @@ test "the release tier's one cross job checks every target and builds one per CP
     try std.testing.expectEqualStrings("x86_64-linux-gnu", bare.items[2].built.?);
     // Every CPU a suite's: every target checked, none built; no target, no job.
     jobs.clearRetainingCapacity();
-    for (hosts, host_names) |host, host_name| try hostJobs(a, config, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
+    for (hosts, host_names) |host, host_name| try hostJobs(a, inputs, &jobs, .release, host, host_name, &.{suiteMode(host, .release)});
     const native_only = try parseJson(a, "{\"targets\":[\"x86_64-linux-gnu\",\"aarch64-macos\",\"x86_64-windows-gnu\"]}");
     try crossJobs(a, native_only, &jobs, .release);
     try std.testing.expectEqualStrings("x86_64-linux-gnu aarch64-macos x86_64-windows-gnu", jobs.items[suites].targets);
@@ -4916,10 +4974,10 @@ test "a cross compile's build runs with the jobs it is given, and with Zig's def
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}");
-    const target = (try src.items(src.get(config, "targets")))[0];
-    for (try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", null)) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
-    const held = try crossArgs(a, &.{ "zig", "build" }, config, target, "ci-check", "debug", 1);
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}");
+    const target = (try src.items(src.get(inputs.config, "targets")))[0];
+    for (try crossArgs(a, &.{ "zig", "build" }, inputs.config, target, "ci-check", "debug", null)) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
+    const held = try crossArgs(a, &.{ "zig", "build" }, inputs.config, target, "ci-check", "debug", 1);
     try std.testing.expectEqualStrings("-j1", held[held.len - 1]);
 }
 
@@ -4927,14 +4985,14 @@ test "a configured target a runner executes, on an ABI not its own, runs its Deb
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"shards":{"windows":2},"build_args":["-Dfeature=true"],"targets":[
         \\"x86_64-windows-msvc",{"target":"aarch64-windows-msvc","args":["-Dsdk=true"]},"x86_64-linux-musl",
         \\"x86_64-windows-gnu","x86_64-windows",{"target":"aarch64-linux-gnu","cpu":"cortex_a72"},"aarch64-macos","x86_64-macos","riscv64-linux-musl"],
         \\"links_in_one_job":["macos","windows"]}
     );
     var planned: std.ArrayList(Job) = .empty;
-    try ownTargetJobs(a, config, &planned, .nightly);
+    try ownTargetJobs(a, inputs, &planned, .nightly);
     const jobs = planned.items;
     var suites: std.ArrayList([]const u8) = .empty;
     for (jobs) |job| if (job.target) |target| {
@@ -4953,8 +5011,8 @@ test "a configured target a runner executes, on an ABI not its own, runs its Deb
         try std.testing.expect(std.mem.endsWith(u8, job.args, "-Dsdk=true"));
     };
     // Only the nightly tier runs them, and a job that sets no target is written, and keyed, as before.
-    for (try plan(a, config, .ci)) |job| try std.testing.expect(job.target == null);
-    for (try plan(a, config, .release)) |job| try std.testing.expect(job.target == null);
+    for (try plan(a, inputs, .ci)) |job| try std.testing.expect(job.target == null);
+    for (try plan(a, inputs, .release)) |job| try std.testing.expect(job.target == null);
     try std.testing.expect(std.mem.find(u8, try include(a, &.{.{ .os = hosts[0], .name = "x", .zig = "0.17.0" }}), "\"target\"") == null);
 }
 
@@ -4963,10 +5021,10 @@ test "a target one system alone builds runs its suite there, Debug in the ci tie
     defer arena.deinit();
     const a = arena.allocator();
     const without = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\"]}");
-    const config = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\",\"args\":[\"-Dsdk=true\"]}]}");
+    const inputs = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"build_args\":[\"-Dfeature=true\"],\"targets\":[\"x86_64-linux-gnu\",\"x86_64-windows-gnu\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\",\"args\":[\"-Dsdk=true\"]}]}");
     const flag = "-Dtarget=x86_64-windows-msvc";
     for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         const suite: ?[]const u8 = switch (tier) {
             .ci => "test (x86_64-windows-msvc on windows-latest, Debug)",
             .nightly => "test (x86_64-windows-msvc on windows-latest, ReleaseSafe)",
@@ -5036,11 +5094,11 @@ test "a target one system alone builds runs its suite there, Debug in the ci tie
         try std.testing.expect(found);
     }
     // The entry a step builds for, by its options.
-    try std.testing.expect(try soleTarget(a, config, "-Doptimize=debug " ++ flag) != null);
-    try std.testing.expect(try soleTarget(a, config, "-Dtarget=x86_64-windows-gnu") == null);
+    try std.testing.expect(try soleTarget(a, inputs.config, "-Doptimize=debug " ++ flag) != null);
+    try std.testing.expect(try soleTarget(a, inputs.config, "-Dtarget=x86_64-windows-gnu") == null);
     const twice = try parseJson(a, "{\"targets\":[\"x86_64-windows-msvc\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\",\"args\":[\"-Dsdk=true\"]}]}");
-    try std.testing.expect(try soleTarget(a, twice, "-Dci-lint=false " ++ flag) == null);
-    try std.testing.expect(try soleTarget(a, twice, "-Dci-lint=false " ++ flag ++ " -Dsdk=true") != null);
+    try std.testing.expect(try soleTarget(a, twice.config, "-Dci-lint=false " ++ flag) == null);
+    try std.testing.expect(try soleTarget(a, twice.config, "-Dci-lint=false " ++ flag ++ " -Dsdk=true") != null);
     // On its runner's own ABI too, its suite is its own: no other job passes its options.
     for ([_][3][]const u8{
         .{ "x86_64-windows-gnu", "x86_64-windows", "windows-latest" },
@@ -5080,12 +5138,12 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"build_args":["-Dfeature=true"],"targets":[{"target":"x86_64-macos","cpu":"baseline","args":["-Dtrust-store=true"]},"aarch64-macos","aarch64-windows-gnu","aarch64-linux-gnu"]}
     );
-    const cross = try fastTargets(a, config);
+    const cross = try fastTargets(a, inputs.config);
     try std.testing.expectEqual(@as(usize, 5), cross.len);
-    const argv = try crossArgs(a, &.{ "zig", "build" }, config, cross[0], "ci-check", "debug", null);
+    const argv = try crossArgs(a, &.{ "zig", "build" }, inputs.config, cross[0], "ci-check", "debug", null);
     try std.testing.expectEqualStrings("ci-check", argv[2]);
     try std.testing.expectEqualStrings("-Dcpu=baseline", argv[5]);
     try std.testing.expectEqualStrings("-Dfeature=true", argv[6]);
@@ -5093,7 +5151,7 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     // One link job per target, as the plan has the runners for them; each link is configured for its target
     // (crossOptions, as main.zig's linkTargets builds it), its CPU and arguments with it.
     var linked: usize = 0;
-    for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, job.step, "preflight-link")) {
+    for (try plan(a, inputs, .release)) |job| if (std.mem.eql(u8, job.step, "preflight-link")) {
         linked += 1;
         try std.testing.expect(job.operation == .link);
         try std.testing.expect(job.setup);
@@ -5102,7 +5160,7 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
         if (std.mem.eql(u8, job.os, hosts[2])) try std.testing.expectEqualStrings("aarch64-windows-gnu", job.targets);
     };
     try std.testing.expectEqual(@as(usize, 3), linked);
-    const options = try crossOptions(a, config, cross[0]);
+    const options = try crossOptions(a, inputs.config, cross[0]);
     try std.testing.expectEqualStrings("-Dtarget=x86_64-macos", options[1]);
     try std.testing.expectEqualStrings("-Dcpu=baseline", options[2]);
     try std.testing.expectEqualStrings("-Dtrust-store=true", options[4]);
@@ -5224,11 +5282,11 @@ test "a job's own value of an option takes the place of build_args', a configura
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"build_args":["-Dhttp=true","-Dsuite=whole","-Dtag=a","-Dtag=b"],"suite_args":{"ci":["-Dsuite=quick"],"linux":["-Dhttp=false"],"riscv64":["-Dsuite=quick"],"freebsd":["-Dsuite=quick"]},
         \\"targets":[{"target":"x86_64-linux-musl","args":["-Dhttp=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
     );
-    for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, inputs, tier)) |job| {
         var given: std.StringHashMapUnmanaged(void) = .empty;
         var words = std.mem.tokenizeScalar(u8, job.args, ' ');
         while (words.next()) |word| {
@@ -5240,15 +5298,15 @@ test "a job's own value of an option takes the place of build_args', a configura
             }
         }
     };
-    for (try plan(a, config, .ci)) |job| {
+    for (try plan(a, inputs, .ci)) |job| {
         if (std.mem.eql(u8, job.name, "check (no-http)")) try std.testing.expectEqualStrings("-Dci-lint=false -Dhttp=false -Dsuite=whole -Dtag=a -Dtag=b", job.args);
         if (!std.mem.eql(u8, job.step, "ci-test")) continue;
         const linux = std.mem.eql(u8, job.os, hosts[0]);
         const own = if (linux) "-Dci-lint=false -Dtag=a -Dtag=b -Dhttp=false -Dsuite=quick" else "-Dci-lint=false -Dhttp=true -Dtag=a -Dtag=b -Dsuite=quick";
         try std.testing.expect(std.mem.find(u8, job.args, own) != null);
     }
-    const target = (try src.items(src.get(config, "targets")))[0];
-    try std.testing.expectEqualStrings("-Dci-lint=false -Dtarget=x86_64-linux-musl -Dsuite=whole -Dtag=a -Dtag=b -Dhttp=false", try std.mem.join(a, " ", try crossOptions(a, config, target)));
+    const target = (try src.items(src.get(inputs.config, "targets")))[0];
+    try std.testing.expectEqualStrings("-Dci-lint=false -Dtarget=x86_64-linux-musl -Dsuite=whole -Dtag=a -Dtag=b -Dhttp=false", try std.mem.join(a, " ", try crossOptions(a, inputs.config, target)));
 }
 
 test "the macOS links run on Linux when none links a framework, and on a Mac when one does; Windows' on Windows" {
@@ -5259,9 +5317,9 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
         .{ .sdk = "[]", .os = hosts[0], .name = "link (macOS)" },
         .{ .sdk = "[\"aarch64-macos\"]", .os = hosts[1], .name = "SDK link (macOS)" },
     }) |case| {
-        const config = try parseJson(a, try a.print("{{\"targets\":[\"x86_64-macos\",\"aarch64-macos\",\"x86_64-windows-gnu\",\"aarch64-linux-gnu\"],\"sdk_targets\":{s}}}", .{case.sdk}));
+        const inputs = try parseJson(a, try a.print("{{\"targets\":[\"x86_64-macos\",\"aarch64-macos\",\"x86_64-windows-gnu\",\"aarch64-linux-gnu\"],\"sdk_targets\":{s}}}", .{case.sdk}));
         var seen: usize = 0;
-        for (try plan(a, config, .release)) |job| {
+        for (try plan(a, inputs, .release)) |job| {
             if (!std.mem.eql(u8, job.step, "preflight-link")) continue;
             seen += 1;
             if (std.mem.eql(u8, job.targets, "x86_64-windows-gnu")) {
@@ -5277,7 +5335,6 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
     }
     // No target that needs a system's linker, no link job.
     for (try plan(a, try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}"), .release)) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "preflight-link"));
-    try std.testing.expectError(error.InvalidSdkTargets, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-macos\"],\"sdk_targets\":\"x86_64-macos\"}"), .release));
 }
 
 test "the targets no suite links share one release job on Linux, a package with none gets no such job, and one Zig ships no libc for is named" {
@@ -5298,9 +5355,9 @@ test "the targets no suite links share one release job on Linux, a package with 
         // A system the package does not run on has no suite there.
         .{ .targets = "\"aarch64-linux-gnu\",\"x86_64-freebsd\",\"aarch64-linux-musl\"", .systems = ",\"systems\":[\"x86_64-linux\"]", .linked = "aarch64-linux-gnu x86_64-freebsd aarch64-linux-musl" },
     }) |case| {
-        const config = try parseJson(a, try a.print("{{\"targets\":[{s}]{s}}}", .{ case.targets, case.systems }));
+        const inputs = try parseJson(a, try a.print("{{\"targets\":[{s}]{s}}}", .{ case.targets, case.systems }));
         var linked: ?[]const u8 = null;
-        for (try plan(a, config, .release)) |job| if (std.mem.eql(u8, job.name, other_links_name)) {
+        for (try plan(a, inputs, .release)) |job| if (std.mem.eql(u8, job.name, other_links_name)) {
             try std.testing.expectEqual(null, linked);
             try std.testing.expect(job.operation == .link);
             try std.testing.expectEqualStrings("preflight-link", job.step);
@@ -5309,9 +5366,9 @@ test "the targets no suite links share one release job on Linux, a package with 
             linked = job.targets;
         };
         try std.testing.expectEqualDeep(case.linked, linked);
-        for ([_]Tier{ .ci, .nightly }) |tier| try std.testing.expectEqual(@as(usize, 0), jobsNamed(try plan(a, config, tier), other_links_name));
+        for ([_]Tier{ .ci, .nightly }) |tier| try std.testing.expectEqual(@as(usize, 0), jobsNamed(try plan(a, inputs, tier), other_links_name));
         var named: std.ArrayList([]const u8) = .empty;
-        for (try src.items(src.get(config, "targets"))) |target| if (try unlinked(config, target)) try named.append(a, try targetName(target));
+        for (try src.items(src.get(inputs.config, "targets"))) |target| if (try unlinked(inputs.config, target)) try named.append(a, try targetName(target));
         try std.testing.expectEqualStrings(case.unlinked, try std.mem.join(a, " ", named.items));
     }
 }
@@ -5331,7 +5388,7 @@ test "the job that links 32-bit x86 Linux on musl runs its suite, and no other t
         .{ "\"x86-windows-gnu\"", false },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
-        try std.testing.expectEqual(case[1], try runsWhereLinked(try parseJson(a, case[0])));
+        try std.testing.expectEqual(case[1], try runsWhereLinked((try parseJson(a, case[0])).config));
     }
 }
 
@@ -5343,7 +5400,7 @@ test "a tool's runs build with the newest verified patch of the package's Zig's 
     // A 0.17.0 package: its fuzz campaigns and its ThreadSanitizer run on 0.17.1, whose build
     // runner no longer frees its fuzz web server's step names twice; the rest prove 0.17.0.
     const oldest = try parseJson(a, "{\"zig\":\"0.17.0\",\"hardened\":true,\"fuzzed\":true}");
-    try std.testing.expectEqualStrings("0.17.1", (try toolZig(a, oldest)).?);
+    try std.testing.expectEqualStrings("0.17.1", (try toolZig(a, oldest.facts)).?);
     var tooled: usize = 0;
     for (std.enums.values(Tier)) |tier| for (try plan(a, oldest, tier)) |job| {
         const tool = for (tools) |step| {
@@ -5379,7 +5436,7 @@ test "a tool's runs build with the newest verified patch of the package's Zig's 
     try std.testing.expectEqual(3, tooled_apart);
     // A package on the newest patch already: one Zig for every job.
     const newest = try parseJson(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"fuzzed\":true}");
-    try std.testing.expectEqual(null, try toolZig(a, newest));
+    try std.testing.expectEqual(null, try toolZig(a, newest.facts));
     for (std.enums.values(Tier)) |tier| for (try plan(a, newest, tier)) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
 }
 
@@ -5402,7 +5459,6 @@ test "the hardened fuzz campaign is planned for a hardened package that declares
     }
     // A package that says nothing of hardening has neither hardened run, fuzzed or not.
     try std.testing.expectEqual(0, jobsNamed(try plan(a, try parseJson(a, "{\"fuzzed\":true}"), .nightly), "hardened-fuzz"));
-    try std.testing.expectError(error.InvalidWorkflowConfig, plan(a, try parseJson(a, "{\"hardened\":true,\"fuzzed\":1}"), .nightly));
 }
 
 test "the hardened runs are every package's under the family's policy, and without it a package's that says hardened" {
@@ -5411,9 +5467,9 @@ test "the hardened runs are every package's under the family's policy, and witho
     const a = arena.allocator();
     const Case = struct { []const u8, ?bool };
     for ([_]Case{
-        // The family's: planned with or without the key, and no opting out.
+        // The family's: every package's, so the key says nothing there and is refused.
         .{ "{\"policy\":\"family\"}", true },
-        .{ "{\"policy\":\"family\",\"hardened\":true}", true },
+        .{ "{\"policy\":\"family\",\"hardened\":true}", null },
         .{ "{\"policy\":\"family\",\"hardened\":false}", null },
         // A stranger's: only when asked for.
         .{ "{}", false },
@@ -5421,15 +5477,15 @@ test "the hardened runs are every package's under the family's policy, and witho
         .{ "{\"hardened\":true}", true },
         .{ "{\"hardened\":\"yes\"}", null },
     }) |case| {
-        const config = try parseJson(a, case[0]);
+        const inputs = try parseJson(a, case[0]);
         const want = case[1] orelse {
-            try std.testing.expectError(error.InvalidHardenedProfile, plan(a, config, .release));
+            try std.testing.expectError(error.InvalidHardenedProfile, plan(a, inputs, .release));
             continue;
         };
         // The safety-on run in the release tier, and nightly as the release tier's; ThreadSanitizer
         // and the native fuzz campaign nightly alone.
-        const released = try plan(a, config, .release);
-        const nightly = try plan(a, config, .nightly);
+        const released = try plan(a, inputs, .release);
+        const nightly = try plan(a, inputs, .nightly);
         try std.testing.expectEqual(want, runsStep(released, "hardened"));
         try std.testing.expectEqual(want, runsStep(nightly, "hardened"));
         try std.testing.expectEqual(want, jobsNamed(nightly, "hardened-tsan") > 0);
@@ -5441,20 +5497,19 @@ test "the hardened runs are every package's under the family's policy, and witho
             try std.testing.expectEqual(.execute, job.operation);
         };
     }
-    try std.testing.expectError(error.UnknownPolicy, plan(a, try parseJson(a, "{\"policy\":\"famliy\"}"), .release));
 }
 
 test "a package's own job run within another of its runner is a step of that job, and takes no runner" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"jobs":[
         \\ {"name":"suite","step":"verify","os":["ubuntu-latest"],"tiers":["nightly"],"setup":false},
         \\ {"name":"sample","step":"ci","directory":"sample/bay","os":["ubuntu-latest"],"tiers":["nightly"],"args":["-Dx=1"],"within":"suite"},
         \\ {"name":"zero","step":"ci","directory":"sample/zero","os":["macos-latest"],"tiers":["nightly"],"setup":false,"within":"test (macos-latest, ReleaseSafe)"}]}
     );
-    const nightly = try plan(a, config, .nightly);
+    const nightly = try plan(a, inputs, .nightly);
     try std.testing.expectEqual(@as(usize, 0), jobsNamed(nightly, "sample") + jobsNamed(nightly, "zero"));
     const suite = for (nightly) |job| {
         if (std.mem.eql(u8, job.name, "suite")) break job;
@@ -5485,7 +5540,7 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqualStrings("reports-setup", reports.then.?[1].prepare.?);
     try std.testing.expect(reports.then.?[1].setup);
     // A tier the job does not name folds nothing.
-    for (try plan(a, config, .release)) |job| if (job.then) |folded| for (folded) |each| try std.testing.expect(each.directory.len == 0);
+    for (try plan(a, inputs, .release)) |job| if (job.then) |folded| for (folded) |each| try std.testing.expect(each.directory.len == 0);
     // A job that names none of the tier on its runner, or keeps shards of its own, is refused by name.
     problem = "";
     try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"ci\",\"os\":[\"windows-latest\"],\"tiers\":[\"nightly\"],\"within\":\"test (macos-latest, ReleaseSafe)\"}]}"), .nightly));
@@ -5506,14 +5561,14 @@ test "a job's steps of the package's build are its own and each run within it th
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"hardened":true,"jobs":[
         \\ {"name":"sizes","step":"check-sizes","tiers":["release"],"args":["-Dx=1"],"within":"documented snippets"},
         \\ {"name":"sample","step":"ci","directory":"sample/bay","tiers":["release"],"within":"documented snippets"},
         \\ {"name":"away","step":"ci","directory":"sample/zero","tiers":["release"]}]}
     );
     var seen: std.StringHashMapUnmanaged([]const u8) = .empty;
-    for (try plan(a, config, .release)) |job| for (try packageSteps(a, job)) |each| {
+    for (try plan(a, inputs, .release)) |job| for (try packageSteps(a, job)) |each| {
         try std.testing.expectEqualStrings("", each.directory);
         try std.testing.expect(!std.mem.eql(u8, each.step, "ci"));
         try seen.put(a, each.step, each.args);
@@ -5528,16 +5583,16 @@ test "a package's own jobs join the tiers they name, on the hosts they name, wit
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"build_args":["-Dsimd=false"],"jobs":[
         \\ {"name":"conformance","step":"ci","directory":"conformance","os":["ubuntu-latest","macos-latest"]},
         \\ {"name":"contracts (values)","step":"contracts-values","tiers":["ci"],"args":["-Dgroup=values"],"setup":false,"timeout":8},
         \\ {"name":"reports","step":"check-reports","setup":"reports-setup","tiers":["release"]},
         \\ {"name":"soak","step":"soak","tiers":["nightly"],"shards":3}]}
     );
-    const ci = try plan(a, config, .ci);
-    const released = try plan(a, config, .release);
-    const nightly = try plan(a, config, .nightly);
+    const ci = try plan(a, inputs, .ci);
+    const released = try plan(a, inputs, .release);
+    const nightly = try plan(a, inputs, .nightly);
     for (released) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "contracts-values"));
     // Unless it names its tiers, a job runs in ci and release.
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(ci, "conformance (ubuntu-latest)") + jobsNamed(ci, "conformance (macos-latest)"));
@@ -5604,12 +5659,12 @@ test "a job of the package's own may build with another verified Zig release, wh
     const a = arena.allocator();
     // preflight's own macOS suite on Zig 0.17.1, beside a macOS job on the package's Zig: with
     // the toolchain job that builds for it, the nightly's three macOS runners.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"jobs":[
         \\ {"name":"suite","step":"verify","os":["macos-latest"],"tiers":["nightly"],"zig":"0.17.1"},
         \\ {"name":"plain","step":"ci","os":["macos-latest"],"tiers":["nightly"]}]}
     );
-    const jobs = try plan(a, config, .nightly);
+    const jobs = try plan(a, inputs, .nightly);
     var newer: usize = 0;
     for (jobs) |job| if (job.declared) {
         if (std.mem.eql(u8, job.step, "verify")) {
@@ -5639,15 +5694,15 @@ test "every job builds with the package's own Zig, as bay builds it on the machi
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"zig\":\"0.17.1\",\"targets\":[\"aarch64-linux-gnu\"],\"policy\":\"family\",\"fuzzed\":true}");
+    const inputs = try parseJson(a, "{\"zig\":\"0.17.1\",\"targets\":[\"aarch64-linux-gnu\"],\"policy\":\"family\",\"fuzzed\":true}");
     for (std.enums.values(Tier)) |tier| {
-        const jobs = try plan(a, config, tier);
+        const jobs = try plan(a, inputs, tier);
         for (jobs) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
         const listed = try include(a, jobs);
         for (toolchain_names) |runner| try std.testing.expectEqual(null, std.mem.find(u8, listed, try a.print("\"toolchain\":\"{t}\"", .{runner.name})));
         for (try toolchainRunnerNames(a, jobs, "0.17.1", .taken)) |name| try std.testing.expect(std.mem.endsWith(u8, name, "-zig-0.17.1"));
     }
-    try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, config, .ci), "0.17.1"), "\"linux-zig-0.17.1\"") != null);
+    try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, inputs, .ci), "0.17.1"), "\"linux-zig-0.17.1\"") != null);
     // preflight's own release builds every runner's toolchain with each verified Zig, so a
     // release carries one for a package of either.
     const every = try toolchainRunnerNames(a, &.{}, "0.17.1", .every);
@@ -5682,13 +5737,13 @@ test "an advisory job runs as declared, alone, says non-blocking in its name and
     defer arena.deinit();
     const a = arena.allocator();
     // relic's git-master leg: its tests against git's unreleased head, shown and not taken.
-    const config = try parseJson(a,
+    const inputs = try parseJson(a,
         \\{"jobs":[
         \\ {"name":"git master","step":"ci-git-master","advisory":true,"shards":2,"timeout":30},
         \\ {"name":"conformance","step":"test","advisory":false}]}
     );
     var advisory: usize = 0;
-    for (try plan(a, config, .ci)) |job| if (job.declared) {
+    for (try plan(a, inputs, .ci)) |job| if (job.declared) {
         if (std.mem.eql(u8, job.step, "ci-git-master")) {
             advisory += 1;
             try std.testing.expectEqual(@as(?bool, true), job.advisory);
@@ -5706,7 +5761,7 @@ test "an advisory job runs as declared, alone, says non-blocking in its name and
         }
     };
     try std.testing.expectEqual(@as(usize, 2), advisory);
-    const listed = try include(a, try plan(a, config, .ci));
+    const listed = try include(a, try plan(a, inputs, .ci));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, listed, "\"advisory\":true"));
     try std.testing.expect(std.mem.find(u8, listed, "\"advisory\":false") == null);
     // A timeout that leaves no room for the other steps' budgets within GitHub's 360 is refused.
@@ -5744,13 +5799,40 @@ test "an option the planner does not know, or a malformed step, is refused rathe
     }
 }
 
+test "a fact the planner reads, and what preflight records, are refused in ci/workflow.json, each with where it is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const facts: Facts = .{ .policy = .adapt, .zig = zig_version.releases[0], .fuzzed = true, .sdk_targets = &.{} };
+    for ([_]struct { config: []const u8, said: []const u8 }{
+        .{ .config = "{\"sdk_targets\":[]}", .said = "`sdk_targets` is not a key of this file: the planner reads it from the package's build" },
+        .{ .config = "{\"fuzzed\":true}", .said = "`fuzzed` is not a key of this file: the planner reads it from build.zig.zon, which declares shakedown or not" },
+        .{ .config = "{\"zig\":\"0.17.1\"}", .said = "`zig` is not a key of this file: the planner reads it from build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
+        .{ .config = "{\"policy\":\"family\"}", .said = "`policy` is not a key of this file: `policy` belongs in ci/preflight.json" },
+        .{ .config = "{\"toolchain\":{}}", .said = "`toolchain` is not a key of this file: preflight writes it in ci/preflight.lock.json" },
+        .{ .config = "{\"legs_seconds\":{}}", .said = "`legs_seconds` is not a key of this file: preflight writes it in ci/preflight.lock.json" },
+    }) |case| {
+        problem = "";
+        try std.testing.expectError(error.UnknownWorkflowOption, plan(a, .{ .config = try src.parseValue(a, case.config), .facts = facts }, .ci));
+        try std.testing.expectEqualStrings(case.said, problem);
+    }
+    // The family's policy decides the hardened profile, whatever the key would say.
+    var family_facts = facts;
+    family_facts.policy = .family;
+    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":false}" }) |text| {
+        problem = "";
+        try std.testing.expectError(error.InvalidHardenedProfile, plan(a, .{ .config = try src.parseValue(a, text), .facts = family_facts }, .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "hardened: every package's under `\"policy\": \"family\"`"));
+    }
+}
+
 test "only the release tier's source checks hold every aegis-pack finding to the bar" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{}");
+    const inputs = try parseJson(a, "{}");
     for ([_]Tier{ .ci, .release }) |tier| {
-        const lint = for (try plan(a, config, tier)) |job| {
+        const lint = for (try plan(a, inputs, tier)) |job| {
             if (std.mem.eql(u8, job.step, "lint")) break job;
         } else return error.NoLintJob;
         try std.testing.expectEqual(tier == .release, std.mem.find(u8, lint.args, "-Dci-release") != null);
@@ -5844,11 +5926,11 @@ test "the fuzz job: the nightly tier's and a dispatched fuzz run's alone, where 
     try std.testing.expectEqualStrings(nightly.cache_key, alone[0].cache_key);
     // Ten minutes unless the configuration says; none where the build has no fuzz step (it
     // declares no shakedown), or its minutes are 0.
-    try std.testing.expectEqual(@as(usize, 10), try fuzzMinutes(fuzzed));
+    try std.testing.expectEqual(@as(usize, 10), try fuzzMinutes(fuzzed.config));
     for ([_][]const u8{ "{}", "{\"fuzzed\":false}", "{\"fuzzed\":true,\"fuzz_minutes\":0}" }) |text| {
-        const config = try parseJson(a, text);
-        try std.testing.expect(found(try plan(a, config, .nightly)) == null);
-        try std.testing.expectEqual(@as(usize, 0), (try plan(a, config, .fuzz)).len);
+        const inputs = try parseJson(a, text);
+        try std.testing.expect(found(try plan(a, inputs, .nightly)) == null);
+        try std.testing.expectEqual(@as(usize, 0), (try plan(a, inputs, .fuzz)).len);
     }
     // Minutes a nightly job cannot hold beside its build, or none, are refused: a longer
     // campaign is a dispatched run's.
@@ -5862,9 +5944,9 @@ test "the ci tier compiles the package's check in each configuration it declares
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true, \"lfs\": true}}, {\"name\": \"neither\", \"options\": {\"http\": false, \"lfs\": false}, \"modules\": [\"relic\"]}, {\"name\": \"level-3\", \"options\": {\"level\": 3, \"mode\": \"fast\"}}]}");
+    const inputs = try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true, \"lfs\": true}}, {\"name\": \"neither\", \"options\": {\"http\": false, \"lfs\": false}, \"modules\": [\"relic\"]}, {\"name\": \"level-3\", \"options\": {\"level\": 3, \"mode\": \"fast\"}}]}");
     var found: usize = 0;
-    for (try plan(a, config, .ci)) |job| {
+    for (try plan(a, inputs, .ci)) |job| {
         if (!std.mem.startsWith(u8, job.name, "check (")) continue;
         found += 1;
         try std.testing.expectEqualStrings("check", job.step);
@@ -5874,7 +5956,7 @@ test "the ci tier compiles the package's check in each configuration it declares
     try std.testing.expectEqual(@as(usize, 3), found);
     // None declared, none planned; the release tier, the ci tier's jobs and more, plans them too.
     for (try plan(a, try parseJson(a, "{}"), .ci)) |job| try std.testing.expect(!std.mem.startsWith(u8, job.name, "check ("));
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, config, .release), "check (neither)"));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, inputs, .release), "check (neither)"));
     // A name a job and a directory cannot take, or a value the job's arguments cannot carry, is refused.
     for ([_][]const u8{ "{\"configurations\": [{\"name\": \"no http\"}]}", "{\"configurations\": []}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"mode\": \"a b\"}}]}", "{\"configurations\": [{\"name\": \"x\", \"options\": {\"f\": 1.5}}]}" }) |text| {
         try std.testing.expectError(error.InvalidConfigurations, plan(a, try parseJson(a, text), .ci));
@@ -5897,7 +5979,7 @@ test "a package that names no systems is planned as one naming every default sys
         try std.testing.expectEqualStrings(try include(a, before), try include(a, try plan(a, listed, tier)));
         for (before) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
     }
-    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "x86_64-linux", "aarch64-macos", "x86_64-windows", "aarch64-linux", "aarch64-windows", "riscv64-linux", "x86_64-freebsd" }), try supported(a, plain));
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "x86_64-linux", "aarch64-macos", "x86_64-windows", "aarch64-linux", "aarch64-windows", "riscv64-linux", "x86_64-freebsd" }), try supported(a, plain.config));
 }
 
 test "a package runs its suites on the systems it names and no other, and the configuration names no leg of one it leaves out" {
@@ -5906,8 +5988,8 @@ test "a package runs its suites on the systems it names and no other, and the co
     const a = arena.allocator();
     // A platform layer that runs on the desktop systems: no riscv64 Linux, no FreeBSD, and the
     // Intel Mac taken by name.
-    const config = try parseJson(a, "{\"policy\":\"family\",\"targets\":[\"x86_64-linux-musl\"],\"systems\":[\"x86_64-linux\",\"aarch64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\",\"aarch64-windows\"]}");
-    const nightly = try plan(a, config, .nightly);
+    const inputs = try parseJson(a, "{\"policy\":\"family\",\"targets\":[\"x86_64-linux-musl\"],\"systems\":[\"x86_64-linux\",\"aarch64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\",\"aarch64-windows\"]}");
+    const nightly = try plan(a, inputs, .nightly);
     var intel: usize = 0;
     for (nightly) |job| {
         try std.testing.expectEqual(Machine.none, job.machine);
@@ -5918,9 +6000,9 @@ test "a package runs its suites on the systems it names and no other, and the co
     // The Intel Mac takes its own toolchain, and draws on the account's macOS runners.
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, nightly, "0.17.0"), "\"macos-intel-zig-0.17.0\"") != null);
     try std.testing.expectEqual(hostCount(nightly, hosts[1]) + 1, heldAtOnce(nightly, .macos));
-    for ([_]Tier{ .ci, .release }) |tier| for (try plan(a, config, tier)) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
+    for ([_]Tier{ .ci, .release }) |tier| for (try plan(a, inputs, tier)) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));
     // Each names where its suites run.
-    const named = try supportedSystems(a, config);
+    const named = try supportedSystems(a, inputs.config);
     try std.testing.expectEqual(@as(usize, 6), named.len);
     try std.testing.expectEqualStrings("x86_64-macos", named[5].name);
     try std.testing.expectEqualStrings(intel_mac_host, named[5].runner);
@@ -5941,15 +6023,15 @@ test "a package on no x86_64 Linux runs its landing's suite on the systems it na
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try parseJson(a, "{\"systems\":[\"aarch64-macos\",\"x86_64-macos\"]}");
-    const ci = try plan(a, config, .ci);
+    const inputs = try parseJson(a, "{\"systems\":[\"aarch64-macos\",\"x86_64-macos\"]}");
+    const ci = try plan(a, inputs, .ci);
     var suites: usize = 0;
     for (ci) |job| if (std.mem.eql(u8, job.step, "ci-test")) {
         suites += 1;
         try std.testing.expectEqualStrings(hosts[1], job.os);
     };
     try std.testing.expectEqual(@as(usize, 1), suites);
-    for ([_]Tier{ .release, .nightly }) |tier| for (try plan(a, config, tier)) |job| {
+    for ([_]Tier{ .release, .nightly }) |tier| for (try plan(a, inputs, tier)) |job| {
         if (std.mem.eql(u8, job.step, "ci-test")) try std.testing.expect(runnerSystem(job.os).?.os == .macos);
         try std.testing.expect(!std.mem.eql(u8, job.step, "ci-coverage"));
     };
@@ -5962,7 +6044,6 @@ test "a package on no x86_64 Linux runs its landing's suite on the systems it na
     try std.testing.expect(std.mem.find(u8, problem, "the hardened profile") != null);
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"hardened\":true,\"systems\":[\"aarch64-macos\"]}"), .release));
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"fuzzed\":true,\"systems\":[\"aarch64-macos\"]}"), .ci));
-    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"legs_seconds\":{\"ReleaseSafe\":60},\"systems\":[\"aarch64-macos\"]}"), .ci));
     // A landing runs the suite somewhere: a package of the nightly's systems alone is refused.
     problem = "";
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"aarch64-linux\",\"riscv64-linux\"]}"), .ci));

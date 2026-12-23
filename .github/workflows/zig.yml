@@ -81,7 +81,7 @@ on:
         type: string
         default: ''
       held-toolchain:
-        description: The toolchain the preflight release the package pins carries, as ci/workflow.json records it (`toolchain`, the release's tag and each runner's asset's package hash), which the toolchain job fetches and refuses where a hash differs; empty under a pin by commit, whose toolchain job builds it
+        description: The toolchain the preflight release the package pins carries, as ci/preflight.lock.json records it (`toolchain`, the release's tag and each runner's asset's package hash), which the toolchain job fetches and refuses where a hash differs; empty under a pin by commit, whose toolchain job builds it
         type: string
         default: ''
       master:

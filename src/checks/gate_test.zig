@@ -50,9 +50,9 @@ const Package = struct {
         try p.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n");
         const config = "{}\n";
         try p.write("ci/workflow.json", config);
-        // The plan carries the manifest's Zig, as `workflow.configuration` reads it.
-        const parsed = try src.with(a, try src.parseValue(a, config), matrix.zig_key, .{ .string = "0.17.0" });
-        try p.write(".github/workflows/ci.yml", try workflow.render(a, parsed, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
+        // The plan is made from the manifest's Zig too, as `workflow.inputs` reads it.
+        const inputs: matrix.Inputs = .{ .config = try src.parseValue(a, config), .facts = .{ .policy = .adapt, .zig = "0.17.0", .fuzzed = false, .sdk_targets = &.{} } };
+        try p.write(".github/workflows/ci.yml", try workflow.render(a, inputs, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, &problem));
         try p.git(&.{ "add", "-A" });

@@ -14,27 +14,29 @@ pub const preflight = [_][]const u8{
     "binary",              "site",
 };
 
-/// The options of `ci/workflow.json`, and keys the planner adds to it as it reads it (from the
-/// build, and the policy from the `ci/preflight.json` beside it).
-pub const workflow = written ++ planned;
-
 /// The options a package writes in `ci/workflow.json`.
-const written = [_][]const u8{
-    "jobs",          "targets",                 "build_args",       "shards",
-    "hardened",      "compile_step",            "setup_step",       "before_tests_step",
-    "git",           "fuzz_minutes",            "configurations",   "suite_args",
-    "toolchain",     "compile_timeout_minutes", "nightly_suites",   "legs_seconds",
-    "setup_seconds", "compile_jobs",            "links_in_one_job", "options_seconds",
-    "pages",         "systems",
+pub const workflow = [_][]const u8{
+    "jobs",                    "targets",        "build_args",     "shards",
+    "hardened",                "compile_step",   "setup_step",     "before_tests_step",
+    "git",                     "fuzz_minutes",   "configurations", "suite_args",
+    "compile_timeout_minutes", "nightly_suites", "compile_jobs",   "links_in_one_job",
+    "pages",                   "systems",
 };
 
-/// Added as the planner reads the file, never written in it.
-const planned = [_][]const u8{ "sdk_targets", "policy", "fuzzed", "zig" };
+/// What `ci/preflight.lock.json` holds, of which only `shards` is a choice of the package's too.
+const recorded = [_][]const u8{ "toolchain", "setup_seconds", "legs_seconds", "options_seconds" };
+
+/// What the planner reads for itself (`matrix.Facts`), each with where: no file sets it.
+const facts = [_]struct { key: []const u8, from: []const u8 }{
+    .{ .key = "sdk_targets", .from = "the package's build" },
+    .{ .key = "fuzzed", .from = "build.zig.zon, which declares shakedown or not" },
+    .{ .key = "zig", .from = "build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
+};
 
 pub const File = enum { preflight, workflow };
 
-/// What to say of `key`, unknown to `file`: the file it belongs in, or the nearest key of
-/// this one, or nothing.
+/// What to say of `key`, unknown to `file`: where the planner reads it, the file it belongs in, or
+/// the nearest key of this one, or nothing.
 pub fn hint(a: std.mem.Allocator, file: File, key: []const u8) ![]const u8 {
     const other: []const []const u8 = switch (file) {
         .preflight => &workflow,
@@ -44,8 +46,9 @@ pub fn hint(a: std.mem.Allocator, file: File, key: []const u8) ![]const u8 {
         .preflight => "ci/workflow.json",
         .workflow => "ci/preflight.json",
     };
-    // `policy` is read into the workflow's configuration, written only in ci/preflight.json.
-    for (other) |name| if (std.mem.eql(u8, name, key) and !(file == .preflight and std.mem.eql(u8, key, "policy"))) return a.print(": `{s}` belongs in {s}", .{ key, other_name });
+    for (recorded) |name| if (std.mem.eql(u8, name, key)) return a.print(": preflight writes it in ci/preflight.lock.json", .{});
+    for (facts) |fact| if (std.mem.eql(u8, fact.key, key)) return a.print(": the planner reads it from {s}", .{fact.from});
+    for (other) |name| if (std.mem.eql(u8, name, key)) return a.print(": `{s}` belongs in {s}", .{ key, other_name });
     const own: []const []const u8 = switch (file) {
         .preflight => &preflight,
         .workflow => &workflow,
@@ -115,6 +118,10 @@ test "a key of the other file is told where it belongs; a misspelt one its neare
         .{ .file = .preflight, .key = "test_root", .said = "; the nearest key is `test_roots`" },
         .{ .file = .workflow, .key = "targetz", .said = "; the nearest key is `targets`" },
         .{ .file = .preflight, .key = "zzzzzzzz", .said = "" },
+        .{ .file = .workflow, .key = "policy", .said = ": `policy` belongs in ci/preflight.json" },
+        .{ .file = .workflow, .key = "options_seconds", .said = ": preflight writes it in ci/preflight.lock.json" },
+        .{ .file = .workflow, .key = "fuzzed", .said = ": the planner reads it from build.zig.zon, which declares shakedown or not" },
+        .{ .file = .preflight, .key = "zig", .said = ": the planner reads it from build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
     };
     for (cases) |case| {
         const said = try hint(a, case.file, case.key);

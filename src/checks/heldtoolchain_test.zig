@@ -10,6 +10,7 @@ const src = @import("source.zig");
 const caller = @import("caller.zig");
 const workflow = @import("workflow.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
+const lock = @import("lock.zig");
 const held = @import("../held/toolchain.zig");
 
 /// What a fetch here may take, its tries and their waits together: the most a job's does.
@@ -120,11 +121,21 @@ test "the toolchain job takes the asset whose hash is recorded, and refuses a ta
     try std.testing.expect(std.mem.find(u8, unrecorded.stderr, "records no toolchain for macos of preflight v9.9.9") != null);
 }
 
-/// A package at `dir` pinned to preflight by `url`'s ref, its configuration `config`.
-fn package(dir: std.Io.Dir, a: std.mem.Allocator, ref: []const u8, config: []const u8) !src.Context {
+/// The lock beside a package's ci/workflow.json.
+const lock_path = "ci/preflight.lock.json";
+
+/// A package at `dir` pinned to preflight by `url`'s ref, its lock's `toolchain` `record`, or no
+/// lock where that is null.
+fn package(dir: std.Io.Dir, a: std.mem.Allocator, ref: []const u8, record: ?[]const u8) !src.Context {
     try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .minimum_zig_version = \"0.17.0\", .dev_dependencies = .{{ .preflight = .{{ .url = \"git+https://github.com/pedronaugusto/preflight{s}\" }} }} }}", .{ref}) });
     try dir.createDirPath(std.testing.io, "ci");
-    try dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = config });
+    try dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{}\n" });
+    if (record) |held_record| {
+        try dir.writeFile(std.testing.io, .{ .sub_path = lock_path, .data = try a.print("{{\"schema_version\":1,\"toolchain\":{s}}}\n", .{held_record}) });
+    } else dir.deleteFile(std.testing.io, lock_path) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => |e| return e,
+    };
     return .{ .a = a, .io = std.testing.io, .dir = .of(dir), .zig = try zig(a) };
 }
 
@@ -192,18 +203,16 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
     const run = try hosted(a, "workflows/zig.yml");
     const action = try hosted(a, "actions/toolchain/action.yml");
     const prebuilt = try hosted(a, "actions/prebuilt/action.yml");
-    var config = try src.parseValue(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ test_options.root, "sample/ci/workflow.json" }), a, .limited(1024 * 1024)));
+    const config = try src.parseValue(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ test_options.root, "sample/ci/workflow.json" }), a, .limited(1024 * 1024)));
     // What `generate` reads beside it: the sample's manifest and build.
-    config = try src.with(a, config, matrix.zig_key, .{ .string = "0.17.1" });
-    config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
-    config = try src.with(a, config, "fuzzed", .{ .boolean = true });
+    const inputs: matrix.Inputs = .{ .config = config, .facts = .{ .policy = .family, .zig = "0.17.1", .fuzzed = true, .sdk_targets = &.{} } };
     var shared = std.testing.tmpDir(.{});
     defer shared.cleanup();
     var cache = try LinkedCache.init(a, io, shared.dir, "cache", test_options.zig_global_cache);
     defer cache.deinit(io);
     var on_path = false;
     for ([_]matrix.Tier{ .nightly, .release }) |tier| {
-        const labels = try matrix.toolchainRunnerNames(a, try matrix.plan(a, config, tier), "0.17.1", if (tier == .release) .every else .taken);
+        const labels = try matrix.toolchainRunnerNames(a, try matrix.plan(a, inputs, tier), "0.17.1", if (tier == .release) .every else .taken);
         try std.testing.expect(labels.len > 1);
         for (labels) |label| {
             var tmp = std.testing.tmpDir(.{});
@@ -539,9 +548,9 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
-    var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
-    const config = try workflow.configuration(c, "ci/workflow.json");
-    const runners = try workflow.toolchainRunners(a, config);
+    var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, null);
+    const inputs = try workflow.inputs(c, "ci/workflow.json", .whole);
+    const runners = try workflow.toolchainRunners(a, inputs);
     // A package with no jobs of its own takes the hosted runners' toolchains of the ci tier and the nightly.
     for (runners) |runner| try release(tmp.dir, a, "v9.9.9", runner, &.{.{ "preflight", runner }});
     try nameHashes(&c, tmp.dir, root, "v9.9.9", runners);
@@ -550,27 +559,27 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     try std.testing.expectEqualStrings("v9.9.9", pin.tag.?);
     // The hashes are read, and no asset: none is there any more.
     for (runners) |runner| try tmp.dir.deleteFile(std.testing.io, try std.Io.Dir.path.join(a, &.{ "releases", "v9.9.9", try held.assetName(a, runner) }));
-    const value = (try heldtoolchain.sync(&c, "ci/workflow.json", pin.tag, runners, releases)).?;
-    const recorded = (try heldtoolchain.parse(a, try c.options("ci/workflow.json"))).?;
+    const recorded = (try heldtoolchain.sync(&c, null, pin.tag, runners, releases)).?;
     try std.testing.expectEqualStrings("v9.9.9", recorded.tag);
     try std.testing.expectEqual(runners.len, recorded.hashes.len);
-    try std.testing.expectEqualStrings("v9.9.9", src.get(value, "tag").string);
+    // As the lock holds it, it is read again the same.
+    try std.testing.expectEqualDeep(@as(?heldtoolchain.Record, recorded), try heldtoolchain.parse(a, try heldtoolchain.value(a, recorded)));
     // The caller carries it to the toolchain job, each runner's hash, which a commit pin's lacks.
-    const with_record = try src.with(a, config, heldtoolchain.key, value);
+    var with_record = inputs;
+    with_record.lock.toolchain = recorded;
     const tagged = try workflow.render(a, with_record, pin, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, tagged, try a.print("      held-toolchain: '{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"", .{ runners[0], recorded.hashes[0].hash })) != null);
     // Recorded for the pin: read again with no release to fetch from.
-    _ = try heldtoolchain.sync(&c, "ci/workflow.json", pin.tag, runners, "/nonexistent/preflight-releases");
+    _ = try heldtoolchain.sync(&c, recorded, pin.tag, runners, "/nonexistent/preflight-releases");
     // A record that is not the pinned release's is refused where the caller is generated from it.
     try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, .{ .commit = commit, .tag = "v9.9.10" }, ".", false, "ci.yml", 0));
-    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, config, pin, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, inputs, pin, ".", false, "ci.yml", 0));
     // A commit pin: the record goes, and the caller hands the toolchain job nothing to fetch, so it builds.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dev_dependencies = .{ .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ commit ++ "\" } } }" });
     const by_commit = try workflow.pinned(c, "build.zig.zon");
     try std.testing.expectEqual(@as(?[]const u8, null), by_commit.tag);
-    try std.testing.expectEqual(@as(?src.Value, null), try heldtoolchain.sync(&c, "ci/workflow.json", by_commit.tag, runners, "/nonexistent/preflight-releases"));
-    try std.testing.expectEqual(@as(?heldtoolchain.Record, null), try heldtoolchain.parse(a, try c.options("ci/workflow.json")));
-    const built = try workflow.render(a, config, by_commit, ".", false, "ci.yml", 0);
+    try std.testing.expectEqual(@as(?heldtoolchain.Record, null), try heldtoolchain.sync(&c, recorded, by_commit.tag, runners, "/nonexistent/preflight-releases"));
+    const built = try workflow.render(a, inputs, by_commit, ".", false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, built, "      held-toolchain: ''\n") != null);
     try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, ".", false, "ci.yml", 0));
 }
@@ -583,7 +592,7 @@ test "generate makes a damaged toolchain record again under a release's tag, and
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     // As a merge leaves it: the release's tag, and no hashes.
-    const damaged = "{\n  \"toolchain\": {\"tag\": \"v9.9.9\"}\n}\n";
+    const damaged = "{\"tag\": \"v9.9.9\"}";
     var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, damaged);
     var env = try std.testing.environ.createMap(a);
     try env.put("GIT_CONFIG_NOSYSTEM", "1");
@@ -591,13 +600,14 @@ test "generate makes a damaged toolchain record again under a release's tag, and
     c.environ_map = &env;
     const repository = try seam.build(a, std.testing.io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(repository.term == .exited and repository.term.exited == 0);
-    const config = try src.without(a, try workflow.configuration(c, "ci/workflow.json"), heldtoolchain.key);
-    const runners = try workflow.toolchainRunners(a, config);
+    // Every other command refuses it.
+    try std.testing.expectError(error.InvalidLock, workflow.inputs(c, "ci/workflow.json", .whole));
+    const runners = try workflow.toolchainRunners(a, try workflow.inputs(c, "ci/workflow.json", .remade));
     for (runners) |runner| try release(tmp.dir, a, "v9.9.9", runner, &.{.{ "preflight", runner }});
     try nameHashes(&c, tmp.dir, root, "v9.9.9", runners);
     const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
     const path = try caller.generate(&c, .{ .releases = releases }, null);
-    const recorded = (try heldtoolchain.parse(a, try c.options("ci/workflow.json"))).?;
+    const recorded = (try lock.read(c, "ci/workflow.json", .whole)).toolchain.?;
     try std.testing.expectEqualStrings("v9.9.9", recorded.tag);
     try std.testing.expectEqual(runners.len, recorded.hashes.len);
     try std.testing.expect(std.mem.find(u8, try c.read(path), recorded.hashes[0].hash) != null);
@@ -605,7 +615,7 @@ test "generate makes a damaged toolchain record again under a release's tag, and
     c = try package(tmp.dir, a, "#" ++ commit, damaged);
     c.environ_map = &env;
     _ = try caller.generate(&c, .{ .releases = "/nonexistent/preflight-releases" }, null);
-    try std.testing.expect(src.get(try c.options("ci/workflow.json"), heldtoolchain.key) == .null_value);
+    try std.testing.expectEqual(null, (try lock.read(c, "ci/workflow.json", .whole)).toolchain);
 }
 
 test "generate stops in one line where the release names no hashes, or none for a runner the jobs take, and records nothing" {
@@ -624,16 +634,16 @@ test "generate stops in one line where the release names no hashes, or none for 
         .{ .file = "<html>", .said = "toolchains.json is no object of runners and package hashes" },
     }) |case| {
         if (case.file) |text| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "releases/v9.9.9/toolchains.json", .data = text });
-        var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
+        var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, null);
         var said: std.Io.Writer.Allocating = .init(a);
         c.held = &said;
-        try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, "ci/workflow.json", "v9.9.9", &.{ "linux-zig-0.17.0", "windows-zig-0.17.0" }, try std.Io.Dir.path.join(a, &.{ root, "releases" })));
+        try std.testing.expectError(error.CheckFailed, heldtoolchain.sync(&c, null, "v9.9.9", &.{ "linux-zig-0.17.0", "windows-zig-0.17.0" }, try std.Io.Dir.path.join(a, &.{ root, "releases" })));
         try std.testing.expectEqual(@as(usize, 1), c.errors);
         if (std.mem.find(u8, said.written(), case.said) == null) {
             std.debug.print("expected {s} in:\n{s}\n", .{ case.said, said.written() });
             return error.TestUnexpectedResult;
         }
-        try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFileAlloc(std.testing.io, "ci/workflow.json", a, .limited(64)));
+        try std.testing.expect(!try c.exists(lock_path));
     }
 }
 
@@ -646,7 +656,7 @@ test "the hashes a release names are its archives' own, and an archive that is m
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
     const labels = [_][]const u8{ "linux-zig-0.17.0", "macos-zig-0.17.1" };
     for (labels) |label| try release(tmp.dir, a, "v9.9.9", label, &.{.{ "preflight", label }});
-    var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, "{}\n");
+    var c = try package(tmp.dir, a, "?ref=v9.9.9#" ++ commit, null);
     const directory = try std.Io.Dir.path.join(a, &.{ root, "releases", "v9.9.9" });
     const named = try src.parseValue(a, try heldtoolchain.hashesOf(&c, directory, &labels));
     for (labels) |label| {
@@ -671,7 +681,7 @@ test "the run's pin check refuses a toolchain recorded for another release than 
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const record = "{\"toolchain\": {\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-__8AAAIAAAARMnAS_OIztCYO9IgCSYh4Q6UddU4uojyq\"}}}\n";
+    const record = "{\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-__8AAAIAAAARMnAS_OIztCYO9IgCSYh4Q6UddU4uojyq\"}}";
     var c = try package(tmp.dir, a, "?ref=v0.20.0#" ++ commit, record);
     try workflow.checkPin(&c, "build.zig.zon", "ci/workflow.json", commit);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
@@ -682,7 +692,7 @@ test "the run's pin check refuses a toolchain recorded for another release than 
     c = try package(tmp.dir, a, "#" ++ commit, record);
     try std.testing.expectError(error.StaleCaller, workflow.checkPin(&c, "build.zig.zon", "ci/workflow.json", commit));
     // Pinned by tag with nothing recorded.
-    c = try package(tmp.dir, a, "?ref=v0.20.0#" ++ commit, "{}\n");
+    c = try package(tmp.dir, a, "?ref=v0.20.0#" ++ commit, null);
     try std.testing.expectError(error.StaleCaller, workflow.checkPin(&c, "build.zig.zon", "ci/workflow.json", commit));
 }
 
@@ -690,15 +700,15 @@ test "a toolchain record is a release's tag and each runner's package hash, else
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqual(@as(?heldtoolchain.Record, null), try heldtoolchain.parse(a, try src.parseValue(a, "{}")));
-    const good = (try heldtoolchain.parse(a, try src.parseValue(a, "{\"toolchain\": {\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-x\", \"macos\": \"N-V-y\"}}}"))).?;
+    try std.testing.expectEqual(@as(?heldtoolchain.Record, null), try heldtoolchain.parse(a, .null_value));
+    const good = (try heldtoolchain.parse(a, try src.parseValue(a, "{\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-x\", \"macos\": \"N-V-y\"}}"))).?;
     try std.testing.expectEqualStrings("macos", good.hashes[1].runner);
     for ([_][]const u8{
-        "{\"toolchain\": \"v0.20.0\"}",
-        "{\"toolchain\": {\"tag\": \"0.20.0\", \"hashes\": {\"linux\": \"N-V-x\"}}}",
-        "{\"toolchain\": {\"tag\": \"v0.20.0\", \"hashes\": {}}}",
-        "{\"toolchain\": {\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"a b\"}}}",
-        "{\"toolchain\": {\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-x\"}, \"sha\": \"x\"}}",
+        "\"v0.20.0\"",
+        "{\"tag\": \"0.20.0\", \"hashes\": {\"linux\": \"N-V-x\"}}",
+        "{\"tag\": \"v0.20.0\", \"hashes\": {}}",
+        "{\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"a b\"}}",
+        "{\"tag\": \"v0.20.0\", \"hashes\": {\"linux\": \"N-V-x\"}, \"sha\": \"x\"}",
     }) |text| {
         try std.testing.expectError(error.InvalidHeldToolchain, heldtoolchain.parse(a, try src.parseValue(a, text)));
         try std.testing.expect(heldtoolchain.problem.len != 0);

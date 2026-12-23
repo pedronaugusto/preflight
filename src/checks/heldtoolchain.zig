@@ -1,5 +1,5 @@
 //! The held toolchain a package pinned to a preflight release by its tag records in
-//! `ci/workflow.json`, `"toolchain": {"tag": "v0.20.1", "hashes": {"linux-zig-0.17.1": ..., ...}}`:
+//! `ci/preflight.lock.json`, `"toolchain": {"tag": "v0.20.1", "hashes": {"linux-zig-0.17.1": ..., ...}}`:
 //! the release, and the package hash of the asset that holds each toolchain, a runner's for a
 //! Zig, for every one the package's jobs take theirs from (`held/toolchain.zig` names the
 //! assets). The record follows the pin: `generate` reads the hashes from the release, which
@@ -15,13 +15,10 @@ const transfer = @import("transfer.zig");
 const held = @import("../held/toolchain.zig");
 const tries = @import("../held/tries.zig");
 
-/// The record's key in `ci/workflow.json`.
-pub const key = "toolchain";
-
 /// A runner's asset and its package hash.
 pub const Hash = struct { runner: []const u8, hash: []const u8 };
 
-/// What the configuration records: the release by its tag, and each runner's hash.
+/// What the lock records: the release by its tag, and each runner's hash.
 pub const Record = struct {
     tag: []const u8,
     hashes: []const Hash,
@@ -37,15 +34,14 @@ pub threadlocal var problem: []const u8 = "";
 
 const shape = "toolchain is {\"tag\": <the release preflight is pinned at>, \"hashes\": {<runner>-zig-<version>: <its asset's package hash>}}; `generate` writes it";
 
-/// The record `config` (all of `ci/workflow.json`) holds; null where it holds none.
-pub fn parse(a: std.mem.Allocator, config: src.Value) error{ InvalidHeldToolchain, OutOfMemory }!?Record {
-    const value = src.get(config, key);
-    if (value == .null_value) return null;
-    if (value != .object) return refuse(shape);
-    for (value.object) |member| if (!std.mem.eql(u8, member.key, "tag") and !std.mem.eql(u8, member.key, "hashes")) return refuse(shape);
-    const tag = src.get(value, "tag");
+/// The record `given` is, the lock's `toolchain`; null where it holds none.
+pub fn parse(a: std.mem.Allocator, given: src.Value) error{ InvalidHeldToolchain, OutOfMemory }!?Record {
+    if (given == .null_value) return null;
+    if (given != .object) return refuse(shape);
+    for (given.object) |member| if (!std.mem.eql(u8, member.key, "tag") and !std.mem.eql(u8, member.key, "hashes")) return refuse(shape);
+    const tag = src.get(given, "tag");
     if (tag != .string or !isTag(tag.string)) return refuse("toolchain.tag is the release preflight is pinned at, as v0.20.0");
-    const hashes = src.get(value, "hashes");
+    const hashes = src.get(given, "hashes");
     if (hashes != .object or hashes.object.len == 0) return refuse(shape);
     const list = try a.alloc(Hash, hashes.object.len);
     for (hashes.object, list) |member, *one| {
@@ -53,6 +49,13 @@ pub fn parse(a: std.mem.Allocator, config: src.Value) error{ InvalidHeldToolchai
         one.* = .{ .runner = member.key, .hash = member.value.string };
     }
     return .{ .tag = tag.string, .hashes = list };
+}
+
+/// `recorded` as the lock holds it, which `parse` reads.
+pub fn value(a: std.mem.Allocator, recorded: Record) error{OutOfMemory}!src.Value {
+    const hashes = try a.alloc(src.Member, recorded.hashes.len);
+    for (recorded.hashes, hashes) |one, *member| member.* = .{ .key = one.runner, .value = .{ .string = one.hash } };
+    return .{ .object = try a.dupe(src.Member, &.{ .{ .key = "tag", .value = .{ .string = recorded.tag } }, .{ .key = "hashes", .value = .{ .object = hashes } } }) };
 }
 
 fn refuse(why: []const u8) error{InvalidHeldToolchain} {
@@ -82,7 +85,7 @@ pub fn follows(a: std.mem.Allocator, recorded: ?Record, tag: ?[]const u8, given:
         return error.StaleHeldToolchain;
     };
     const held_record = recorded orelse {
-        problem = try a.print("the manifest pins preflight {s}, whose runs fetch the toolchain its release carries, and ci/workflow.json records none: `generate` records it", .{pinned});
+        problem = try a.print("the manifest pins preflight {s}, whose runs fetch the toolchain its release carries, and ci/preflight.lock.json records none: `generate` records it", .{pinned});
         return error.StaleHeldToolchain;
     };
     if (!std.mem.eql(u8, held_record.tag, pinned)) {
@@ -164,11 +167,11 @@ fn released(c: *src.Context, releases: []const u8, tag: []const u8) !src.Value {
     };
     switch (got) {
         .body => |text| {
-            const value = src.parseValue(c.a, text) catch |err| switch (err) {
+            const names = src.parseValue(c.a, text) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => .null_value,
             };
-            if (value == .object) return value;
+            if (names == .object) return names;
             c.fail("generate: {s} is no object of runners and package hashes", .{at});
         },
         .missing => c.fail("generate: preflight {s}'s release holds no {s} ({s}), which names its toolchains' hashes: re-pin preflight to a release that carries it, or, where {s} is this preflight's own release, publish it with `bay release` at {s} in preflight", .{ tag, hashes_name, at, tag, tag }),
@@ -177,33 +180,22 @@ fn released(c: *src.Context, releases: []const u8, tag: []const u8) !src.Value {
     return error.CheckFailed;
 }
 
-/// The configuration at `path` made to follow the pin, written where it changed: under a
-/// release's `tag`, the hash of each of `runners`' assets, as the release under `releases` names
-/// it, recorded; under a commit pin, the record let go. Returns the record as it now is, null for
-/// none, for the configuration the caller is generated from. No asset is fetched: a run's
-/// toolchain job proves the one it takes against the hash recorded.
-pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []const []const u8, releases: []const u8) !?src.Value {
-    const config = try c.options(path);
-    // A record that cannot be read is made again, or let go, as a stale one is.
-    if (parse(c.a, config)) |recorded| {
-        if (follows(c.a, recorded, tag, runners)) |_| {
-            return if (recorded == null) null else src.get(config, key);
-        } else |err| switch (err) {
-            error.StaleHeldToolchain => {},
-            else => |e| return e,
-        }
-    } else |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidHeldToolchain => {},
+/// The record `recorded` made to follow the pin: under a release's `tag`, the hash of each of
+/// `runners`' assets, as the release under `releases` names it, where `recorded` does not follow it
+/// already; under a commit pin, none. No asset is fetched: a run's toolchain job proves the one it
+/// takes against the hash recorded.
+pub fn sync(c: *src.Context, recorded: ?Record, tag: ?[]const u8, runners: []const []const u8, releases: []const u8) !?Record {
+    if (follows(c.a, recorded, tag, runners)) |_| return recorded else |err| switch (err) {
+        error.StaleHeldToolchain => {},
+        else => |e| return e,
     }
     const pinned = tag orelse {
-        try write(c, path, try src.without(c.a, config, key));
-        c.report("generate: {s} lets its toolchain record go: preflight is pinned by commit, and its runs build the toolchain\n", .{path});
+        c.report("generate: the toolchain record goes: preflight is pinned by commit, and its runs build the toolchain\n", .{});
         return null;
     };
     const names = try released(c, releases, pinned);
-    var hashes: std.ArrayList(src.Member) = .empty;
-    for (runners) |runner| {
+    const hashes = try c.a.alloc(Hash, runners.len);
+    for (runners, hashes) |runner, *one| {
         const hash = src.get(names, runner);
         if (hash == .null_value) {
             c.fail("generate: preflight {s}'s release holds no toolchain for {s} ({s} names none): re-pin preflight to a release that carries it", .{ pinned, runner, hashes_name });
@@ -213,15 +205,8 @@ pub fn sync(c: *src.Context, path: []const u8, tag: ?[]const u8, runners: []cons
             c.fail("generate: {s} of preflight {s}'s release gives {s} no package hash", .{ hashes_name, pinned, runner });
             return error.CheckFailed;
         }
-        try hashes.append(c.a, .{ .key = runner, .value = hash });
+        one.* = .{ .runner = runner, .hash = hash.string };
     }
-    const value: src.Value = .{ .object = try c.a.dupe(src.Member, &.{ .{ .key = "tag", .value = .{ .string = pinned } }, .{ .key = "hashes", .value = .{ .object = hashes.items } } }) };
-    try write(c, path, try src.with(c.a, config, key, value));
-    c.report("generate: {s} records the toolchain of preflight {s} for {s}\n", .{ path, pinned, try std.mem.join(c.a, ", ", runners) });
-    return value;
-}
-
-fn write(c: *src.Context, path: []const u8, config: src.Value) !void {
-    const text = try src.writeJson(c.a, config, .{ .whitespace = .indent_2 });
-    try c.directory().writeFile(c.io, .{ .sub_path = path, .data = try std.mem.concat(c.a, u8, &.{ text, "\n" }) });
+    c.report("generate: the toolchain of preflight {s} is recorded for {s}\n", .{ pinned, try std.mem.join(c.a, ", ", runners) });
+    return .{ .tag = pinned, .hashes = hashes };
 }

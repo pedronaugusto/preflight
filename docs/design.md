@@ -44,7 +44,7 @@ Every package runs it (aegis's design §7); `Config.hardened` chooses its steps,
 
 ## Canonical orchestration and costs
 
-One Zig planner owns every workflow tier and matrix; callers regenerate through `zig build plan`. A macOS target's link runs on a Mac only when the build configured for that target links a framework, which only Apple's SDK holds; `plan` and `gate` read that from the build (`sdk_targets` beside the configuration, as `measured` is), and Zig links any other macOS program on Linux with the libSystem it ships. CI controls have one declaration owner, including early root lazy-discovery returns. A run's tests record their timings where its environment asks (`PREFLIGHT_TIMINGS`), as every hosted job's does; no build option switches it. Declarative repository facts stay with the caller. The hardened profile adds a native safety-on run to every package's full tier and two, ThreadSanitizer and a fuzz campaign, to its nightly tier; ordinary planning adds one option lookup. The hosted runner queries compiler-derived available options before injecting benchmark smoke control, preserving older custom steps that never declare it. That costs one configure-only request per execution. Serialized validation scales with configured storage and references, outside package runtime hot paths. Matched measurements belong in private trials beside their driver; correctness and required safety checks are retained regardless of their cost.
+One Zig planner owns every workflow tier and matrix; callers regenerate through `zig build plan`. A macOS target's link runs on a Mac only when the build configured for that target links a framework, which only Apple's SDK holds; `plan` and `gate` read that from the build (a fact of the plan, `matrix.Facts`, never a key of the configuration), and Zig links any other macOS program on Linux with the libSystem it ships. CI controls have one declaration owner, including early root lazy-discovery returns. A run's tests record their timings where its environment asks (`PREFLIGHT_TIMINGS`), as every hosted job's does; no build option switches it. Declarative repository facts stay with the caller. The hardened profile adds a native safety-on run to every package's full tier and two, ThreadSanitizer and a fuzz campaign, to its nightly tier; ordinary planning adds one option lookup. The hosted runner queries compiler-derived available options before injecting benchmark smoke control, preserving older custom steps that never declare it. That costs one configure-only request per execution. Serialized validation scales with configured storage and references, outside package runtime hot paths. Matched measurements belong in private trials beside their driver; correctness and required safety checks are retained regardless of their cost.
 
 Runner protocol, timeout, test ordering, allocation ownership and shard records remain separate from benchmark measurement. The runtime build dependency closure remains unchanged; shakedown is lazy test/benchmark support. Configuration and driver fault tests use deterministic child/input/output failures, rather than timing thresholds.
 
@@ -168,7 +168,9 @@ Linux host.
 
 ## Generated caller
 
-The caller is generated whole from `ci/workflow.json`: the gate call with every tier's matrices,
+The caller is generated whole from `ci/workflow.json`, what a person decides, and
+`ci/preflight.lock.json`, what preflight recorded (the held toolchain, the sizes measured, the
+option values), which no person writes: the gate call with every tier's matrices,
 the package's declared jobs among them, the triggers and the concurrency groups. A package's own
 job is a build step with hosts, tiers, a directory and a setup step, run by the gate's job with
 its setup and caches, so its refs, inputs and `needs` cannot go stale and a change waits for it

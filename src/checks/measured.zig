@@ -1,4 +1,4 @@
-//! `preflight measured`: the sizes ci/workflow.json gives the planner, read from what a hosted
+//! `preflight measured`: the sizes ci/preflight.lock.json gives the planner, read from what a hosted
 //! run's jobs took. Each job uploads its timings (`times.zig`): a line per step it ran, its
 //! suite's place in the job, its seconds and whether its compile cache came cold, and a line
 //! per test. A job's artifact names its tier and its plan's key (`timings-<tier>-<key>`), so
@@ -13,6 +13,7 @@
 const std = @import("std");
 const src = @import("source.zig");
 const matrix = @import("matrix.zig");
+const Lock = @import("lock.zig").Lock;
 const times = @import("times.zig");
 
 /// A job's timings as `gh run download` leaves its artifact: `timings-<tier>-<key>/`, its steps
@@ -63,7 +64,7 @@ fn sizes(step: times.Ran) bool {
 
 /// The sizes `artifacts` measure against `plans`: each leg's and option value's seconds, the
 /// most any cold run took, and each sharded suite's fewest jobs.
-pub fn measure(a: std.mem.Allocator, config: src.Value, plans: []const Plan, artifacts: []const Artifact) !Sizes {
+pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, artifacts: []const Artifact) !Sizes {
     var setup_took: u64 = 0;
     var legs: std.ArrayList(Entry) = .empty;
     var options: std.ArrayList(Entry) = .empty;
@@ -119,15 +120,16 @@ pub fn measure(a: std.mem.Allocator, config: src.Value, plans: []const Plan, art
             }
         }
     }
-    try raise(a, &legs, legs_least.items, src.get(config, "legs_seconds"), &left);
-    try raise(a, &options, options_least.items, src.get(config, "options_seconds"), &left);
-    const in_force = matrix.setupSeconds(config);
+    try raise(a, &legs, legs_least.items, inputs.lock.size("legs_seconds"), &left);
+    try raise(a, &options, options_least.items, inputs.lock.size("options_seconds"), &left);
+    const in_force = matrix.setupSeconds(inputs.lock);
     const took: ?u64 = if (setup_took > in_force or (setup_took != 0 and everySetupCold(plans, artifacts))) setup_took else null;
     if (took == null and setup_took != 0 and setup_took < in_force) try left.append(a, try a.print("setup_seconds: {d} kept, where the setups measured took {d}: a job it sizes was not measured cold", .{ in_force, setup_took }));
     if (took) |seconds| if (seconds > matrix.most_setup_seconds) try left.append(a, try a.print("setup_seconds: a job took {d} s before its gate, past the {d} a plan holds for it: {d} is written, and its jobs run past their size until its setup is shorter", .{ seconds, matrix.most_setup_seconds, matrix.most_setup_seconds }));
     const setup: ?u64 = if (took) |seconds| @min(seconds, matrix.most_setup_seconds) else null;
     // The sizes' budgets hold the setup written with them.
-    const sized = if (setup) |seconds| try src.with(a, config, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) }) else config;
+    var sized = inputs;
+    if (setup) |seconds| sized.lock = try inputs.lock.with(a, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
     return .{ .setup = setup, .legs = legs.items, .options = options.items, .shards = try shardCounts(a, sized, plans, suites.items, &left), .left = left.items };
 }
 
@@ -189,7 +191,7 @@ fn passedSeconds(steps: []const times.Ran, first: usize, end: usize) f64 {
 
 /// Raises `entries`, the sizes measured cold, to what a run took at the `least`: a leg or value
 /// measured cold holds that too, and one that was not is written only where the least is past its
-/// committed size, in `section` of the configuration. A restored compile cache makes a step
+/// committed size, in `section` of the lock. A restored compile cache makes a step
 /// shorter, so what it took lowers nothing (cloak's nightly 50981713921: ReleaseFast took 437 s
 /// of a restored cache, 298 committed, and its job was cut).
 fn raise(a: std.mem.Allocator, entries: *std.ArrayList(Entry), least: []const Entry, section: src.Value, left: *std.ArrayList([]const u8)) !void {
@@ -237,8 +239,9 @@ fn sameEntry(one: matrix.Job.Sharded, other: matrix.Job.Sharded) bool {
 /// Each `shards` entry a suite of which was measured, the fewest jobs that hold every suite it
 /// sizes, in each tier's plan (`suiteCount`). An entry one of whose suites was not measured is
 /// raised where a measured one needs more jobs than it gives, and never lowered: the suite not
-/// measured may need them all.
-fn shardCounts(a: std.mem.Allocator, config: src.Value, plans: []const Plan, suites: []const Suite, left: *std.ArrayList([]const u8)) ![]const Shard {
+/// measured may need them all. A host whose jobs `ci/workflow.json` counts is the package's own
+/// choice: named where its suites need more, and never written.
+fn shardCounts(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, suites: []const Suite, left: *std.ArrayList([]const u8)) ![]const Shard {
     var out: std.ArrayList(Shard) = .empty;
     for (suites, 0..) |suite, index| {
         // Each entry once, at its first suite's first job.
@@ -256,9 +259,13 @@ fn shardCounts(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sui
                 if (earlier.sharded != null and std.mem.eql(u8, baseName(earlier.name), name)) break true;
             } else false;
             if (again) continue;
-            if (try suiteCount(a, config, each, name, suites, left)) |needs| count = @max(count, needs) else every = false;
+            if (try suiteCount(a, inputs, each, name, suites, left)) |needs| count = @max(count, needs) else every = false;
         };
-        const given = try matrix.shardsOf(a, config, suite.sharded.host, suite.sharded.mode);
+        const given = try matrix.shardsOf(a, inputs, suite.sharded.host, suite.sharded.mode);
+        if (src.get(src.get(inputs.config, "shards"), suite.sharded.host) != .null_value) {
+            if (count > given) try left.append(a, try a.print("shards.{s}, {s}: ci/workflow.json gives {d}, and the suites measured need {d}: raise it there, or take the host out and the count is what is measured", .{ suite.sharded.host, matrix.title(suite.sharded.mode), given, count }));
+            continue;
+        }
         if (!every and count <= given) {
             if (count < given) try left.append(a, try a.print("shards.{s}, {s}: {d} kept, where the suites measured need {d}: a suite it sizes was not measured", .{ suite.sharded.host, matrix.title(suite.sharded.mode), given, count }));
             continue;
@@ -276,7 +283,7 @@ fn shardCounts(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sui
 /// beside the tests from start to end is the one thing this cannot see. Null, and named, for a
 /// suite a job of which was not measured cold or wrote no test's time, and one whose compile
 /// alone is past the budget.
-fn suiteCount(a: std.mem.Allocator, config: src.Value, plan: Plan, name: []const u8, suites: []const Suite, left: *std.ArrayList([]const u8)) !?usize {
+fn suiteCount(a: std.mem.Allocator, inputs: matrix.Inputs, plan: Plan, name: []const u8, suites: []const Suite, left: *std.ArrayList([]const u8)) !?usize {
     var measured: usize = 0;
     var outside: f64 = 0;
     var run: f64 = 0;
@@ -303,7 +310,7 @@ fn suiteCount(a: std.mem.Allocator, config: src.Value, plan: Plan, name: []const
         return null;
     }
     // A setup some of which was restored is no less than the size in force.
-    const before = if (cold) whole(setup) else @max(whole(setup), matrix.setupSeconds(config));
+    const before = if (cold) whole(setup) else @max(whole(setup), matrix.setupSeconds(inputs.lock));
     const budget: f64 = @floatFromInt(matrix.workSeconds(plan.tier, before));
     if (outside >= budget) {
         try left.append(a, try a.print("{s}: its compile and setup alone take {d:.0} s, past the {d:.0} s a {t} job gives its tests", .{ name, outside, budget, plan.tier }));
@@ -378,17 +385,18 @@ fn most(a: std.mem.Allocator, entries: *std.ArrayList(Entry), name: []const u8, 
     try entries.append(a, .{ .name = name, .seconds = seconds });
 }
 
-/// `config`, the package's ci/workflow.json as written, with `sizes` in it: each measured leg
+/// The lock of `inputs` with `sizes` in it: each measured leg
 /// and option value in `legs_seconds` and `options_seconds`, every other entry kept; each
 /// measured `shards` entry, a host's count a number where every mode the plans run it in
 /// takes the same, else by mode, a mode of one job left out, and a host all of one job gone.
-pub fn apply(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sizes_: Sizes) !src.Value {
-    var out = config;
-    if (sizes_.setup) |seconds| out = try src.with(a, out, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
+pub fn apply(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !Lock {
+    var out = inputs.lock;
+    if (sizes_.setup) |seconds| out = try out.with(a, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
     out = try withEntries(a, out, "legs_seconds", sizes_.legs);
     out = try withEntries(a, out, "options_seconds", sizes_.options);
     if (sizes_.shards.len == 0) return out;
-    var shards = src.get(config, "shards");
+    var shards = inputs.lock.size("shards");
+    if (shards != .object) shards = .{ .object = &.{} };
     for (sizes_.shards) |measured| {
         // Every mode the plans run this host's suites in, each its count.
         var modes: std.ArrayList(matrix.Mode) = .empty;
@@ -399,7 +407,7 @@ pub fn apply(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sizes
         for (modes.items) |mode| {
             const given = for (sizes_.shards) |each| {
                 if (std.mem.eql(u8, each.sharded.host, measured.sharded.host) and each.sharded.mode == mode) break each.count;
-            } else try matrix.shardsOf(a, config, measured.sharded.host, mode);
+            } else try matrix.shardsOf(a, inputs, measured.sharded.host, mode);
             try counts.append(a, given);
         }
         const alike = std.mem.allEqual(usize, counts.items, counts.items[0]);
@@ -410,24 +418,34 @@ pub fn apply(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sizes
         };
         shards = if (entry) |value| try src.with(a, shards, measured.sharded.host, value) else try src.without(a, shards, measured.sharded.host);
     }
-    return if (shards == .object and shards.object.len == 0) try src.without(a, out, "shards") else try src.with(a, out, "shards", shards);
+    return out.with(a, "shards", if (shards.object.len == 0) .null_value else shards);
 }
 
-/// Refuses `sizes` whose plan is refused in any tier of `plans`, `config` with them in it
+/// Refuses `sizes` whose plan is refused in any tier of `plans`, the lock with them in it
 /// (`matrix.problem` says why): a leg a longer setup leaves no job for, or more jobs than a tier
 /// may run. They are never written, as every command plans the file first, this one too, and a
 /// person splits the leg or the suite.
-pub fn accepted(a: std.mem.Allocator, config: src.Value, plans: []const Plan, sizes_: Sizes) !void {
-    const sized = try apply(a, config, plans, sizes_);
+pub fn accepted(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !void {
+    var sized = inputs;
+    sized.lock = try apply(a, inputs, plans, sizes_);
     for (plans) |each| _ = try matrix.plan(a, sized, each.tier);
 }
 
-fn withEntries(a: std.mem.Allocator, config: src.Value, key: []const u8, entries: []const Entry) !src.Value {
-    if (entries.len == 0) return config;
-    var section = src.get(config, key);
+fn withEntries(a: std.mem.Allocator, lock: Lock, key: []const u8, entries: []const Entry) !Lock {
+    if (entries.len == 0) return lock;
+    var section = lock.size(key);
     if (section != .object) section = .{ .object = &.{} };
     for (entries) |entry| section = try src.with(a, section, entry.name, .{ .number = try a.print("{d}", .{entry.seconds}) });
-    return src.with(a, config, key, section);
+    return lock.with(a, key, section);
+}
+
+/// The inputs of a plan as one JSON object, for the tests: `matrix.parseJson`, its `shards` the
+/// lock's, measured, and none chosen in `ci/workflow.json`.
+fn inputsOf(a: std.mem.Allocator, text: []const u8) !matrix.Inputs {
+    var inputs = try matrix.parseJson(a, text);
+    inputs.lock = try inputs.lock.with(a, "shards", src.get(inputs.config, "shards"));
+    inputs.config = try src.without(a, inputs.config, "shards");
+    return inputs;
 }
 
 test "an artifact's directory names its tier and its job's key" {
@@ -437,12 +455,12 @@ test "an artifact's directory names its tier and its job's key" {
     for ([_][]const u8{ "timings-release-", "timings-spring-0a1b", "compiled-linux-0a1b-1", "timings-ci" }) |other| try std.testing.expect(named(other) == null);
 }
 
-test "a cold run's legs, option values and sharded suites size the configuration; a warm or failed step is named and left out" {
+test "a cold run's legs, option values and sharded suites size the plan; a warm or failed step is named and left out" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"coverage\":250},\"shards\":{\"windows\":2}}");
-    const release = try matrix.plan(a, config, .release);
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"coverage\":250},\"shards\":{\"windows\":2}}");
+    const release = try matrix.plan(a, inputs, .release);
     const plans = [_]Plan{.{ .tier = .release, .jobs = release }};
     // The legs' seconds given, the release tier folds its three legs into one job.
     const folded = for (release) |job| {
@@ -478,7 +496,7 @@ test "a cold run's legs, option values and sharded suites size the configuration
         }, .steps = &.{.{ .suite = 0, .step = "ci-test", .args = windows_2.args, .seconds = 950, .passed = true, .cache = "cold" }} },
         .{ .tier = .release, .key = "gone", .tests = &.{}, .steps = &.{} },
     };
-    const measured = try measure(a, config, &plans, &artifacts);
+    const measured = try measure(a, inputs, &plans, &artifacts);
     try std.testing.expectEqual(@as(usize, 2), measured.legs.len);
     try std.testing.expectEqualStrings("ReleaseSafe", measured.legs[0].name);
     try std.testing.expectEqual(@as(u64, 199), measured.legs[0].seconds);
@@ -491,8 +509,8 @@ test "a cold run's legs, option values and sharded suites size the configuration
     try std.testing.expectEqual(@as(usize, 3), windows_shard.count);
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "Linux release legs (ReleaseSafe, ReleaseFast, hardened): ci-test: its compile cache restored") != null);
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "timings-release-gone: no job") != null);
-    const written = try apply(a, config, &plans, measured);
-    try std.testing.expectEqualStrings("{\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"coverage\":250,\"ReleaseSafe\":199,\"hardened\":288},\"shards\":{\"windows\":3},\"setup_seconds\":142}", try src.writeJson(a, written, .{}));
+    const written = try apply(a, inputs, &plans, measured);
+    try std.testing.expectEqualStrings("{\"legs_seconds\":{\"coverage\":250,\"ReleaseSafe\":199,\"hardened\":288},\"shards\":{\"windows\":3},\"setup_seconds\":142}", try src.writeJson(a, written.measured, .{}));
     try std.testing.expectEqual(@as(?u64, 142), measured.setup);
 }
 
@@ -527,39 +545,55 @@ test "tests that run side by side count the seconds they cover, and a compile be
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"shards\":{\"windows\":1}}");
-    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"shards\":{\"windows\":1}}");
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
     // 100 s of compile, then four processes of 500 s each side by side: 600 s of wall, one job's.
     var beside: std.ArrayList(Artifact) = .empty;
     try suiteArtifacts(a, &beside, plan, "test (windows-latest", suiteLine(600, null, ""), &.{
         testLine("a", 500, 1600, 1100), testLine("b", 500, 1600, 1100), testLine("c", 500, 1600, 1100), testLine("d", 500, 1600, 1100),
     });
-    try std.testing.expectEqual(@as(?usize, 1), windowsCount(try measure(a, config, &.{plan}, beside.items)));
+    try std.testing.expectEqual(@as(?usize, 1), windowsCount(try measure(a, inputs, &.{plan}, beside.items)));
     // One binary's tests from the start, the next compiled beside them until 300 s: 600 s of
     // tests in shares of the 555 s that a job gives beside those 300.
     var compiled: std.ArrayList(Artifact) = .empty;
     try suiteArtifacts(a, &compiled, plan, "test (windows-latest", suiteLine(600, null, ""), &.{
         testLine("a", 300, 1300, 1000), testLine("b", 300, 1600, 1300),
     });
-    try std.testing.expectEqual(@as(?usize, 2), windowsCount(try measure(a, config, &.{plan}, compiled.items)));
+    try std.testing.expectEqual(@as(?usize, 2), windowsCount(try measure(a, inputs, &.{plan}, compiled.items)));
     // A binary there before the step, a restored compile's, takes none of it.
     try std.testing.expectEqual(@as(f64, 0), compiledIn(&.{testLine("a", 300, 1300, 900)}, suiteLine(600, null, "")));
     // A job that wrote no test's time sizes nothing.
     var silent: std.ArrayList(Artifact) = .empty;
     try suiteArtifacts(a, &silent, plan, "test (windows-latest", suiteLine(600, null, ""), &.{});
-    const unsized = try measure(a, config, &.{plan}, silent.items);
+    const unsized = try measure(a, inputs, &.{plan}, silent.items);
     try std.testing.expectEqual(@as(?usize, null), windowsCount(unsized));
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", unsized.left), "a job of it wrote no test's time") != null);
+}
+
+test "a count ci/workflow.json chooses is named where the suites measured need more, and never written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = try matrix.parseJson(a, "{\"zig\":\"0.17.1\",\"shards\":{\"windows\":1}}");
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
+    var artifacts: std.ArrayList(Artifact) = .empty;
+    try suiteArtifacts(a, &artifacts, plan, "test (windows-latest", suiteLine(600, null, ""), &.{
+        testLine("a", 300, 1300, 1000), testLine("b", 300, 1600, 1300),
+    });
+    const measured = try measure(a, inputs, &.{plan}, artifacts.items);
+    try std.testing.expectEqual(@as(?usize, null), windowsCount(measured));
+    try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "ci/workflow.json gives 1, and the suites measured need 2") != null);
+    try std.testing.expectEqual(.null_value, std.meta.activeTag((try apply(a, inputs, &.{plan}, measured)).size("shards")));
 }
 
 test "a shards entry two tiers' suites share is lowered only where both were measured, and raised by either" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"shards\":{\"linux\":2}}");
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"shards\":{\"linux\":2}}");
     const plans = [_]Plan{
-        .{ .tier = .ci, .jobs = try matrix.plan(a, config, .ci) },
-        .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) },
+        .{ .tier = .ci, .jobs = try matrix.plan(a, inputs, .ci) },
+        .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) },
     };
     // An entry both tiers' plans size a suite by.
     const shared, const names = find: for (plans[0].jobs) |job| {
@@ -577,24 +611,24 @@ test "a shards entry two tiers' suites share is lowered only where both were mea
     // The release tier's alone fits in one job: ci's may not.
     var one: std.ArrayList(Artifact) = .empty;
     try suiteArtifacts(a, &one, plans[1], names[1], suiteLine(150, null, ""), &short);
-    const kept = try measure(a, config, &plans, one.items);
+    const kept = try measure(a, inputs, &plans, one.items);
     try std.testing.expectEqual(@as(?usize, null), countOf(kept, shared));
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", kept.left), "2 kept, where the suites measured need 1") != null);
     // Both measured, both fit in one.
     try suiteArtifacts(a, &one, plans[0], names[0], suiteLine(150, null, ""), &short);
-    try std.testing.expectEqual(@as(?usize, 1), countOf(try measure(a, config, &plans, one.items), shared));
+    try std.testing.expectEqual(@as(?usize, 1), countOf(try measure(a, inputs, &plans, one.items), shared));
     // The release tier's alone needs more: two jobs of 900 s of tests in shares of 755.
     var more: std.ArrayList(Artifact) = .empty;
     try suiteArtifacts(a, &more, plans[1], names[1], suiteLine(1000, null, ""), &long);
-    try std.testing.expectEqual(@as(?usize, 3), countOf(try measure(a, config, &plans, more.items), shared));
+    try std.testing.expectEqual(@as(?usize, 3), countOf(try measure(a, inputs, &plans, more.items), shared));
 }
 
 test "the setup written is the Linux legs' and options jobs', lowered by cold ones alone and never past what a plan takes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"hardened\":true}");
-    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true}");
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
     const Case = struct { seconds: f64, cache: []const u8, given: ?u64 = null, written: ?u64 };
     for ([_]Case{
         .{ .seconds = 96, .cache = "cold", .written = 96 },
@@ -604,7 +638,8 @@ test "the setup written is the Linux legs' and options jobs', lowered by cold on
         .{ .seconds = 170, .cache = "cold", .given = 200, .written = 170 },
         .{ .seconds = 340, .cache = "cold", .written = 300 },
     }) |case| {
-        const given = if (case.given) |seconds| try src.with(a, config, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) }) else config;
+        var given = inputs;
+        if (case.given) |seconds| given.lock = try inputs.lock.with(a, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
         var artifacts: std.ArrayList(Artifact) = .empty;
         for (plan.jobs) |job| if (job.leg != null) try setupArtifact(a, &artifacts, .release, job, case.seconds, case.cache);
         try std.testing.expect(artifacts.items.len != 0);
@@ -612,7 +647,8 @@ test "the setup written is the Linux legs' and options jobs', lowered by cold on
         try suiteArtifacts(a, &artifacts, plan, "test (windows-latest", suiteLine(600, 181, "cold"), &.{testLine("a", 500, 1600, 1100)});
         const measured = try measure(a, given, &.{plan}, artifacts.items);
         try std.testing.expectEqual(case.written, measured.setup);
-        const written = try apply(a, given, &.{plan}, measured);
+        var written = given;
+        written.lock = try apply(a, given, &.{plan}, measured);
         _ = try matrix.plan(a, written, .release);
         try std.testing.expectEqual(case.seconds > matrix.most_setup_seconds, std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "past the 300 a plan holds") != null);
     }
@@ -623,11 +659,11 @@ test "a leg's seconds are its own and those of what runs within it, and a leg on
     defer arena.deinit();
     const a = arena.allocator();
     // aegis's: a check of its own within the hardened run, which one job of the legs holds.
-    const config = try src.parseValue(a,
+    const inputs = try inputsOf(a,
         \\{"zig":"0.17.1","hardened":true,"legs_seconds":{"ReleaseSafe":200},"jobs":[
         \\ {"name":"Contracts","step":"contracts","tiers":["release"],"setup":false,"within":"hardened"}]}
     );
-    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
     const job = for (plan.jobs) |job| {
         if (job.leg != null and job.then != null) break job;
     } else return error.TestUnexpectedResult;
@@ -650,12 +686,12 @@ test "a leg's seconds are its own and those of what runs within it, and a leg on
             return null;
         }
     }.of;
-    const measured = try measure(a, config, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{} }});
+    const measured = try measure(a, inputs, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{} }});
     try std.testing.expectEqual(@as(?u64, 200), legOf(measured, "ReleaseSafe"));
     try std.testing.expectEqual(@as(?u64, 420), legOf(measured, "hardened"));
     // The check within it warm: the leg is no longer measured whole.
     steps[contracts].cache = "warm";
-    const partly = try measure(a, config, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{} }});
+    const partly = try measure(a, inputs, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{} }});
     try std.testing.expectEqual(@as(?u64, null), legOf(partly, "hardened"));
     try std.testing.expectEqual(@as(?u64, 200), legOf(partly, "ReleaseSafe"));
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", partly.left), "hardened: a step of it, or one run within it, was not measured cold") != null);
@@ -674,15 +710,15 @@ test "what passed of a leg or an option value not measured cold raises a committ
         // Measured cold, the size is what it took.
         .{ .took = 120, .cache = "cold", .written = 120 },
     }) |case| {
-        const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"legs_seconds\":{\"ReleaseSafe\":298},\"options_seconds\":{\"x=true\":298,\"y=true\":null}}");
-        const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+        const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"legs_seconds\":{\"ReleaseSafe\":298},\"options_seconds\":{\"x=true\":298,\"y=true\":null}}");
+        const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
         const legs = for (plan.jobs) |job| {
             if (job.leg) |leg| if (std.mem.eql(u8, leg, "ReleaseSafe")) break job;
         } else return error.TestUnexpectedResult;
         const values = for (plan.jobs) |job| {
             if (std.mem.eql(u8, job.step, "ci-options")) break job;
         } else return error.TestUnexpectedResult;
-        const measured = try measure(a, config, &.{plan}, &.{
+        const measured = try measure(a, inputs, &.{plan}, &.{
             .{ .tier = .release, .key = legs.cache_key, .tests = &.{}, .steps = &.{.{ .suite = 0, .step = "ci-test", .args = legs.args, .seconds = case.took, .passed = case.passed, .cache = case.cache }} },
             .{
                 .tier = .release,
@@ -725,11 +761,11 @@ test "a suite's jobs hold its compile and what runs within it, and no other leg 
         .{ .within = "test (ubuntu-latest, ReleaseSafe)", .count = 2 },
         .{ .within = "test (ubuntu-latest, ReleaseSafe)", .cache = "warm", .count = null },
     }) |case| {
-        const config = try src.parseValue(a, try a.print(
+        const inputs = try inputsOf(a, try a.print(
             \\{{"zig":"0.17.1","hardened":true,"jobs":[
             \\ {{"name":"Contracts","step":"contracts","tiers":["release"],"setup":false,"within":"{s}"}}]}}
         , .{case.within}));
-        const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, config, .release) };
+        const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
         const job = for (plan.jobs) |job| {
             if (job.leg) |leg| if (std.mem.eql(u8, leg, "ReleaseSafe")) break job;
         } else return error.TestUnexpectedResult;
@@ -738,7 +774,7 @@ test "a suite's jobs hold its compile and what runs within it, and no other leg 
         const steps = try a.alloc(times.Ran, 3);
         steps[0] = suiteLine(500, 40, "warm");
         for (job.then.?, steps[1..], 1..) |folded, *step, place| step.* = .{ .suite = place, .step = folded.step, .args = folded.args, .seconds = 450, .passed = true, .cache = case.cache };
-        const measured = try measure(a, config, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{testLine("a", 400, 1500, 1100)} }});
+        const measured = try measure(a, inputs, &.{plan}, &.{.{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{testLine("a", 400, 1500, 1100)} }});
         const count = for (measured.shards) |each| {
             if (sameEntry(each.sharded, job.sharded.?)) break each.count;
         } else null;
@@ -751,8 +787,8 @@ test "a cold setup beside a warm one, or one not measured, lowers nothing, and s
     defer arena.deinit();
     const a = arena.allocator();
     // No leg measured: the nightly's four fold into two jobs.
-    const config = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"hardened\":true}");
-    const plan: Plan = .{ .tier = .nightly, .jobs = try matrix.plan(a, config, .nightly) };
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true}");
+    const plan: Plan = .{ .tier = .nightly, .jobs = try matrix.plan(a, inputs, .nightly) };
     var legs: std.ArrayList(matrix.Job) = .empty;
     for (plan.jobs) |job| if (job.leg != null) try legs.append(a, job);
     try std.testing.expectEqual(@as(usize, 2), legs.items.len);
@@ -767,12 +803,12 @@ test "a cold setup beside a warm one, or one not measured, lowers nothing, and s
         var artifacts: std.ArrayList(Artifact) = .empty;
         try setupArtifact(a, &artifacts, .nightly, legs.items[0], case.first, "cold");
         if (case.second) |seconds| try setupArtifact(a, &artifacts, .nightly, legs.items[1], seconds, case.cache);
-        const measured = try measure(a, config, &.{plan}, artifacts.items);
+        const measured = try measure(a, inputs, &.{plan}, artifacts.items);
         try std.testing.expectEqual(case.written, measured.setup);
         try std.testing.expectEqual(case.written == null, std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "setup_seconds: 150 kept, where the setups measured took 96") != null);
     }
     // The legs' jobs all cold say nothing of the release tier's options job, which no run here measured.
-    const listed = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"options_seconds\":{\"mode=small\":100}}");
+    const listed = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"options_seconds\":{\"mode=small\":100}}");
     const tiers = [_]Plan{ .{ .tier = .nightly, .jobs = try matrix.plan(a, listed, .nightly) }, .{ .tier = .release, .jobs = try matrix.plan(a, listed, .release) } };
     var cold: std.ArrayList(Artifact) = .empty;
     var options: usize = 0;
@@ -787,7 +823,7 @@ test "a cold setup beside a warm one, or one not measured, lowers nothing, and s
     };
     try std.testing.expectEqual(@as(?u64, 142), (try measure(a, listed, &tiers, cold.items)).setup);
     // A leg of 850 s fits beside a setup of 150 and not beside one of 200.
-    const given = try src.parseValue(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"coverage\":850}}");
+    const given = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"coverage\":850}}");
     const tight: Plan = .{ .tier = .nightly, .jobs = try matrix.plan(a, given, .nightly) };
     try accepted(a, given, &.{tight}, .{ .setup = 155, .legs = &.{}, .options = &.{}, .shards = &.{}, .left = &.{} });
     try std.testing.expectError(error.LegPastEveryJob, accepted(a, given, &.{tight}, .{ .setup = 200, .legs = &.{}, .options = &.{}, .shards = &.{}, .left = &.{} }));

@@ -9,6 +9,8 @@ const root = @import("test_options").root;
 /// own build here takes in place of compiling it from cold; null at hand.
 const held_checks = @import("test_options").checks;
 const matrix = @import("matrix.zig");
+const lock = @import("lock.zig");
+const family = @import("../family.zig");
 const heldgit = @import("heldgit.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -381,20 +383,23 @@ test "no workflow or action installs a Zig it names itself: every Zig is the job
     try std.testing.expect(read_files > 0);
 }
 
-/// preflight's own configuration as `plan` reads it, and the Zig its sample builds with.
-fn ownConfig(a: std.mem.Allocator) !struct { src.Value, []const u8 } {
-    var config = try src.parseValue(a, try read(a, "sample/ci/workflow.json"));
-    // `plan` reads the macOS targets that link a framework from the sample's build (none
-    // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
-    config = try src.with(a, config, "sdk_targets", .{ .array = &.{} });
-    config = try src.with(a, config, "fuzzed", .{ .boolean = true });
-    // And the Zig the sample builds with, its manifest's, which the caller hands every job.
+/// What preflight's own plan is made from, as `plan` reads it, and the Zig its sample builds with.
+fn ownInputs(a: std.mem.Allocator) !struct { matrix.Inputs, []const u8 } {
+    // The Zig the sample builds with, its manifest's, which the caller hands every job.
     const manifest = try read(a, "sample/build.zig.zon");
     const field = ".minimum_zig_version = \"";
     const at = (std.mem.find(u8, manifest, field) orelse return error.TestExpectedZig) + field.len;
     const zig = manifest[at..][0..std.mem.findScalar(u8, manifest[at..], '"').?];
-    config = try src.with(a, config, matrix.zig_key, .{ .string = zig });
-    return .{ config, zig };
+    return .{
+        .{
+            .config = try src.parseValue(a, try read(a, "sample/ci/workflow.json")),
+            .lock = try lock.parse(a, try read(a, "sample/ci/preflight.lock.json"), .whole),
+            // `plan` reads the macOS targets that link a framework from the sample's build (none
+            // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
+            .facts = .{ .policy = try family.of(src.get(try src.parseValue(a, try read(a, "sample/ci/preflight.json")), family.key)), .zig = zig, .fuzzed = true, .sdk_targets = &.{} },
+        },
+        zig,
+    };
 }
 
 test "generated caller uses the shared gate and exactly the planned matrices" {
@@ -405,11 +410,11 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
     try contains(caller, "uses: ./.github/workflows/zig.yml");
     try contains(caller, "preflight-ref: ${{ github.sha }}");
     try contains(caller, "working-directory: \"sample\"");
-    const config, const zig = try ownConfig(a);
+    const inputs, const zig = try ownInputs(a);
     try contains(caller, try a.print("      zig: {s}\n", .{zig}));
-    try std.testing.expectEqual(@as(usize, 1), (try matrix.plan(a, config, .fuzz)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try matrix.plan(a, inputs, .fuzz)).len);
     for (std.enums.values(matrix.Tier)) |tier| {
-        const jobs = try matrix.plan(a, config, tier);
+        const jobs = try matrix.plan(a, inputs, tier);
         // preflight's own release run builds every runner's toolchain, which its release carries.
         const runners = if (tier == .release) try matrix.everyToolchainRunner(a, jobs, zig) else try matrix.toolchainRunners(a, jobs, zig);
         const parts = try matrix.split(a, jobs);
@@ -426,11 +431,11 @@ test "a landing lints preflight's own sources in a job of their own, and the job
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config, _ = try ownConfig(a);
+    const inputs, _ = try ownInputs(a);
     var lints: usize = 0;
     var suites: usize = 0;
     // The sample's own jobs run in `sample`; preflight's own build is the repository's root.
-    for (try matrix.plan(a, config, .ci)) |planned| {
+    for (try matrix.plan(a, inputs, .ci)) |planned| {
         if (!std.mem.eql(u8, planned.directory, ".")) continue;
         if (std.mem.eql(u8, planned.step, "lint-types")) lints += 1;
         if (!std.mem.eql(u8, planned.step, "verify")) continue;

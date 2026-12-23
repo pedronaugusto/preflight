@@ -2,7 +2,7 @@
 //! job of a package pinned to a preflight release by its tag. It fetches the release's
 //! toolchain for `runner` with `zig fetch` (from BASE, the releases' URL unless a test gives a
 //! directory), refuses it unless its package hash is the one the caller records (`--record`,
-//! the caller's `held-toolchain`, as `generate` wrote it from ci/workflow.json), naming the
+//! the caller's `held-toolchain`, as `generate` wrote it from ci/preflight.lock.json), naming the
 //! asset, the release and both hashes, and unpacks it into the runner's directory under `bin`,
 //! where a build of it installs its programs (`toolchain_name.zig`), each executable, and
 //! refuses an entry that is none of them. `held/toolchain.zig` holds

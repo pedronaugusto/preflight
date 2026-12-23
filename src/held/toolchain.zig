@@ -3,7 +3,8 @@
 //! the runner's directory), packed as `toolchain-<runner>-zig-<version>.tar.gz` and attached at the tag from
 //! that run, never built again, beside `toolchains.json`, which names each asset's Zig package
 //! hash. A package pinned to a release by its tag records those of the runners its jobs take in
-//! `ci/workflow.json` (`toolchain`, which `generate` writes when the pin moves), and its runs' toolchain job fetches the asset with `zig fetch` and refuses one
+//! `ci/preflight.lock.json` (`toolchain`, which `generate` writes when the pin moves), and its
+//! runs' toolchain job fetches the asset with `zig fetch` and refuses one
 //! whose hash differs (`held_fetch.zig`); a package pinned to a commit builds the toolchain.
 //! Std alone: the toolchain job runs `held_fetch.zig` with `zig run` before any of
 //! preflight's dependencies is fetched, and `generate` records with the same names here.
@@ -194,7 +195,7 @@ pub fn isHash(text: []const u8) bool {
 pub fn refusal(a: std.mem.Allocator, runner: []const u8, tag: []const u8, at: []const u8, got: []const u8, recorded: []const u8) ![]const u8 {
     const name = try assetName(a, runner);
     defer a.free(name);
-    return a.print("{s} of preflight {s} ({s}) has the package hash {s}, and ci/workflow.json records {s}: refused, it is not the toolchain the package recorded when it pinned {s}", .{ name, tag, at, got, recorded, tag });
+    return a.print("{s} of preflight {s} ({s}) has the package hash {s}, and ci/preflight.lock.json records {s}: refused, it is not the toolchain the package recorded when it pinned {s}", .{ name, tag, at, got, recorded, tag });
 }
 
 /// What `unpack` made of Zig's copy of an asset: the runner's programs, or an entry that is

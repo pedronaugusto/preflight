@@ -242,8 +242,20 @@ fn skipCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(
     }
 }
 
-/// What the planner reads from the build in `directory`, where the gate runs, beside `config`:
-/// the macOS targets whose build links a framework, as `sdk_targets` (only their links need a
+/// What a caller reads of the package's build (`checks.caller.Build`).
+const build_reads: checks.caller.Build = .{ .facts = buildFacts, .options = buildOptions };
+
+/// `c` at work in `directory`, where the gate runs, whose build is developed with bay or not on
+/// its own account (preflight's sample is not).
+fn gateContext(c: src.Context, directory: src.Dir) src.Context {
+    var gate = c;
+    gate.dir = directory;
+    gate.bay = if (gate.developedWithBay()) c.bay orelse "bay" else null;
+    return gate;
+}
+
+/// Fills in what the planner reads from the build in `directory`, where the gate runs:
+/// the macOS targets whose build links a framework, `sdk_targets` (only their links need a
 /// Mac, with Apple's SDK; Zig links any other macOS target on Linux), each read from the build
 /// configured for that target, so a framework linked for macOS alone counts: the configured
 /// targets, and, for a package that compiles apart (`matrix.compileMinutes`), the macOS runner's
@@ -251,40 +263,50 @@ fn skipCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(
 /// plan reads it, and a build configured for it alone fetched what a package's development
 /// pins, which a gate needs nothing of (the gate tests' fixture pins a preflight that is not
 /// there); and whether the
-/// build has the fuzz job's step, as `fuzzed`: it has when its manifest declares shakedown,
+/// build has the fuzz job's step, `fuzzed`: it has when its manifest declares shakedown,
 /// read there without configuring the build.
-fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerror!void {
-    if (config.* != .object) return;
-    var gate = c.*;
+fn buildFacts(c: *src.Context, inputs: *checks.matrix.Inputs, directory: []const u8) anyerror!void {
+    const config = inputs.config;
+    if (config != .object) return;
     var job_dir: src.OwnedDir = .init(try c.directory().openDir(c.io, directory, .{}));
     defer job_dir.deinit(c.io);
-    gate.dir = .of(job_dir.borrow().*);
-    // The gate's build is developed with bay or not on its own account (preflight's sample is not).
-    gate.bay = if (gate.developedWithBay()) c.bay orelse "bay" else null;
-    var linking: std.ArrayList(src.Value) = .empty;
-    const configured = try src.items(src.get(config.*, "targets"));
+    var gate = gateContext(c.*, .of(job_dir.borrow().*));
+    var linking: std.ArrayList([]const u8) = .empty;
+    const configured = try src.items(src.get(config, "targets"));
     const runner_own: src.Value = .{ .string = checks.matrix.macos_target };
     // A compile_timeout_minutes the planner refuses is refused there, by name.
-    const apart = (checks.matrix.compileMinutes(c.a, config.*) catch null) != null;
+    const apart = (checks.matrix.compileMinutes(c.a, config) catch null) != null;
     const read_own = apart and for (configured) |target| {
         if (std.mem.eql(u8, try checks.matrix.targetName(target), checks.matrix.macos_target)) break false;
     } else true;
     for ([_][]const src.Value{ configured, if (read_own) &.{runner_own} else &.{} }) |targets| for (targets) |target| {
-        const options = try checks.matrix.crossOptions(c.a, config.*, target);
+        const options = try checks.matrix.crossOptions(c.a, config, target);
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         if (query.os_tag != .macos) continue;
         // One that a single system builds is configured on no other, and needs what that one
         // alone holds: a Mac's own, its SDK.
         if (checks.matrix.builtOn(target) != null) {
-            try linking.append(c.a, .{ .string = name });
+            try linking.append(c.a, name);
             continue;
         }
         const snapshot = try facts.read(gate, c.zig, options);
-        if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, .{ .string = name });
+        if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, name);
     };
-    config.* = try src.with(c.a, config.*, "sdk_targets", .{ .array = linking.items });
-    config.* = try src.with(c.a, config.*, "fuzzed", .{ .boolean = try checks.manifest.declares(&gate, "shakedown") });
+    inputs.facts.sdk_targets = linking.items;
+    inputs.facts.fuzzed = try checks.manifest.declares(&gate, "shakedown");
+}
+
+/// Each option value the build in `directory` declares and no configuration of `config` gives it,
+/// `name=value`: what `generate` lists in the lock.
+fn buildOptions(c: *src.Context, config: src.Value, directory: []const u8) anyerror![]const []const u8 {
+    var job_dir: src.OwnedDir = .init(try c.directory().openDir(c.io, directory, .{}));
+    defer job_dir.deinit(c.io);
+    const gate = gateContext(c.*, .of(job_dir.borrow().*));
+    const given = try declaredOptionValues(gate, try facts.read(gate, c.zig, try optionsBase(c.a, config)), config);
+    const values = try c.a.alloc([]const u8, given.len);
+    for (given, values) |value, *name| name.* = std.mem.cutPrefix(u8, value, "-D").?; // safe: each is `-D<name>=<value>` (`matrix.optionValues`)
+    return values;
 }
 
 /// `gate`: what a release needs beside its hosted release run, before `bay release` asks
@@ -300,7 +322,7 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
     if (args.zig_exe) |zig| c.zig = zig;
     // A caller other than plan generates would have the hosted runs check another release
     // than the one gated here.
-    const called = checks.caller.currentCaller(c, args.working_directory, args.config, sdkTargets) catch |err| switch (err) {
+    const called = checks.caller.currentCaller(c, args.working_directory, args.config, build_reads) catch |err| switch (err) {
         // Reported where it failed.
         error.CallerRefused => return error.CheckFailed,
         else => return err,
@@ -316,28 +338,29 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
 }
 
 /// `generate`: the caller made again for the package's pins and configuration, where it
-/// is, or at `.github/workflows/ci.yml` when the package has none.
+/// is, or at `.github/workflows/ci.yml` when the package has none, and the lock it is planned
+/// with (`checks.lock`).
 fn generateCommand(c: *src.Context, args: @FieldType(Command, "generate")) !void {
     errdefer if (checks.matrix.problem.len != 0) c.report("ci/workflow.json: refused: {s}\n", .{checks.matrix.problem});
     if (args.zig_exe) |zig| c.zig = zig;
-    const path = checks.caller.generate(c, .{ .working_directory = args.working_directory, .config = args.config, .own = args.self, .manifest = args.manifest, .drops = args.drop }, sdkTargets) catch |err| switch (err) {
+    const path = checks.caller.generate(c, .{ .working_directory = args.working_directory, .config = args.config, .own = args.self, .manifest = args.manifest, .drops = args.drop }, build_reads) catch |err| switch (err) {
         error.CallerRefused => return error.CheckFailed,
         else => return err,
     };
     c.report("generate: {s} is current\n", .{path});
 }
 
-/// `measured`: the planner's sizes from a run's timings artifacts, written into the
-/// configuration as the package's plan reads them (`checks.measured`), each change printed.
+/// `measured`: the planner's sizes from a run's timings artifacts, written into the lock beside
+/// the configuration as the package's plan reads them (`checks.measured`), each change printed.
 fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void {
     const a = c.a;
     errdefer if (checks.matrix.problem.len != 0) c.report("{s}: refused: {s}\n", .{ args.config, checks.matrix.problem });
     if (args.zig_exe) |zig| c.zig = zig;
-    // Planned as the run's caller plans, with the build's facts; written into the file as it is.
-    var config = try checks.workflow.configuration(c.*, args.config);
-    try sdkTargets(c, &config, ".");
+    // Planned as the run's caller plans, with the build's facts.
+    var inputs = try checks.workflow.inputs(c.*, args.config, .whole);
+    try buildFacts(c, &inputs, ".");
     var plans: std.ArrayList(checks.measured.Plan) = .empty;
-    for ([_]checks.matrix.Tier{ .ci, .release, .nightly }) |tier| try plans.append(a, .{ .tier = tier, .jobs = try checks.matrix.plan(a, config, tier) });
+    for ([_]checks.matrix.Tier{ .ci, .release, .nightly }) |tier| try plans.append(a, .{ .tier = tier, .jobs = try checks.matrix.plan(a, inputs, tier) });
     var artifacts: std.ArrayList(checks.measured.Artifact) = .empty;
     var dir = try std.Io.Dir.cwd().openDir(c.io, args.artifacts, .{ .iterate = true });
     defer dir.close(c.io);
@@ -356,25 +379,24 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
         c.fail("measured: {s} holds no timings-<tier>-<key> artifact: gh run download RUN -p 'timings-*' -D {s}", .{ args.artifacts, args.artifacts });
         return error.CheckFailed;
     }
-    const sizes = try checks.measured.measure(a, config, plans.items, artifacts.items);
+    const sizes = try checks.measured.measure(a, inputs, plans.items, artifacts.items);
     for (sizes.left) |why| c.report("measured: left out: {s}\n", .{why});
-    checks.measured.accepted(a, config, plans.items, sizes) catch |err| {
+    checks.measured.accepted(a, inputs, plans.items, sizes) catch |err| {
         c.report("measured: nothing written: a tier's plan refuses the sizes measured\n", .{});
         return err;
     };
-    const written = try c.options(args.config);
-    const changed = try checks.measured.apply(a, written, plans.items, sizes);
+    const changed = try checks.measured.apply(a, inputs, plans.items, sizes);
+    const path = try checks.lock.path(a, args.config);
     var any = false;
-    for ([_][]const u8{ checks.matrix.setup_key, "legs_seconds", "options_seconds", "shards" }) |key| {
-        const before = try src.writeJson(a, src.get(written, key), .{});
-        const after = try src.writeJson(a, src.get(changed, key), .{});
+    for (checks.lock.sizes) |key| {
+        const before = try src.writeJson(a, inputs.lock.size(key), .{});
+        const after = try src.writeJson(a, changed.size(key), .{});
         if (std.mem.eql(u8, before, after)) continue;
         any = true;
         c.report("measured: {s}: {s} -> {s}\n", .{ key, before, after });
     }
-    if (!any) return c.report("measured: {s} is current for the {d} jobs measured\n", .{ args.config, artifacts.items.len });
-    const text = try src.writeJson(a, changed, .{ .whitespace = .indent_2 });
-    try c.directory().writeFile(c.io, .{ .sub_path = args.config, .data = try std.mem.concat(a, u8, &.{ text, "\n" }) });
+    if (!any) return c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
+    _ = try checks.lock.write(c.*, args.config, changed);
 }
 
 /// Each whole line of `name` in the artifact `artifact` of `dir` that reads as a `T`; none
@@ -402,9 +424,9 @@ fn planCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const a = c.a;
     errdefer if (checks.matrix.problem.len != 0) c.report("ci/workflow.json: refused: {s}\n", .{checks.matrix.problem});
     if (args.zig_exe) |zig| c.zig = zig;
-    var config = try checks.workflow.configuration(c.*, args.config orelse "ci/workflow.json");
-    try sdkTargets(c, &config, ".");
-    const jobs = try checks.matrix.plan(a, config, args.tier);
+    var inputs = try checks.workflow.inputs(c.*, args.config orelse "ci/workflow.json", .whole);
+    try buildFacts(c, &inputs, ".");
+    const jobs = try checks.matrix.plan(a, inputs, args.tier);
     c.report("plan: {s}\n", .{try checks.matrix.report(a, args.tier, jobs)});
     const value = try checks.matrix.include(a, jobs);
     const output = args.output orelse init.environ_map.get("GITHUB_OUTPUT");
@@ -440,7 +462,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // ci/workflow.json declares: refused here, before a push, not first at a release's gate.
     if (args.half != .types) {
         const timer = checks.phases.Timer.begin(c.*, "the hosted caller");
-        try checks.caller.lintCaller(c, sdkTargets);
+        try checks.caller.lintCaller(c, build_reads);
         timer.end(c.*, log);
     }
     // `fix`: a form this Zig took out of the language does not parse, so neither the configured
@@ -450,14 +472,14 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);
     // The jobs the lint holds the build to are the ones generate and plan make: the
-    // configuration as they complete it (`sdkTargets`). Read raw, it planned the macOS links a
+    // configuration with the lock and the build's facts (`buildFacts`). Read raw, it planned the macOS links a
     // package's build never makes on the Mac's runners, and visor's ci, with a macOS job of its
     // own, was refused past its two macOS runners where generate fitted it.
-    var workflow = try checks.workflow.configuration(c.*, "ci/workflow.json");
-    try sdkTargets(c, &workflow, ".");
+    var workflow = try checks.workflow.inputs(c.*, "ci/workflow.json", .whole);
+    try buildFacts(c, &workflow, ".");
     // Each option value the build declares is listed, measured or not, so the plan, which
-    // reads the file alone, compiles it in a job of its own (`matrix.listsOptions`).
-    if (try checks.caller.plansHere(c)) if (try checks.matrix.unlistedOptions(a, try declaredOptionValues(c.*, snapshot, workflow), workflow)) |problem| c.fail("ci/workflow.json: {s}", .{problem});
+    // reads the files alone, compiles it in a job of its own (`matrix.listsOptions`).
+    if (try checks.caller.plansHere(c)) if (try checks.matrix.unlistedOptions(a, try declaredOptionValues(c.*, snapshot, workflow.config), workflow.lock)) |problem| c.fail("ci/preflight.lock.json: {s}; run `{s}`, which lists them", .{ problem, c.stepCommand("generate") });
     if (args.half != .types) {
         // A configure for each set of options the hosted jobs pass: relic's cold source checks
         // spent 81 s here unnamed (run 49436967923).
@@ -614,7 +636,7 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// job's properties: ladar's ci-fuzz was refused on its hosted run for properties not written
 /// with shakedown, which no check on the machine had asked). A refusal the configuring machine
 /// decides counts only for a job that runs on a machine of this one's system.
-fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: src.Value) !void {
+fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: checks.matrix.Inputs) !void {
     var refusing: Refusing = .{ .c = c, .base = base };
     try refusing.snapshots.put(c.a, try std.mem.join(c.a, " ", build_option), base);
     // Each option the build does not declare, reported at the first job that passes it, and each
@@ -638,13 +660,13 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
                     c.fail("lint: the {t} tier's job `{s}` passes {s} and {s}, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json", .{ tier, job.name, given, token });
                 };
                 try declared.append(c.a, token);
-            } else if (try deadOrigin(c.a, workflow, token)) |origin| {
+            } else if (try deadOrigin(c.a, workflow.config, token)) |origin| {
                 if ((try dead.getOrPut(c.a, optionName(token))).found_existing) continue;
                 c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
             }
         }
         // One system alone configures it (`built_on`): elsewhere its options are all that is read.
-        if (try checks.matrix.soleTarget(c.a, workflow, each.args)) |target| if (!runsHere(checks.matrix.builtOn(target).?.runner)) continue; // safe: soleTarget gives one built on one system
+        if (try checks.matrix.soleTarget(c.a, workflow.config, each.args)) |target| if (!runsHere(checks.matrix.builtOn(target).?.runner)) continue; // safe: soleTarget gives one built on one system
         // A job's CPU is its runner's, which this machine may be another architecture than.
         const options = try checks.matrix.optionsOn(c.a, declared.items, job.os, builtin.target.cpu.arch);
         try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), each.step);
@@ -757,7 +779,7 @@ const Refusing = struct {
 /// holds the tests step; those the build names (the steps the fuzzer and the hardened profile
 /// run); the steps of the package's own build that its full and nightly tiers' jobs run, their
 /// own and those run within them; and the steps the lint's `extra_checks` run.
-fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: src.Value) ![]const []const u8 {
+fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: checks.matrix.Inputs) ![]const []const u8 {
     var steps: std.array_hash_map.String(void) = .empty;
     try steps.put(c.a, "ci", {});
     for (named) |name| try steps.put(c.a, name, {});
@@ -1720,11 +1742,16 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     const config = try c.options(args.config);
     const base = try optionsBase(c.a, config);
     const declared_values = try declaredOptionValues(c, try facts.read(c, c.zig, base), config);
+    const lock = try checks.lock.read(c, args.config, .whole);
+    checks.matrix.checkLock(c.a, lock) catch |err| {
+        if (checks.matrix.problem.len != 0) c.report("{s}: refused: {s}\n", .{ try checks.lock.path(c.a, args.config), checks.matrix.problem });
+        return err;
+    };
     // A planned options job of a tier that leaves values past its job: the others alone.
-    const all = if (tier) |given| try checks.matrix.optionsOfTier(c.a, declared_values, config, given) else declared_values;
+    const all = if (tier) |given| try checks.matrix.optionsOfTier(c.a, declared_values, lock, given) else declared_values;
     if (tier) |given| if (all.len < declared_values.len) c.report("preflight: options in the {t} tier: {d} of {d} values, the others past its options job alone\n", .{ given, all.len, declared_values.len });
     // A planned options job of a tier that deals them into parts: its part alone, which it names.
-    const values = if (part) |each| try checks.matrix.optionPart(c.a, all, config, each) else all;
+    const values = if (part) |each| try checks.matrix.optionPart(c.a, all, lock, each) else all;
     if (part) |each| c.report("preflight: options part {d}/{d}: {d} of {d} values\n", .{ each.index, each.count, values.len, all.len });
     if (values.len == 0) return;
     const cores = c.jobs orelse checks.phases.cpus();

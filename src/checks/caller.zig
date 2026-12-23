@@ -11,11 +11,19 @@ const workflow = @import("workflow.zig");
 const matrix = @import("matrix.zig");
 const attributes = @import("attributes.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
+const lock_file = @import("lock.zig");
 const held_toolchain = @import("../held/toolchain.zig");
 
-/// Adds `sdk_targets` and `fuzzed` to a gate configuration, read from the build in the gate's
-/// directory, given whole.
-pub const Sdk = *const fn (*src.Context, *src.Value, []const u8) anyerror!void;
+/// What only the package's build says, read by the program that plans (main.zig) from the build in
+/// the gate's directory, given whole.
+pub const Build = struct {
+    /// Fills in the facts of a plan's inputs that are the build's: whether it is fuzzed, and which
+    /// targets link a framework.
+    facts: *const fn (*src.Context, *matrix.Inputs, []const u8) anyerror!void,
+    /// Each option value the build declares and no configuration of `ci/workflow.json` gives it, as
+    /// `name=value`.
+    options: *const fn (*src.Context, src.Value, []const u8) anyerror![]const []const u8,
+};
 
 /// A git command's outcome, its output trimmed.
 const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
@@ -329,20 +337,29 @@ const called = "pedronaugusto/preflight/.github/workflows/zig.yml@";
 /// What preflight's own caller names as the preflight it runs: the commit under test.
 const own_ref = "preflight-ref: ${{ github.sha }}\n";
 
+/// What `generate` makes for a package's pins and configuration: its caller, and the lock the
+/// caller is planned with.
+const Made = struct { text: []const u8, lock: lock_file.Lock };
+
 /// The caller at `path` (from the repository's top), `existing` if there is one, as
 /// `generate` makes it now for the package's pins and configuration. With `releases`, where
-/// the held toolchain is fetched from, its record is first made to follow the pin
-/// (`heldtoolchain.sync`): `generate` records it, and every other reader only reads it.
-fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) ![]const u8 {
+/// the held toolchain is fetched from, the lock is first brought up to date (`current`):
+/// `generate` records it, and every other reader only reads it.
+fn generateCaller(c: *src.Context, found: Caller, build: ?Build, path: []const u8, existing: ?[]const u8, own: bool, manifest: []const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) !Made {
     const given = if (std.mem.eql(u8, found.config, "ci/workflow.json")) null else found.config;
     const label = try workflow.heading(c.a, given, path, found.working_directory, own, c.stepCommand("generate"));
-    var config = try workflow.configuration(c.*, found.config);
-    // The record is made to follow the pin below, from the file: what plans the jobs before it
-    // reads none, one a merge damaged least of all.
-    if (releases != null) config = try src.without(c.a, config, heldtoolchain.key);
+    var inputs = workflow.inputs(c.*, found.config, if (releases == null) .whole else .remade) catch |err| switch (err) {
+        // Said where it was read.
+        error.InvalidLock, error.InvalidWorkflowConfig => {
+            c.errors += 1;
+            return error.CallerRefused;
+        },
+        else => |e| return e,
+    };
     // The gate's directory is from the repository's top, which the package may be below.
-    if (sdk) |add| try add(c, &config, try std.Io.Dir.path.join(c.a, &.{ found.top, found.gate }));
-    return followed(c, config, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
+    const gate = try std.Io.Dir.path.join(c.a, &.{ found.top, found.gate });
+    if (build) |reads| try reads.facts(c, &inputs, gate);
+    return followed(c, inputs, build, gate, found, own, manifest, label, existing, drops, releases, reported) catch |err| {
         // Said where it failed.
         if (err == error.CheckFailed) return error.CallerRefused;
         const made = if (existing) |text| workflow.made(text) else true;
@@ -359,21 +376,35 @@ fn generateCaller(c: *src.Context, found: Caller, sdk: ?Sdk, path: []const u8, e
     };
 }
 
-/// The caller `given` generates; where `releases` is given it holds no held toolchain's record,
-/// and the one that follows the pin is made first (`generateCaller`).
-fn followed(c: *src.Context, given: src.Value, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) ![]const u8 {
-    var config = given;
-    if (releases) |from| {
-        const pin: workflow.Pin = if (own) .{ .commit = "" } else try workflow.pinned(c.*, manifest);
-        const record = try heldtoolchain.sync(c, found.config, pin.tag, try workflow.toolchainRunners(c.a, config), from);
-        if (record) |value| config = try src.with(c.a, config, heldtoolchain.key, value);
-    }
-    const text = try workflow.generate(c.*, config, manifest, found.gate, own, label, existing, drops);
+/// The caller `given` generates; where `releases` is given, with the lock brought up to date first.
+fn followed(c: *src.Context, given: matrix.Inputs, build: ?Build, gate: []const u8, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) !Made {
+    var inputs = given;
+    if (releases) |from| inputs.lock = try current(c, given, build, gate, own, manifest, from);
+    const text = try workflow.generate(c.*, inputs, manifest, found.gate, own, label, existing, drops);
     // What each tier asks of the account's runners, beside its share: `generate`'s, not a check's.
-    if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, config, tier))});
+    if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, inputs, tier))});
     // Each option value a tier's job cannot hold alone, and where it compiles.
-    if (reported) for (try matrix.optionsNotes(c.a, config)) |note| c.report("generate: {s}\n", .{note});
-    return text;
+    if (reported) for (try matrix.optionsNotes(c.a, inputs.lock)) |note| c.report("generate: {s}\n", .{note});
+    return .{ .text = text, .lock = inputs.lock };
+}
+
+/// The lock `inputs` holds, brought up to date with the package: the option values its build
+/// declares listed, and the held toolchain of the release its manifest pins recorded from
+/// `releases`. A build that cannot be configured lists nothing new and is said: the lint, which
+/// configures it too, holds the list to it.
+fn current(c: *src.Context, inputs: matrix.Inputs, build: ?Build, gate: []const u8, own: bool, manifest: []const u8, releases: []const u8) !lock_file.Lock {
+    var planned = inputs;
+    if (build) |reads| {
+        if (reads.options(c, inputs.config, gate)) |values| {
+            planned.lock = try inputs.lock.listing(c.a, values);
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => c.report("generate: the build in {s} could not be configured ({t}), so its option values are listed as they were\n", .{ gate, err }),
+        }
+    }
+    const pin: workflow.Pin = if (own) .{ .commit = "" } else try workflow.pinned(c.*, manifest);
+    planned.lock.toolchain = try heldtoolchain.sync(c, inputs.lock.toolchain, pin.tag, try workflow.toolchainRunners(c.a, planned), releases);
+    return planned.lock;
 }
 
 /// `c` reading and writing from `top`, the repository's top opened.
@@ -386,7 +417,7 @@ fn atTop(c: *src.Context, top: std.Io.Dir) src.Context {
 /// Refuses a caller that is not what `generate` makes for the package's pins and
 /// configuration: a release that left it so would have the hosted runs check the package
 /// with another preflight than it pins, or other jobs than ci/workflow.json declares.
-fn requireCurrentCaller(c: *src.Context, found: Caller, sdk: ?Sdk) !void {
+fn requireCurrentCaller(c: *src.Context, found: Caller, build: ?Build) !void {
     var top = try std.Io.Dir.cwd().openDir(c.io, found.top, .{});
     defer top.close(c.io);
     const at_top = atTop(c, top);
@@ -394,7 +425,7 @@ fn requireCurrentCaller(c: *src.Context, found: Caller, sdk: ?Sdk) !void {
     const existing = try at_top.read(path);
     const own = std.mem.find(u8, existing, own_ref) != null;
     const before = c.errors;
-    if (!std.mem.eql(u8, existing, try generateCaller(c, found, sdk, path, existing, own, "build.zig.zon", &.{}, null, false)))
+    if (!std.mem.eql(u8, existing, (try generateCaller(c, found, build, path, existing, own, "build.zig.zon", &.{}, null, false)).text))
         c.fail("{s} is not what generate makes for this package's pins and {s}: run `{s}` and commit it", .{ path, found.config, c.stepCommand("generate") });
     // The checkout's line endings are generate's too: a repository without the file, or with
     // another, has a Windows checkout write CRLF into what its tests read.
@@ -467,7 +498,7 @@ pub fn plansHere(c: *src.Context) !bool {
 /// tree no caller is committed, and none is checked. In one, a workflow that calls preflight's and
 /// is no caller as `generate` makes it is refused where the package has none, and every workflow and action is read
 /// as the gate reads it (`pinnedActions`), so a file GitHub cannot load fails here first.
-pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
+pub fn lintCaller(c: *src.Context, build: ?Build) !void {
     const inside = git(c, &.{ "rev-parse", "--is-inside-work-tree" }) catch |err| switch (err) {
         // No git to ask: nothing committed to compare.
         error.FileNotFound => return,
@@ -490,7 +521,7 @@ pub fn lintCaller(c: *src.Context, sdk: ?Sdk) !void {
         else => return err,
     };
     if (found.working_directory != null and std.mem.eql(u8, found.gate, found.directory)) return;
-    requireCurrentCaller(c, found, sdk) catch |err| switch (err) {
+    requireCurrentCaller(c, found, build) catch |err| switch (err) {
         error.CallerRefused => return,
         else => return err,
     };
@@ -503,8 +534,10 @@ pub const Request = struct { working_directory: ?[]const u8 = null, config: ?[]c
 
 /// `generate`: the package's caller made again where it is, or, when it has none, made at
 /// `.github/workflows/ci.yml` at the repository's top, or beside another package's caller there
-/// (`freshName`), its jobs run in the package's directory (or the request's). Writes nothing when it is current; returns its path from the top.
-pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
+/// (`freshName`), its jobs run in the package's directory (or the request's), and the lock beside
+/// the configuration brought up to date with it. Writes nothing when both are current; returns the
+/// caller's path from the top.
+pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
     var found = (try findCaller(c, request.working_directory)) orelse fresh: {
         const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
         const prefix = std.mem.trimEnd(u8, try must(c, &.{ "rev-parse", "--show-prefix" }), "/");
@@ -519,7 +552,8 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
     const path = try c.a.print(".github/workflows/{s}", .{found.name});
     const existing = if (try at_top.exists(path)) try at_top.read(path) else null;
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
-    const text = try generateCaller(c, found, sdk, path, existing, own, request.manifest, request.drops, request.releases, true);
+    const made = try generateCaller(c, found, build, path, existing, own, request.manifest, request.drops, request.releases, true);
+    if (try lock_file.write(c.*, found.config, made.lock)) c.report("generate: wrote {s}\n", .{try lock_file.path(c.a, found.config)});
     // The repository's .gitattributes beside it, made again where it is not what it should be.
     const wanted = try attributesFor(c, at_top, found);
     const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
@@ -527,9 +561,9 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
         try top.writeFile(c.io, .{ .sub_path = attributes.path, .data = wanted });
         c.report("generate: wrote {s}\n", .{attributes.path});
     }
-    if (existing) |old| if (std.mem.eql(u8, old, text)) return path;
+    if (existing) |old| if (std.mem.eql(u8, old, made.text)) return path;
     try top.createDirPath(c.io, ".github/workflows");
-    try workflow.write(at_top, path, text);
+    try workflow.write(at_top, path, made.text);
     return path;
 }
 
@@ -537,7 +571,7 @@ pub fn generate(c: *src.Context, request: Request, sdk: ?Sdk) ![]const u8 {
 /// for its pins and configuration. `config` overrides the configuration its first line names.
 /// Returns whether it has one; none is in the repository's workflows changed by hand past
 /// finding (`changedCallers`).
-pub fn currentCaller(c: *src.Context, working_directory: ?[]const u8, config: ?[]const u8, sdk: ?Sdk) !bool {
+pub fn currentCaller(c: *src.Context, working_directory: ?[]const u8, config: ?[]const u8, build: ?Build) !bool {
     const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
     try pinnedActions(c, top);
     var found = (try findCaller(c, working_directory)) orelse {
@@ -545,6 +579,6 @@ pub fn currentCaller(c: *src.Context, working_directory: ?[]const u8, config: ?[
         return false;
     };
     if (config) |given| found.config = given;
-    try requireCurrentCaller(c, found, sdk);
+    try requireCurrentCaller(c, found, build);
     return true;
 }

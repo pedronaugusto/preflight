@@ -1097,7 +1097,7 @@ test "the lint judges the package and not a run's selection: under -Dsuite=quick
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/whole.zig\" } }");
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"preflight_sample\" }");
     // Every option value the build declares is listed, measured or not, as the lint requires.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"options_seconds\": {\"suite=whole\": null, \"suite=quick\": null}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"suite=whole\": null, \"suite=quick\": null}}}" });
     const whole = try lintFixture(a, tmp.dir);
     if (!command.succeeded(whole)) std.debug.print("{s}", .{whole.stderr});
     try std.testing.expect(command.succeeded(whole));
@@ -1735,7 +1735,7 @@ test "a package whose suites compile apart lints on a machine of another archite
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // The plan gives its x86_64 runners' suites `-Dcpu=x86_64_v3`, a CPU no aarch64 Mac has.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"sdk_targets\": [], \"compile_timeout_minutes\": 19}" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"compile_timeout_minutes\": 19}" });
     const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     const result = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
@@ -1752,14 +1752,15 @@ test "the lint holds the build to the jobs generate plans: a macOS job of the pa
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // visor's shape: no sdk_targets, which generate reads from the build, and a job of its own on
-    // macOS in ci. Planned from the file as written, its macOS links stayed on the Mac's runners
+    // visor's shape: a job of its own on macOS in ci, and a build that links no framework, which
+    // generate reads there. Planned from the file as written, its macOS links stayed on the Mac's runners
     // and its ci was refused past its two, where generate fitted it.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data =
-        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"], "legs_seconds": {"ReleaseSafe": 60, "ReleaseFast": 60, "hardened": 60, "coverage": 60},
+        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"],
         \\ "jobs": [{"name": "conformance", "step": "ci", "os": ["ubuntu-latest", "macos-latest"], "tiers": ["ci", "nightly"], "args": ["-Dci-lint=false"]}]}
         \\
     });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"legs_seconds\": {\"ReleaseSafe\": 60, \"ReleaseFast\": 60, \"hardened\": 60, \"coverage\": 60}}}" });
     const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (!command.succeeded(result)) {
         std.log.err("the lint refused what generate fits:\n{s}", .{result.stderr});
@@ -6117,10 +6118,10 @@ test "a test that breaks only under a configuration's option fails the package's
     defer tmp.cleanup();
     const workflow = "{\"configurations\": [{\"name\": \"default\", \"options\": {\"feature\": true}}, {\"name\": \"no-feature\", \"options\": {\"feature\": false}}]}";
     try featureFixture(a, tmp.dir, workflow);
-    const config = try src.with(a, try src.parseValue(a, workflow), @import("matrix.zig").zig_key, .{ .string = "0.17.0" });
     const planner = @import("matrix.zig");
+    const inputs: planner.Inputs = .{ .config = try src.parseValue(a, workflow), .facts = .{ .policy = .adapt, .zig = "0.17.0", .fuzzed = false, .sdk_targets = &.{} } };
     for ([_][]const u8{ "default", "no-feature" }) |name| {
-        const job = for (try planner.plan(a, config, .ci)) |each| {
+        const job = for (try planner.plan(a, inputs, .ci)) |each| {
             if (std.mem.eql(u8, each.name, try a.print("check ({s})", .{name}))) break each;
         } else return error.TestUnexpectedResult;
         var args: std.ArrayList([]const u8) = .empty;
@@ -6174,7 +6175,7 @@ test "check compiles each value of the package's options, and fails naming an op
     // Dealt into two jobs, each compiles its part alone, by the values' measured seconds: the
     // broken value, the longer, is the first part's, and the second's compiles `fast` alone
     // and passes.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_seconds\": {\"mode=broken\": 10, \"mode=fast\": 1}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"mode=broken\": 10, \"mode=fast\": 1}}}" });
     const Part = struct { part: []const u8, fails: bool, says: []const []const u8 };
     for ([_]Part{
         .{ .part = "1/2", .fails = true, .says = &.{ "preflight: options part 1/2: 1 of 2 values", "preflight: check -Dmode=broken: failed", "preflight: 1 of 1 builds failed" } },
@@ -6190,7 +6191,7 @@ test "check compiles each value of the package's options, and fails naming an op
     }
     // A value measured past a ci job alone: the ci tier's job leaves it, as its plan does, and
     // compiles the other; the release tier's compiles it.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"options_seconds\": {\"mode=broken\": 500, \"mode=fast\": 1}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"mode=broken\": 500, \"mode=fast\": 1}}}" });
     const in_ci = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-options", "-Dmode=small", "-Dci-lint=false", "-Dci-options-tier=ci" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(in_ci)) std.debug.print("{s}", .{in_ci.stderr});
     try std.testing.expect(command.succeeded(in_ci));

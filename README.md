@@ -102,7 +102,8 @@ every job the release tier has beside ci's. Locally, `bay ci` (`zig build ci`) i
 on the machine at hand: the source checks and its tests.
 Every option has a default: `ci/preflight.json` chooses what the source checks read and
 hold, `ci/workflow.json` what the hosted gate runs, and `ci/layers.zig` a source layering
-to enforce; a project needs none of them to start. [sample/zero](sample/zero) is such a
+to enforce; a project needs none of them to start. `ci/preflight.lock.json` is preflight's own
+record beside them ([The lock](#the-lock)): commit it, and edit none of it. [sample/zero](sample/zero) is such a
 project, and preflight's own gate runs it on every host.
 
 `addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
@@ -286,8 +287,8 @@ preflight works on any Zig project, adapting to what it has. A project opts into
 bar with one key, `"policy": "family"` in `ci/preflight.json`, which the build and the checks
 both read. Under it:
 
-- the hardened profile runs for every package, on shakedown's quarantine (`"hardened": false`
-  is refused, and so is a hardened run with no shakedown declared);
+- the hardened profile runs for every package, on shakedown's quarantine (so `hardened` is
+  no key of its `ci/workflow.json`, and a hardened run with no shakedown declared is refused);
 - `rules` may only raise a rule;
 - what the build installs is ReleaseSafe unless `Config.release_fast` says why;
 - the CHANGELOG is checked in bay's format (it is too for a package developed with bay);
@@ -811,9 +812,9 @@ bay that release carries, the ones its release tier ran, and builds none of them
 own release run packs each runner's toolchain for each Zig release CI proves as
 `toolchain-<runner>-zig-<version>.tar.gz`, names the package hash of each in `toolchains.json`,
 and `bay release` attaches them to the GitHub Release. When the pin moves to another tag,
-`bay generate` reads that file, no toolchain, and records in `ci/workflow.json` the release's
-tag and the hash of each toolchain the package's jobs take. A release without the file, or
-whose file names no toolchain for a runner the package needs, stops it, named:
+`bay generate` reads that file, no toolchain, and records in `ci/preflight.lock.json` the
+release's tag and the hash of each toolchain the package's jobs take. A release without the
+file, or whose file names no toolchain for a runner the package needs, stops it, named:
 
 ```json
 {"toolchain": {"tag": "v0.24.0", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
@@ -946,13 +947,14 @@ name.
 The ci options compile (each value of the package's boolean and enum options that no
 configuration gives) runs in jobs of its own, `options`, in the ci and release tiers, never
 beside a job's own work, whose minutes count only that work: glint's four values, 285 to 300 s
-each, took its Debug suite's job past its ten minutes beside it. `options_seconds` lists each
+each, took its Debug suite's job past its ten minutes beside it. The lock's `options_seconds` lists each
 value by `name=value`, with its measured seconds or `null` until it is measured
 (`{"ref-formats=files": 433, "large-objects=false": 436, "mode=small": null}`, each value's
 compile in its options job, which compiles four side by side at -j1 on a 4-core runner). The
-plan reads the file alone; the lint, which configures the build, names each value the build
-declares that the list lacks, and each it lists that the build does not declare or a
-configuration gives. A package that lists none has no options job. Each tier compiles them
+plan reads the file alone. `generate` lists the values the build declares, keeps each one's
+measured seconds and drops one that is gone or that a configuration gives; the lint, which
+configures the build too, names each the list lacks or holds past it. A package whose build
+declares none has no options job. Each tier compiles them
 in the fewest jobs whose parts fit its job: `options`, or `options (1/2)` and
 `options (2/2)`, each compiling its part alone (`-Dci-options-part=1/2`, `preflight options --part 1/2`),
 whatever the package compiles in. The values are dealt the longest first, each to the part with
@@ -1119,8 +1121,10 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   source checks, compiles and links stay on Linux, where they run none of the package's
   code. Each release's `site.json` names the systems with the runner each one's suites ran on
   (docs/release-data.md).
-- `targets`, `build_args`, `shards`, `hardened`: what the tiers build and run,
-  described below.
+- `targets`, `build_args`, `hardened`: what the tiers build and run, described below;
+  `hardened` only without the family's policy, under which every package is.
+- `shards`: the jobs a host's suites run in, by host, where the package chooses them (below).
+  A host it does not name takes the count measured (the lock's), or one job.
 - `suite_args`: flags the standard suite jobs take over `build_args`, keyed by tier (`ci`,
   `release` or `nightly`) or by leg, the `shards` keys of the suites (`linux`, `macos`,
   `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`, `macos_intel`), as
@@ -1138,6 +1142,48 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
   nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
+- `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
+  `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
+  takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
+- The plan folds nothing to fit the runners: the legs are laid out as their seconds fit
+  (the lock's `legs_seconds`) and each link is the job the release tier runs and measures, unless
+  `links_in_one_job` says otherwise, and a tier past its share of the runners is refused by
+  name, naming them.
+- `compile_step` (default `check`): the step the ci tier's configurations compile.
+- `setup_step`: a build step that installs the package's external tools, run before its tests
+  with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
+- `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
+- `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
+  fuzz job and no hardened fuzz campaign (`hardened-fuzz`), as a package that takes shakedown for
+  its benchmarks alone says. A dispatched fuzz run (tier `fuzz`) can give its own.
+- `pages`: `true` where the package publishes its site on GitHub Pages (The package's site,
+  above); none by default, and its caller then grants no Pages permission.
+
+What the planner reads elsewhere is no key here, and is refused by name with where it is read:
+the package's Zig (build.zig.zon), its policy (`ci/preflight.json`), whether it is fuzzed (its
+manifest declares shakedown), the targets that link a framework (its build), and what the lock
+records.
+
+#### The lock
+
+`ci/preflight.lock.json` is written by `generate` and `measured`, and by nothing else: what they
+found of the package that the plan is made from beside `ci/workflow.json`. It is committed, a
+package with nothing to record has none, and one that is taken away is written again.
+
+```json
+{
+  "schema_version": 1,
+  "toolchain": {"tag": "v0.23.4", "hashes": {"linux-zig-0.17.1": "N-V-__8A..."}},
+  "measured": {
+    "setup_seconds": 96,
+    "legs_seconds": {"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250},
+    "options_seconds": {"http=true": 41, "http=false": null},
+    "shards": {"windows": {"Debug": 2}}
+  }
+}
+```
+
+- `toolchain`: the held toolchain of the release preflight is pinned at (above).
 - `setup_seconds`: the steps before its gate of a job that holds Linux legs or option values,
   as the package's cold jobs measured them
   (checkouts, Zig, the setup's restores and the Maker's build, a compile's unpack), from 1 to
@@ -1156,25 +1202,12 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
   ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
   give one shard's seconds. A leg split into shards keeps its jobs.
-- `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
-  `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
-  takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
-- The plan folds nothing to fit the runners: the legs are laid out as their seconds fit
-  (`legs_seconds`) and each link is the job the release tier runs and measures, unless
-  `links_in_one_job` says otherwise, and a tier past its share of the runners is refused by
-  name, naming them.
-- `compile_step` (default `check`): the step the ci tier's configurations compile.
-- `setup_step`: a build step that installs the package's external tools, run before its tests
-  with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
-- `git`: the oldest git every test job runs, git's latest release (above), written by `preflight held-git-pin`.
-- `fuzz_minutes`: the nightly tier's fuzz job's minutes, 10 by default and at most; 0 for no
-  fuzz job and no hardened fuzz campaign (`hardened-fuzz`), as a package that takes shakedown for
-  its benchmarks alone says. A dispatched fuzz run (tier `fuzz`) can give its own.
-- `pages`: `true` where the package publishes its site on GitHub Pages (The package's site,
-  above); none by default, and its caller then grants no Pages permission.
+- `options_seconds`: each value of the build's options that compiles in the options job (above).
+- `shards`: the jobs each host's suites need, by host and mode, for the hosts `ci/workflow.json`
+  gives no count.
 
 `setup_seconds`, `legs_seconds`, `options_seconds` and `shards` are measured, not guessed:
-`bay measured -- DIR` (`zig build measured -- DIR` without bay) writes them from a hosted run's
+`bay measured -- DIR` (`zig build measured -- DIR` without bay) writes them into the lock from a hosted run's
 timings, which every job uploads (`timings-<tier>-<job>`;
 `gh run download RUN -p 'timings-*' -D DIR`). Each job records each step it runs, its seconds
 whole (fetch, setup, compile and tests), the seconds before its gate and whether its setup's
@@ -1189,11 +1222,12 @@ out, but for those that passed: whatever their caches gave them, what a leg's or
 took together raises a size here it is past. What a run measured in part raises a size and never lowers it: a setup or an entry one of
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
 holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
-and runs beside the tests throughout is counted as theirs. It prints each change and writes the
-file, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
+and runs beside the tests throughout is counted as theirs. A host whose `shards` are given in `ci/workflow.json` is named where its suites need more, and
+left as it is. It prints each change and writes the lock, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
 writes nothing; a run never tunes itself.
 
-`ci/workflow.json` is the declarative input, and the caller is wholly generated from it:
+`ci/workflow.json` and the lock are the declarative input, and the caller is wholly generated
+from them:
 both reusable-workflow references, the checkout pin, triggers, concurrency policy, the
 each tier's matrix, with the declared jobs. Make it, and make it again after a pin moves,
 with:
@@ -1206,7 +1240,8 @@ bay generate
 `.github/workflows` and writes it again where it is, or writes `.github/workflows/ci.yml` at
 the repository's top when there is none; where that file is the caller of another package of
 the repository, it writes one named for its own directory beside it (`ci-<directory>.yml`).
-A caller that is current is left as it is. A train
+The lock is brought up to date first: the toolchain of the release pinned, and the option values
+the build declares. A caller that is current is left as it is. A train
 (`bay --workspace release`) runs it after moving a member's pins.
 
 It writes the repository's `.gitattributes` beside it: every text file LF on every system
@@ -1420,7 +1455,8 @@ Each host's suites run in the jobs `"shards"` gives it, a number per host, one b
 `windows_arm`, `riscv64`, `freebsd`, `macos_intel`, and `tsan` for the hardened ThreadSanitizer run), or a
 number per mode where a host's modes take their own time: `"shards": {"windows": {"Debug": 2}}`
 gives the Debug suite two jobs and every other mode one (warp's Windows Debug suite takes 411 s
-to ReleaseSafe's 188). Each count is the package's, fixed, never tuned by a run. A
+to ReleaseSafe's 188). A count is fixed, never tuned by a run: the one `ci/workflow.json` gives
+a host, else the one `measured` wrote in the lock. A
 count past what the tier's caps leave is refused at `generate`, naming each runner's jobs.
 `cross` deals the release tier's cross job's targets into that many jobs, each target's
 builds (its Debug and ReleaseSmall checks, and its objects where it builds them) in one, by

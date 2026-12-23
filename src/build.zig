@@ -671,7 +671,7 @@ fn addCommandSteps(b: *std.Build, package: *std.Build, executable: Tool, config:
     measured.addPassthruArgs();
     measured.setCwd(package.path("."));
     measured.has_side_effects = true;
-    configure.claim(b, "measured", "Write setup_seconds, legs_seconds, options_seconds and shards into ci/workflow.json from a run's timings artifacts: -- DIR, where gh run download RUN -p 'timings-*' -D DIR left them").dependOn(&measured.step);
+    configure.claim(b, "measured", "Write setup_seconds, legs_seconds, options_seconds and shards into ci/preflight.lock.json from a run's timings artifacts: -- DIR, where gh run download RUN -p 'timings-*' -D DIR left them").dependOn(&measured.step);
     // The caller made again for the pins: bay runs it after a train moves them.
     const generate = executable.run(b);
     generate.addArgs(&.{ "generate", "--zig-exe", b.graph.zig_exe });

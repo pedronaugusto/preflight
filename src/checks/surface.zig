@@ -5,9 +5,11 @@
 //! A line names the declaration by its path from the module (`conduit.Child.spawn`) and holds
 //! what a consumer's code depends on: a function's parameter and return types, a field's type,
 //! the fields a struct literal must name, the expression a public constant aliases, a
-//! constant's value, and an exhaustive enum's tags and a tagged union's fields as one set,
+//! constant's value and a tag's number (`enum(u8)`), the place of an extern or packed struct's
+//! field, and an exhaustive enum's tags and a tagged union's fields as one set,
 //! which every exhaustive switch names. A type is written as what it names: a container by the
-//! public path it is listed under, an alias by what it comes to, a function's parameter by its
+//! public path it is listed under, one with none by its name, its members listed under
+//! `private.<name>`, an alias by what it comes to, a function's parameter by its
 //! place (`#1`, `Walk.parameter`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
 //! changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
@@ -125,8 +127,15 @@ pub const Reading = struct {
             containers = surface.paths.iterator();
             while (containers.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
         }
-        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = &names };
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = &names, .public = &surface.paths };
         for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
+        // What a caller writes for a private type a signature names (`open(.{ .path = p })`), and
+        // what those it names in turn hold.
+        var listed: std.AutoHashMapUnmanaged(Place, void) = .empty;
+        while (walk.private.pop()) |each| {
+            if ((try listed.getOrPut(a, each.place)).found_existing) continue;
+            try walk.container(try a.print("private.{s}", .{each.name}), each.place.file, each.place.node, 0);
+        }
         std.mem.sort([]const u8, walk.lines.items, {}, lessThan);
         var unique: std.ArrayList([]const u8) = .empty;
         for (walk.lines.items) |line| if (unique.items.len == 0 or !std.mem.eql(u8, unique.items[unique.items.len - 1], line)) try unique.append(a, line);
@@ -627,6 +636,10 @@ const Walk = struct {
     /// Where a walk that learns the containers' public paths puts them, its lines then not the
     /// surface's.
     learned: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
+    /// The public paths of each container, where the walk collects the others a signature names.
+    public: ?*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
+    /// The containers a signature names by no public path, each by the name written there.
+    private: std.ArrayList(struct { place: Place, name: []const u8 }) = .empty,
     /// Each file's identifiers and field accesses by their last token (`chainNode`).
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
 
@@ -668,6 +681,11 @@ const Walk = struct {
         var named: std.ArrayList([]const u8) = .empty;
         var exhaustive = true;
         var fields: usize = 0;
+        // What a tag's number is counted from: the last one written and how many tags since.
+        var base: []const u8 = "";
+        var since: usize = 0;
+        const numbered = node != .root and hasNumbers(t, node);
+        const placed = node != .root and hasLayout(t, node);
         const is_enum = node != .root and isEnum(t, node);
         // The fields, from the syntax: an enum's tags and a tuple's fields have no `name:`.
         var container_buffer: [2]Ast.Node.Index = undefined;
@@ -685,12 +703,23 @@ const Walk = struct {
             try named.append(w.a, name);
             if (is_enum) {
                 try w.add("{s}.{s} tag", .{ prefix, name });
+                if (!numbered) continue;
+                // What a consumer stores or sends: a number changed needs an entry, as a constant's does.
+                if (field.ast.value_expr.unwrap()) |number| {
+                    base = try w.tokens(file, t, number);
+                    since = 0;
+                }
+                const plain = std.fmt.parseInt(i128, if (base.len == 0) "0" else base, 0) catch null;
+                if (plain) |from| try w.add("{s}.{s} value = {d}", .{ prefix, name, from + since }) else if (since == 0) try w.add("{s}.{s} value = {s}", .{ prefix, name, base }) else try w.add("{s}.{s} value = {s} + {d}", .{ prefix, name, base, since });
+                since += 1;
                 continue;
             }
             // A union's `a,` is a field of type void; a tuple's field is its type alone.
             const bare = field.ast.tuple_like and !positional;
             const type_text = if (bare) "void" else if (field.ast.type_expr.unwrap()) |expr| try w.tokens(file, t, expr) else "void";
             try w.add("{s}.{s} field: {s}", .{ prefix, name, type_text });
+            // The order of its fields is the layout an extern or a packed struct is written for.
+            if (placed) try w.add("{s}.{s} place: {d}", .{ prefix, name, fields });
             if (field.ast.value_expr == .none) try required.append(w.a, name);
         }
         for (declarations) |declaration| {
@@ -755,7 +784,7 @@ const Walk = struct {
         const mutability = t.tokenSlice(decl.ast.mut_token);
         if (decl.ast.type_node.unwrap()) |type_node| try w.add("{s} {s}: {s}", .{ path, mutability, try w.tokens(file, t, type_node) });
         const init = decl.ast.init_node.unwrap() orelse return;
-        if (isLiteral(t, init)) {
+        if (w.isValue(file, init, depth)) {
             if (decl.ast.type_node == .none) try w.add("{s} {s}", .{ path, mutability });
             // What a consumer computes with: a value changed needs an entry, though no build breaks.
             if (std.mem.eql(u8, mutability, "const")) try w.add("{s} value = {s}", .{ path, try w.tokens(file, t, init) });
@@ -765,11 +794,32 @@ const Walk = struct {
         if (decl.ast.type_node == .none) try w.add("{s} {s} {s}", .{ path, mutability, described });
     }
 
+    /// Whether an expression is a value a consumer computes with: a literal, or what operators
+    /// and names of the package make of literals alone (`1 << 20`, `-1`, `limits.max`).
+    fn isValue(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) bool {
+        if (depth > max_depth) return false;
+        const t = w.tree(file) catch return false;
+        if (isLiteral(t, node)) return true;
+        switch (t.nodeTag(node)) {
+            .negation, .negation_wrap, .bit_not, .bool_not => return w.isValue(file, t.nodeData(node).node, depth + 1),
+            .grouped_expression => return w.isValue(file, t.nodeData(node).node_and_token[0], depth + 1),
+            .add, .add_wrap, .add_sat, .sub, .sub_wrap, .sub_sat, .mul, .mul_wrap, .mul_sat, .div, .mod, .shl, .shl_sat, .shr, .bit_and, .bit_or, .bit_xor, .bool_and, .bool_or, .equal_equal, .bang_equal, .less_than, .greater_than, .less_or_equal, .greater_or_equal, .array_cat => {
+                const left, const right = t.nodeData(node).node_and_node;
+                return w.isValue(file, left, depth + 1) and w.isValue(file, right, depth + 1);
+            },
+            .identifier, .field_access => switch (w.resolve(file, node, depth)) {
+                .container => return false,
+                .expression => |place| return !(place.file == file and place.node == node) and w.isValue(place.file, place.node, depth + 1),
+            },
+            else => return false,
+        }
+    }
+
     /// What a public constant is, listing the members of any container it is or names under
     /// `path`: a container's kind as it is written (`struct`, `enum ( u8 )`, a file is a
     /// struct), else `= ` and the expression it comes to, followed through the names it is
     /// spelled with, so a renamed alias or a moved file is no change. A comptime choice
-    /// between two (`if (linux) A else B`) lists the members of both.
+    /// between two (`if (linux) A else B`) or more (a `switch`) lists the members of each.
     fn describe(w: *Walk, path: []const u8, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) anyerror![]const u8 {
         if (depth > max_depth) return "= ...";
         switch (w.resolve(file, node, depth)) {
@@ -784,6 +834,11 @@ const Walk = struct {
                     const other = try w.describe(path, place.file, otherwise, depth + 1);
                     return w.a.print("either {s} or {s}", .{ then, other });
                 };
+                if (t.fullSwitch(place.node)) |choice| {
+                    var given: std.ArrayList([]const u8) = .empty;
+                    for (choice.ast.cases) |prong| try given.append(w.a, try w.describe(path, place.file, t.fullSwitchCase(prong).?.ast.target_expr, depth + 1)); // safe: a switch's cases are cases
+                    return w.a.print("one of {s}", .{try std.mem.join(w.a, " or ", given.items)});
+                }
                 return w.a.print("= {s}", .{try w.tokens(place.file, t, place.node)});
             },
         }
@@ -881,7 +936,17 @@ const Walk = struct {
         while (token <= last) : (token += 1) {
             if (t.tokenTag(token) == .doc_comment or t.tokenTag(token) == .container_doc_comment) continue;
             if (std.mem.findScalar(Ast.TokenIndex, skipped, token) != null) continue;
+            // A list's last comma is layout: zig fmt breaks its lines by it.
+            if (t.tokenTag(token) == .comma and switch (t.tokenTag(token + 1)) {
+                .r_paren, .r_brace, .r_bracket => true,
+                else => false,
+            }) continue;
             if (out.written().len != 0) try out.writer.writeByte(' ');
+            if (try w.errorSet(t, token)) |set| {
+                try out.writer.writeAll(set.text);
+                token = set.last;
+                continue;
+            }
             const resolving = w.names != null and depth <= max_depth;
             const chain = if (resolving) chainEnd(t, token, last) else token;
             if (resolving and nameStart(t, token)) {
@@ -890,6 +955,17 @@ const Walk = struct {
             } else try out.writer.writeAll(t.tokenSlice(token));
         }
         return out.written();
+    }
+
+    /// The error set written at `token`, its names in order, as a set has none of its own; null
+    /// where none is written there.
+    fn errorSet(w: *Walk, t: *const Ast, token: Ast.TokenIndex) !?struct { text: []const u8, last: Ast.TokenIndex } {
+        if (t.tokenTag(token) != .keyword_error or t.tokenTag(token + 1) != .l_brace) return null;
+        var names: std.ArrayList([]const u8) = .empty;
+        var last = token + 2;
+        while (t.tokenTag(last) != .r_brace) : (last += 1) if (t.tokenTag(last) == .identifier) try names.append(w.a, t.tokenSlice(last));
+        std.mem.sort([]const u8, names.items, {}, lessThan);
+        return .{ .text = try w.a.print("error {{ {s} }}", .{try std.mem.join(w.a, " , ", names.items)}), .last = last };
     }
 
     /// The name `first..last` of `file` spells (`a`, `a.b.C`, `@This()`), as a signature
@@ -910,13 +986,27 @@ const Walk = struct {
             return w.a.print("{s} {s}", .{ place, try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
         }
         const node = found orelse return spelled;
-        return switch (w.resolve(file, node, depth)) {
-            .container => |place| names.get(place) orelse spelled,
-            .expression => |place| if (place.file == file and place.node == node) spelled else {
+        switch (w.resolve(file, node, depth)) {
+            .container => |place| {
+                const written = names.get(place) orelse spelled;
+                try w.keepPrivate(place, written);
+                return written;
+            },
+            .expression => |place| {
+                if (place.file == file and place.node == node) return spelled;
                 const target = try w.tree(place.file);
                 return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
             },
-        };
+        }
+    }
+
+    /// Keeps the container at `place`, which a signature names `written`, where that is no public
+    /// path of it: by its name alone, wherever it is declared (`src/a.zig:Map.Entry` is `Map.Entry`).
+    fn keepPrivate(w: *Walk, place: Place, written: []const u8) !void {
+        const public = w.public orelse return;
+        if (public.get(place)) |paths| for (paths.items) |path| if (std.mem.eql(u8, path, written)) return;
+        const from = if (std.mem.findScalarLast(u8, written, ':')) |colon| written[colon + 1 ..] else if (std.mem.endsWith(u8, written, ".zig")) std.Io.Dir.path.stem(written) else written;
+        try w.private.append(w.a, .{ .place = place, .name = try std.mem.replaceOwned(u8, w.a, from, " ", "") });
     }
 
     /// The function's parameter that `token` of `file` names, by its place: `#1` the first of the
@@ -1041,6 +1131,20 @@ fn isUnion(t: *const Ast, node: Ast.Node.Index) bool {
 
 fn isStruct(t: *const Ast, node: Ast.Node.Index) bool {
     return containerKeyword(t, node) == .keyword_struct;
+}
+
+/// An enum over an integer it names, `enum(u8)`: one whose tags have numbers a consumer uses.
+fn hasNumbers(t: *const Ast, node: Ast.Node.Index) bool {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const decl = t.fullContainerDecl(&buffer, node) orelse return false;
+    return t.tokenTag(decl.ast.main_token) == .keyword_enum and decl.ast.arg != .none;
+}
+
+/// An `extern` or a `packed` struct, laid out in its fields' order.
+fn hasLayout(t: *const Ast, node: Ast.Node.Index) bool {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const decl = t.fullContainerDecl(&buffer, node) orelse return false;
+    return t.tokenTag(decl.ast.main_token) == .keyword_struct and decl.layout_token != null;
 }
 
 /// A union with a tag, `union(enum)` or `union(Tag)`: one a switch takes.
@@ -1392,8 +1496,60 @@ test "a shorter alias added or taken away, and a private type made public, chang
     for (published.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.Hidden"));
     // The name kept over another type is a change still, its old type private or public.
     const swapped = try compared(a, plain, nested ++ "const Hidden = Other;\npub const Other = struct { b: u8 };\n");
-    try std.testing.expectEqual(1, swapped.removed.len);
-    try std.testing.expect(std.mem.startsWith(u8, swapped.removed[0], "pkg.hold fn"));
+    try std.testing.expectEqualStrings("pkg.hold fn ( Hidden ) void\nprivate.Hidden requires: a\nprivate.Hidden.a field: u8", try std.mem.join(a, "\n", swapped.removed));
+}
+
+test "a private type a public signature names is listed by its fields, so a new required one is a break and a default is not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const open = "pub fn open(o: Options) void { _ = o; }\n";
+    const before = open ++ "const Inner = struct { n: u8 = 0 };\nconst Options = struct { path: []const u8, inner: Inner = .{} };\n";
+    const required = try compared(a, before, open ++ "const Inner = struct { n: u8 = 0 };\nconst Options = struct { path: []const u8, mode: u8, inner: Inner = .{} };\n");
+    try std.testing.expectEqualStrings("private.Options requires: path", try std.mem.join(a, "\n", required.removed));
+    const given = try compared(a, before, open ++ "const Inner = struct { n: u8 = 0 };\nconst Options = struct { path: []const u8, mode: u8 = 1, inner: Inner = .{} };\n");
+    try std.testing.expectEqual(0, given.removed.len);
+    // One that a listed one's field names, in turn.
+    const inside = try compared(a, before, open ++ "const Inner = struct { n: u16 = 0 };\nconst Options = struct { path: []const u8, inner: Inner = .{} };\n");
+    try std.testing.expectEqualStrings("private.Inner.n field: u8", try std.mem.join(a, "\n", inside.removed));
+    // A private type no signature names is no part of the surface.
+    for (try surfaceOf(a, &.{.{ "src/root.zig", "const Own = struct { a: u8 };\npub const x = 1;\n" }})) |line| try std.testing.expect(!std.mem.startsWith(u8, line, "private."));
+}
+
+test "a declaration reflowed over lines, an error set in another order and a computed constant's new value break nothing; the value needs an entry" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reflowed = try compared(a, "pub fn f(a: u8, b: error{ Late, Early }) void { _ = a; b catch {}; }\n", "pub fn f(\n    a: u8,\n    b: error{\n        Early,\n        Late,\n    },\n) void { _ = a; b catch {}; }\n");
+    try std.testing.expectEqual(0, reflowed.removed.len + reflowed.added.len);
+    const limits = "const limits = struct { const max = 4096; };\n";
+    const values = try compared(
+        a,
+        limits ++ "pub const cap = 1024 * 1024;\npub const low = -1;\npub const max = limits.max;\npub const typed: usize = 1 << 20;\npub const same = 2 * limits.max;\n",
+        "const limits = struct { const max = 8192; };\npub const cap = 2048 * 1024;\npub const low = -2;\npub const max = limits.max;\npub const typed: usize = 1 << 10;\npub const same = 2 * 4096;\n",
+    );
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", values.removed));
+    try std.testing.expectEqualStrings("pkg.cap value = 2048 * 1024\npkg.low value = - 2\npkg.max value = 8192\npkg.typed value = 1 << 10", try std.mem.join(a, "\n", values.added));
+    // An expression that is no value is what the constant is, a type's say.
+    const other = try compared(a, "pub const Id = @Int(.unsigned, 8);\n", "pub const Id = @Int(.unsigned, 16);\n");
+    try std.testing.expectEqual(1, other.removed.len);
+}
+
+test "a switch between files lists what each prong names; a tag's number needs an entry, and the order of a packed or an extern struct's fields is its layout" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const chosen = "const os = @import(\"builtin\").os.tag;\npub const Impl = switch (os) { .linux => A, .macos => B, else => @compileError(\"none\") };\nconst A = struct { pub fn wait() void {} };\n";
+    const gone = try compared(a, chosen ++ "const B = struct { pub fn wait() void {} pub fn kick() void {} };\n", chosen ++ "const B = struct { pub fn wait() void {} };\n");
+    try std.testing.expectEqualStrings("pkg.Impl.kick fn ( ) void", try std.mem.join(a, "\n", gone.removed));
+    const tags = try compared(a, "pub const Code = enum(u8) { a = 1, b, c };\npub const Plain = enum { x, y };\n", "pub const Code = enum(u8) { a = 2, b, c = 4 };\npub const Plain = enum { y, x };\n");
+    try std.testing.expectEqual(0, tags.removed.len);
+    try std.testing.expectEqualStrings("pkg.Code.a value = 2\npkg.Code.b value = 3\npkg.Code.c value = 4", try std.mem.join(a, "\n", tags.added));
+    const layout = try compared(a, "pub const H = extern struct { a: u32, b: u32 };\npub const S = struct { a: u32, b: u32 };\n", "pub const H = extern struct { b: u32, a: u32 };\npub const S = struct { b: u32, a: u32 };\n");
+    try std.testing.expectEqualStrings("pkg.H.a place: 1\npkg.H.b place: 2", try std.mem.join(a, "\n", layout.removed));
+    // A flag taken from a packed struct's padding moves nothing.
+    const flag = try compared(a, "pub const F = packed struct(u8) { a: bool = false, _: u7 = 0 };\n", "pub const F = packed struct(u8) { a: bool = false, b: bool = false, _: u6 = 0 };\n");
+    try std.testing.expectEqual(0, flag.removed.len);
 }
 
 /// What `after` changed from `before`, each the text of the package's root.

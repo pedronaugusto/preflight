@@ -1265,15 +1265,17 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    The surface is read with glint's project model from the modules' root files, following
    their relative imports and the types a function returning `type` makes. A line per
    declaration: a function's parameter and return types, a field's type, the fields a struct
-   literal must name, what a public constant aliases, a constant's value, and an exhaustive
+   literal must name, what a public constant aliases, a constant's value, a tag's number (`enum(u8)`), the
+   place of an extern or packed struct's field, and an exhaustive
    enum's tags and a tagged union's fields as one set, which every exhaustive switch names. A
    type is written as what it names, a container by the public path it is listed under, so
-   respelling one through an alias is no change, and changing what a private alias names is.
+   respelling one through an alias is no change, and changing what a private alias names is. A
+   private type a public signature names is listed too, under `private.<name>`, since a caller writes its fields.
    Compared with a tag, a type is written by a path both sides have, so a second, shorter name
    for it, or a private type made public, is an addition alone.
    Layout, comments and parameter names are not part of it (a type that names a parameter is
    written with its place, `#1`); an addition is no break, nor is a
-   field given a default, and a constant's new value needs an entry, not a breaking one. `zig
+   field given a default, and a constant's new value, or a tag's new number, needs an entry, not a breaking one. `zig
    build surface` lists the surface, `zig build surface -- --since <tag>` what changed (`-`
    removed or changed, `+` added). A shallow clone, or git failing, fails the check rather than
    compare with nothing. The last tag is the newest `v*` tag in the commit's history, whatever

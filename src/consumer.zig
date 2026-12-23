@@ -1,7 +1,8 @@
 //! A project that depends on the package as a fetch gives it (only what its manifest's
 //! `.paths` lists), built with fetching off and only the packages the package itself needs:
-//! the build a consumer gets.
-//! The build runs this file as a program to write the project.
+//! the build a consumer gets. A second project calls none of the package's functions, and is
+//! built with none of its lazy packages there.
+//! The build runs this file as a program to write each project.
 const std = @import("std");
 const aegis = @import("aegis");
 const ensign = @import("ensign");
@@ -136,6 +137,13 @@ const fetch_step = "fetch-consumer";
 /// of its own. The check reads Zig's package store and fetches nothing: `fetch-consumer`, a run
 /// of `tool`, preflight's program, fetches what the store lacks first, as a hosted job's
 /// `preflight fetch` has, so with the store whole neither reaches the network.
+///
+/// Where the package's manifest has a lazy dependency, a second project (`plain_flag`) names the
+/// package, gives it no option, calls none of its functions and imports those of
+/// `Options.modules` this build has. It is built from a store that holds none of the lazy
+/// packages, so a package whose `build` asks for one is refused by the name of both. A lazy
+/// package that a package it always fetches pins too, not as lazy, is in every consumer's store,
+/// and stays in this one.
 pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, options: Options) void {
     // Its command line is ensign's, fetched with the checks' own.
     const ensign_module = (configure.lazy(pkg, "ensign", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("ensign");
@@ -187,36 +195,19 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
     run_bound.job(b, fetch);
     configure.claim(b, fetch_step, b.fmt("Fetch what plain zig build fetches for a project that depends on {s}, which check-consumer reads", .{options.package})).dependOn(&fetch.step);
     const single = configurations.len == 1 and configurations[0].options.len == 0;
-    for (configurations) |configuration| {
-        const merged = combined(b.allocator, options.options, configuration.options);
-        const build = b.addRunArtifact(consumer);
-        build.setName(b.fmt("check-consumer {s}", .{configuration.name}));
-        build.addArg(b.graph.zig_exe);
-        const project = if (single) "preflight-consumer" else b.fmt("preflight-consumer/{s}", .{configuration.name});
-        // The project and its packages are the package's own, written anew by each check: the
-        // build's cache may be another package's too. What the consumer compiles is keyed by
-        // its content, and stays in the build's.
-        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{project})), .{});
-        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}.packages", .{project})), .{});
-        build.addDirectoryArg2(package.path("."), .{});
-        build.addFileArg(options.program);
-        build.addArg(options.package);
-        build.addDirectoryArg2(b.graph.path(.global_cache, "."), .{});
-        build.addDirectoryArg2(b.graph.path(.local_cache, consumers_cache), .{});
-        build.addDirectoryArg2(b.graph.path(.local_cache, b.fmt("{s}/.zig-cache", .{project})), .{});
-        for (merged) |option| build.addArg(switch (option.value) {
-            .flag => |flag| b.fmt("-D{s}=bool:{}", .{ option.name, flag }),
-            .number => |number| b.fmt("-D{s}=i64:{d}", .{ option.name, number }),
-            .text => |text| b.fmt("-D{s}=str:{s}", .{ option.name, text }),
-        });
-        for (options.functions) |function| build.addArg(b.fmt("{s}{s}", .{ function_flag, function }));
-        build.addArgs(packages.items);
-        build.addArgs(configuration.modules orelse names);
-        build.has_side_effects = true;
-        build.step.dependOn(&fetch.step);
-        // A consumer build that hangs is ended at the job's deadline, named.
-        run_bound.job(b, build);
-        step.dependOn(&build.step);
+    const runs: Runs = .{ .b = b, .package = package, .consumer = consumer, .options = options, .packages = packages.items, .fetch = &fetch.step };
+    for (configurations) |configuration| step.dependOn(runs.add(.{
+        .name = b.fmt("check-consumer {s}", .{configuration.name}),
+        .project = if (single) "preflight-consumer" else b.fmt("preflight-consumer/{s}", .{configuration.name}),
+        .options = combined(b.allocator, options.options, configuration.options),
+        .functions = options.functions,
+        .modules = configuration.modules orelse names,
+    }));
+    if (hasLazy(package)) {
+        var plain_modules: std.ArrayList([]const u8) = .empty;
+        for (names) |name| if (package.modules.contains(name)) plain_modules.append(b.allocator, name) catch @panic("OOM");
+        // A configuration's name holds no dot, so none has this directory.
+        step.dependOn(runs.add(.{ .name = "check-consumer without lazy packages", .project = "preflight-consumer.plain", .modules = plain_modules.items, .plain = true }));
     }
     // The program checked against the package's own modules too, which also tells lint what
     // each name it imports is: the configured graph is all lint reads, and the consumer's
@@ -234,6 +225,69 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         if (!program.import_table.contains(name)) program.addImport(name, module);
     };
     step.dependOn(&b.addObject(.{ .name = "consumer-program", .root_module = program }).step);
+}
+
+/// The runs of the consumer's program, each of which writes a project and builds it.
+const Runs = struct {
+    b: *std.Build,
+    package: *std.Build,
+    consumer: *std.Build.Step.Compile,
+    options: Options,
+    /// Each package of the closure, as `package_flag` names it.
+    packages: []const []const u8,
+    fetch: *std.Build.Step,
+
+    const Project = struct {
+        name: []const u8,
+        /// Its directory under the caches.
+        project: []const u8,
+        options: []const Option = &.{},
+        functions: []const []const u8 = &.{},
+        modules: []const []const u8,
+        plain: bool = false,
+    };
+
+    fn add(runs: Runs, project: Project) *std.Build.Step {
+        const b = runs.b;
+        const package = runs.package;
+        const build = b.addRunArtifact(runs.consumer);
+        build.setName(project.name);
+        build.addArg(b.graph.zig_exe);
+        // The project and its packages are the package's own, written anew by each check: the
+        // build's cache may be another package's too. What the consumer compiles is keyed by
+        // its content, and stays in the build's.
+        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{project.project})), .{});
+        build.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}.packages", .{project.project})), .{});
+        build.addDirectoryArg2(package.path("."), .{});
+        build.addFileArg(runs.options.program);
+        build.addArg(runs.options.package);
+        build.addDirectoryArg2(b.graph.path(.global_cache, "."), .{});
+        build.addDirectoryArg2(b.graph.path(.local_cache, consumers_cache), .{});
+        build.addDirectoryArg2(b.graph.path(.local_cache, b.fmt("{s}/.zig-cache", .{project.project})), .{});
+        for (project.options) |option| build.addArg(switch (option.value) {
+            .flag => |flag| b.fmt("-D{s}=bool:{}", .{ option.name, flag }),
+            .number => |number| b.fmt("-D{s}=i64:{d}", .{ option.name, number }),
+            .text => |text| b.fmt("-D{s}=str:{s}", .{ option.name, text }),
+        });
+        if (project.plain) build.addArg(plain_flag);
+        for (project.functions) |function| build.addArg(b.fmt("{s}{s}", .{ function_flag, function }));
+        build.addArgs(runs.packages);
+        build.addArgs(project.modules);
+        build.has_side_effects = true;
+        build.step.dependOn(runs.fetch);
+        // A consumer build that hangs is ended at the job's deadline, named.
+        run_bound.job(b, build);
+        return &build.step;
+    }
+};
+
+/// Whether `package`'s manifest has a lazy dependency, which a project may never need.
+fn hasLazy(package: *std.Build) bool {
+    const text = configure.read(package, "build.zig.zon", 1024 * 1024) orelse return false;
+    // One that does not parse is the run's to refuse, which reads it again.
+    const taken = nested.takenIn(package.allocator, text, &.{"dependencies"}) catch return true;
+    for (taken.pins) |pin| if (pin.lazy) return true;
+    return false;
 }
 
 /// Whether some configuration's modules leave `name` out.
@@ -295,6 +349,9 @@ const package_flag = "--package=";
 /// What names a function of the package's build.zig that makes a module: `--function=<name>`.
 const function_flag = "--function=";
 
+/// Has the program write and build the project that calls none of the package's functions.
+const plain_flag = "--plain";
+
 /// What the build passes the consumer check (`add`).
 const Arguments = struct {
     zig: []const u8,
@@ -312,6 +369,8 @@ const Arguments = struct {
     package_place: []const []const u8 = &.{},
     /// A function of the package's build.zig that makes a module.
     functions: []const []const u8 = &.{},
+    /// The project calls no function, and its store holds none of the package's lazy packages.
+    plain: bool = false,
     modules: []const []const u8 = &.{},
 
     pub const spec: ensign.Spec(@This()) = .{
@@ -330,6 +389,7 @@ const Arguments = struct {
             .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
             .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
             .functions = .{ .long = "function", .value_name = "NAME", .help = "A function of the package's build.zig whose module the consumer imports" },
+            .plain = .{ .negatable = false, .help = "Import the package's modules alone, with none of its lazy packages there" },
             .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
         },
     };
@@ -352,44 +412,36 @@ pub fn main(init: std.process.Init) !void {
     const root = try cwd.realPathFileAlloc(io, args.root, a);
     const in_place = try std.Io.Dir.path.relativeAlloc(a, directory, null, directory, root);
     std.mem.replaceScalar(u8, in_place, '\\', '/');
-    const text = try input.file(io, cwd, args.program, a, .program);
+    var package_dir: OwnedDir = .init(try cwd.openDir(io, root, .{}));
+    defer package_dir.deinit(io);
+    const package_manifest = try input.file(io, package_dir.borrow().*, "build.zig.zon", a, .manifest);
     var dependency_options: std.ArrayList(Option) = .empty;
     for (args.define) |define| try dependency_options.append(a, try parseOption(define));
     var system = try gatherStart(io, cwd, args.packages);
     defer system.close(io);
+    const places = try a.alloc(Place, args.package_place.len);
+    for (args.package_place, places) |given, *each| {
+        const hash, const path = std.mem.cutScalar(u8, given, '=') orelse return error.InvalidPackageArgument;
+        each.* = .{ .hash = hash, .path = path };
+    }
+    const always: ?Always = if (args.plain) try alwaysFetched(a, io, root, package_manifest, places) else null;
+    // Each lazy package comes with one that is not: there is nothing to leave out.
+    if (always) |found| if (found.lazy.len == 0) return;
     // Whether the packages are copied, which the check says once.
     var copying = false;
-    for (args.package_place) |given| {
-        const hash, const path = std.mem.cutScalar(u8, given, '=') orelse return error.InvalidPackageArgument;
-        if (try place(io, a, system, hash, path) == .copied and !copying) {
+    for (places) |each| {
+        if (always) |found| if (!found.packages.contains(each.hash)) continue;
+        if (try place(io, a, system, each.hash, each.path) == .copied and !copying) {
             copying = true;
-            var buffer: [256]u8 = undefined;
-            var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-            try stderr.interface.writeAll("check-consumer: this system refused a link to a package, so the consumer's packages are copied, which takes longer\n");
-            try stderr.interface.flush();
+            try say(io, "check-consumer: this system refused a link to a package, so the consumer's packages are copied, which takes longer\n", .{});
         }
     }
     const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items, .functions = args.functions };
-    // A consumer that builds without bay takes every pin as written: two packages that pin
-    // a third at two revisions link both, which bay's one selection hides.
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
-    var package_dir: OwnedDir = .init(try cwd.openDir(io, root, .{}));
-    defer package_dir.deinit(io);
-    const package_manifest = try input.file(io, package_dir.borrow().*, "build.zig.zon", a, .manifest);
-    const graph = try plain.read(a, io, package_dir.borrow().*, package_manifest, shape.package, global.borrow().*);
-    if (graph.missing.len != 0 or graph.conflicts.len != 0) {
-        var buffer: [1024]u8 = undefined;
-        var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-        // Conflicts among the packages read are no less conflicts with some unread.
-        try plain.describe(&stderr.interface, graph.conflicts);
-        if (graph.missing.len != 0) {
-            try stderr.interface.print("check-consumer: {s}'s graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's {s} step)\n", .{ shape.package, fetch_step });
-            try plain.describeMissing(&stderr.interface, graph.missing);
-        }
-        try stderr.interface.flush();
-        std.process.exit(1);
-    }
+    // The other project's run reads the graph, which is the same for both.
+    if (!args.plain) try checkGraph(a, io, package_dir.borrow().*, package_manifest, shape.package, global.borrow().*);
+    const text = if (args.plain) try plainProgram(a, shape.modules) else try input.file(io, cwd, args.program, a, .program);
     try dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = text });
     const relative = if (try fetched(a, io, root, dir, directory, package_manifest)) fetched_name else in_place;
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try manifest(a, shape.package, relative) });
@@ -398,15 +450,13 @@ pub fn main(init: std.process.Init) !void {
     var consumers = try cwd.createDirPathOpen(io, args.consumers_cache, .{});
     defer consumers.close(io);
     if (try shareCompiled(io, a, global.borrow().*, try cwd.realPathFileAlloc(io, args.global_cache, a), consumers) == .apart) {
-        var buffer: [256]u8 = undefined;
-        var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
-        try stderr.interface.writeAll("check-consumer: this system refused a link to Zig's own cache, so the consumer's build compiles Zig's build tools and compiler_rt anew, which takes longer\n");
-        try stderr.interface.flush();
+        try say(io, "check-consumer: this system refused a link to Zig's own cache, so the consumer's build compiles Zig's build tools and compiler_rt anew, which takes longer\n", .{});
     }
     try cwd.createDirPath(io, args.compiled);
     try env.put("ZIG_GLOBAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.consumers_cache, a));
     const packages = try cwd.realPathFileAlloc(io, args.packages, a);
     const argv = try jobs_given.held(a, &.{ args.zig, "build", "--cache-dir", try cwd.realPathFileAlloc(io, args.compiled, a), "--system", packages }, try jobs_given.from(init.environ_map));
+    if (always) |found| return buildPlain(a, io, .{ .argv = argv, .cwd = .{ .path = directory }, .environ_map = &env }, shape.package, found.lazy);
     var child = try conduit.Child.spawn(a, io, .{ .argv = argv, .cwd = directory, .environ = &env });
     defer child.deinit(io);
     if (!conduit.succeeded(try child.wait(io))) {
@@ -426,8 +476,119 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-/// The directory the consumer's build takes its packages from (`--system`), emptied: what an
-/// earlier check put there is a link or a copy, and the packages it names are elsewhere.
+/// Writes a line of the check's own to the error output.
+fn say(io: std.Io, comptime format: []const u8, args: anytype) !void {
+    var buffer: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    try stderr.interface.print(format, args);
+    try stderr.interface.flush();
+}
+
+/// Ends the check where the graph plain `zig build` fetches for the package (`plain.read`) holds
+/// one package at two revisions, or is not all in the store. A consumer that builds without bay
+/// takes every pin as written: two packages that pin a third at two revisions link both, which
+/// bay's one selection hides.
+fn checkGraph(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, package_manifest: []const u8, package: []const u8, global: std.Io.Dir) !void {
+    const graph = try plain.read(a, io, home, package_manifest, package, global);
+    if (graph.missing.len == 0 and graph.conflicts.len == 0) return;
+    var buffer: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    // Conflicts among the packages read are no less conflicts with some unread.
+    try plain.describe(&stderr.interface, graph.conflicts);
+    if (graph.missing.len != 0) {
+        try stderr.interface.print("check-consumer: {s}'s graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's {s} step)\n", .{ package, fetch_step });
+        try plain.describeMissing(&stderr.interface, graph.missing);
+    }
+    try stderr.interface.flush();
+    std.process.exit(1);
+}
+
+/// A package the consumer's build may take: its hash, and where it is.
+const Place = struct { hash: []const u8, path: []const u8 };
+
+/// What a project that calls none of the package's functions fetches.
+const Always = struct {
+    /// The hashes of the packages in its store.
+    packages: std.array_hash_map.String(void),
+    /// The package's lazy dependencies that are not among them.
+    lazy: []const nested.Pin,
+};
+
+/// The packages every project that names the package fetches, of those at `places`: what its
+/// manifest, `manifest_text` at `root`, depends on and not as lazy, with what each of those
+/// depends on in turn. A lazy dependency of one of them is there where this build fetched it, for
+/// that package's own `build` may ask for it, but for one the package has as lazy itself.
+fn alwaysFetched(a: std.mem.Allocator, io: std.Io, root: []const u8, manifest_text: []const u8, places: []const Place) !Always {
+    const own = try nested.takenIn(a, manifest_text, &.{"dependencies"});
+    var packages: std.array_hash_map.String(void) = .empty;
+    // The directories whose manifests are read: a package taken by path has no hash.
+    var walked: std.array_hash_map.String(void) = .empty;
+    try walked.put(a, try std.Io.Dir.path.resolveAlloc(a, &.{root}), {});
+    var pending: std.ArrayList(struct { directory: []const u8, taken: nested.Taken }) = .empty;
+    try pending.append(a, .{ .directory = root, .taken = own });
+    while (pending.pop()) |each| {
+        var directories: std.ArrayList([]const u8) = .empty;
+        for (each.taken.paths) |dependency| try directories.append(a, try std.Io.Dir.path.resolveAlloc(a, &.{ each.directory, dependency.path }));
+        for (each.taken.pins) |pin| {
+            if (pin.lazy and isLazyIn(own.pins, pin.hash)) continue;
+            const at = for (places) |placed| {
+                if (std.mem.eql(u8, placed.hash, pin.hash)) break placed.path;
+            } else continue;
+            if ((try packages.getOrPut(a, pin.hash)).found_existing) continue;
+            try directories.append(a, try std.Io.Dir.path.resolveAlloc(a, &.{at}));
+        }
+        for (directories.items) |directory| {
+            if ((try walked.getOrPut(a, directory)).found_existing) continue;
+            const text = input.file(io, std.Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" }), a, .manifest) catch |err| switch (err) {
+                // A package with no manifest depends on nothing.
+                error.FileNotFound, error.NotDir => continue,
+                else => return err,
+            };
+            try pending.append(a, .{ .directory = directory, .taken = try nested.takenIn(a, text, &.{"dependencies"}) });
+        }
+    }
+    var lazy: std.ArrayList(nested.Pin) = .empty;
+    for (own.pins) |pin| if (pin.lazy and !packages.contains(pin.hash)) try lazy.append(a, pin);
+    return .{ .packages = packages, .lazy = lazy.items };
+}
+
+/// Whether one of `pins` is the package `hash`, as lazy.
+fn isLazyIn(pins: []const nested.Pin, hash: []const u8) bool {
+    for (pins) |pin| if (pin.lazy and std.mem.eql(u8, pin.hash, hash)) return true;
+    return false;
+}
+
+/// Runs `command`, the build of the project that calls no function, and ends the check where it
+/// fails: naming each of `lazy` the build asked for, which its store does not hold.
+fn buildPlain(a: std.mem.Allocator, io: std.Io, command: std.process.RunOptions, package: []const u8, lazy: []const nested.Pin) !void {
+    const ran = try input.run(a, io, command, .build);
+    if (ran.term.success()) return;
+    try say(io, "{s}{s}", .{ ran.stderr, try refusal(a, package, ran.stderr, lazy) });
+    std.process.exit(1);
+}
+
+/// Why the project that calls no function did not build, from what Zig said of it: a line for each
+/// of `lazy` the build asked for. Zig names a lazy package it lacks by its hash, and none of them
+/// is in the project's store, so no other line of it has one.
+fn refusal(a: std.mem.Allocator, package: []const u8, said: []const u8, lazy: []const nested.Pin) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    for (lazy) |pin| if (std.mem.find(u8, said, pin.hash) != null) try out.writer.print(
+        "check-consumer: `build` in {s}'s build.zig asks for {s} ({s}), a lazy dependency, so a project that calls none of its functions fetches it too: ask for it in the public function that makes the module it is for\n",
+        .{ package, pin.name, pin.hash },
+    );
+    if (out.written().len == 0) try out.writer.print("check-consumer: {s} failed to build for a project that gives it no options and calls none of its functions\n", .{package});
+    return out.written();
+}
+
+/// The program of the project that calls no function: it imports `modules`, and nothing else.
+fn plainProgram(a: std.mem.Allocator, modules: []const []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    try out.writer.writeAll("comptime {\n");
+    for (modules) |module| try out.writer.print("    _ = @import(\"{f}\");\n", .{std.zig.fmtString(module)});
+    try out.writer.writeAll("}\n\npub fn main() void {}\n");
+    return out.written();
+}
+
 /// The directories of Zig's global cache that hold what it compiled (its build tools, the
 /// `maker` above all, compiler_rt and the like) and its scratch, from which it renames into
 /// them: every one but the packages (`p`), which stay the consumers' own.
@@ -453,6 +614,8 @@ fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_pa
     return .shared;
 }
 
+/// The directory the consumer's build takes its packages from (`--system`), emptied: what an
+/// earlier check put there is a link or a copy, and the packages it names are elsewhere.
 fn gatherStart(io: std.Io, cwd: std.Io.Dir, path: []const u8) !std.Io.Dir {
     try cwd.deleteTree(io, path);
     return cwd.createDirPathOpen(io, path, .{});
@@ -649,6 +812,69 @@ test "the generated consumer calls each function that makes a module and imports
     try std.testing.expect(std.mem.find(u8, none, "made_by") == null and std.mem.find(u8, none, "asked") == null);
 }
 
+test "the project that calls no function imports the modules it is given, and names nothing of build.zig" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try plainProgram(a, &.{ "parley", "parley.wire" });
+    try std.testing.expectEqualStrings("comptime {\n    _ = @import(\"parley\");\n    _ = @import(\"parley.wire\");\n}\n\npub fn main() void {}\n", text);
+    const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, text, 0), .{});
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+}
+
+test "the store of a project that calls no function holds what the package always fetches, and none of its lazy packages but one that comes with those" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const manifests = [_]struct { []const u8, []const u8 }{
+        // Its own lazy packages are `tls` and `text`; `text` comes with `codec` all the same.
+        .{ "root", ".{ .dependencies = .{ .core = .{ .url = \"u\", .hash = \"core-1\" }, .near = .{ .path = \"near\" }, .tls = .{ .url = \"u\", .hash = \"tls-1\", .lazy = true }, .text = .{ .url = \"u\", .hash = \"text-1\", .lazy = true } } }" },
+        // One taken by path, which takes the package back by path.
+        .{ "root/near", ".{ .dependencies = .{ .codec = .{ .url = \"u\", .hash = \"codec-1\" }, .up = .{ .path = \"..\" } } }" },
+        // `core` may ask for its own lazy packages, `sockets` and `unfetched`; `tls` is the root's to ask for.
+        .{ "core", ".{ .dependencies = .{ .tls = .{ .url = \"u\", .hash = \"tls-1\", .lazy = true }, .sockets = .{ .url = \"u\", .hash = \"sockets-1\", .lazy = true }, .unfetched = .{ .url = \"u\", .hash = \"unfetched-1\", .lazy = true } } }" },
+        .{ "codec", ".{ .dependencies = .{ .text = .{ .url = \"u\", .hash = \"text-1\" } } }" },
+        .{ "text", ".{ .dependencies = .{} }" },
+        // Reached through `tls` alone.
+        .{ "tls", ".{ .dependencies = .{ .keys = .{ .url = \"u\", .hash = \"keys-1\" } } }" },
+        .{ "keys", ".{ .dependencies = .{} }" },
+    };
+    for (manifests) |each| {
+        try tmp.dir.createDirPath(io, each[0]);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/build.zig.zon", .{each[0]}), .data = each[1] });
+    }
+    // A package with no manifest.
+    try tmp.dir.createDirPath(io, "sockets");
+    var places: std.ArrayList(Place) = .empty;
+    for ([_][]const u8{ "core", "codec", "text", "tls", "keys", "sockets" }) |name| try places.append(a, .{ .hash = try a.print("{s}-1", .{name}), .path = try tmp.dir.realPathFileAlloc(io, name, a) });
+    const found = try alwaysFetched(a, io, try tmp.dir.realPathFileAlloc(io, "root", a), manifests[0][1], places.items);
+    for ([_][]const u8{ "core-1", "codec-1", "text-1", "sockets-1" }) |hash| {
+        errdefer std.debug.print("{s} is not there\n", .{hash});
+        try std.testing.expect(found.packages.contains(hash));
+    }
+    try std.testing.expectEqual(@as(usize, 4), found.packages.count());
+    try std.testing.expectEqual(@as(usize, 1), found.lazy.len);
+    try std.testing.expectEqualStrings("tls", found.lazy[0].name);
+}
+
+test "a build that asked for a lazy package is refused by the package's name and its build.zig, and one that failed otherwise is not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const lazy = [_]nested.Pin{ .{ .name = "tls", .url = "u", .hash = "tls-0.1.0-x", .lazy = true }, .{ .name = "json", .url = "u", .hash = "json-0.2.0-x", .lazy = true } };
+    try std.testing.expectEqualStrings(
+        "check-consumer: `build` in mail's build.zig asks for tls (tls-0.1.0-x), a lazy dependency, so a project that calls none of its functions fetches it too: ask for it in the public function that makes the module it is for\n",
+        try refusal(a, "mail", "info: fetching lazy dependency tls-0.1.0-x\nerror: lazy dependency package not found: /packages/tls-0.1.0-x\n", &lazy),
+    );
+    try std.testing.expectEqualStrings(
+        "check-consumer: mail failed to build for a project that gives it no options and calls none of its functions\n",
+        try refusal(a, "mail", "src/mail.zig:1:1: error: expected type expression\n", &lazy),
+    );
+}
+
 test "the consumer's package is what .paths lists: a file the manifest leaves out is not there, a path dependency still resolves" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -738,14 +964,15 @@ test "a package fetched by hash is copied for the consumer, one reached by path 
     try std.testing.expect(!byHash("0f3a8c21d4e5b6a79f0e1d2c3b4a59687f6e5d4c3b2a19087f6e5d4c3b2a1908"));
 }
 
-test "the consumer check's program reads what add writes: its options, packages, functions and modules apart" {
+test "the consumer check's program reads what add writes: its options, packages, functions, modules and which project it is apart" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "compiled", "-Dlevel=i64:2", "-Dc=bool:false", function_flag ++ "oauth", function_flag ++ "http", package_flag ++ "aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
+    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "compiled", "-Dlevel=i64:2", "-Dc=bool:false", plain_flag, function_flag ++ "oauth", function_flag ++ "http", package_flag ++ "aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
     const args = outcome.parsed;
     try std.testing.expectEqualStrings("warp", args.package);
     try std.testing.expectEqualStrings("consumers", args.consumers_cache);
     try std.testing.expectEqualStrings("compiled", args.compiled);
+    try std.testing.expect(args.plain);
     try std.testing.expectEqual(@as(usize, 2), args.define.len);
     try std.testing.expectEqualStrings("level=i64:2", args.define[0]);
     try std.testing.expectEqualStrings("aegis-0.5.0-x=/p/aegis", args.package_place[0]);

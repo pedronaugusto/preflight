@@ -5195,6 +5195,58 @@ test "the consumer check calls the functions of the package's build.zig that mak
     try std.testing.expect(std.mem.find(u8, waiting.stderr, "check-consumer: unfetched of") == null);
 }
 
+test "a package whose build asks for a lazy dependency is refused by the consumer check, by name, and one that asks in its function passes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/extra.zig", .data = "const shakedown = @import(\"shakedown\");\ncomptime {\n    _ = shakedown;\n}\npub const count = 3;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\nconst extra = @import(\"preflight_sample.extra\");\npub fn main() void {\n    _ = sample.sum(2, extra.count);\n}\n" });
+    const build = try seam.packageFile(io, tmp.dir, "build.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        build,
+        \\
+        \\/// `preflight_sample.extra`, on shakedown: null until it is fetched.
+        \\pub fn extra(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    const d = dep.builder;
+        \\    if (d.modules.get("preflight_sample.extra")) |made| return made;
+        \\    const core = dep.module("preflight_sample");
+        \\    const target = core.resolved_target.?;
+        \\    const optimize = core.optimize.?;
+        \\    const shakedown = d.dependencyLazy("shakedown", .{ .target = target, .optimize = optimize }) catch return null;
+        \\    return d.addModule("preflight_sample.extra", .{ .root_source_file = d.path("src/extra.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = shakedown.module("shakedown") }} });
+        \\}
+        \\
+    }) });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n",
+        \\    if (b.pkg_hash.len == 0) {
+        \\        var self: std.Build.Dependency = .{ .builder = b };
+        \\        _ = extra(&self) orelse return;
+        \\    }
+        \\    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig"), .functions = &.{"extra"} });
+        \\
+    );
+    const built = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(command.succeeded(built));
+    // The project that calls no function was built, from a store without shakedown, which the
+    // other project's has.
+    const pin = try shakedownPin(a);
+    try tmp.dir.access(io, ".zig-cache/preflight-consumer.plain/src/main.zig", .{});
+    try tmp.dir.access(io, try a.print(".zig-cache/preflight-consumer.packages/{s}", .{pin.hash}), .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print(".zig-cache/preflight-consumer.plain.packages/{s}", .{pin.hash}), .{}));
+    // Asked for in `build` too, it is every consumer's to fetch, whatever the project calls.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    if (b.dependencyLazy(\"shakedown\", .{ .target = target, .optimize = optimize })) |shakedown| module.addImport(\"shakedown\", shakedown.module(\"shakedown\")) else |_| {}\n    const tests = b.addTest(.{ .root_module = module });\n");
+    const refused = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    try std.testing.expect(!command.succeeded(refused));
+    const says = try a.print("check-consumer: `build` in preflight_sample's build.zig asks for shakedown ({s}), a lazy dependency", .{pin.hash});
+    if (std.mem.find(u8, refused.stderr, says) == null) std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(std.mem.find(u8, refused.stderr, says) != null);
+}
+
 test "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -5203,9 +5255,11 @@ test "the consumer check gives the consumer's build every package the package's 
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // The sample's module takes shakedown, a package its manifest fetches by hash and preflight's
-    // does not: a consumer's build, fetching nothing, finds it only if the check gathered it.
+    // does not, and here not as lazy, as `build` asks for it: a consumer's build, fetching
+    // nothing, finds it only if the check gathered it.
     // cloak's check listed aegis and ladar by hand and not almanac, so its consumer could not build.
-    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    if (b.lazyDependency(\"shakedown\", .{ .target = target, .optimize = optimize })) |shakedown| module.addImport(\"shakedown\", shakedown.module(\"shakedown\"));\n    const tests = b.addTest(.{ .root_module = module });\n");
+    try edit(a, tmp.dir, "build.zig.zon", ", .lazy = true", "");
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    module.addImport(\"shakedown\", b.dependency(\"shakedown\", .{ .target = target, .optimize = optimize }).module(\"shakedown\"));\n    const tests = b.addTest(.{ .root_module = module });\n");
     const built = try buildFixture(a, tmp.dir, &.{"check-consumer"});
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));

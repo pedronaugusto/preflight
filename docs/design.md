@@ -80,6 +80,14 @@ the two may hold one package at two versions. The lint keeps them apart too: it 
 package that a file of the package imports (gantry, from `ci/layers.zig`), and what that one is
 built on is external to it, so a package both graphs hold declares its `lint_rules` once.
 
+Zig fetches a lazy package for every build whose configuration asks for it, used or not, so a
+package that asks in `build` gives all its consumers the download. The consumer check cannot see
+this in the project that calls the package's functions, which needs the packages, nor in the
+package's own build, which has fetched them. So it builds a second project that calls none, from a
+store without them, and reads the refusal from what Zig says: a lazy package it lacks, by its hash.
+It is a run beside the others, one configure and one compile, and only for a package whose manifest
+has a lazy dependency.
+
 A `build.zig` function that calls `lazyImport` raises the branch quota before it: std compares every package of the tree at comptime, so the failure depends on the size of the tree and not on the code, and it appears in whichever function calls it. `lint` reads the function bodies and reports the call with no earlier `@setEvalBranchQuota`.
 
 A nested manifest (a fixture's, a conformance build's) pins each package the root also pins

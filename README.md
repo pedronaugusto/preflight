@@ -221,6 +221,15 @@ out, as Zig does; a null with nothing left to fetch fails, naming the function. 
 nothing, so the development build calls each function itself first, as above: what the module is
 built from is then fetched.
 
+Where the package's manifest has a lazy dependency, the check builds a second project, which names
+the package, gives it no option, imports the modules of `.modules` and calls no function. Its store
+holds none of the package's lazy packages, and it fetches nothing, so it proves that a consumer who
+calls no function downloads none of them. A package whose `build` asks for one is refused, naming
+the lazy package and the package's `build.zig`: ask for it in the function that makes the module.
+An option that is off by default may have `build` ask for one, since the consumer who turns it on
+chose it. A lazy package that is also a plain dependency of one the package always fetches is in
+every consumer's store, and proves nothing here.
+
 The consumer builds for the host in Debug. The check also reads the graph plain `zig build`
 fetches for a consumer, every package at the revision each manifest pins, the manifest of a
 package taken by a path inside another (`vendor/sub`) among them, and fails where it holds one
@@ -1523,7 +1532,7 @@ but a one-element array literal is named, line by line, for a person.
 |---|---|
 | `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
 | `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
-| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, over the modules `.modules` names and those `.functions` make, and `fetch-consumer`, which fetches what it reads |
+| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, over the modules `.modules` names and those `.functions` make, which refuses a package whose `build` asks for a lazy dependency, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
 | `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |

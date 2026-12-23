@@ -55,7 +55,11 @@ pub fn render(a: std.mem.Allocator, packages: []const Held, problem: *[]const u8
         const deep = std.mem.findScalar(u8, std.mem.trimEnd(u8, relative, "/"), '/') != null;
         if (std.mem.eql(u8, directory, ".")) {
             try w.print("{s}{s} binary\n", .{ if (anchored and !deep) "/" else "", relative });
-        } else try w.print("{s}/{s}{s} binary\n", .{ directory, if (anchored) "" else "**/", relative });
+            continue;
+        }
+        // Git ends a pattern at a space, unless it is quoted.
+        const quote = if (std.mem.findAny(u8, directory, " \t") != null) "\"" else "";
+        try w.print("{s}{s}/{s}{s}{s} binary\n", .{ quote, directory, if (anchored) "" else "**/", relative, quote });
     };
     return ended(&out);
 }
@@ -76,6 +80,7 @@ fn ended(out: *std.Io.Writer.Allocating) ![]const u8 {
 /// a comment or a negation, split at a space, or name a path from outside the package.
 fn refusal(pattern: []const u8) ?[]const u8 {
     if (std.mem.trim(u8, pattern, "/").len == 0) return "names no file";
+    if (pattern[pattern.len - 1] == '/') return "ends in `/`, which matches no file: `/**` is all a directory holds";
     if (pattern[0] == '#') return "would be a comment";
     if (pattern[0] == '!') return "a negative pattern is not allowed in .gitattributes";
     for (pattern) |byte| switch (byte) {
@@ -111,6 +116,7 @@ test "the file holds the patterns of every package of the repository, each from 
     var problem: []const u8 = "";
     const text = try render(arena.allocator(), &.{ .{ .directory = ".", .binary = &.{} }, .{ .directory = "a", .binary = &.{"testdata/**"} }, .{ .directory = "b", .binary = &.{ "x/y.bin", "*.dat" } } }, &problem);
     try std.testing.expect(std.mem.find(u8, text, "read exactly as they are.\na/testdata/** binary\nb/x/y.bin binary\nb/**/*.dat binary\n\n") != null);
+    try std.testing.expect(std.mem.find(u8, try render(arena.allocator(), &.{.{ .directory = "my lib", .binary = &.{ "data/**", "*.dat" } }}, &problem), "\n\"my lib/data/**\" binary\n\"my lib/**/*.dat\" binary\n") != null);
     try std.testing.expectError(error.InvalidBinary, render(arena.allocator(), &.{.{ .directory = "b", .binary = &.{"!x"} }}, &problem));
     try std.testing.expect(std.mem.startsWith(u8, problem, "b/ci/preflight.json: refused: binary: `!x`"));
 }
@@ -138,6 +144,7 @@ test "a binary pattern the file cannot hold as one is refused by name" {
     var problem: []const u8 = "";
     for ([_][2][]const u8{
         .{ "", "names no file" },
+        .{ "testdata/", "`/**` is all a directory holds" },
         .{ "#notes", "would be a comment" },
         .{ "!keep.bin", "negative pattern" },
         .{ "test data/x.bin", "whitespace" },

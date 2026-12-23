@@ -133,7 +133,7 @@ pub const systems = [_]System{
     .{ .name = "aarch64-windows", .leg = arm_host_names[1], .runner = arm_hosts[1] },
     .{ .name = "riscv64-linux", .leg = emulated_host_name, .runner = "riscv64 Linux's kernel under QEMU, on " ++ hosts[0] },
     .{ .name = "x86_64-freebsd", .leg = freebsd_host_name, .runner = "FreeBSD's kernel under KVM, on " ++ hosts[0] },
-    // A macOS job holds one of the account's five macOS runners: a package takes it by name.
+    // A second Mac beside the one every package's suite takes: a package takes it by name.
     .{ .name = "x86_64-macos", .leg = intel_mac_name, .runner = intel_mac_host, .default = false },
 };
 
@@ -175,8 +175,8 @@ pub threadlocal var problem: []const u8 = "";
 
 /// How much of the gate a run executes, and when. The matrix is fixed: each tier's jobs are
 /// what this file names, each suite in the jobs `shards` gives its host, every job within its
-/// tier's minutes (`jobMinutes`), and each run within its tier's share of the account's runners
-/// (`limits`): a plan past it is refused by name.
+/// tier's minutes (`jobMinutes`), and each run within the runners the package gives its tier
+/// (`at_most`), where it gives a number: a plan past it is refused by name.
 pub const Tier = enum {
     /// Every push to a `land/` branch and every pull request, on that exact commit (main takes
     /// only the fast-forwards of green `land/` heads, and runs no ci of its own): the source
@@ -222,24 +222,46 @@ pub fn jobMinutes(tier: Tier) usize {
     };
 }
 
-/// The account's runners: twenty jobs at once, five of them on macOS (GitHub Free).
-pub const max_jobs = 20;
-pub const max_macos_jobs = 5;
+/// The key of ci/workflow.json that says how many runners a run of each tier may hold at once.
+const at_most_key = "at_most";
 
-/// The most jobs, and macOS jobs, one run of `tier` may ask for. bay keeps six jobs and two
-/// macOS ones for landings' ci runs, which a release run must leave them; a ci run is a
-/// landing's. The nightly run takes nineteen jobs, its Zig master job (zig.yml's `master`)
-/// the twentieth, but only the release tier's three macOS: the packages' scheduled nightlies
-/// overlap, and bay dispatches a nightly beside each release run, so a nightly that asked for
-/// all five waited on any macOS job another run held (preflight's own nightly, twice on
-/// 11-30, its macOS ReleaseFast queued fifteen minutes and canceled).
-pub fn limits(tier: Tier) struct { jobs: usize, macos: usize } {
-    return switch (tier) {
-        .ci => .{ .jobs = 8, .macos = 2 },
-        .release => .{ .jobs = max_jobs - 6, .macos = max_macos_jobs - 2 },
-        .nightly => .{ .jobs = max_jobs - 1, .macos = max_macos_jobs - 2 },
-        .fuzz => .{ .jobs = 1, .macos = 0 },
-    };
+/// The tiers `at_most` bounds. A dispatched fuzz run is one job.
+const bounded_tiers = [_]Tier{ .ci, .release, .nightly };
+
+/// The most jobs a run of a tier may hold at once, and the most of them on macOS; null where the
+/// package gives none. How many runners an account has, and what else asks for them, is the
+/// package's to know: with no number no plan is refused for its size, and GitHub queues what the
+/// account cannot run.
+pub const AtMost = struct { jobs: ?usize = null, macos: ?usize = null };
+
+/// What `at_most` gives `tier`, checked: `{"release": {"jobs": 14, "macos": 3}}`, each tier and
+/// each number optional.
+fn atMost(a: std.mem.Allocator, config: src.Value, tier: Tier) !AtMost {
+    const declared = src.get(config, at_most_key);
+    if (declared == .null_value) return .{};
+    if (declared != .object) return invalidAtMost(a, at_most_key);
+    for (declared.object) |member| {
+        for (bounded_tiers) |known| {
+            if (std.mem.eql(u8, member.key, @tagName(known))) break;
+        } else return invalidAtMost(a, member.key);
+        if (member.value != .object or member.value.object.len == 0) return invalidAtMost(a, member.key);
+        for (member.value.object) |number| if (!std.mem.eql(u8, number.key, "jobs") and !std.mem.eql(u8, number.key, "macos")) return invalidAtMost(a, number.key);
+    }
+    const given = src.get(declared, @tagName(tier));
+    return .{ .jobs = try mostOf(a, given, "jobs", 1), .macos = try mostOf(a, given, "macos", 0) };
+}
+
+fn mostOf(a: std.mem.Allocator, given: src.Value, name: []const u8, least: usize) !?usize {
+    const value = src.get(given, name);
+    if (value == .null_value) return null;
+    const most = std.math.cast(usize, src.integer(value) orelse return invalidAtMost(a, name)) orelse return invalidAtMost(a, name);
+    if (most < least) return invalidAtMost(a, name);
+    return most;
+}
+
+fn invalidAtMost(a: std.mem.Allocator, name: []const u8) error{ InvalidAtMost, OutOfMemory } {
+    problem = try a.print("at_most: `{s}`: the runners a run of each tier may hold at once, by `ci`, `release` and `nightly`, each its `jobs`, from 1, and those on `macos`, from 0 (`{{\"release\": {{\"jobs\": 14, \"macos\": 3}}}}`)", .{name});
+    return error.InvalidAtMost;
 }
 
 /// The most minutes an advisory job's steps but its run take, as zig.yml's gate job budgets
@@ -717,17 +739,11 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
     if (src.get(inputs.config, "git") != .null_value) for (jobs.items) |*job| {
         if (job.machine != .none and job.replay != true) job.guest_git = true;
     };
-    if (tier != .fuzz) bounded(a, tier, jobs.items) catch |err| {
-        if (tier != .ci) problem = try a.print("{s}, or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)", .{problem});
+    if (tier != .fuzz) bounded(a, inputs.config, tier, jobs.items) catch |err| {
+        if (err == error.TooManyJobs and tier != .ci) problem = try a.print("{s}, or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)", .{problem});
         return err;
     };
     return jobs.toOwnedSlice(a);
-}
-
-/// Whether `jobs` fit their tier's runners (`limits`), as `bounded` holds them.
-fn fits(tier: Tier, jobs: []const Job) bool {
-    const limit = limits(tier);
-    return heldAtOnce(jobs, null) <= limit.jobs and heldAtOnce(jobs, .macos) <= limit.macos;
 }
 
 /// The links of `system` (`linkJobs`, named "(macOS)" or "(Windows)") as one job, its targets
@@ -799,7 +815,7 @@ fn replaysFolded(then: ?[]const Job.Folded) bool {
 ///
 /// Only a package that sets `compile_timeout_minutes` compiles apart: one whose measured compile
 /// outgrows a test job's minutes or its runner's memory (relic). A compile job holds a runner
-/// of the tier's share as every other, and a package whose suites compile within their jobs
+/// as every other, and a package whose suites compile within their jobs
 /// spends none on it.
 ///
 /// Where the compile runs is where its cache is found again. Zig's cache digest takes each
@@ -1808,7 +1824,7 @@ pub const OptionsPart = struct {
         const slash = std.mem.findScalar(u8, text, '/') orelse return error.InvalidOptionsPart;
         const index = std.fmt.parseInt(usize, text[0..slash], 10) catch return error.InvalidOptionsPart;
         const count = std.fmt.parseInt(usize, text[slash + 1 ..], 10) catch return error.InvalidOptionsPart;
-        if (index < 1 or index > count or count > max_jobs) return error.InvalidOptionsPart;
+        if (index < 1 or index > count) return error.InvalidOptionsPart;
         return .{ .index = index, .count = count };
     }
 };
@@ -1936,7 +1952,6 @@ test "listed option values compile in jobs of their own, measured or not, whatev
     };
     for (shapes) |shape| {
         const inputs = try parseJson(a, shape);
-        // Each tier's plan stays within its limit on jobs (`plan` refuses one past it).
         for ([_]Tier{ .ci, .release, .nightly }) |tier| {
             var own: usize = 0;
             for (try plan(a, inputs, tier)) |job| {
@@ -2055,23 +2070,26 @@ fn single(tier: Tier, job: Job) Job {
     return each;
 }
 
-/// Refuses a run of more jobs, or macOS jobs, than its tier's `limits`, naming each runner's.
-/// The jobs before the matrix (the toolchain's) and after it (the proof, the pages job, the
-/// runners') hold a runner only while no job of the matrix does, so none counts.
-fn bounded(a: std.mem.Allocator, tier: Tier, jobs: []const Job) !void {
-    const limit = limits(tier);
+/// Refuses a run that holds more jobs, or macOS jobs, at once than the package gives its tier
+/// (`at_most`), naming each runner's. The jobs before the matrix (the toolchain's) and after it
+/// (the proof, the pages job, the runners') hold a runner only while no job of the matrix does, so
+/// none counts, nor does Zig master's beside the nightly.
+fn bounded(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []const Job) !void {
+    const most = try atMost(a, config, tier);
     const all = heldAtOnce(jobs, null);
     const macos = heldAtOnce(jobs, .macos);
-    if (all <= limit.jobs and macos <= limit.macos) return;
-    problem = if (all > limit.jobs)
-        try a.print("the {t} tier asks for {d} jobs at once ({s}), more than the {d} a {t} run may of the account's {d}; lower a host's `shards`, or move a job of the package's own to another tier", .{ tier, all, try eachHost(a, jobs), limit.jobs, tier, max_jobs })
-    else
-        try a.print("the {t} tier asks for {d} macOS jobs at once, more than the {d} a {t} run may of the account's {d}; lower `shards.macos`, or move a macOS job of the package's own to another tier", .{ tier, macos, limit.macos, tier, max_macos_jobs });
-    return error.TooManyJobs;
+    if (most.jobs) |given| if (all > given) {
+        problem = try a.print("the {t} tier asks for {d} jobs at once ({s}), more than the {d} `at_most` gives it; lower a host's `shards`, move a job of the package's own to another tier, or raise `at_most.{t}.jobs`", .{ tier, all, try eachHost(a, jobs), given, tier });
+        return error.TooManyJobs;
+    };
+    if (most.macos) |given| if (macos > given) {
+        problem = try a.print("the {t} tier asks for {d} macOS jobs at once, more than the {d} `at_most` gives it; lower `shards.macos`, move a macOS job of the package's own to another tier, or raise `at_most.{t}.macos`", .{ tier, macos, given, tier });
+        return error.TooManyJobs;
+    };
 }
 
 /// The runners a tier's jobs hold at once, on runners of system `system` (every Mac, Apple
-/// silicon's and Intel's, draws on the account's macOS runners) or on every one, by phase (`phaseOf`): the
+/// silicon's and Intel's, is a macOS runner) or on every one, by phase (`phaseOf`): the
 /// compiles apart (`compiledApart`) run beside the gate's jobs, and the jobs that start once every
 /// compile has ended (zig.yml's compile and compiled jobs), the suites and the artifact checks,
 /// replace the compiles, not the gate's jobs, which nothing makes end first: a gate job that
@@ -2111,16 +2129,20 @@ fn eachHost(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
     return each.written();
 }
 
-/// What a tier's plan asks of the account's runners, beside its share (`limits`), as `plan` and
-/// `generate` print it: "release: 13 jobs at once of 14 (ubuntu-latest 8, ...), 2 of 3 on macOS, 4 of
-/// them compiles".
-pub fn report(a: std.mem.Allocator, tier: Tier, jobs: []const Job) ![]const u8 {
-    const limit = limits(tier);
+/// What a tier's plan asks of the account's runners, beside what the package gives the tier
+/// (`at_most`) where it does, as `plan` and `generate` print it: "release: 13 jobs at once of 14
+/// (ubuntu-latest 8, ...), 2 of 3 on macOS, 4 of them compiles".
+pub fn report(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []const Job) ![]const u8 {
+    const most = try atMost(a, config, tier);
     var compiles: usize = 0;
     for (jobs) |job| if (job.operation == .compile) {
         compiles += 1;
     };
-    return a.print("{t}: {d} jobs at once of {d} ({s}), {d} of {d} on macOS, {d} of them compiles", .{ tier, heldAtOnce(jobs, null), limit.jobs, try eachHost(a, jobs), heldAtOnce(jobs, .macos), limit.macos, compiles });
+    return a.print("{t}: {d} jobs at once{s} ({s}), {d}{s} on macOS, {d} of them compiles", .{ tier, heldAtOnce(jobs, null), try ofMost(a, most.jobs), try eachHost(a, jobs), heldAtOnce(jobs, .macos), try ofMost(a, most.macos), compiles });
+}
+
+fn ofMost(a: std.mem.Allocator, most: ?usize) ![]const u8 {
+    return if (most) |given| a.print(" of {d}", .{given}) else "";
 }
 
 /// The package's own jobs, `jobs` in `ci/workflow.json`: each a build step run on the
@@ -3013,6 +3035,7 @@ fn validateConfig(a: std.mem.Allocator, config: src.Value) !void {
     _ = try compileMinutes(a, config);
     _ = try linksInOneJob(a, config);
     _ = try publishesPages(config);
+    for (bounded_tiers) |tier| _ = try atMost(a, config, tier);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
         if (value != .null_value and (value != .string or value.string.len == 0 or std.mem.findAny(u8, value.string, " \t\r\n") != null)) return error.InvalidWorkflowStep;
@@ -3455,7 +3478,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         try std.testing.expectEqual(@as(usize, 0), deal.left.len);
     }
     try std.testing.expectEqual(OptionsPart{ .index = 2, .count = 3 }, try OptionsPart.parse("2/3"));
-    for ([_][]const u8{ "0/2", "3/2", "2", "a/2", "1/21" }) |text| try std.testing.expectError(error.InvalidOptionsPart, OptionsPart.parse(text));
+    for ([_][]const u8{ "0/2", "3/2", "2", "a/2" }) |text| try std.testing.expectError(error.InvalidOptionsPart, OptionsPart.parse(text));
     for ([_][]const u8{ "[]", "{\"x=y\":0}", "{\"x\":3}", "{\"x=y\":\"3\"}" }) |seconds| try std.testing.expectError(error.InvalidOptionsSeconds, plan(a, try parseJson(a, try a.print("{{\"options_seconds\":{s}}}", .{seconds})), .ci));
     // A value past every tier's job alone, the release tier's 855 s, is refused by name.
     try std.testing.expectError(error.OptionsPastEveryTier, plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":856,\"fast=true\":3}}"), .ci));
@@ -3787,9 +3810,8 @@ test "a suite is compiled once a mode in a job of its own, on its own system or,
         try std.testing.expectEqual(runs + artifacts, parts.compiled.len);
         for (parts.gate) |job| try std.testing.expect(job.compiled == null and !artifactCheck(job));
         try std.testing.expect(std.mem.find(u8, try include(a, parts.gate), "\"compiled\"") == null);
-        // The runners held at once, the compiles among them, within the tier's share; the plan says so.
-        try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
-        try std.testing.expect(std.mem.find(u8, try report(a, tier, jobs), try a.print("{d} jobs at once of {d}", .{ heldAtOnce(jobs, null), limits(tier).jobs })) != null);
+        // The runners held at once, the compiles among them; the plan says so.
+        try std.testing.expect(std.mem.find(u8, try report(a, inputs.config, tier, jobs), try a.print("{t}: {d} jobs at once (", .{ tier, heldAtOnce(jobs, null) })) != null);
     }
     // A Mac whose build links a framework, or whose build was not read, compiles on the Mac.
     for ([_][]const u8{ "{\"sdk_targets\":[\"" ++ macos_target ++ "\"],\"compile_timeout_minutes\":19}", "{\"compile_timeout_minutes\":19}" }) |json| {
@@ -4018,13 +4040,13 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
         };
         try std.testing.expectEqual(want, got);
     }
-    // warp's plan with 16 riscv64 shards, past the nightly's runners, is refused, naming both
+    // warp's plan with 16 riscv64 shards, past the runners given the nightly, is refused, naming both
     // declarations, never folded.
     const crowded =
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos","x86_64-freebsd","powerpc64-linux-musl"],
         \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":16,"cross":2}}
     ;
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, crowded), .nightly));
+    try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, try parseJson(a, crowded), .nightly, 19, 3), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)") != null);
     // Any other value is refused by name.
     for ([_][]const u8{ "\"windows\"", "[\"linux\"]", "[1]" }) |value| {
@@ -4111,8 +4133,8 @@ test "compile_jobs compiles a runner's suite in that many jobs, each with its sh
     for (try plan(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "2")), .ci)) |job| {
         try std.testing.expect(std.mem.find(u8, job.args, compile_part_flag) == null);
     }
-    // More compile jobs than the tier's runners hold are refused by name.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "16")), .nightly));
+    // More compile jobs than the package gives the tier are refused by name.
+    try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "16")), .nightly, 19, 3), .nightly));
     try std.testing.expect(std.mem.startsWith(u8, problem, "the nightly tier asks for "));
     // A host that runs no suite, or a mode that is none, is refused by name.
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"tsan\":2}}"), .nightly));
@@ -4224,11 +4246,11 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     for (release) |job| if (job.operation == .link and !std.mem.eql(u8, job.name, other_links_name)) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
     // No runner is powerpc64: its programs link in the job of the targets no suite runs.
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(release, other_links_name));
-    for ([_]Tier{ .ci, .release }) |tier| try std.testing.expect(fits(tier, try plan(a, inputs, tier)));
+    _ = try plan(a, try allowed(a, inputs, .ci, 8, 2), .ci);
+    _ = try plan(a, try allowed(a, inputs, .release, 14, 3), .release);
     // Its nightly, its legs in pairs, ran 22 jobs of 19 with the release's cross jobs and links,
     // refused; without them it fits with its four riscv64 shards.
-    const nightly = try plan(a, inputs, .nightly);
-    try std.testing.expect(fits(.nightly, nightly));
+    const nightly = try plan(a, try allowed(a, inputs, .nightly, 19, 3), .nightly);
     for (nightly) |job| try std.testing.expect(job.operation != .link and job.operation != .objects);
 }
 
@@ -4443,8 +4465,13 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
             try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
         };
         try std.testing.expectEqual(@as(usize, if (tier == .release) 3 else 0), links);
-        try std.testing.expect(heldAtOnce(jobs, null) <= limits(tier).jobs);
-        try std.testing.expect(heldAtOnce(jobs, .macos) <= limits(tier).macos);
+        const share: [2]usize = switch (tier) {
+            .ci => .{ 8, 2 },
+            .release => .{ 14, 3 },
+            else => .{ 19, 3 },
+        };
+        try std.testing.expect(heldAtOnce(jobs, null) <= share[0]);
+        try std.testing.expect(heldAtOnce(jobs, .macos) <= share[1]);
         // Each suite job that runs `ci-test` or another replayed step (hardened-tsan) replays its
         // compile's runs, the Mac's too, with no build (ci 49490306037: Windows shard 2/3
         // compiled Zig's Maker for 107 s and met its watchdog), and each compile serving one
@@ -4581,9 +4608,9 @@ test "nightly_suites moves a host's ci suite to the nightly tier, whole, and the
     };
     // The release tier runs no Debug suite on that host either way.
     try std.testing.expectEqualStrings(try include(a, try plan(a, plain, .release)), try include(a, try plan(a, moved, .release)));
-    // The nightly's caps hold with the suite in it: three macOS jobs, ReleaseSafe's shards and Debug's.
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":{\"ReleaseSafe\":2}},\"nightly_suites\":[\"macos\"]}"), .nightly);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":2},\"nightly_suites\":[\"macos\"]}"), .nightly));
+    // What the nightly is given holds with the suite in it: three macOS jobs, ReleaseSafe's shards and Debug's.
+    _ = try plan(a, try allowed(a, try parseJson(a, "{\"shards\":{\"macos\":{\"ReleaseSafe\":2}},\"nightly_suites\":[\"macos\"]}"), .nightly, 19, 3), .nightly);
+    try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, try parseJson(a, "{\"shards\":{\"macos\":2},\"nightly_suites\":[\"macos\"]}"), .nightly, 19, 3), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs at once, more than the 3") != null);
     // Linux's suite is what a landing always runs; any other value is refused by name.
     try std.testing.expectError(error.InvalidNightlySuites, plan(a, try parseJson(a, "{\"nightly_suites\":[\"linux\"]}"), .ci));
@@ -4595,7 +4622,7 @@ test "nightly_suites moves a host's ci suite to the nightly tier, whole, and the
     }
 }
 
-test "a tier that compiles apart runs its artifact checks beside its suites, once the compiles have ended: relic's release fits its share, which it passed while they ran beside the compiles" {
+test "a tier that compiles apart runs its artifact checks beside its suites, once the compiles have ended: relic's release holds at most fourteen runners, and more than that were they beside the compiles" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -4627,11 +4654,11 @@ test "a tier that compiles apart runs its artifact checks beside its suites, onc
         } else early += 1;
     }
     try std.testing.expect(artifacts > 0 and compiles > 0);
-    // Counted as the gate's, the artifact checks beside the compiles: past the tier's share.
-    try std.testing.expect(early + artifacts + @max(compiles, suites) > limits(.release).jobs);
+    // Counted as the gate's, the artifact checks beside the compiles: past the fourteen.
+    try std.testing.expect(early + artifacts + @max(compiles, suites) > 14);
     // Beside the suites, after the compiles: within it, and the plan says so.
     try std.testing.expectEqual(early + @max(compiles, artifacts + suites), heldAtOnce(jobs, null));
-    try std.testing.expect(heldAtOnce(jobs, null) <= limits(.release).jobs);
+    try std.testing.expect(heldAtOnce(jobs, null) <= 14);
     const parts = try split(a, jobs);
     for (parts.gate) |job| try std.testing.expect(!artifactCheck(job));
     var late: usize = 0;
@@ -4654,49 +4681,56 @@ test "a tier that compiles apart runs its artifact checks beside its suites, onc
     try std.testing.expectEqual(whole.len, heldAtOnce(whole, null));
 }
 
-test "each tier is held to its share of the account's runners, its macOS jobs too, refused by name" {
+/// `inputs`, its `tier` given `jobs` runners at once, `macos` of them Macs (`at_most`).
+fn allowed(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: usize, macos: usize) !Inputs {
+    var bound = inputs;
+    bound.config = try src.with(a, inputs.config, at_most_key, try src.parseValue(a, try a.print("{{\"{t}\":{{\"jobs\":{d},\"macos\":{d}}}}}", .{ tier, jobs, macos })));
+    return bound;
+}
+
+test "a tier is held to the runners at_most gives it, its macOS jobs too, refused by name; given none, no plan is refused for its size" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     problem = "";
-    // The ci tier, at most 8 and 2 on macOS: the source checks, the snippets, macOS, Windows
-    // and Linux's shards.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"linux\":5}}"), .ci));
-    try std.testing.expect(std.mem.find(u8, problem, "the ci tier asks for 9 jobs at once (ubuntu-latest 7, macos-latest 1, windows-latest 1), more than the 8 a ci run may of the account's 20") != null);
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"linux\":4}}"), .ci);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .ci));
-    try std.testing.expect(std.mem.find(u8, problem, "the ci tier asks for 3 macOS jobs at once, more than the 2 a ci run may of the account's 5") != null);
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":2}}"), .ci);
-    // The release tier, at most 14 and 3 on macOS: Linux's Debug, ReleaseSafe and ReleaseFast
-    // each take its shards; macOS runs its ReleaseSafe suite once, in place of the ci tier's
-    // Debug one.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"linux\":4}}"), .release));
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"linux\":3}}"), .release);
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .release);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .release));
-    // The nightly tier, at most 20 with Zig master's job, and 3 on macOS, as the release tier:
-    // the release tier's own jobs (the release bar's source checks, and Linux's legs in two jobs
-    // of two) take three of them.
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":12}}"), .nightly));
-    try std.testing.expectStringEndsWith(problem, ", or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)");
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"riscv64\":11}}"), .nightly);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"shards\":{\"macos\":4}}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for 4 macOS jobs at once, more than the 3 a nightly run may of the account's 5") != null);
-    _ = try plan(a, try parseJson(a, "{\"shards\":{\"macos\":3}}"), .nightly);
-    // A compile apart holds a runner of the tier's share as every job, its wave counted before
-    // its shards': with its legs in one job, as such a package declares, the riscv64 machine's
-    // 12 shards fit with their compile as they did alone, and 13 are refused by name.
-    _ = try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":12}}"), .nightly);
-    try std.testing.expectError(error.TooManyJobs, plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":13}}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "the nightly tier asks for ") != null);
-    for ((try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19}"), .nightly))) |job| {
-        if (job.operation == .compile) break;
-    } else return error.TestExpectedCompile;
-    _ = try plan(a, try parseJson(a, "{\"sdk_targets\":[],\"shards\":{\"linux\":3}}"), .release);
-    // A run holds no more than the account's twenty and five, whatever its tier.
-    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
-        try std.testing.expect(limits(tier).jobs <= max_jobs);
-        try std.testing.expect(limits(tier).macos <= max_macos_jobs);
+    const Case = struct { tier: Tier, jobs: usize, macos: usize, fits: []const u8, past: []const u8, said: []const u8 };
+    for ([_]Case{
+        // The ci tier: the source checks, the snippets, macOS, Windows and Linux's shards.
+        .{ .tier = .ci, .jobs = 8, .macos = 2, .fits = "{\"shards\":{\"linux\":4}}", .past = "{\"shards\":{\"linux\":5}}", .said = "the ci tier asks for 9 jobs at once (ubuntu-latest 7, macos-latest 1, windows-latest 1), more than the 8 `at_most` gives it" },
+        .{ .tier = .ci, .jobs = 8, .macos = 2, .fits = "{\"shards\":{\"macos\":2}}", .past = "{\"shards\":{\"macos\":3}}", .said = "the ci tier asks for 3 macOS jobs at once, more than the 2 `at_most` gives it" },
+        // The release tier: Linux's Debug, ReleaseSafe and ReleaseFast each take its shards;
+        // macOS runs its ReleaseSafe suite once, in place of the ci tier's Debug one.
+        .{ .tier = .release, .jobs = 14, .macos = 3, .fits = "{\"shards\":{\"linux\":3}}", .past = "{\"shards\":{\"linux\":4}}", .said = "raise `at_most.release.jobs`" },
+        .{ .tier = .release, .jobs = 14, .macos = 3, .fits = "{\"shards\":{\"macos\":3}}", .past = "{\"shards\":{\"macos\":4}}", .said = "raise `at_most.release.macos`" },
+        // The nightly tier: the release tier's own jobs (the release bar's source checks, and
+        // Linux's legs in two jobs of two) take three of its runners.
+        .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"shards\":{\"riscv64\":11}}", .past = "{\"shards\":{\"riscv64\":12}}", .said = ", or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)" },
+        .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"shards\":{\"macos\":3}}", .past = "{\"shards\":{\"macos\":4}}", .said = "the nightly tier asks for 4 macOS jobs at once, more than the 3 `at_most` gives it" },
+        // A compile apart holds a runner as every job, its wave counted before its shards': with
+        // its legs in one job, as such a package declares, the riscv64 machine's 12 shards fit
+        // with their compile as they did alone, and 13 are refused by name.
+        .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":12}}", .past = "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"legs_seconds\":{\"ReleaseSafe\":60,\"ReleaseFast\":60,\"hardened\":60,\"coverage\":60},\"shards\":{\"riscv64\":13}}", .said = "the nightly tier asks for " },
+    }) |case| {
+        errdefer std.debug.print("{t}, {s}: {s}\n", .{ case.tier, case.past, problem });
+        const fitting = try allowed(a, try parseJson(a, case.fits), case.tier, case.jobs, case.macos);
+        const jobs = try plan(a, fitting, case.tier);
+        try std.testing.expect(std.mem.find(u8, try report(a, fitting.config, case.tier, jobs), try a.print(" jobs at once of {d} (", .{case.jobs})) != null);
+        const past = try parseJson(a, case.past);
+        try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, past, case.tier, case.jobs, case.macos), case.tier));
+        try std.testing.expect(std.mem.find(u8, problem, case.said) != null);
+        // With no number, or another tier's alone, it is planned.
+        _ = try plan(a, past, case.tier);
+        _ = try plan(a, try allowed(a, past, if (case.tier == .ci) .release else .ci, 1, 0), case.tier);
+    }
+    // Either number alone bounds, and one past every account's is a number as any other.
+    var macs = try parseJson(a, "{\"shards\":{\"macos\":3},\"at_most\":{\"ci\":{\"macos\":2}}}");
+    try std.testing.expectError(error.TooManyJobs, plan(a, macs, .ci));
+    macs = try allowed(a, macs, .ci, 400, 3);
+    _ = try plan(a, macs, .ci);
+    // Anything else is refused by name, in whichever tier is planned.
+    for ([_][]const u8{ "8", "[]", "{\"fuzz\":{\"jobs\":1}}", "{\"ci\":8}", "{\"ci\":{}}", "{\"ci\":{\"job\":8}}", "{\"ci\":{\"jobs\":0}}", "{\"ci\":{\"jobs\":-1}}", "{\"ci\":{\"macos\":\"2\"}}", "{\"nightly\":{\"jobs\":0}}" }) |value| {
+        try std.testing.expectError(error.InvalidAtMost, plan(a, try parseJson(a, try a.print("{{\"at_most\":{s}}}", .{value})), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "at_most: `"));
     }
 }
 
@@ -6002,7 +6036,7 @@ test "a package runs its suites on the systems it names and no other, and the co
     }
     try std.testing.expectEqual(@as(usize, 1), intel);
     try std.testing.expect(std.mem.find(u8, try include(a, nightly), "test (macos-26-intel, ReleaseSafe)") != null);
-    // The Intel Mac takes its own toolchain, and draws on the account's macOS runners.
+    // The Intel Mac takes its own toolchain, and is a macOS runner.
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, nightly, "0.17.0"), "\"macos-intel-zig-0.17.0\"") != null);
     try std.testing.expectEqual(hostCount(nightly, hosts[1]) + 1, heldAtOnce(nightly, .macos));
     for ([_]Tier{ .ci, .release }) |tier| for (try plan(a, inputs, tier)) |job| try std.testing.expect(!std.mem.eql(u8, job.os, intel_mac_host));

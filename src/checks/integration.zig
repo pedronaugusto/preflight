@@ -1756,7 +1756,7 @@ test "the lint holds the build to the jobs generate plans: a macOS job of the pa
     // generate reads there. Planned from the file as written, its macOS links stayed on the Mac's runners
     // and its ci was refused past its two, where generate fitted it.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data =
-        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"],
+        \\{"targets": ["x86_64-linux-gnu", "x86_64-macos", "aarch64-macos"], "at_most": {"ci": {"jobs": 8, "macos": 2}},
         \\ "jobs": [{"name": "conformance", "step": "ci", "os": ["ubuntu-latest", "macos-latest"], "tiers": ["ci", "nightly"], "args": ["-Dci-lint=false"]}]}
         \\
     });

@@ -829,11 +829,10 @@ The lint refuses a record for another tag, one under a commit pin, and none unde
 ### Hosted gate
 
 The gate has three tiers, and a dispatched fuzz run. Every job of the ci tier ends within ten
-minutes, every job of release and nightly within twenty, and a run asks for at most 20 jobs, 3 of
-them on macOS: the account runs 20 at once and 5 on macOS, and bay paces a release batch's
-runs within them. The plan sizes each job's work to its tier from what the last runs recorded
-(below), deals a runner's work into as few jobs as hold it, and refuses a plan past any of
-these bounds by name. A package that compiles apart (below) runs its compiles beside the gate's
+minutes, every job of release and nightly within twenty. The plan sizes each job's work to its
+tier from what the lock records (below), deals a runner's work into as few jobs as hold it, and
+refuses a job past its minutes by name. How many jobs a run holds at once is bounded only by what
+the package says (`at_most`, below). A package that compiles apart (below) runs its compiles beside the gate's
 jobs, and its suites and its artifact checks (the cross job's shards and the links), which read
 nothing of either, once every compile has ended: a run holds the gate's jobs and the more of the
 compiles or the jobs after them at once, as no gate job need end first. relic's release holds 3
@@ -882,7 +881,7 @@ compiles it held 17.
   job and the links, which run nothing, are its own, run before every release, and the nightly's
   runners go to its runtime checks, the benchmarks' smoke run among them: no release ships the
   benchmarks. A package whose nightly cannot hold them is refused by name,
-  as any tier past its share of the runners is.
+  as any tier past what `at_most` gives it is.
 
 A package whose suite's compile outgrows a test job compiles apart: it sets
 `compile_timeout_minutes` in ci/workflow.json, its measured compile with room, and its release
@@ -965,8 +964,7 @@ job less what an options job spends outside them (`setup_seconds`, below): 255 s
 in the release tier for a package that measured no setup. A value past that alone compiles in the tiers it fits, and the other tiers' jobs leave it
 (`-Dci-options-tier=ci`, `preflight options --tier ci`); `generate` names each such value. One
 past every tier's is refused by name. The parts are fixed by the file, never by a run, and each
-job deals them alike. The tier's limit on its jobs counts each of them; a plan past it is
-refused by name.
+job deals them alike. `at_most` counts each of them.
 
 A runner's suite whose binaries are past one compile job's memory or minutes compiles in
 several, as `compile_jobs` says by host and mode, as `shards` do (`{"macos": {"ReleaseSafe": 2}}`):
@@ -976,8 +974,7 @@ the suite's own binaries (the package's `compiles.first`) are dealt one to a job
 the setup step's too, and the suite's jobs take every share's caches. relic's two ReleaseSafe
 suite parts for the Mac peak at 7.4 GB each: both beside its programs are past a 16 GB runner,
 and one after the other about 21 minutes. Each compile job's log prints every binary's time and
-peak memory (`--summary all`), which is what the count is chosen from. The count is fixed, and
-a tier its jobs do not fit is refused by name. Every suite compiled apart takes its count the
+peak memory (`--summary all`), which is what the count is chosen from. The count is fixed. Every suite compiled apart takes its count the
 same way: a leg of the Linux legs' job by `linux` and the leg's mode, a machine's suite by its
 machine, `riscv64` or `freebsd` (relic's `{"linux": {"ReleaseFast": 2}, "riscv64":
 {"ReleaseSafe": 2}}`, whose two compiled for 16 of their 19 minutes).
@@ -988,7 +985,7 @@ that fails fails its own suites, and the run's other suites take theirs and run;
 still needs every compile. Every suite job of relic's nightly 50059428287 was skipped for one
 compile's red, as each waited on every compile.
 
-A compile job holds a runner of the tier's share as every other; a package without
+A compile job holds a runner as every other; a package without
 the key compiles in its test jobs and spends none.
 
 A tag needs green release and nightly runs on its commit, each leaving its proof, the artifacts
@@ -996,12 +993,20 @@ A tag needs green release and nightly runs on its commit, each leaving its proof
 `bay audit releases` reads.
 
 The matrix is fixed: each job is the one this list names, each suite in the jobs `shards` gives
-its host. Each tier holds its share of the account's 20 runners and 5 macOS ones, so the
-landings' ci runs always find room: the ci tier at most 8 jobs, 2 of them on macOS; the release
-tier 14, 3 on macOS; the nightly tier 20 with Zig master's, 3 on macOS, since the packages'
-nightlies overlap and bay dispatches one beside each release run. A plan past its tier's
-is refused by name at `generate`, naming each runner's jobs: lower a host's `shards`, or move a
-job of the package's own to another tier.
+its host. How many of them a run may hold at once is the package's to say, as only it knows the
+account's runners and what else asks for them:
+
+```json
+{"at_most": {"ci": {"jobs": 8, "macos": 2}, "release": {"jobs": 14, "macos": 3}, "nightly": {"jobs": 19, "macos": 3}}}
+```
+
+A tier it gives no number, or a package with no `at_most`, is refused no plan for its size:
+GitHub queues what the account cannot run. A plan past a number is refused by name at `generate`,
+naming each runner's jobs: lower a host's `shards`, move a job of the package's own to another
+tier, or raise the number. The nightly's 19 leaves an account of 20 the runner Zig master's job
+takes, which `at_most` does not count. These three leave landings room on a free account's 20
+runners, 5 of them macOS. A job queued too long for a runner is cancelled by GitHub, and its run is
+red, so packages that share an account do well to say them.
 
 The nightly tier's Zig master job, the next release in development, never blocks: the run's
 summary reports its result, and a break is a note for the next port's rewrite table.
@@ -1121,6 +1126,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   (docs/release-data.md).
 - `targets`, `build_args`, `hardened`: what the tiers build and run, described below;
   `hardened` only without the family's policy, under which every package is.
+- `at_most`: the jobs a run of each tier may hold at once, `jobs` in all and `macos` of them on
+  macOS, by `ci`, `release` and `nightly`, each tier and each number optional (above).
 - `shards`: the jobs a host's suites run in, by host, where the package chooses them (below).
   A host it does not name takes the count measured (the lock's), or one job.
 - `suite_args`: flags the standard suite jobs take over `build_args`, keyed by tier (`ci`,
@@ -1138,15 +1145,15 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `nightly_suites`: the hosts, `macos` or `windows`, whose ci suite runs in the nightly tier
   instead, as `["windows"]`: for a suite that cannot finish in a ci job's 10 minutes from cold
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
-  nightly job's 20 minutes, and the nightly's share of the runners still refuses a plan past it.
+  nightly job's 20 minutes, and `at_most` counts it there.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
 - `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
   takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
 - The plan folds nothing to fit the runners: the legs are laid out as their seconds fit
   (the lock's `legs_seconds`) and each link is the job the release tier runs and measures, unless
-  `links_in_one_job` says otherwise, and a tier past its share of the runners is refused by
-  name, naming them.
+  `links_in_one_job` says otherwise, and a tier past what `at_most` gives it is refused by
+  name, naming both.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
 - `setup_step`: a build step that installs the package's external tools, run before its tests
   with three attempts of five minutes (the first thirty on a tools-cache miss); `before_tests_step`: a step run before the tests.
@@ -1462,7 +1469,7 @@ number per mode where a host's modes take their own time: `"shards": {"windows":
 gives the Debug suite two jobs and every other mode one (warp's Windows Debug suite takes 411 s
 to ReleaseSafe's 188). A count is fixed, never tuned by a run: the one `ci/workflow.json` gives
 a host, else the one `measured` wrote in the lock. A
-count past what the tier's caps leave is refused at `generate`, naming each runner's jobs.
+count past what `at_most` gives the tier is refused at `generate`, naming each runner's jobs.
 `cross` deals the release tier's cross job's targets into that many jobs, each target's
 builds (its Debug and ReleaseSmall checks, and its objects where it builds them) in one, by
 what they weigh: a build to objects, code generation through LLVM for a CPU no suite builds,

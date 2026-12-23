@@ -382,8 +382,8 @@ fn followed(c: *src.Context, given: matrix.Inputs, build: ?Build, gate: []const 
     var inputs = given;
     if (releases) |from| inputs.lock = try current(c, given, build, gate, own, manifest, from);
     const text = try workflow.generate(c.*, inputs, manifest, found.gate, own, label, existing, drops);
-    // What each tier asks of the account's runners, beside its share: `generate`'s, not a check's.
-    if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, tier, try matrix.plan(c.a, inputs, tier))});
+    // What each tier asks of the account's runners: `generate`'s to say, not a check's.
+    if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, inputs.config, tier, try matrix.plan(c.a, inputs, tier))});
     // Each option value a tier's job cannot hold alone, and where it compiles.
     if (reported) for (try matrix.optionsNotes(c.a, inputs.lock)) |note| c.report("generate: {s}\n", .{note});
     return .{ .text = text, .plan = try plan_file.render(c.a, inputs, found.name), .lock = inputs.lock };

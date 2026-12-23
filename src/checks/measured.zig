@@ -422,8 +422,8 @@ pub fn apply(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, s
 }
 
 /// Refuses `sizes` whose plan is refused in any tier of `plans`, the lock with them in it
-/// (`matrix.problem` says why): a leg a longer setup leaves no job for, or more jobs than a tier
-/// may run. They are never written, as every command plans the file first, this one too, and a
+/// (`matrix.problem` says why): a leg a longer setup leaves no job for, or more jobs than
+/// `at_most` gives a tier. They are never written, as every command plans the file first, this one too, and a
 /// person splits the leg or the suite.
 pub fn accepted(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !void {
     var sized = inputs;

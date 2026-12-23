@@ -426,7 +426,7 @@ fn planCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     var inputs = try checks.workflow.inputs(c.*, args.config orelse "ci/workflow.json", .whole);
     try buildFacts(c, &inputs, ".");
     const jobs = try checks.matrix.plan(a, inputs, args.tier);
-    c.report("plan: {s}\n", .{try checks.matrix.report(a, args.tier, jobs)});
+    c.report("plan: {s}\n", .{try checks.matrix.report(a, inputs.config, args.tier, jobs)});
     const value = try checks.matrix.include(a, jobs);
     const output = args.output orelse init.environ_map.get("GITHUB_OUTPUT");
     if (output) |path| {

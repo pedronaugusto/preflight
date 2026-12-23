@@ -140,12 +140,12 @@ release or nightly tier passes twenty minutes, so a run's wall time is a job's.
 The matrix is fixed, by no record: each tier is the jobs `matrix.zig` names, each host's suites
 in the jobs `shards` gives it, the tests split by a hash of their names. The plan before it
 sized jobs from what runs measured (a record on a branch, legs, a margin), and every landing
-waited on a run that might move it; a fixed matrix is read once and holds. The account runs
-20 jobs at once and 5 on macOS (GitHub Free), and each tier takes a share that leaves bay's
-landings room (6 jobs, 2 on macOS): ci at most 8 jobs, 2 on macOS; release 14, 3 on macOS;
-nightly 20 with Zig master's, 5 on macOS. A run that asked for more than the account gives
-queued until GitHub cancelled jobs it never gave a runner (almanac 44324896023, strand
-44137916154), so a plan past its tier's share is refused by name, at `generate`, never queued.
+waited on a run that might move it; a fixed matrix is read once and holds. preflight knows no
+account: how many runners there are, and what else asks for them, is the package's to say, by tier
+(`at_most` in `ci/workflow.json`), and with no number no plan is refused for its size. A run that
+asks for more than its account gives queues until GitHub cancels the jobs it never gave a runner
+(almanac 44324896023, strand 44137916154), so a plan past the number is refused by name, at
+`generate`, never queued.
 
 Since a landing reads its run after it pushes, a refusal the hosted run makes before it runs
 anything has a counterpart on the machine. A job's refusals are the build's, read from its

@@ -351,7 +351,8 @@ const Steps = struct {
         const tests_only = configure.claim(b, "ci-test", "Run the tests alone, as the hosted test jobs do: the source checks are the source checks job's");
         ci.dependOn(config.tests);
         var forced: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-        forceTests(b, config.tests, &forced);
+        var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        forceTests(b, config.tests, &walked, &forced);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
         return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
@@ -857,14 +858,16 @@ fn dependOnCompiles(b: *std.Build, step: *std.Build.Step, on: *std.Build.Step, s
     }
 }
 
-fn forceTests(b: *std.Build, step: *std.Build.Step, waited: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+/// Each step once (`walked`): a build's grouping steps share what they hold, layer over layer.
+fn forceTests(b: *std.Build, step: *std.Build.Step, walked: *std.AutoHashMapUnmanaged(*std.Build.Step, void), waited: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
+    if ((walked.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return;
     if (step.cast(std.Build.Step.Run)) |run| {
         // Caches retain compiled products; a CI gate always executes its tests.
         run.has_side_effects = true;
         for (step.dependencies.items) |dependency| forceWaited(b, dependency, waited);
         return;
     }
-    for (step.dependencies.items) |dependency| forceTests(b, dependency, waited);
+    for (step.dependencies.items) |dependency| forceTests(b, dependency, walked, waited);
 }
 
 /// The test runs another run waits for, which execute as the tests a step holds itself do; a

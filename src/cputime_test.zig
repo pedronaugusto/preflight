@@ -104,6 +104,43 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     }
 }
 
+test "a niced process beside more work than there are processors is read as waiting for one, and a sleeping one is not" {
+    if (!cpu_time.tells_waiting) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    // Two spins a processor, each ended by its CPU limit if by nothing else.
+    const load = try gpa.alloc(std.process.Child, 2 * try std.Thread.getCpuCount());
+    defer gpa.free(load);
+    var started: usize = 0;
+    defer for (load[0..started]) |*child| child.kill(io);
+    for (load) |*child| {
+        child.* = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin } });
+        started += 1;
+    }
+    var niced = try std.process.spawn(io, .{ .argv = &.{ "/usr/bin/nice", "-n", "19", "/bin/sh", "-c", spin } });
+    defer niced.kill(io);
+    var asleep = try std.process.spawn(io, .{ .argv = &.{ "/bin/sleep", "60" } });
+    defer asleep.kill(io);
+    const start: std.Io.Clock.Timestamp = .now(io, .awake);
+    const from = try cpu_time.read(io, gpa, asleep.id.?);
+    // Linux adds a wait to its count once the thread gets its turn.
+    const waited = while (start.untilNow(io).raw.toSeconds() < 30) {
+        try io.sleep(.fromMilliseconds(50), .awake);
+        const had = try cpu_time.read(io, gpa, niced.id.?);
+        if (had.waited >= 200 * std.time.ns_per_ms) break had.waited;
+    } else 0;
+    try std.testing.expect(waited != 0);
+    const rested = try cpu_time.read(io, gpa, asleep.id.?);
+    // Its start may still wait for a turn; its sleep does not.
+    try std.testing.expect(rested.waited -| from.waited < waited);
+}
+
+test "a thread's wait for a processor is its schedstat's second number" {
+    try std.testing.expectEqual(@as(?u64, 7_250_113), cpu_time.proc_stat.runDelay("41903312 7250113 88\n"));
+    try std.testing.expectEqual(@as(?u64, null), cpu_time.proc_stat.runDelay("41903312\n"));
+    try std.testing.expectEqual(@as(?u64, null), cpu_time.proc_stat.runDelay(""));
+}
+
 /// `/proc`'s clock tick (USER_HZ), the unit its times are rounded down to.
 const tick_ns = 10 * std.time.ns_per_ms;
 

@@ -3,7 +3,9 @@
 //! the hosted job's deadline comes. Progress is the tree's CPU time (`runner/cputime.zig`): a
 //! tree that hangs (a deadlock, a wait nothing completes) uses none, and a slow machine's still
 //! uses some, so a busy host never fails a live run, where a bound on its wall time did (three of
-//! preflight's own integration tests at a load average of 70). A tree that spins uses CPU time
+//! preflight's own integration tests at a load average of 70). A tree the machine gives next to
+//! nothing (its processes niced, beside a load) is ready to run all the while, which a hung one
+//! is not: time spent waiting for a processor is told from rest (`runnableFloor`). A tree that spins uses CPU time
 //! without end, so a test is also given an amount of it to use (`Bound.work`): CPU time, not wall
 //! time, since a machine that slows a test gives it less and never more.
 const std = @import("std");
@@ -40,6 +42,17 @@ pub const progress_floor: std.Io.Duration = .fromMilliseconds(50);
 /// at a load average of 70 on 13 cores, a runnable thread's share is 18 %.
 pub fn testFloor(limit: std.Io.Duration) std.Io.Duration {
     return .fromNanoseconds(@max(@divTrunc(limit.nanoseconds, 10), progress_floor.nanoseconds));
+}
+
+/// Ready to run for this long within a limit, running or waiting for a processor, is progress
+/// too: half the limit, and half a second at least, which the watch's own thread, ready for a
+/// moment at each reading, does not come to under a short limit on a loaded machine. A test's niced children that needed 9.9 s of CPU time at a load average of
+/// 55 to 85 used less than a tenth of the limit in it, and were ended twice as hung; a process
+/// that works is ready nearly all the time, however little it gets. Not `testFloor`'s tenth: a hung
+/// test's sanitizer thread, 2.4 % of a core, is ready for several times what it uses where every
+/// processor is taken.
+pub fn runnableFloor(limit: std.Io.Duration) std.Io.Duration {
+    return .fromNanoseconds(@max(@divTrunc(limit.nanoseconds, 2), 500 * std.time.ns_per_ms));
 }
 
 /// What one run is given: how long its tree may make no progress, and what is left of its job
@@ -100,11 +113,13 @@ pub const Ending = union(enum) {
 };
 
 /// Watches a run until `done` is set, its tree makes no progress for `b.limit` or has used
-/// `b.work`, or the job's time in `b` runs out. `reading.cpu()` is the tree's CPU time in
-/// nanoseconds, any count that grows as the tree works; the count falling (a process left the
-/// tree with its time) is no progress, and what it grows by from there is. Progress is `b.floor`
-/// of it used since the last progress: a tree using it at a steady rate under `b.floor` a limit
-/// never reaches it within one, and is ended once the limit has passed.
+/// `b.work`, or the job's time in `b` runs out. `reading.read()` gives the tree's CPU time as
+/// `cpu` and its time spent waiting for a processor as `waited`, in nanoseconds, any counts that
+/// grow as the tree works and waits; a count falling (a process left the tree with its time) is no
+/// progress, and what it grows by from there is. Progress is `b.floor` of CPU time used since the
+/// last progress, or `runnableFloor` of both together: a tree using it at a steady rate under
+/// `b.floor` a limit never reaches it within one, and is ended once the limit has passed. Only CPU
+/// time counts toward `b.work`.
 pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending {
     if (b.job) |left| if (left.nanoseconds == 0) return .not_started;
     const start: std.Io.Clock.Timestamp = .now(io, .awake);
@@ -113,11 +128,14 @@ pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending
         const left = b.job orelse unreachable; // a run with neither bound is not watched
         return if (expired(io, done, left)) .job_ran_out else .done;
     };
-    var mark = reading.cpu() catch |err| return .{ .unread = err };
+    // The reading before this one, the CPU time at the last progress, and what the tree was ready
+    // to run for since it.
+    var last = reading.read() catch |err| return .{ .unread = err };
+    var mark: u64 = last.cpu;
+    var ready: u64 = 0;
     var since = start;
     // What the tree used since the watch began: the rises between readings alone, a fall being a
     // process that left with its time.
-    var last = mark;
     var used: u64 = 0;
     const every = sampling(limit);
     while (true) {
@@ -134,14 +152,17 @@ pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending
         if (done.isSet()) return .done;
         const now: std.Io.Clock.Timestamp = .now(io, .awake);
         if (job_end) |end| if (std.Io.Clock.Timestamp.compare(now, .gte, end)) return .job_ran_out;
-        const cpu: u64 = reading.cpu() catch |err| return .{ .unread = err };
-        used +|= cpu -| last;
-        last = cpu;
+        const read = reading.read() catch |err| return .{ .unread = err };
+        const cpu: u64 = read.cpu;
+        const ran = cpu -| last.cpu;
+        used +|= ran;
+        ready +|= ran +| (read.waited -| last.waited);
+        last = read;
         if (b.work) |work| if (used >= work.nanoseconds) return .spun;
-        if (cpu < mark) {
+        if (cpu < mark) mark = cpu;
+        if (cpu - mark >= b.floor.nanoseconds or ready >= runnableFloor(limit).nanoseconds) {
             mark = cpu;
-        } else if (cpu - mark >= b.floor.nanoseconds) {
-            mark = cpu;
+            ready = 0;
             since = now;
             continue;
         }

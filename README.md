@@ -137,7 +137,8 @@ tests. A watchdog in the shared test runner fails a test that makes no progress 
 the CPU time of the test's process tree, every process it started included, read from outside
 the tests' process, whose descriptors a test may count, so a deadlock
 or a wait nothing completes fails, and a test a busy machine slows still uses CPU time and
-runs on. A test's tree must use a tenth of the limit in CPU time within it, a tenth of a core:
+runs on. On Linux and macOS a test whose processes are ready to run and get no processor (niced,
+beside a load) runs on too: running or waiting for one through half the limit is progress. A test's tree must use a tenth of the limit in CPU time within it, a tenth of a core:
 a hung test's process can keep using a little, as a sanitizer's runtime thread does. A test that spins uses CPU time without end: one whose processes together have used
 five times the bound (ten minutes of CPU time by default) fails the same way, however long that
 took, locally too. In a hosted job a test still running 20 seconds before the job's deadline is
@@ -155,7 +156,7 @@ trace per allocation (std's seven frames are a DWARF unwind each on macOS, most 
 suites' time); it still finds leaks, double frees and damaged blocks, and a test that leaks
 runs again at once with the traces, so its failure says where each block was allocated. Every other child process preflight starts runs under one bound with its whole
 process tree: the runs of its steps that are no test, and the builds the gate runs (a
-cross-compile job's targets among them). Once the tree makes no progress (uses no CPU time)
+cross-compile job's targets among them). Once the tree makes no progress (uses no CPU time, and waits for no processor)
 for its bound, or at the hosted job's deadline, the tree is ended and the run fails naming its
 step or target, its command and the last line it printed. A package's runs of the tests step
 (an example, a generator, a benchmark's smoke run) may go 300 s without progress, locally too; a run that needs longer names its bound by its step's name, with its

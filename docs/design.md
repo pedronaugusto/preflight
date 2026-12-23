@@ -202,8 +202,8 @@ end only the supervisor holds, and a thread of its own ends it when that pipe en
 The supervisor also takes the watchdog's readings of the tests' process tree, and the
 runner starts one wherever it can start a process, run by hand as well as serving the
 build. The watchdog asks over two pipes the tests' process holds from its start, closed
-on exec there: a byte asks, and eight bytes answer, the tree's CPU time in nanoseconds,
-read by the tests' process's id (POSIX) or the job that holds it (Windows). Read in the
+on exec there: a byte asks, and sixteen bytes answer, the tree's CPU time and its time
+waiting for a processor (Linux's run delay, macOS's runnable time) in nanoseconds, read by the tests' process's id (POSIX) or the job that holds it (Windows). Read in the
 tests' process, Linux's reading opened `/proc` and each process's stat there, and a test
 that counted its process's descriptors saw them move under it (airlock 0.8.0's leak
 tests, release run 46459979916); read outside, the tests' process holds the same

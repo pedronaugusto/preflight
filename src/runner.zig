@@ -396,7 +396,7 @@ fn report(comptime format: []const u8, args: anytype) void {
 
 /// Ends the process when one test, its Io teardown included, makes no progress for the
 /// package's `test_timeout` (its process tree uses no CPU time: a deadlock, a wait nothing
-/// completes), uses more CPU time than a test is given (`bound.testWork`: it spins), or runs when
+/// completes, and none of it waits for a processor), uses more CPU time than a test is given (`bound.testWork`: it spins), or runs when
 /// the job's deadline nears, and says which test and phase it was in.
 /// A test on a busy machine still uses CPU time, however slowly, and runs on.
 const Watchdog = struct {
@@ -460,7 +460,8 @@ const Watchdog = struct {
         std.process.exit(1);
     }
 
-    /// A test's progress: the CPU time of the tests' process tree, as the supervisor reads it
+    /// A test's progress: the CPU time of the tests' process tree, and its time waiting for a
+    /// processor (this thread's own too, a moment each sampling), as the supervisor reads it
     /// outside the tree, less the watchdog thread's own, whose asking is no work of the test's.
     /// Read before this thread's, so the asking's own cost is taken off whole.
     const Progress = struct {
@@ -470,12 +471,12 @@ const Watchdog = struct {
         /// sooner, then each time it has run twice as long.
         named_at: i96 = @min(test_timeout.nanoseconds, std.time.ns_per_min),
 
-        pub fn cpu(reading: *Progress) !u64 {
+        pub fn read(reading: *Progress) !cpu_time.Reading {
             reading.nameRunning();
             const asked = readings orelse return error.Unsupervised;
-            const used = try asked.cpu();
+            const had = try asked.read();
             const watching = std.Io.Clock.cpu_thread.now(io).nanoseconds;
-            return used -| (std.math.cast(u64, watching) orelse 0);
+            return .{ .cpu = had.cpu -| (std.math.cast(u64, watching) orelse 0), .waited = had.waited };
         }
 
         /// Names a test that runs on in the job's log while it runs, long before its bounds end it.
@@ -968,9 +969,9 @@ const Supervisor = struct {
     /// reading opened /proc and each process's stat there, and a test that
     /// counted its process's descriptors saw them move under it (airlock
     /// 0.8.0's leak tests, run 46459979916: "expected 15, found 13"). The
-    /// tests' process asks with a byte; the answer is the tree's CPU time in
-    /// nanoseconds, eight bytes little-endian, or `unread` for a reading that
-    /// failed, which the supervisor says on its stderr.
+    /// tests' process asks with a byte; the answer is the tree's CPU time and
+    /// its time waiting for a processor, in nanoseconds, eight bytes
+    /// little-endian each, the first `unread` for a reading that failed, which the supervisor says on its stderr.
     const Readings = struct {
         questions: std.Io.File,
         answers: std.Io.File,
@@ -978,14 +979,14 @@ const Supervisor = struct {
         /// The answer to a question whose reading failed.
         const unread = std.math.maxInt(u64);
 
-        /// In the tests' process: the tree's CPU time, asked of the supervisor.
-        fn cpu(r: Readings) !u64 {
+        /// In the tests' process: what the tree had of the processors, asked of the supervisor.
+        fn read(r: Readings) !cpu_time.Reading {
             try r.questions.writeStreamingAll(io, "?");
-            var answer_bytes: [8]u8 = undefined;
+            var answer_bytes: [16]u8 = undefined;
             var filled: usize = 0;
             while (filled < answer_bytes.len) filled += try inbound.chunk(io, r.answers, answer_bytes[filled..]);
-            const used = std.mem.readInt(u64, &answer_bytes, .little);
-            return if (used == unread) error.TreeUnread else used;
+            const used = std.mem.readInt(u64, answer_bytes[0..8], .little);
+            return if (used == unread) error.TreeUnread else .{ .cpu = used, .waited = std.mem.readInt(u64, answer_bytes[8..16], .little) };
         }
 
         /// In the supervisor: answers each question until the questions end
@@ -1012,21 +1013,22 @@ const Supervisor = struct {
             var question: [1]u8 = undefined;
             while (true) {
                 if (try inbound.chunk(sio, questions, &question) == 0) continue;
-                const used = cpu_time.tree(sio, std.heap.page_allocator, root) catch |err| {
+                const had = cpu_time.read(sio, std.heap.page_allocator, root) catch |err| {
                     // The watchdog ends the tests on this answer, saying the reading
                     // failed; this line, before it, says why.
                     var line: [128]u8 = undefined;
                     try std.Io.File.stderr().writeStreamingAll(sio, try std.mem.print(&line, "preflight test runner: the tests' CPU time is unread: {t}\n", .{err}));
-                    try reply(sio, answers, unread);
+                    try reply(sio, answers, .{ .cpu = unread });
                     continue;
                 };
-                try reply(sio, answers, used);
+                try reply(sio, answers, had);
             }
         }
 
-        fn reply(sio: std.Io, answers: std.Io.File, used: u64) !void {
-            var bytes: [8]u8 = undefined;
-            std.mem.writeInt(u64, &bytes, used, .little);
+        fn reply(sio: std.Io, answers: std.Io.File, had: cpu_time.Reading) !void {
+            var bytes: [16]u8 = undefined;
+            std.mem.writeInt(u64, bytes[0..8], had.cpu, .little);
+            std.mem.writeInt(u64, bytes[8..16], had.waited, .little);
             try answers.writeStreamingAll(sio, &bytes);
         }
     };

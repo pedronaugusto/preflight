@@ -8,8 +8,8 @@
 //! one is left unnamed on every target: the targets it serves compile it through their tests. A
 //! declaration that names a refusing one (`pub const pipe = close_on_exec.pipe`, or an alias of
 //! that alias, through a file imported by path or a module by its name, where the import stands or
-//! by the name given it) refuses as it does, and is left unnamed too; one named through a
-//! conditional between files or containers is not followed. Read lexically, from each module's
+//! by the name given it, or through a conditional between files of which one refuses) refuses as
+//! it does, and is left unnamed too. Read lexically, from each module's
 //! root file and the files it imports by path, and named as `@typeName` names a container (Zig
 //! 0.17): the file's path from its module root's directory, dotted, without `.zig`
 //! (`src/secret/value.zig` of a module rooted at `src/root.zig` is `secret.value`), then each
@@ -99,8 +99,9 @@ const Declaration = struct {
     };
 };
 
-/// What a value is once every name in it is followed.
-const Reached = union(enum) { refuses, container: *const Container, other };
+/// What a value is once every name in it is followed: containers, one but where a conditional
+/// chooses between several, each once.
+const Reached = union(enum) { refuses, containers: []const *const Container, other };
 
 const Scan = struct {
     a: std.mem.Allocator,
@@ -163,7 +164,7 @@ const Scan = struct {
                 const value = variable.ast.init_node.unwrap() orelse continue;
                 if (compileError(tree, value) or refusesSome(tree, value)) break :refusing true;
                 if (tree.fullContainerDecl(&buffer, value)) |inner| {
-                    declaration.value = .{ .reached = .{ .container = try s.container(in, made, declaration.name, inner.ast.members) } };
+                    declaration.value = .{ .reached = try s.one(try s.container(in, made, declaration.name, inner.ast.members)) };
                     continue;
                 }
                 declaration.value = .{ .written = .{ .node = value, .in = made } };
@@ -191,16 +192,49 @@ const Scan = struct {
         return found;
     }
 
-    /// What `node`, written in `in`, names, where it is a name, an import, `@This()` or a chain of
-    /// fields of one (`close_on_exec.pipe`, `@import("x.zig").Kept.empty`).
+    fn one(s: *Scan, only: *const Container) std.mem.Allocator.Error!Reached {
+        return .{ .containers = try s.a.dupe(*const Container, &.{only}) };
+    }
+
+    /// What is `first` on one target and `second` on another: it refuses where either does.
+    fn either(s: *Scan, first: Reached, second: Reached) std.mem.Allocator.Error!Reached {
+        if (first == .refuses or second == .refuses) return .refuses;
+        if (first == .other) return second;
+        if (second == .other) return first;
+        var all: std.ArrayList(*const Container) = .empty;
+        try all.appendSlice(s.a, first.containers);
+        for (second.containers) |each| if (std.mem.findScalar(*const Container, all.items, each) == null) try all.append(s.a, each);
+        return .{ .containers = all.items };
+    }
+
+    /// What `node`, written in `in`, names, where it is a name, an import, `@This()`, a chain of
+    /// fields of one (`close_on_exec.pipe`, `@import("x.zig").Kept.empty`), or a conditional
+    /// between such: what each branch names, since a lexical read cannot tell which is taken.
     fn named(s: *Scan, in: *const Container, node: Ast.Node.Index) std.mem.Allocator.Error!Reached {
         const tree = &in.file.tree;
         if (tree.nodeTag(node) == .field_access) {
             const object, const field = tree.nodeData(node).node_and_token;
             const of = try s.named(in, object);
             // What is named through a refusing declaration refuses with it.
-            if (of != .container) return of;
-            return s.reached(of.container.declarations.get(tree.tokenSlice(field)) orelse return .other);
+            if (of != .containers) return of;
+            var found: Reached = .other;
+            for (of.containers) |each| {
+                found = try s.either(found, try s.reached(each.declarations.get(tree.tokenSlice(field)) orelse continue));
+            }
+            return found;
+        }
+        if (tree.nodeTag(node) == .grouped_expression) return s.named(in, tree.nodeData(node).node_and_token[0]);
+        if (tree.fullIf(node)) |branch| {
+            const then = try s.named(in, branch.ast.then_expr);
+            return s.either(then, if (branch.ast.else_expr.unwrap()) |other| try s.named(in, other) else .other);
+        }
+        if (tree.fullSwitch(node)) |choice| {
+            var found: Reached = .other;
+            for (choice.ast.cases) |case| {
+                const prong = tree.fullSwitchCase(case) orelse continue;
+                found = try s.either(found, try s.named(in, prong.ast.target_expr));
+            }
+            return found;
         }
         const token = tree.tokenSlice(tree.nodeMainToken(node));
         if (tree.nodeTag(node) == .identifier) {
@@ -209,8 +243,8 @@ const Scan = struct {
             while (scope) |at| : (scope = at.outer) if (at.declarations.get(token)) |declaration| return s.reached(declaration);
             return .other;
         }
-        if (importPath(tree, node)) |literal| return if (try s.imported(in.file, literal)) |found| .{ .container = found } else .other;
-        return if (std.mem.eql(u8, token, "@This")) .{ .container = in } else .other;
+        if (importPath(tree, node)) |literal| return if (try s.imported(in.file, literal)) |found| try s.one(found) else .other;
+        return if (std.mem.eql(u8, token, "@This")) try s.one(in) else .other;
     }
 
     /// The file an import of `literal` in `from` names: one by its path, or a module's root by the
@@ -518,6 +552,48 @@ test "a name a file and a declaration share is each one's own, and aliases that 
     for (found.names) |name| try listed.put(a, name, {});
     for (refusing) |name| {
         if (!listed.contains(name)) {
+            std.debug.print("not listed: {s}\n", .{name});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(refusing.len, found.names.len);
+}
+
+test "a declaration named through a conditional refuses where a branch's does" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/root.zig", .data =
+        \\const windows = @import("builtin").os.tag == .windows;
+        \\const impl = if (windows) @import("win.zig") else @import("posix.zig");
+        \\pub const pipe = impl.pipe;
+        \\pub const open = impl.open;
+        \\pub const direct = if (windows) @import("win.zig").pipe else @import("posix.zig").pipe;
+        \\pub const grouped = (if (windows) @import("win.zig") else @import("posix.zig")).pipe;
+        \\const by_tag = switch (@import("builtin").os.tag) {
+        \\    .windows => @import("win.zig"),
+        \\    .linux => if (windows) unreachable else @import("posix.zig"),
+        \\    else => @import("posix.zig"),
+        \\};
+        \\pub const switched = by_tag.pipe;
+        \\pub const switched_open = by_tag.open;
+        \\pub const posix_alone = by_tag.fork;
+        \\pub const round = if (windows) round_again else impl.open;
+        \\pub const round_again = round;
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/win.zig", .data = "pub const pipe = @compileError(\"no\");\npub fn open() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/posix.zig", .data = "pub fn pipe() void {}\npub fn open() void {}\npub fn fork() void {}\n" });
+    const found = try scan(a, io, tmp.dir, &.{"src/root.zig"}, &.{});
+    const refusing = [_][]const u8{ "root.pipe", "root.direct", "root.grouped", "root.switched", "win.pipe" };
+    for (refusing) |name| {
+        for (found.names) |listed| {
+            if (std.mem.eql(u8, listed, name)) break;
+        } else {
             std.debug.print("not listed: {s}\n", .{name});
             return error.TestUnexpectedResult;
         }

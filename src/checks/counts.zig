@@ -5,6 +5,8 @@ const std = @import("std");
 const src = @import("source.zig");
 const strand = @import("strand");
 const seam = @import("input.zig");
+const lint_policy = @import("lint_policy.zig");
+const ran = @import("ran.zig");
 
 /// The counts of the last run, beside the records, unless the gate names the file it prints
 /// (`summary_variable`).
@@ -23,7 +25,7 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
             try c.a.print("{s}-{s}.json", .{ name, shard_part })
         else
             try c.a.print("{s}-{s}-{d}of{d}.json", .{ name, shard_part, index + 1, parts });
-        const text = seam.file(c.io, dir, path, c.a, .record) catch |err| switch (err) {
+        const text = seam.file(c.io, dir, path, c.a, .timings) catch |err| switch (err) {
             error.FileNotFound => {
                 if (parts == 1) c.fail("{s}: no count of its tests: its run never reached preflight's runner", .{name}) else c.fail("{s}: no count of its tests in part {d} of {d}: that run never reached preflight's runner", .{ name, index + 1, parts });
                 return null;
@@ -47,13 +49,15 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
 }
 
 /// The runner's record, as `timings.Count` writes it.
-const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "", skipped: []const []const u8 = &.{} };
+const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "", skipped: []const []const u8 = &.{}, names: []const []const u8 = &.{} };
 
 /// Reads the record of each of `names` in the directory `records`, of the shard `shard`
 /// names (`2/5`, or empty for all of the tests). A missing record is a run that never
 /// reached preflight's runner, and a binary that holds no test, unfiltered, has its tests in
 /// modules it imports, which Zig never runs, or none: both fail by name. The counts, and the
 /// name of each test that skipped itself, a line each, go to `summary`, given, else `summary_name` beside the records, either way.
+/// Where the records name the tests, a run at the desk of every one of them, the test blocks of
+/// the package's sources it did not hold are said, as a note (`ran.note`).
 pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, shard: []const u8, parts: []const usize, summary: ?[]const u8) !void {
     if (parts.len != 0 and parts.len != names.len) {
         c.fail("counts: {d} part counts for {d} records: each `--expect` takes its `--parts`", .{ parts.len, names.len });
@@ -66,8 +70,15 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
     var line: std.Io.Writer.Allocating = .init(c.a);
     try line.writer.writeAll("preflight: tests per root:");
     var skipped: std.Io.Writer.Allocating = .init(c.a);
+    var tests: ran.Tests = .{};
+    var every = shard.len == 0 and names.len != 0;
     for (names, 0..) |name, i| {
-        const record = try whole(c, dir, name, part, if (parts.len == 0) 1 else parts[i]) orelse continue;
+        const record = try whole(c, dir, name, part, if (parts.len == 0) 1 else parts[i]) orelse {
+            every = false;
+            continue;
+        };
+        every = every and !record.filtered and record.names.len == record.tests;
+        for (record.names) |test_name| try tests.put(c.a, record.root, test_name, false);
         if (record.tests == 0 and !record.filtered)
             c.fail("{s} ({s}): the binary holds no test: its tests are in modules it imports, which Zig never runs, or it has none; give its root the tests, or drop the run", .{ record.root, record.artifact });
         try line.writer.print("{s} {s} {d}", .{ if (i == 0) "" else ",", record.root, record.selected });
@@ -81,6 +92,12 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
         if (std.Io.Dir.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(c.io, parent);
         try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = line.written() });
     } else try dir.writeFile(c.io, .{ .sub_path = summary_name, .data = line.written() });
+    if (!every or c.errors != 0) return;
+    // The lint is what refuses a policy; a count of tests only reads where the sources are.
+    const policy = try lint_policy.read(c, .refusals) orelse return;
+    var said: std.Io.Writer.Allocating = .init(c.a);
+    try ran.note(c.a, try src.collect(c.*, policy.sources()), &tests, &said.writer);
+    if (said.written().len != 0) c.report("{s}", .{said.written()});
 }
 
 test "the counts name each root, and fail a missing record and a binary with no test" {

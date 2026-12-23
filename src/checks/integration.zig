@@ -1608,10 +1608,10 @@ test "a key ci/preflight.json does not hold fails the lint by name, with where i
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"hardened\": true, \"sources\": [\"src\"], \"test_rots\": []}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"hardened\": true, \"sources\": [\"src\"], \"test_dependancies\": []}\n" });
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
-    for ([_][]const u8{ "ci/preflight.json: `hardened` is not a key of this file: `hardened` belongs in ci/workflow.json", "ci/preflight.json: `sources` is not a key of this file: `sources` belongs in glint.json", "ci/preflight.json: `test_rots` is not a key of this file; the nearest key is `test_roots`" }) |said| {
+    for ([_][]const u8{ "ci/preflight.json: `hardened` is not a key of this file: `hardened` belongs in ci/workflow.json", "ci/preflight.json: `sources` is not a key of this file: `sources` belongs in glint.json", "ci/preflight.json: `test_dependancies` is not a key of this file; the nearest key is `test_dependencies`" }) |said| {
         if (std.mem.find(u8, result.stderr, said) == null) {
             std.log.err("the lint did not say:\n{s}\nit printed:\n{s}", .{ said, result.stderr });
             return error.TestUnexpectedResult;
@@ -1629,7 +1629,7 @@ test "a check that runs a step the lint sits under, or that the build has no ste
     // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did;
     // `after` runs it too, a step the build adds once preflight's are there.
     try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(", "    b.step(\"after\", \"The lint, by another name\").dependOn(&b.top_level_steps.get(\"lint\").?.step);\n    preflight.addConsumerCheck(");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
     const refused = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(refused));
     for ([_][]const u8{
@@ -1657,7 +1657,7 @@ test "the steps `checks` names and the consumer check are one build after the li
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
     // Named twice, it is one build's step.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
     // The consumer check is named nowhere: added after `addCi`, then before it.
     const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
     for ([_]bool{ false, true }) |before| {
@@ -1704,7 +1704,7 @@ test "the build of the lint's checks takes the preflight the lint's was given, a
         \\}
         \\
     }) });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"holds-preflight\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"holds-preflight\"]}\n" });
     // The step sees a compile where there is one: the same build, given no preflight.
     const compiling = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(compiling));
@@ -2008,7 +2008,7 @@ test "without the family's policy a shipped ban reports and fails only the relea
     try std.testing.expect(!command.succeeded(release));
     try std.testing.expect(failedAt(release.stderr, "P007", "src/sample.zig:2:"));
     // A policy misspelt is refused by name, never read as none.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\", \"test_roots\": [\"src/sample.zig\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\"}\n" });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
     try std.testing.expect(std.mem.find(u8, misspelt.stderr, "the one policy is \"family\"") != null);
@@ -7158,7 +7158,7 @@ const roots_build =
     \\
 ;
 
-test "lint fails a test artifact compiled and never run, and the files only it reaches, and passes a root compiled again beside the run that runs it" {
+test "lint fails a test artifact compiled and never run, and passes a root compiled again beside the run that runs it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -7166,14 +7166,12 @@ test "lint fails a test artifact compiled and never run, and the files only it r
     defer tmp.cleanup();
     try rootsFixture(a, tmp.dir, roots_build, &.{
         .{ "src/run.zig", "test \"run\" {}\n" },
-        .{ "src/compiled.zig", "const reached = @import(\"reached.zig\");\ntest \"compiled\" {\n    _ = reached;\n}\n" },
-        .{ "src/reached.zig", "test \"reached\" {}\n" },
+        .{ "src/compiled.zig", "test \"compiled\" {}\n" },
     });
     const result = try lintFixture(a, tmp.dir);
     if (std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") != null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "src/reached.zig: its tests are not seen to run") != null);
     // src/run.zig's tests are compiled again (again-tests) beside the run that runs them: no refusal.
     try std.testing.expectEqual(null, std.mem.find(u8, result.stderr, "src/run.zig: its tests are compiled"));
 }

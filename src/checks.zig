@@ -1,7 +1,7 @@
 //! Source policy uses Zig's parser, so literals and comments cannot become code.
 pub const source = @import("checks/source.zig");
 pub const policy = @import("checks/policy.zig");
-pub const imports = @import("checks/imports.zig");
+pub const ran = @import("checks/ran.zig");
 pub const docs = @import("checks/docs.zig");
 pub const workflow = @import("checks/workflow.zig");
 pub const matrix = @import("checks/matrix.zig");
@@ -100,7 +100,7 @@ test {
     _ = heldgit;
     _ = heldpins;
     _ = policy;
-    _ = imports;
+    _ = ran;
     _ = docs;
     _ = matrix;
     _ = workflow;

@@ -2,7 +2,7 @@
 
 preflight gives a Zig package one local gate and one hosted gate. The build helper
 runs format, gantry structure rules, [glint](https://github.com/pedronaugusto/glint)'s
-code rules, namespace layout, documented snippets and test imports, then the package's tests.
+code rules, namespace layout and documented snippets, then the package's tests.
 It is a build dependency; a consumer's module never imports it.
 
 preflight supports Zig 0.17.0 and 0.17.1, the releases its hosted jobs prove. A 0.18.0-dev
@@ -178,7 +178,7 @@ macOS, where the build would otherwise wait for it and kill the runner a minute 
 with no name. A crash's report reaches the build whole either way.
 `-Dci-lint=false` leaves out glint's lint, and only it: a gate run while the lint is red by
 ruling still runs the other source checks beside its tests (formatting, the declared
-structure, test imports, namespace layout, package paths, and the documented snippets). The
+structure, namespace layout, package paths, and the documented snippets). The
 hosted test jobs run `ci-test`, the tests alone, on each system; the source checks, which
 read the same files on every system, run once. The lint has two halves: `lint -Dci-lint=false`
 runs every source check but glint's, the configures of the hosted jobs' builds among them, and
@@ -356,20 +356,18 @@ growth fails once P003 is gated. The normal limit is `max_function_lines`, 120.
 A namespace containing two or more implementation files has one adjacent entry:
 `src/parser.zig` beside `src/parser/`. Case-insensitive matching accommodates
 existing Zig type namespaces; tests and configured test support do not count.
-Every file with tests is reached by a test block a configured root reaches, as Zig puts a
-file's tests in the binary: the test names the file (`_ = corpus;`, `@import("corpus.zig")`),
-uses a member of it (`corpus.seed()`, or `Key.a` of a `const Key = @import("event.zig").Key`),
-calls by its name a function that does, of its own file or another's, or runs `refAllDecls(@This())` over a
-public declaration that does. A top-level `comptime` block of a file so reached counts as a test does,
-in a file with no test of its own too. A container only named (`_ = Options;`, or a public one under
-`refAllDecls`) does not reach the files its fields name; a value of it does. The lint refuses a file no
-test is seen to use so: one used only in a function no test calls, or through a method called on a
-value, which reading does not follow, until a test block names it. A root is the root file of a test artifact some run runs under a step CI runs:
-`ci`, which holds the tests, the steps the fuzzer and the hardened profile run, the
-steps of the full and nightly tiers' own jobs and those `checks` names. Zig runs a binary's
-tests only when a run runs it, so a test artifact only compiled (for `check`, say) is
-no root, and the lint names it: its tests never run. One compiled again beside a run
-of the same root file, for another target or with libc, is the run's.
+
+Every test block of the package's sources runs. Zig puts a file's tests in a binary only where
+its analysis reaches the file, so a test can stand in the sources and run nowhere. The nightly,
+which alone runs the tests on every system the package names, is judged by what its jobs ran:
+each uploads a line per test, and `preflight ran` looks for each test block among them by its
+name. One that no job ran fails the nightly with its file and line, and the run writes no proof;
+name its file, or the container it is in, in a test block that runs (`_ = @import("corpus.zig");`).
+A job whose timings are missing fails it too, as nothing says then what it ran. A test that
+skipped itself in every job is named and fails nothing. After an unfiltered run of the tests
+at the desk, the blocks that did not run there are printed as a note: a file only another
+system's build imports is among them. The lint refuses a test artifact that no step CI runs
+runs, one only compiled (for `check`, say), at once.
 
 After its runs the tests step counts the tests of each root: preflight's runner
 records, when the build asks a binary which tests it holds, how many it holds and how

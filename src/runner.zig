@@ -1514,7 +1514,14 @@ fn counted() !void {
     const directory = records orelse return;
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const stem = std.mem.print(&buffer, "{s}/{s}", .{ directory, options.counts }) catch return error.NameTooLong;
-    try timings.count(io, run_shard, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len, .skipped = skipped_tests.items });
+    try timings.count(io, run_shard, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len, .skipped = skipped_tests.items, .names = if (timed.directory.len != 0) &.{} else try heldNames() });
+}
+
+/// The name of every test this binary holds.
+fn heldNames() ![]const []const u8 {
+    const names = try std.heap.page_allocator.alloc([]const u8, builtin.test_functions.len);
+    for (names, builtin.test_functions) |*name, test_fn| name.* = test_fn.name;
+    return names;
 }
 
 /// This run's shard, read before any test runs, as `timed` is.

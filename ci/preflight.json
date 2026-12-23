@@ -1,11 +1,6 @@
 {
   "site": {"description": "Shared CI workflows for Zig packages: cached builds, tiered checks, every OS", "category": "development", "license": "MIT"},
   "policy": "family",
-  "test_roots": [
-    "src/checks.zig",
-    "src/order_test.zig",
-    "src/watchdog_test.zig"
-  ],
   "test_dependencies": [
     "shakedown"
   ],

@@ -341,9 +341,9 @@ test "the gate changes nothing in the package: a key it refuses stays as written
 test "a key neither file holds is refused by name, with the file it belongs in" {
     const p = try Package.init();
     defer p.deinit();
-    try p.write("ci/workflow.json", "{\"test_roots\":[\"src/a.zig\"]}\n");
+    try p.write("ci/workflow.json", "{\"test_dependencies\":[\"shakedown\"]}\n");
     try p.git(&.{ "commit", "-q", "-am", "A source checks key in the workflow's file" });
-    try refused(try p.gate(), "ci/workflow.json: refused: `test_roots` is not a key of this file: `test_roots` belongs in ci/preflight.json");
+    try refused(try p.gate(), "ci/workflow.json: refused: `test_dependencies` is not a key of this file: `test_dependencies` belongs in ci/preflight.json");
 }
 
 test "a local action the workflows use is checked wherever it lives, its own uses followed" {

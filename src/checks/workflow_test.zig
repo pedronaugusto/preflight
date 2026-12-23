@@ -342,7 +342,7 @@ test "hosted advisory deadlines expire before the job can cancel the run" {
     // continue instead (`nonBlocking`).
     try std.testing.expect(std.mem.find(u8, try job(workflow, "gate"), "\n    continue-on-error:") == null);
     // Publishing the blocking gate's proof never depends on master.
-    try contains(try job(workflow, "proof"), "needs: [toolchain, gate, compile, compiled]");
+    try contains(try job(workflow, "proof"), "needs: [toolchain, gate, compile, compiled, runners]");
 }
 
 test "no workflow or action installs a Zig it names itself: every Zig is the job's, the package's or a verified release a toolchain's name carries" {
@@ -704,8 +704,26 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the
     // gate's success and is named for the tier and the exact commit.
     const proof = try job(workflow, "proof");
-    try contains(proof, "if: always() && needs.gate.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compile.result) && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'\n");
+    try contains(proof, "if: always() && needs.gate.result == 'success' && needs.runners.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compile.result) && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'\n");
     try contains(proof, "name: preflight-${{ inputs.tier }}-${{ github.sha }}\n");
+}
+
+test "a nightly whose jobs passed is judged by the tests they ran, with the plan's own matrices, before its proof is written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    const body = try job(workflow, "runners");
+    const judge = body[std.mem.find(u8, body, "- name: Every test block ran\n") orelse return error.MissingJudge ..];
+    try contains(judge, "        working-directory: ${{ inputs.working-directory }}\n");
+    try contains(judge, "PREFLIGHT_GATE_MATRIX: ${{ inputs.nightly-matrix }}\n");
+    try contains(judge, "PREFLIGHT_COMPILED_MATRIX: ${{ inputs.nightly-compiled-matrix }}\n");
+    try contains(judge, "run: preflight ran \"$RUNNER_TEMP/timings\"\n");
+    try contains(body, "          pattern: timings-nightly-*\n          path: ${{ runner.temp }}/timings\n");
+    try contains(body, "inputs.tier == 'nightly' && needs.gate.result == 'success'");
+    // Each job's timings carry that name, whatever its result.
+    try contains(try job(workflow, "gate"), "name: timings-${{ inputs.tier }}-${{ matrix.cache_key }}\n");
+    try std.testing.expect(std.mem.find(u8, workflow, "\n  runners:\n").? < std.mem.find(u8, workflow, "\n  proof:\n").?);
 }
 
 test "the held git's build is cached by its release, the recipe and the machine, restored before the tools and saved after the tests, only where the job builds it" {

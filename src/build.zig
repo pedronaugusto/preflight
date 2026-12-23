@@ -339,7 +339,7 @@ const Steps = struct {
             config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: a shard is i/n, from 1/n to n/n", .{ dealt.option, text })).step);
             break :refused null;
         } else null;
-        const lint = configure.claim(b, "lint", "Check format, structure, Zig policy and test imports");
+        const lint = configure.claim(b, "lint", "Check format, structure and Zig policy");
         const ci = configure.claim(b, "ci", "Run source checks, then the tests");
         const tests_only = configure.claim(b, "ci-test", "Run the tests alone, as the hosted test jobs do: the source checks are the source checks job's");
         ci.dependOn(config.tests);
@@ -560,7 +560,7 @@ const Steps = struct {
         checks.step.dependOn(&lint_structure.step);
         const lint_extras = extraChecks(b, package, config, executable, &checks.step);
         // The same checks less glint's lint, for a build with `-Dci-lint=false`: formatting,
-        // the declared structure, test imports, namespace layout and package paths still run.
+        // the declared structure, namespace layout and package paths still run.
         const source = executable.run(b);
         source.addArgs(&.{ "lint", "--half", "source", "--config", config.config, "--zig-exe", b.graph.zig_exe, "--zig-std" });
         source.addDirectoryArg2(b.graph.path(.zig_lib, "std"), .{});
@@ -844,7 +844,7 @@ fn configurationOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 /// and none of the package's: the lint reads the package's build with its own options at their
 /// defaults, so a run's selection (`-Dsuite=quick`) never changes what the lint judges. Under
 /// relic's quick suite the lint read a build whose test root names none of the suite's files:
-/// glint found every one of them in no module, and test imports found their tests unreachable.
+/// glint found every one of them in no module.
 fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
     passOptions(b, run, .own);
 }

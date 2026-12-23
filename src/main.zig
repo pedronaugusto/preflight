@@ -48,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
         .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
         .save => |args| try saveCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
+        .ran => |args| try ranCommand(&c, init.environ_map, args),
         .unsharded => |args| if (environment(init.environ_map, "PREFLIGHT_SHARD") != null) {
             c.fail("{s}: a test runner of its own runs every shard's tests; drop the shards or the runner", .{args.name});
         },
@@ -353,6 +354,44 @@ fn generateCommand(c: *src.Context, args: @FieldType(Command, "generate")) !void
     c.report("generate: {s} is current\n", .{path});
 }
 
+/// `ran`: a nightly judged by the tests its jobs ran (`checks.ran`), the package this directory's.
+fn ranCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "ran")) !void {
+    const a = c.a;
+    const policy = (try checks.lint_policy.read(c, .all)) orelse return;
+    var jobs: std.ArrayList(checks.ran.Planned) = .empty;
+    for ([_][]const u8{ "PREFLIGHT_GATE_MATRIX", "PREFLIGHT_COMPILED_MATRIX" }) |name| {
+        const text = environment(env, name) orelse continue;
+        const matrix = strand.json.parseLeaky(struct { include: []const checks.ran.Planned }, a, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                c.fail("ran: {s} is no matrix of the run's jobs", .{name});
+                return;
+            },
+        };
+        try jobs.appendSlice(a, matrix.include);
+    }
+    if (jobs.items.len == 0) {
+        c.fail("ran: PREFLIGHT_GATE_MATRIX names no job: the nightly's plan says which timings to expect", .{});
+        return;
+    }
+    var timings: std.ArrayList(checks.ran.Timings) = .empty;
+    var dir = try std.Io.Dir.cwd().openDir(c.io, args.artifacts, .{ .iterate = true });
+    defer dir.close(c.io);
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const given = checks.measured.named(entry.name) orelse continue;
+        if (given.tier != .nightly) continue;
+        try timings.append(a, .{
+            .key = try a.dupe(u8, given.key),
+            .steps = (try jsonLines(c, dir, entry.name, checks.times.steps_file, checks.times.Ran)).len,
+            .tests = try jsonLines(c, dir, entry.name, checks.times.job_file, checks.times.Line),
+        });
+    }
+    const here = try c.directory().realPathFileAlloc(c.io, ".", a);
+    try checks.ran.judge(c, checks.times.placeIn(env.get("GITHUB_WORKSPACE"), here), try src.collect(c.*, policy.sources()), jobs.items, timings.items);
+}
+
 /// `measured`: the planner's sizes from a run's timings artifacts, written into the lock beside
 /// the configuration as the package's plan reads them (`checks.measured`), each change printed.
 fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void {
@@ -451,7 +490,7 @@ fn fixedSources(c: *src.Context, directories: []const []const u8) ![]const src.S
 /// `lint`: the source checks over the repository's files, then the check on the configured build's revisions.
 fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     const a = c.a;
-    var config = try c.options(args.config);
+    const config = try c.options(args.config);
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
     // What a release says of the package (`site.json`): refused at the lint, not first at a release.
     checks.release_data.check(c, args.config, config);
@@ -494,7 +533,6 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     timer = .begin(c.*, "the sources");
     const steps = try testSteps(c, config, args.test_step, workflow);
     const roots = try facts.testRoots(a, snapshot, steps, compiled_roots.step);
-    var root_values: std.ArrayList(src.Value) = .empty;
     const sources = try std.mem.concat(a, src.Source, &.{ try src.collect(c.*, policy.sources()), try facts.generatedSources(c, a, snapshot, compiled_roots.step) });
     // A test root may be in what ships or in what the repository keeps beside it (its
     // checks under ci/, its benchmarks), which is linted and never shipped.
@@ -505,26 +543,15 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     for (roots.run) |root| {
         const walked = for ([_][]const src.Source{ sources, code }) |set| {
             const found = for (set) |source| {
-                if (src.samePath(root, source.path)) break source.path;
-            } else null;
-            if (found) |path| {
-                try root_values.append(a, .{ .string = path });
-                break true;
-            }
+                if (src.samePath(root, source.path)) break true;
+            } else false;
+            if (found) break true;
         } else false;
         if (walked or !src.ownPath(root) or !try c.exists(root)) continue;
         try tests.append(a, try src.Source.parse(a, root, try c.read(root)));
     }
-    config = try src.with(a, config, "test_roots", .{ .array = root_values.items });
-    var unrun_values: std.ArrayList(src.Value) = .empty;
-    for (roots.unrun) |unrun| {
-        try unrun_values.append(a, .{ .object = try a.dupe(src.Member, &.{
-            .{ .key = "root", .value = .{ .string = unrun.root } },
-            .{ .key = "artifacts", .value = .{ .string = try std.mem.join(a, ", ", unrun.artifacts) } },
-            .{ .key = "steps", .value = .{ .string = try std.mem.join(a, ", ", steps) } },
-        }) });
-    }
-    config = try src.with(a, config, "unrun_test_roots", .{ .array = unrun_values.items });
+    // Zig runs a binary's tests only when a run runs it.
+    if (args.half != .types) for (roots.unrun) |unrun| c.fail("{s}: its tests are compiled ({s}) and never run: no run under {s} runs a test binary of it; run it with the tests, or drop it", .{ unrun.root, try std.mem.join(a, ", ", unrun.artifacts), try std.mem.join(a, ", ", steps) });
     timer.end(c.*, log);
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
     // The modules of the build for each target the CI runs, beside this machine's: a module only
@@ -561,7 +588,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         defer timer.end(c.*, log);
         break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
     };
-    try lint(c, init.gpa, config, &policy, sources, code, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
+    try lint(c, init.gpa, config, &policy, sources, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
     // The build names its packages from its root, under bay the development build's.
     const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";
@@ -852,7 +879,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, code: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
@@ -872,10 +899,6 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *che
     if (c.errors != 0) return;
     // The documented snippets are a check of their own (`snippets`), which a lint
     // that fails here would otherwise hide.
-    timer = stage(c, "test imports");
-    try checks.imports.check(c, sources, code, config);
-    timer.end(c.*, log);
-    if (c.errors != 0) return;
     timer = stage(c, "package paths");
     try checks.manifest.paths(c, config, policy.sources());
     timer.end(c.*, log);

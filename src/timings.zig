@@ -22,7 +22,9 @@ pub const Shard = struct {
 /// What a run's binary holds, as the runner tells it to the build: its root, the artifact
 /// that compiles it, whether the compiler kept only the tests a filter names, how many tests
 /// the binary holds, how many of them the run's shard selects, and the names of those that
-/// skipped themselves (`error.SkipZigTest`), once the run is over.
+/// skipped themselves (`error.SkipZigTest`), once the run is over. `names` is every test the
+/// binary holds, where no job's timings name them (`Tests`): the count says which of the
+/// package's test blocks this machine did not run (`checks/ran.zig`).
 pub const Count = struct {
     root: []const u8,
     artifact: []const u8,
@@ -31,6 +33,7 @@ pub const Count = struct {
     selected: usize,
     shard: []const u8 = "",
     skipped: []const []const u8 = &.{},
+    names: []const []const u8 = &.{},
 };
 
 /// What `count` fails with: the records' directory or file, or memory.

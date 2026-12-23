@@ -36,6 +36,7 @@ pub const Cli = struct {
         unsharded: Unsharded,
         test_arguments: TestArguments,
         counts: Counts,
+        ran: Ran,
         cache: Cache,
         maker: Maker,
         machine: Machine,
@@ -459,6 +460,15 @@ pub const TestArguments = struct {
     };
 };
 
+pub const Ran = struct {
+    artifacts: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Fail a nightly on a test block of the package's sources that no job of it ran, read from the timings its jobs uploaded; the jobs are the matrices in PREFLIGHT_GATE_MATRIX and PREFLIGHT_COMPILED_MATRIX",
+        .options = .{
+            .artifacts = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "Where the run's timings-* artifacts are, a directory each" },
+        },
+    };
+};
 pub const Counts = struct {
     records: []const u8 = ".zig-cache/preflight-counts",
     expect: []const []const u8 = &.{},
@@ -607,6 +617,7 @@ test "the hosted workflows' commands" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    try std.testing.expectEqualStrings("timings", (try parsed(a, &.{ "ran", "timings" })).command.ran.artifacts);
     for ([_][]const u8{ "skip", "runners", "prepare", "run", "fetch", "setup" }) |name| _ = try parsed(a, &.{name});
     try std.testing.expectEqualStrings("toolchains.json", (try parsed(a, &.{ "toolchains", "archives", "toolchains.json" })).command.toolchains.out);
     try std.testing.expect((try parsed(a, &.{ "prepare", "--held-git" })).command.prepare.held_git);

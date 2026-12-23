@@ -7,7 +7,7 @@ const src = @import("source.zig");
 
 /// The source checks' configuration, `ci/preflight.json`.
 pub const preflight = [_][]const u8{
-    "policy", "site",   "docs",    "layout_exceptions", "test_roots", "test_dependencies",
+    "policy", "site",   "docs",    "layout_exceptions", "test_dependencies",
     "fuzz",   "binary", "shipped", "checks",
 };
 
@@ -119,8 +119,8 @@ test "a key of the other file is told where it belongs; a misspelt one its neare
     const a = std.testing.allocator;
     const cases = [_]struct { file: File, key: []const u8, said: []const u8 }{
         .{ .file = .preflight, .key = "hardened", .said = ": `hardened` belongs in ci/workflow.json" },
-        .{ .file = .workflow, .key = "test_roots", .said = ": `test_roots` belongs in ci/preflight.json" },
-        .{ .file = .preflight, .key = "test_root", .said = "; the nearest key is `test_roots`" },
+        .{ .file = .workflow, .key = "test_dependencies", .said = ": `test_dependencies` belongs in ci/preflight.json" },
+        .{ .file = .preflight, .key = "test_dependency", .said = "; the nearest key is `test_dependencies`" },
         .{ .file = .preflight, .key = "sources", .said = ": `sources` belongs in glint.json" },
         .{ .file = .preflight, .key = "test_support", .said = ": `test_support` belongs in glint.json" },
         .{ .file = .preflight, .key = "vendored", .said = ": `vendored` belongs in glint.json" },

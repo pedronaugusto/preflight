@@ -375,7 +375,7 @@ pub const Source = struct {
 
     /// The file's test blocks, each by its first and last token, in order: read once for a
     /// file, as a check that asks of each token whether a test holds it would otherwise read
-    /// every node for each (relic's test imports: 21 s).
+    /// every node for each (21 s over relic's).
     pub fn testSpans(s: Source, a: std.mem.Allocator) !TestSpans {
         var spans: std.ArrayList(TestSpans.Span) = .empty;
         for (s.tree.nodes.items(.tag), 0..) |tag, i| {

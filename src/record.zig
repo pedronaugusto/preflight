@@ -126,6 +126,7 @@ pub fn counts(b: *std.Build, package: *std.Build, holder: *std.Build.Step, check
     if (counted.names.len == 0) return;
     const count = checker.run(b);
     count.addArg("counts");
+    count.setCwd(package.path("."));
     count.addDirectoryArg2(package.path(records_dir), .{ .prefix = "--records=" });
     for (counted.names, counted.parts) |name, processes| count.addArgs(&.{ "--expect", name, "--parts", b.fmt("{d}", .{processes}) });
     count.has_side_effects = true;

@@ -1013,27 +1013,16 @@ jobs:
           note: a note for the next port
   # A green gate's proof, named for the tier and the exact commit it tested, as ci/plan.json's
   # `proof` says: `bay release` tags a commit only with its release and nightly proofs.
-  proof:
-    needs: [toolchain, gate, compile, compiled]
-    if: always() && needs.gate.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compile.result) && contains(fromJSON('["success","skipped"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - run: echo "$GITHUB_SHA" > proof.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: preflight-${{ inputs.tier }}-${{ github.sha }}
-          path: proof.txt
-          retention-days: 90
-  # Last: the jobs GitHub never gave a runner. A job queued until GitHub cancelled it ("not
+  # After every job of the gate: the jobs GitHub never gave a runner. A job queued until GitHub cancelled it ("not
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is
   # no job's red, and the run could end with a platform's tests never run
   # and nothing failing by name (hull 43891655054, cairn 43896073872, strand 43877949215).
   # This job names each, with its minutes queued, and fails; the run is never retried. preflight
   # reads the jobs from the API with the token's actions: read, asking a 5xx again.
+  # Then, in the nightly, which alone runs the tests on every system the package names, each test
+  # block of the package's sources that no job ran (`preflight ran`), from the jobs' timings.
   runners:
-    needs: [toolchain, pinned, gate, compile, compiled, proof]
+    needs: [toolchain, pinned, gate, compile, compiled]
     if: always() && needs.toolchain.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1041,6 +1030,10 @@ jobs:
       actions: read
       contents: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: &judged inputs.tier == 'nightly' && needs.gate.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compiled.result)
+        with:
+          persist-credentials: false
       # The program that unpacks the checks (src/carry.zig, `zig run`) and the action that runs
       # it, from the pinned preflight, and the Zig that runs it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1089,6 +1082,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: preflight runners
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: *judged
+        with:
+          pattern: timings-nightly-*
+          path: ${{ runner.temp }}/timings
+      - name: Every test block ran
+        if: *judged
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PREFLIGHT_GATE_MATRIX: ${{ inputs.nightly-matrix }}
+          PREFLIGHT_COMPILED_MATRIX: ${{ inputs.nightly-compiled-matrix }}
+        run: preflight ran "$RUNNER_TEMP/timings"
       # What each toolchain of the release hashes to, of the archives this run offers, for
       # `generate` to record without fetching one (`toolchains.json`).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1109,3 +1114,16 @@ jobs:
           path: ${{ runner.temp }}/toolchains.json
           retention-days: 90
           overwrite: true
+  proof:
+    needs: [toolchain, gate, compile, compiled, runners]
+    if: always() && needs.gate.result == 'success' && needs.runners.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compile.result) && contains(fromJSON('["success","skipped"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "$GITHUB_SHA" > proof.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preflight-${{ inputs.tier }}-${{ github.sha }}
+          path: proof.txt
+          retention-days: 90

@@ -1200,7 +1200,7 @@ package with nothing to record has none, and one that is taken away is written a
   tier one job of three legs (677 s), its nightly two of four. A leg with no seconds weighs the
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
   ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
-  give one shard's seconds. A leg split into shards keeps its jobs.
+  measure a run of its shards. A leg split into shards keeps its jobs.
 - `options_seconds`: each value of the build's options that compiles in the options job (above).
 - `shards`: the jobs each host's suites need, by host and mode, for the hosts `ci/workflow.json`
   gives no count.

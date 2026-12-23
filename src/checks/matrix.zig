@@ -740,7 +740,7 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
         if (job.machine != .none and job.replay != true) job.guest_git = true;
     };
     if (tier != .fuzz) bounded(a, inputs.config, tier, jobs.items) catch |err| {
-        if (err == error.TooManyJobs and tier != .ci) problem = try a.print("{s}, or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)", .{problem});
+        if (err == error.TooManyJobs and tier != .ci) problem = try a.print("{s}, or let jobs share a runner: the Linux legs by the seconds `preflight measured` records of them (`legs_seconds`), or a system's links by `links_in_one_job`", .{problem});
         return err;
     };
     return jobs.toOwnedSlice(a);
@@ -1185,7 +1185,7 @@ fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
         } else {
             const most = legsBudget(lock, .release);
             for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
-                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards`, and give the seconds of one shard", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(lock) });
+                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(lock) });
                 return error.LegPastEveryJob;
             };
             return;
@@ -4025,6 +4025,7 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     // refused by name.
     try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":856}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "legs_seconds: hardened takes 856 s, past the 855 s") != null);
+    try std.testing.expectStringEndsWith(problem, "split it with `shards` in ci/workflow.json, and measure a run of its shards");
     for ([_][]const u8{ "{\"ReleaseSmall\":60}", "{\"hardened\":0}", "{\"hardened\":\"60\"}", "[60]", "\"pairs\"" }) |value| {
         try std.testing.expectError(error.InvalidLegsSeconds, plan(a, try parseJson(a, try a.print("{{\"legs_seconds\":{s}}}", .{value})), .nightly));
     }
@@ -4040,14 +4041,14 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
         };
         try std.testing.expectEqual(want, got);
     }
-    // warp's plan with 16 riscv64 shards, past the runners given the nightly, is refused, naming both
-    // declarations, never folded.
+    // warp's plan with 16 riscv64 shards, past the runners given the nightly, is refused, naming what
+    // folds the legs and what folds the links, never folded.
     const crowded =
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos","x86_64-freebsd","powerpc64-linux-musl"],
         \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":16,"cross":2}}
     ;
     try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, try parseJson(a, crowded), .nightly, 19, 3), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "the Linux legs by the seconds `preflight measured` records of them (`legs_seconds`), or a system's links by `links_in_one_job`") != null);
     // Any other value is refused by name.
     for ([_][]const u8{ "\"windows\"", "[\"linux\"]", "[1]" }) |value| {
         try std.testing.expectError(error.InvalidLinksInOneJob, plan(a, try parseJson(a, try a.print("{{\"links_in_one_job\":{s}}}", .{value})), .release));
@@ -4704,7 +4705,7 @@ test "a tier is held to the runners at_most gives it, its macOS jobs too, refuse
         .{ .tier = .release, .jobs = 14, .macos = 3, .fits = "{\"shards\":{\"macos\":3}}", .past = "{\"shards\":{\"macos\":4}}", .said = "raise `at_most.release.macos`" },
         // The nightly tier: the release tier's own jobs (the release bar's source checks, and
         // Linux's legs in two jobs of two) take three of its runners.
-        .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"shards\":{\"riscv64\":11}}", .past = "{\"shards\":{\"riscv64\":12}}", .said = ", or declare what lets jobs share a runner: the Linux legs' measured seconds (`legs_seconds`), which fold them into the fewest jobs they fit, or a system's links (`links_in_one_job`)" },
+        .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"shards\":{\"riscv64\":11}}", .past = "{\"shards\":{\"riscv64\":12}}", .said = ", or let jobs share a runner: the Linux legs by the seconds `preflight measured` records of them (`legs_seconds`), or a system's links by `links_in_one_job`" },
         .{ .tier = .nightly, .jobs = 19, .macos = 3, .fits = "{\"shards\":{\"macos\":3}}", .past = "{\"shards\":{\"macos\":4}}", .said = "the nightly tier asks for 4 macOS jobs at once, more than the 3 `at_most` gives it" },
         // A compile apart holds a runner as every job, its wave counted before its shards': with
         // its legs in one job, as such a package declares, the riscv64 machine's 12 shards fit

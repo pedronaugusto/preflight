@@ -450,17 +450,17 @@ const Fixture = struct {
     /// Runs the check on the files written so far, `document` their glint.json, held to the
     /// policy `held`, with the roots `compile` named compiled from them; the errors it counted.
     fn run(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build) !usize {
-        return self.checked(held, document, build, false);
+        return self.checked(held, document, build, .{});
     }
     /// As `run`, with glint's fixes written (`zig build fix`); the errors of the run before them.
     fn fixing(self: *Fixture, held: family.Policy, document: []const u8) !usize {
-        return self.checked(held, document, .{}, true);
+        return self.checked(held, document, .{}, .{ .fix = true });
     }
-    fn checked(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build, fix: bool) !usize {
+    fn checked(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build, mode: struct { fix: bool = false, release: bool = false }) !usize {
         self.c.errors = 0;
         try self.file(Policy.document_path, document);
         var chosen = (try lint_policy.read(&self.c, .all)) orelse return self.c.errors;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .policy = &chosen, .held = held, .build = build, .compiled = try self.compiled(), .fix = fix });
+        try check(&self.c, .{ .gpa = std.testing.allocator, .policy = &chosen, .held = held, .build = build, .compiled = try self.compiled(), .fix = mode.fix, .release = mode.release });
         return self.c.errors;
     }
 };
@@ -554,6 +554,30 @@ test "the shipped bans are findings under the family's policy and reports elsewh
     try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
     // Under the family's policy a document that holds them at a report is refused.
     try std.testing.expect(try f.run(.family, "{}", .{}) != 0);
+}
+
+test "the gate fails on what Policy.fails says" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    try f.compile("src/root.zig");
+    // One finding of a shipped ban, and one of a style rule, each reported by glint's own defaults:
+    // the release tier fails on the first alone.
+    const cases = [_]struct { rule: glint.Rule, source: []const u8 }{
+        .{ .rule = .P007, .source = "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n" },
+        .{ .rule = .Z006, .source = "pub const BadName = 1;\n" },
+    };
+    for (cases) |case| {
+        try f.file("src/root.zig", case.source);
+        for ([_]glint.Config.Level{ .report, .gate }) |level| for ([_]bool{ false, true }) |release| {
+            const document = try f.c.a.print("{{\"rules\":[{{\"id\":\"{t}\",\"level\":\"{t}\"}}]}}", .{ case.rule, level });
+            const chosen = try Policy.read(f.c.a, document, null, .{});
+            const fails = chosen.fails(case.rule, level, release);
+            try std.testing.expectEqual(level == .gate or (release and case.rule == .P007), fails);
+            try std.testing.expectEqual(fails, try f.checked(.adapt, document, .{}, .{ .release = release }) != 0);
+        };
+    }
 }
 
 test "a clean run leaves its lists empty, not as the run before it wrote them" {

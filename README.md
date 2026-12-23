@@ -80,7 +80,8 @@ glint: the packages' lint_rules could not be read (InvalidSelection): two packag
 Pin the revision preflight builds with: aegis's and almanac's are in preflight's
 `build.zig.zon`, and airlock comes with the strand it pins. shakedown brings aegis too: beside
 this preflight it is 0.8.1 or newer, as 0.8.0 pins aegis 0.5.0. Or develop with bay and preflight
-in `.tools`, as above: the packages preflight is built from are then no part of what glint reads.
+in `.tools`, as above: of the packages preflight is built from, glint then reads only one a file
+of yours imports (gantry, in `ci/layers.zig`), and none that one is built on.
 
 In `addCi(b, package, config)`, `b` is the build the steps and their `-D` options belong to,
 and the one whose dependencies hold `preflight` and `shakedown`; `package` is the package

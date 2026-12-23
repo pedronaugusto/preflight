@@ -111,9 +111,9 @@ not linked into bay: the preflight that judges a package is the one its manifest
 
 ## Where a release is proven
 
-A release is proven by the hosted release and nightly tiers on the commit it tags: `bay release`
-dispatches both on a release's head and tags only once each run on that commit is green
-(`attest` finds each proof artifact). `gate` runs no job: it checks in seconds what a release
+A release is proven by the hosted runs of the head it is cut from: `bay release` tags once every
+job of the release tier ran green there, in any run, and names each job that did not with the
+command that dispatches its tier. `gate` runs no job: it checks in seconds what a release
 needs beside those runs (the caller `generate` makes, the version the CHANGELOG's newest
 release, the public API's changes named there). Every push to main and to a `land/` branch and every pull request runs
 the ci tier, and `bay ci` runs its checks on the machine at hand. The nightly tier also runs
@@ -134,8 +134,8 @@ pushes a `land/` branch after the Mac's fast checks, the branch's ci run is read
 fast-forwards to it only when it is green. So every push runs the ci tier, a handful of jobs of
 at most ten minutes; the release tier runs once per release, on the head it is cut from; and
 the heavy legs (emulated architectures, VM kernels, sanitizers, fuzz campaigns) run nightly
-and on that head. No job of the release or nightly tier passes twenty minutes, so a run's wall
-time is a job's.
+on main, and on a release's head when they are dispatched for it. No job of the
+release or nightly tier passes twenty minutes, so a run's wall time is a job's.
 
 The matrix is fixed, by no record: each tier is the jobs `matrix.zig` names, each host's suites
 in the jobs `shards` gives it, the tests split by a hash of their names. The plan before it

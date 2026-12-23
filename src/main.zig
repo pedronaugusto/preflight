@@ -285,8 +285,8 @@ fn sdkTargets(c: *src.Context, config: *src.Value, directory: []const u8) anyerr
 /// for that run: the caller as `plan` generates it, the manifest's version as the
 /// CHANGELOG's newest release, and the CHANGELOG naming what the public API changed since
 /// the last tag. Each refusal names its fix. The jobs are the hosted tiers': a push runs the
-/// ci tier, and a tag needs green full and nightly runs on its commit (`attest`); `bay ci` is the
-/// ci tier's checks here (the source checks and this machine's tests).
+/// ci tier, and bay releases a head once every job of its release tier ran green there, in any
+/// run; `bay ci` is the ci tier's checks here (the source checks and this machine's tests).
 ///
 /// `--working-directory <dir>` reads the caller of a package whose planned jobs run in
 /// `dir` (preflight's own runs its sample there); `--config` defaults to `dir`'s.
@@ -306,7 +306,7 @@ fn gateCommand(c: *src.Context, args: @FieldType(Command, "gate")) !void {
         try checks.release.changelogNamesChanges(c, try modules(c.a, args.module), &builds);
     }
     if (c.errors != 0) return error.CheckFailed;
-    try stdout(c.*, if (called) "gate: the caller, the version and the CHANGELOG hold; a tag needs green full and nightly runs on its commit\n" else try c.a.print("gate: the version and the CHANGELOG hold; the package has no caller, so no hosted run checks it: `{s}` makes one, and a tag needs green full and nightly runs on its commit\n", .{c.stepCommand("generate")}));
+    try stdout(c.*, if (called) "gate: the caller, the version and the CHANGELOG hold; bay releases a head once every job of its release tier ran green there\n" else try c.a.print("gate: the version and the CHANGELOG hold; the package has no caller, so no hosted run checks it: `{s}` makes one, and bay releases a head once every job of its release tier ran green there\n", .{c.stepCommand("generate")}));
 }
 
 /// `generate`: the caller made again for the package's pins and configuration, where it

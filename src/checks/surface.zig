@@ -378,9 +378,9 @@ fn load(a: std.mem.Allocator, reader: anytype, path: []const u8, paths: *std.Arr
 }
 
 /// Whether `path`, from the package's root, is the package's own file: inside it, and not a
-/// fetched package's or a build's cache.
+/// fetched package's, a build's cache or a module a build step makes.
 fn own(path: []const u8) bool {
-    if (path.len == 0 or std.Io.Dir.path.isAbsolute(path) or std.mem.startsWith(u8, path, "../")) return false;
+    if (path.len == 0 or assembly.isExternal(path) or std.Io.Dir.path.isAbsolute(path) or std.mem.startsWith(u8, path, "../")) return false;
     for ([_][]const u8{ "zig-pkg/", ".zig-cache/", "zig-out/" }) |outside| if (std.mem.startsWith(u8, path, outside)) return false;
     return true;
 }
@@ -1028,6 +1028,28 @@ test "a re-export of a module of the package's own lists what it declares; anoth
     try std.testing.expectEqual(direct.len, exported.len - dep_lines);
     // The other package's struct is not listed member by member.
     for (exported) |line| try std.testing.expect(!std.mem.startsWith(u8, line, "pkg.Dep.x"));
+}
+
+test "a module a build step makes is no file: none is looked for, and a re-export of it stays a line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Windows = struct {
+        files: Files,
+
+        /// As Windows reads: a name with `<` in it is refused, never a file that is not there.
+        pub fn read(from: @This(), a: std.mem.Allocator, path: []const u8) !?[]const u8 {
+            if (std.mem.findScalar(u8, path, '<') != null) return error.Unexpected;
+            return from.files.read(a, path);
+        }
+    };
+    const reader: Windows = .{ .files = .{ .entries = &.{.{ "src/root.zig", "const header = @import(\"pkg_h\");\npub const Item = header.pkg_item;\n" }} } };
+    const build: assembly.Build = .{ .modules = &.{
+        .{ .root = "src/root.zig", .imports = &.{.{ .name = "pkg_h", .module = 1 }} },
+        .{ .root = null, .imports = &.{} },
+    } };
+    const lines = try list(arena.allocator(), std.testing.allocator, std.testing.io, &.{.{ .name = "pkg", .root = "src/root.zig" }}, reader, Known{ .build = build });
+    try std.testing.expectEqual(1, lines.len);
+    try std.testing.expect(std.mem.startsWith(u8, lines[0], "pkg.Item"));
 }
 
 test "a cancel while glint builds the surface's project ends the list with Canceled" {

@@ -219,7 +219,14 @@ pub const ModuleMap = struct {
 /// The name preflight gives a module whose bytes exist only after a build step runs, as glint's
 /// command line spells one (`--external NAME`): no file, a bodiless input glint reads as external.
 fn externalPath(a: std.mem.Allocator, name: []const u8) ![]const u8 {
-    return a.print("<external {s}>", .{name});
+    return a.print(external_start ++ "{s}>", .{name});
+}
+
+const external_start = "<external ";
+
+/// Whether `path` is such a name, which no file has: Windows refuses to look for one.
+pub fn isExternal(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, external_start);
 }
 
 /// What `bytes` imports, each name once, in the order written. Text whose literals do not scan
@@ -371,9 +378,9 @@ const Loader = struct {
             if (selected) self.inputs.items[known].selected = true;
             return known;
         }
-        if (std.mem.startsWith(u8, path, "<external ")) {
+        if (isExternal(path)) {
             const id: u32 = @intCast(self.inputs.items.len);
-            try self.inputs.append(self.c.a, .{ .name = path, .bytes = "", .stem = path["<external ".len .. path.len - 1], .selected = false, .external = true });
+            try self.inputs.append(self.c.a, .{ .name = path, .bytes = "", .stem = path[external_start.len .. path.len - 1], .selected = false, .external = true });
             try self.index.put(self.c.a, path, id);
             return id;
         }

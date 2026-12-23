@@ -82,6 +82,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The lint, `surface` and `gate` take an exported module's root spelled with `/` on Windows, as the package's `build.zig` and Git spell it. `b.path` keeps it there with `\`, so the lint of a package with a release tag failed with "build.zig exports pkg (rooted at src\pkg.zig) where no `addModule` in it says so", and the package's extra checks, which follow, never ran. Hosted runs lint on Linux and did not meet it.
+- The lint and `surface` on Windows list the surface of a package whose module imports one a build step makes, as a translated C header is. They looked for its name, `<external pkg_h>`, as a file, which Windows refuses, and ended with `error: Unexpected`.
 
 ## [0.23.4] - 2026-12-22
 

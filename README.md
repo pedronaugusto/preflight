@@ -337,9 +337,9 @@ runner: files named `*_test.zig`, `test_*.zig` or `tests.zig`, and the
 rest: an import inside a test block, or in a declaration only tests reach, is a
 test edge. Every path pattern is git's glob as sweep reads it: `*`, `?` and brackets stay within
 one path component, `**` standing as a whole component spans components (`src/**` is what lies
-under `src`), and `\` escapes. In `ci/layers.zig`, as gantry reads it, a pattern without `/`
-matches the file name at any depth; `test_support`, as glint reads it, is the whole path from the
-package's directory (`src/**/fake.zig`, where `fake.zig` is that one file at the top). A layer
+under `src`), and `\` escapes. A pattern in `ci/layers.zig` or `test_support` is the whole path from the
+package's directory: `fake.zig` is that one file at the top, `src/**/fake.zig` one at any depth
+under `src`. A layer
 pattern with no wildcard, bracket or escape names one file. The structure check compiles each
 pattern once.
 

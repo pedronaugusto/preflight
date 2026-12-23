@@ -104,6 +104,16 @@ const File = struct {
             if (tree.fullVarDecl(node)) |declared| if (declared.ast.init_node.unwrap()) |value| try bound.put(a, value, {});
         }
         std.mem.sort(Range, f.bodies.items, {}, Range.before);
+        // And the one a function returns (`returned`), which its call names: any other keeps its fields.
+        var returns: std.AutoHashMapUnmanaged(Ast.TokenIndex, void) = .empty;
+        for (tree.nodes.items(.tag), 0..) |tag, i| {
+            if (tag != .@"return") continue;
+            const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+            const value = tree.nodeData(node).opt_node.unwrap() orelse continue;
+            if (!isContainer(tree, value)) continue;
+            const around = f.body(tree.firstToken(node)) orelse continue;
+            if (!(try returns.getOrPut(a, around.first)).found_existing) try bound.put(a, value, {});
+        }
         try f.container(a, null, tree.rootDecls(), true);
         for (0..tree.nodes.len) |i| {
             const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
@@ -126,7 +136,8 @@ const File = struct {
             const value = tree.firstToken(declared.ast.init_node.unwrap() orelse continue);
             if (tree.tokenTag(declared.ast.mut_token) != .keyword_const) continue;
             if (tree.tokenTag(value) != .identifier and tree.tokenTag(value) != .builtin and !f.starts.contains(value)) continue;
-            // A container's own constant is its member, which `lookup` finds first.
+            // A container's own constant is its member (`lookup`).
+            if (f.apart.contains(tree.firstToken(@fromBackingInt(@intCast(i))))) continue;
             const entry = try f.locals.getOrPutValue(a, tree.tokenSlice(declared.ast.mut_token + 1), .empty);
             try entry.value_ptr.append(a, .{ .token = declared.ast.mut_token, .value = value });
         }
@@ -185,13 +196,12 @@ const File = struct {
         return found;
     }
 
-    /// Where the value of the constant `name` starts that the body around `token` binds above it.
+    /// Where the value of the constant `name` starts that a body around `token` binds above it.
     fn local(f: *const File, token: Ast.TokenIndex, name: []const u8) ?Ast.TokenIndex {
         const bindings = f.locals.get(name) orelse return null;
-        const around = f.body(token) orelse return null;
         var found: ?Ast.TokenIndex = null;
-        for (bindings.items) |each| if (each.token < token and around.holds(each.token)) {
-            found = each.value;
+        for (bindings.items) |each| if (each.token < token) {
+            if ((f.body(each.token) orelse continue).holds(token)) found = each.value;
         };
         return found;
     }
@@ -224,11 +234,14 @@ const File = struct {
         return null;
     }
 
-    /// The container a function returns as it is written there (`return struct { ... };`).
+    /// The first container a function returns as it is written there (`return struct { ... };`).
     fn returned(f: *const File, function: Range) ?usize {
         var token = function.first;
         while (token < function.last) : (token += 1) {
-            if (f.is(token, .keyword_return)) if (f.starts.get(token + 1)) |index| return index;
+            if (!f.is(token, .keyword_return)) continue;
+            const index = f.starts.get(token + 1) orelse continue;
+            // Not one of a function written inside it.
+            if ((f.body(token) orelse continue).first == function.first) return index;
         }
         return null;
     }
@@ -417,6 +430,11 @@ const Reader = struct {
         return if (f.is(whole.end, .semicolon)) whole.value else .unknown;
     }
 };
+
+fn isContainer(tree: *const Ast, node: Ast.Node.Index) bool {
+    var buffer: [2]Ast.Node.Index = undefined;
+    return tree.fullContainerDecl(&buffer, node) != null;
+}
 
 fn resolve(a: std.mem.Allocator, path: []const u8, target: []const u8) ![]const u8 {
     // Resolve dot components lexically without depending on host separators.
@@ -620,6 +638,7 @@ const with_value = "const value = @import(\"value.zig\");\n";
 
 test "a container named alone does not need the files its fields name; a value of it does" {
     const options = with_value ++ "const Options = struct { k: value.Key = .a, const n = 1; };\n";
+    const box = with_value ++ "fn Box(comptime T: type) type { return struct { k: value.Key = .a, item: T }; }\n";
     const public = with_value ++ "pub const Options = struct { k: value.Key = .a };\n";
     try expectTrials(&.{
         .{ .root = options ++ "test { _ = Options; }", .runs = false },
@@ -632,6 +651,11 @@ test "a container named alone does not need the files its fields name; a value o
         .{ .root = options ++ "fn f(o: Options) void { _ = o; }\ntest { f(.{}); }", .runs = true },
         .{ .root = public ++ "pub fn f(o: Options) void { _ = o; }\ntest { @import(\"std\").testing.refAllDecls(@This()); }", .runs = true },
         .{ .root = with_value ++ "k: value.Key = .a,\ntest {}", .runs = false },
+        // One a function returns is named by its call.
+        .{ .root = box ++ "test { _ = Box(u8); }", .runs = false },
+        .{ .root = box ++ "pub const Bytes = Box(u8);\ntest { @import(\"std\").testing.refAllDecls(@This()); }", .runs = false },
+        .{ .root = box ++ "test { const b: Box(u8) = .{ .item = 1 }; _ = b; }", .runs = true },
+        .{ .root = with_value ++ "fn Two(comptime T: type) type { if (@sizeOf(T) == 8) return struct { a: u8 }; return struct { k: value.Key = .a }; }\ntest { const b: Two(u8) = .{}; _ = b; }", .runs = true },
         .{ .root = with_value ++ "const Self = @This();\nk: value.Key = .a,\ntest { const s: Self = .{}; _ = s; }", .runs = true },
     });
 }
@@ -666,6 +690,7 @@ test "a function is followed to its container: the file's own type, a declaratio
         .{ .root = with_value ++ "const P = struct { x: u8, fn init(x: u8) P { _ = value.seed(); return .{ .x = x }; } };\ntest { const p: P = .init(1); _ = p; }", .runs = true },
         .{ .root = with_value ++ "fn H(comptime T: type) type { return struct { fn run() void { _ = value.seed(); _ = T; } }; }\ntest { H(u8).run(); }", .runs = true },
         .{ .root = with_value ++ "fn H(comptime T: type) type { return struct { fn run() void { _ = value.seed(); _ = T; } }; }\ntest { _ = H(u8); }", .runs = false },
+        .{ .root = with_value ++ "fn H(comptime T: type) type { const Node = struct { fn init() u8 { return value.seed(); } }; return struct { fn run() void { _ = Node.init(); _ = T; } }; }\ntest { H(u8).run(); }", .runs = true },
         .{ .root = with_value ++ "const ns = struct { const Inner = struct { fn init() u8 { return value.seed(); } }; };\ntest { _ = ns.Inner.init(); }", .runs = true },
         .{ .root = "const lib = @import(\"lib.zig\");\ntest { _ = lib.Foo; }", .runs = true },
         .{ .root = "const lib = @import(\"lib.zig\");\ntest { _ = lib.f(); }", .runs = true },
@@ -674,6 +699,19 @@ test "a function is followed to its container: the file's own type, a declaratio
         .{ .root = "const lib = @import(\"lib.zig\");\ntest { _ = lib.Options; }", .runs = false },
         .{ .root = "const lib = @import(\"lib.zig\");\ntest { const o: lib.Options = .{}; _ = o; }", .runs = true },
     });
+}
+
+test "a file only a method called on a value uses is refused, though its tests run, and told what to write" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = std.testing.io, .held = &said };
+    const root = with_value ++ "const P = struct { fn go(_: P) u8 { return value.seed(); } };\ntest { const p: P = .{}; _ = p.go(); }";
+    try check(&c, &.{ try src.Source.parse(a, "src/root.zig", root), try src.Source.parse(a, "src/value.zig", "pub fn seed() u8 { return 1; }\ntest {}\n") }, &.{}, try src.parseValue(a, "{\"test_roots\":[\"src/root.zig\"]}"));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, said.written(), "src/value.zig: its tests may never run: src/root.zig imports it") != null);
+    try std.testing.expect(std.mem.find(u8, said.written(), "name it in a test block of a file the test roots reach, `_ = @import(...)`") != null);
 }
 
 test "constants that name each other end the reading" {

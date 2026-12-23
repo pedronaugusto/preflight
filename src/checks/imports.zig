@@ -4,7 +4,7 @@
 //! Zig (tried on 0.17.1) puts a file's tests in the binary once it analyses an `@import` of the
 //! file, and it analyses what a use needs. In a file whose tests are in the binary, it analyses:
 //! - each test block's body, a `comptime` block at the file's top level, with tests beside it or
-//!   none, and a function the file exports (`export fn`);
+//!   none, and a function or constant the file exports (`export fn`);
 //! - the value of a constant such code uses, and of each constant that value uses, so a member of
 //!   an import (`corpus.seed()`, `const Key = @import("event.zig").Key` and `Key.a`) reaches the
 //!   file as `_ = corpus;` does, and a member of another file (`lib.Key`) what that file's needs;
@@ -86,7 +86,7 @@ const File = struct {
 
     const Apart = struct {
         last: Ast.TokenIndex,
-        /// A test block and an exported function: analysed with the container that holds it.
+        /// A test block and an exported declaration: analysed with the container that holds it.
         with_container: bool,
     };
 
@@ -158,6 +158,7 @@ const File = struct {
                     .value = if (declared.ast.init_node.unwrap()) |value| tree.firstToken(value) else null,
                     .referenced = declared.visib_token != null,
                 });
+                if (declared.extern_export_token) |token| with_container = tree.tokenTag(token) == .keyword_export;
             } else if (tree.nodeTag(node) == .fn_decl) {
                 var buffer: [1]Ast.Node.Index = undefined;
                 const declared = tree.fullFnProto(&buffer, node).?;
@@ -678,6 +679,7 @@ test "a container's own test, comptime block and exported function count once th
         .{ .root = with_value ++ "pub const S = struct { test { _ = value; } };\ntest { @import(\"std\").testing.refAllDecls(@This()); }", .runs = true },
         .{ .root = with_value ++ "const S = struct { comptime { _ = value; } const n = 1; };\ntest { _ = S.n; }", .runs = true },
         .{ .root = with_value ++ "export fn f() u8 { return value.seed(); }\ntest {}", .runs = true },
+        .{ .root = with_value ++ "export const table: u8 = value.number;\ntest {}", .runs = true },
         // A file with no test of its own, the root or one it reaches.
         .{ .root = "comptime { _ = @import(\"value.zig\"); }", .runs = true },
         .{ .root = "test { _ = @import(\"agg.zig\"); }", .runs = true },

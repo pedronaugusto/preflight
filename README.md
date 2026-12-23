@@ -217,9 +217,10 @@ tools.preflight.addConsumerCheck(b, package.builder, .{ .package = "mail", .prog
 
 The consumer's build calls each by name and the program imports what it returns under its
 `addModule` name (`mail.http`). A null while a lazy dependency is still to be fetched is waited
-out, as Zig does; a null with nothing left to fetch fails, naming the function. The check fetches
-nothing, so the development build calls each function itself first, as above: what the module is
-built from is then fetched.
+out, as Zig does; a null with nothing left to fetch fails, naming the function. So does another
+module when the function is called again, as two users of the package in one build call it. The
+check fetches nothing, so the development build calls each function itself first, as above: what
+the module is built from is then fetched.
 
 Where the package's manifest has a lazy dependency, the check builds a second project, which names
 the package, gives it no option, imports the modules of `.modules` and calls no function. Its store

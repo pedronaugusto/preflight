@@ -31,7 +31,7 @@ pub const Options = struct {
     /// The consumer's build calls each, in every configuration, and imports what it returns under
     /// the name the package's `addModule` gave it. Null while a lazy dependency is still to be
     /// fetched is waited out, as Zig does; null with nothing left to fetch fails, naming the
-    /// function. The check fetches nothing, so the build that adds it calls each function itself,
+    /// function, as does another module when the function is called again. The check fetches nothing, so the build that adds it calls each function itself,
     /// before this: what the modules are built from is then fetched, and the program is checked
     /// against them in this build too.
     functions: []const []const u8 = &.{},
@@ -743,10 +743,11 @@ fn script(a: std.mem.Allocator, shape: Shape) ![]const u8 {
 }
 
 /// The consumer's calls of `shape.functions`, each module imported under every name the package
-/// keeps it by. All are called before any answer is read, so one pass asks for every lazy package.
+/// keeps it by. All are called before any answer is read, so one pass asks for every lazy package,
+/// and each is called twice, as two users of the package in one build call it: both get one module.
 fn calls(w: *std.Io.Writer, shape: Shape) !void {
-    try w.writeAll("    const asked = [_]struct { function: []const u8, module: ?*std.Build.Module }{\n");
-    for (shape.functions) |function| try w.print("        .{{ .function = \"{f}\", .module = made_by.{f}(package) }},\n", .{ std.zig.fmtString(function), std.zig.fmtIdPU(function) });
+    try w.writeAll("    const asked = [_]struct { function: []const u8, module: ?*std.Build.Module, again: ?*std.Build.Module }{\n");
+    for (shape.functions) |function| try w.print("        .{{ .function = \"{f}\", .module = made_by.{f}(package), .again = made_by.{f}(package) }},\n", .{ std.zig.fmtString(function), std.zig.fmtIdPU(function), std.zig.fmtIdPU(function) });
     try w.print("    }};\n    const maker = \"{f}\";\n", .{std.zig.fmtString(shape.package)});
     try w.writeAll(
         \\    for (asked) |each| {
@@ -756,6 +757,7 @@ fn calls(w: *std.Io.Writer, shape: Shape) !void {
         \\            b.getInstallStep().dependOn(&b.addFail(b.fmt("check-consumer: {s} of {s}'s build.zig returns no module, with nothing left to fetch", .{ each.function, maker })).step);
         \\            continue;
         \\        };
+        \\        if (each.again != module) b.getInstallStep().dependOn(&b.addFail(b.fmt("check-consumer: {s} of {s}'s build.zig makes another module when it is asked again: keep the first and return it", .{ each.function, maker })).step);
         \\        var named = false;
         \\        for (package.builder.modules.keys(), package.builder.modules.values()) |name, kept| if (kept == module) {
         \\            exe.root_module.addImport(name, module);
@@ -795,8 +797,8 @@ test "the generated consumer calls each function that makes a module and imports
     for ([_][]const u8{
         "const made_by = @import(\"parley\");\n",
         ".{ .name = \"parley\", .module = package.module(\"parley\") }",
-        ".{ .function = \"oauth\", .module = made_by.oauth(package) }",
-        ".{ .function = \"error\", .module = made_by.@\"error\"(package) }",
+        ".{ .function = \"oauth\", .module = made_by.oauth(package), .again = made_by.oauth(package) }",
+        ".{ .function = \"error\", .module = made_by.@\"error\"(package), .again = made_by.@\"error\"(package) }",
         "exe.root_module.addImport(name, module);",
     }) |line| {
         errdefer std.debug.print("{s}\nin\n{s}\n", .{ line, text });

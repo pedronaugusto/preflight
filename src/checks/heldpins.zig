@@ -23,6 +23,7 @@ const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
+const tries = @import("../held/tries.zig");
 const zon = @import("../zon.zig");
 
 /// How each remote is fetched: git's bound on a transfer, the run's on a tree that makes no
@@ -34,7 +35,7 @@ pub const Patience = struct {
     low_speed_seconds: u32 = 30,
     /// An attempt whose tree uses no CPU time for this long ends, where the run is bounded.
     stall: std.Io.Duration = command.net_stall,
-    /// The wait before each try after the first.
+    /// The wait before each try after one the network did not refuse.
     backoff: []const std.Io.Duration = &command.backoff,
 };
 
@@ -179,22 +180,20 @@ fn atTag(c: *src.Context, pin: Pin, bare: []const u8) !bool {
 fn clone(c: *src.Context, pin: Pin, bare: []const u8, patience: Patience) !bool {
     const speed = try c.a.print("http.lowSpeedTime={d}", .{patience.low_speed_seconds});
     const argv: []const []const u8 = &.{ "git", "-c", "http.lowSpeedLimit=1024", "-c", speed, "clone", "--quiet", "--bare", "--filter=tree:0", "--no-local", pin.remote, bare };
-    const tries = patience.backoff.len + 1;
-    for (0..tries) |attempt| {
+    var waits: tries.Tries = .init(c.io, patience.backoff, try command.refusalsWithin(c.*));
+    while (true) {
         // git refuses to clone into what an ended try left.
         try c.directory().deleteTree(c.io, bare);
-        command.within(c.*, "pin", argv, patience.stall) catch |err| {
-            if (attempt + 1 == tries) {
-                c.fail("pin: {s}: fetching {s}'s branches and tags failed {d} times ({t}; git's words above)", .{ pin.name, pin.remote, tries, err });
-                return false;
-            }
-            c.report("pin: {s}: fetching {s} failed, or stalled or slowed past its bound; retry {d}/{d}\n", .{ pin.name, pin.remote, attempt + 2, tries });
-            try std.Io.sleep(c.io, patience.backoff[attempt], .awake);
-            continue;
+        var said: []const u8 = "";
+        if (try c.runChild(.{ .name = "pin", .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = patience.stall, .said = &said })) return true;
+        const failure = tries.read(said);
+        const wait = waits.next(failure) orelse {
+            c.fail("pin: {s}: fetching {s}'s branches and tags failed {d} times (git's words above)", .{ pin.name, pin.remote, waits.failed() });
+            return false;
         };
-        return true;
+        c.report("pin: {s}: fetching {s} {s}; try {d} in {f}\n", .{ pin.name, pin.remote, if (failure == .refused) "was refused" else "failed, or stalled or slowed past its bound", waits.failed() + 1, wait });
+        try std.Io.sleep(c.io, wait, .awake);
     }
-    unreachable;
 }
 
 const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
@@ -377,7 +376,7 @@ test "a remote that accepts and never answers fails its pin by name in seconds: 
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     // Both tries reached the remote: a dead answer, not a refused connection, ended each.
     try std.testing.expectEqual(@as(usize, 2), silent.accepted.load(.acquire).raw());
-    try std.testing.expect(std.mem.find(u8, said, try a.print("pin: aegis: fetching {s} failed, or stalled or slowed past its bound; retry 2/2\n", .{remote})) != null);
+    try std.testing.expect(std.mem.find(u8, said, try a.print("pin: aegis: fetching {s} failed, or stalled or slowed past its bound; try 2 in 50ms\n", .{remote})) != null);
     try std.testing.expect(std.mem.find(u8, said, try a.print("pin: aegis: fetching {s}'s branches and tags failed 2 times", .{remote})) != null);
 }
 

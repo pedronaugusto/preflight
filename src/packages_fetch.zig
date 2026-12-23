@@ -12,6 +12,7 @@
 //! name, early. Std alone: run with `zig run`.
 const std = @import("std");
 const held = @import("held/toolchain.zig");
+const tries = @import("held/tries.zig");
 const input = @import("held/toolchain/input.zig");
 
 const usage = "packages-fetch: usage: [--zig ZIG] [--limit SECONDS] [--within SECONDS] [--wait SECONDS] -- <zig build arguments>";
@@ -24,7 +25,7 @@ const Given = struct {
     limit: ?std.Io.Duration = null,
     /// How many seconds they may take together, in place of `held.fetchSeconds`.
     within: ?u31 = null,
-    /// The wait before each retry, in place of `held.backoff`.
+    /// The wait before each retry, in place of `held.backoff` and of a refused try's.
     wait: ?std.Io.Duration = null,
     build: []const []const u8,
 };
@@ -44,16 +45,20 @@ pub fn main(init: std.process.Init) !void {
     const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
     var said: []const u8 = "";
-    var tries: usize = 0;
-    while (tries < held.attempts) {
-        if (tries != 0) {
-            const wait = given.wait orelse held.backoff[tries - 1];
+    var short = held.backoff;
+    if (given.wait) |wait| short = @splat(wait);
+    var waits: tries.Tries = .init(io, &short, within);
+    if (given.wait) |wait| waits.first = wait;
+    var failure: ?tries.Failure = null;
+    while (true) {
+        if (failure) |last| {
+            const wait = waits.next(last) orelse break;
             // No try is left the time to be made once its wait is over.
             if (std.Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) break;
-            std.debug.print("packages-fetch: {s}\npackages-fetch: try {d}/{d}\n", .{ said, tries + 1, held.attempts });
+            std.debug.print("packages-fetch: {s}\npackages-fetch: try {d} in {f}\n", .{ said, waits.failed() + 1, wait });
             try std.Io.sleep(io, wait, .awake);
         }
-        tries += 1;
+        failure = .other;
         const left = std.Io.Timestamp.now(io, .awake).durationTo(end);
         const limit: std.Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
         const ran = input.run(a, io, argv, .inherit, init.environ_map, .configure, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
@@ -65,9 +70,10 @@ pub fn main(init: std.process.Init) !void {
         };
         if (ran.term == .exited and ran.term.exited == 0) return;
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
+        failure = tries.read(said);
         if (said.len == 0) said = try a.print("zig build ended {any} and said nothing", .{ran.term});
     }
-    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} of {d} tries within {d} s: {s}\n", .{ tries, held.attempts, within_seconds, said });
+    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} tries within {d} s: {s}\n", .{ waits.failed(), within_seconds, said });
 }
 
 /// Zig's Maker compiled into the job's global cache by a build of nothing, which asks for no

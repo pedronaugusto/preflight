@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
     const hash = switch (fetched) {
         .hash => |hash| hash,
         .missing => fail("held-fetch: {s}: the release holds no such asset\n", .{at}),
-        .failed => |said| fail("held-fetch: {s} could not be fetched within {d} s, {d} tries at the most: {s}\n", .{ at, within_seconds, held.attempts, said }),
+        .failed => |said| fail("held-fetch: {s} could not be fetched within {d} s: {s}\n", .{ at, within_seconds, said }),
     };
     if (!std.mem.eql(u8, hash, recorded)) fail("held-fetch: {s}\n", .{try held.refusal(a, given.runner, record.tag, at, hash, recorded)});
     switch (held.unpack(io, a, cache, hash, into, label.runner) catch |err|

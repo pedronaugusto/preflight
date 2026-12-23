@@ -1498,8 +1498,12 @@ tests three minutes before its limit (`after_tests_s`), which leaves the save it
 job off the default branch, a landing's or a pull request's, which saves nothing, one minute
 before it (`after_tests_unsaved_s`).
 Each job fetches what its own build asks for: it configures the build with the
-job's arguments (`zig build --list-steps`) and builds nothing, retrying three times
-with backoff, as tool setup does. Zig compiles the build script of every package a
+job's arguments (`zig build --list-steps`) and builds nothing. A fetch that fails is tried three
+times, 5 and then 10 s apart. One the network refused (a 429, a 5xx, a connection turned away, in
+Zig's words or git's) waits 10 to 20 s, then twice that each time, at random within the range so
+that jobs refused together come back apart, for up to 300 s or a quarter of the job's limit; a
+`Retry-After` is kept to where preflight reads the answer itself. The toolchain, the packages of
+preflight's own build, the git pins and the held git's sources wait the same way. Zig compiles the build script of every package a
 manifest names once it is in the package cache, lazy and unasked for or not, so a
 dependency only one job needs, such as the emulator a conformance job feeds, is named
 in a build of its own under `conformance/`, with its own manifest, and that job runs

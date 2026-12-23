@@ -5,6 +5,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const builtin = @import("builtin");
+const gantry = @import("gantry");
 const glint = @import("glint");
 const configure = @import("../../configure.zig");
 const src = @import("../source.zig");
@@ -229,17 +230,17 @@ pub fn isExternal(path: []const u8) bool {
     return std.mem.startsWith(u8, path, external_start);
 }
 
-/// What `bytes` imports, each name once, in the order written. Text whose literals do not scan
-/// imports nothing here: glint's own parse of it reports the file as unusable.
+/// What `bytes` imports, each name once, in the order written, as gantry reads it from the tokens
+/// alone. Text whose literals do not scan imports nothing here: glint's own parse of it reports
+/// the file as unusable.
 pub fn importNames(a: std.mem.Allocator, gpa: std.mem.Allocator, bytes: []const u8) ![]const []const u8 {
-    var scratch: std.heap.ArenaAllocator = .init(gpa);
-    defer scratch.deinit();
-    const facts = glint.token.scan(scratch.allocator(), bytes, null) catch |err| switch (err) {
+    var found = gantry.imports(gpa, bytes, .{ .language = .zig }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return &.{},
+        error.InvalidEscape, error.InvalidLiteral, error.SourceTooLarge => return &.{},
     };
+    defer found.deinit();
     var out: std.ArrayList([]const u8) = .empty;
-    for (facts.imports) |import| {
+    for (found.items()) |import| {
         var seen = false;
         for (out.items) |name| seen = seen or std.mem.eql(u8, name, import.name);
         if (!seen) try out.append(a, try a.dupe(u8, import.name));
@@ -723,6 +724,17 @@ test "named paths add to what the package ships, never narrow it, and fail when 
     for ([_][]const u8{ "glint_paths: missing: not found", "glint_paths: README.md: not a Zig file", "no Zig file is selected" }) |said| try std.testing.expect(std.mem.find(u8, held.written(), said) != null);
 }
 
+test "a file's imports are each name it imports once, in the order written, and none where its literals do not scan" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const names = try importNames(a, std.testing.allocator, "const b = @import(\"b.zig\").value;\nconst a = @import(\"a\");\nconst again = @import(\"b.zig\");\n// @import(\"c.zig\")\n");
+    try std.testing.expectEqual(2, names.len);
+    try std.testing.expectEqualStrings("b.zig", names[0]);
+    try std.testing.expectEqualStrings("a", names[1]);
+    try std.testing.expectEqual(0, (try importNames(a, std.testing.allocator, "const a = @import(\"a\");\nconst @\"\\q\" = @import(\"b\");\n")).len);
+}
+
 test "an import means what the configured build binds it to, in the module that compiles the file" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -948,13 +960,13 @@ test "what a tool's package is built on is external, so a package it shares with
         try write(tmp.dir, copies ++ "/gantry-0.5.3/src/names.zig", "pub const Name = []const u8;\n");
         try write(tmp.dir, copies ++ "/aegis-0.5.1/src/root.zig", rules);
         const tool = if (whole) try join(a, try tmp.dir.realPathFileAlloc(std.testing.io, ".", a), copies) else copies;
-        const gantry = try a.print("{s}/gantry-0.5.3/src/gantry.zig", .{tool});
+        const layer_rules = try a.print("{s}/gantry-0.5.3/src/gantry.zig", .{tool});
         const names = try a.print("{s}/gantry-0.5.3/src/names.zig", .{tool});
         const modules = [_]src.BuildModule{
             .{ .root = "src/root.zig", .imports = &.{.{ .name = "aegis", .module = 1 }} },
             .{ .root = "zig-pkg/aegis-0.6.0/src/root.zig", .imports = &.{} },
             .{ .root = "ci/layers.zig", .imports = &.{.{ .name = "gantry", .module = 3 }} },
-            .{ .root = gantry, .imports = &.{ .{ .name = "aegis", .module = 4 }, .{ .name = "names", .module = 5 } } },
+            .{ .root = layer_rules, .imports = &.{ .{ .name = "aegis", .module = 4 }, .{ .name = "names", .module = 5 } } },
             .{ .root = try a.print("{s}/aegis-0.5.1/src/root.zig", .{tool}), .imports = &.{} },
             .{ .root = names, .imports = &.{} },
         };
@@ -969,9 +981,9 @@ test "what a tool's package is built on is external, so a package it shares with
         // Where each import of a module leads: the package's own graph whole, the tool's one package deep.
         const leads = [_][3][]const u8{
             .{ "src/root.zig", "aegis", "zig-pkg/aegis-0.6.0/src/root.zig" },
-            .{ "ci/layers.zig", "gantry", gantry },
-            .{ gantry, "names", names },
-            .{ gantry, "aegis", "<external aegis>" },
+            .{ "ci/layers.zig", "gantry", layer_rules },
+            .{ layer_rules, "names", names },
+            .{ layer_rules, "aegis", "<external aegis>" },
         };
         for (leads) |expected| {
             const target = for (project.imports) |import| {

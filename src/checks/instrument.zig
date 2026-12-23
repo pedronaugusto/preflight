@@ -31,6 +31,7 @@
 //! each arm's counter, where it starts; the report (`coverage.zig` in checks) reads it with the
 //! counters the runs dump.
 const std = @import("std");
+const gantry = @import("gantry");
 const glint = @import("glint");
 const surface = @import("surface.zig");
 const src = @import("source.zig");
@@ -629,12 +630,13 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
             else => |e| return e,
         };
         try texts.append(a, bytes);
-        const facts = glint.token.scan(a, bytes, null) catch |err| switch (err) {
+        var found = gantry.imports(a, bytes, .{ .language = .zig }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // A file Zig's tokenizer refuses is the build's to report: its imports reach nothing.
-            error.InvalidLiteral, error.SourceTooLarge => continue,
+            error.InvalidEscape, error.InvalidLiteral, error.SourceTooLarge => continue,
         };
-        for (facts.imports) |import| {
+        defer found.deinit();
+        for (found.items()) |import| {
             if (!std.mem.endsWith(u8, import.name, ".zig")) continue;
             const target = surface.normalize(a, std.Io.Dir.path.dirname(paths.items[next]) orelse "", import.name) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,

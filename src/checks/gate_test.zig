@@ -245,6 +245,24 @@ test "a package of a repository whose ci.yml is another package's caller has its
     try std.testing.expect(std.mem.find(u8, taken.stderr, ".github/workflows/ci.yml and .github/workflows/ci-c.yml are each another package's caller") != null);
 }
 
+test "a package is not given the caller of one inside it whose gate runs in a directory of its own" {
+    const p = try Package.init();
+    defer p.deinit();
+    try p.git(&.{ "rm", "-q", ".github/workflows/ci.yml" });
+    try p.beside("b");
+    try p.write("b/sample/README.md", "Where its gate runs.\n");
+    const nested = try p.preflightIn("b", &.{ "generate", "--working-directory", "b/sample" });
+    if (nested.term != .exited or nested.term.exited != 0) std.debug.print("{s}\n", .{nested.stderr});
+    try std.testing.expect(nested.term == .exited and nested.term.exited == 0);
+    const theirs = try p.text(".github/workflows/ci.yml");
+    try std.testing.expect(std.mem.find(u8, theirs, "      working-directory: \"b/sample\"\n") != null);
+    const top = try p.preflight(&.{"generate"});
+    if (top.term != .exited or top.term.exited != 0) std.debug.print("{s}\n", .{top.stderr});
+    try std.testing.expect(top.term == .exited and top.term.exited == 0);
+    try std.testing.expectEqualStrings(theirs, try p.text(".github/workflows/ci.yml"));
+    try std.testing.expect(std.mem.find(u8, try p.text(".github/workflows/ci-top.yml"), "      working-directory: \".\"\n") != null);
+}
+
 test "two packages of a repository hold one .gitattributes, with the files each holds as bytes" {
     const p = try Package.init();
     defer p.deinit();

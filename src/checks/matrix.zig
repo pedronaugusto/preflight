@@ -1351,7 +1351,10 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
             } else false;
             if (!replaced) try args.writer.print("{s} ", .{word});
         }
-        job.args = try a.print("{s}{s}", .{ args.written(), std.mem.trimStart(u8, extra, " ") });
+        // An option the job gives of its own, a target's `args`, is the more specific, and stays.
+        var added = std.mem.tokenizeAny(u8, extra, " \t");
+        while (added.next()) |arg| if (!gives(args.written(), optionName(arg))) try args.writer.print("{s} ", .{arg});
+        job.args = try a.dupe(u8, std.mem.trimEnd(u8, args.written(), " "));
     };
 }
 
@@ -5147,6 +5150,26 @@ test "a tier's suite_args reach that tier's suite jobs alone, an unknown tier is
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":[\"-Dx=1\"]}"), .ci));
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":[\"-Dtarget=x86_64-macos\"]}}"), .nightly));
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"ci\":\"-Dx=1\"}}"), .ci));
+}
+
+test "an option a target's args and a tier's suite_args both give is passed once, the target's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try parseJson(a, "{\"targets\":[{\"target\":\"x86_64-linux-musl\",\"args\":[\"-Dsuite=quick\"]}],\"suite_args\":{\"nightly\":[\"-Dsuite=whole\",\"-Dslow=true\"]}}");
+    var own: usize = 0;
+    var others: usize = 0;
+    for (try plan(a, config, .nightly)) |job| {
+        if (!std.mem.eql(u8, job.step, "ci-test")) continue;
+        errdefer std.debug.print("{s}: {s}\n", .{ job.name, job.args });
+        const quick = std.mem.count(u8, job.args, "-Dsuite=quick");
+        const whole = std.mem.count(u8, job.args, "-Dsuite=whole");
+        try std.testing.expectEqual(@as(usize, 1), quick + whole);
+        try std.testing.expectEqual(job.target != null, quick == 1);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, job.args, "-Dslow=true"));
+        if (job.target != null) own += 1 else others += 1;
+    }
+    try std.testing.expect(own != 0 and others != 0);
 }
 
 test "a leg's suite_args reach its suite jobs in every tier it runs in, after build_args, and an option a tier it runs in gives too is refused" {

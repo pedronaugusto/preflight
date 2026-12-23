@@ -119,6 +119,13 @@ fn packageOf(c: *src.Context, top: []const u8, each: Generated) !?[]const u8 {
     return if (try holdsPackage(c, top, each.gate)) each.gate else null;
 }
 
+/// Whether `each` is planned to run in a directory inside the package at `directory`, and is that
+/// package's: one inside a package below it is that package's, which its own `generate` writes.
+fn plannedBy(c: *src.Context, top: []const u8, directory: []const u8, each: Generated) !bool {
+    if (!plannedFrom(directory, each)) return false;
+    return std.mem.eql(u8, try packageOf(c, top, each) orelse return true, directory);
+}
+
 fn holdsPackage(c: *src.Context, top: []const u8, directory: []const u8) !bool {
     std.Io.Dir.cwd().access(c.io, try std.Io.Dir.path.join(c.a, &.{ top, directory, "build.zig.zon" }), .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
@@ -141,7 +148,7 @@ fn freshName(c: *src.Context, top: []const u8, directory: []const u8, gate: []co
     const generated = try generatedCallers(c, top);
     next: for (names) |name| {
         for (generated) |each| {
-            if (std.mem.eql(u8, each.name, name) and !std.mem.eql(u8, each.gate, gate) and !plannedFrom(directory, each) and try ofPackage(c, top, each)) continue :next;
+            if (std.mem.eql(u8, each.name, name) and !std.mem.eql(u8, each.gate, gate) and !try plannedBy(c, top, directory, each) and try ofPackage(c, top, each)) continue :next;
         }
         return name;
     }
@@ -163,7 +170,7 @@ fn findCaller(c: *src.Context, working_directory: ?[]const u8) !?Caller {
     for (generated) |each| if (std.mem.eql(u8, each.gate, working_directory orelse directory)) try found.append(c.a, each);
     // A package whose gate runs in a directory of its own, planned so from the package.
     if (found.items.len == 0 and working_directory == null) for (generated) |each| {
-        if (plannedFrom(directory, each)) try found.append(c.a, each);
+        if (try plannedBy(c, top, directory, each)) try found.append(c.a, each);
     };
     if (found.items.len == 1) {
         const one = found.items[0];

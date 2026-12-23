@@ -2667,7 +2667,7 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
 }
 
 /// The source checks: format, structure, the code rules but glint's, layout, the hosted jobs'
-/// configures and the package's own extra checks (`lint -Dci-lint=false`, the lint's source
+/// configures and the package's own checks (`lint -Dci-lint=false`, the lint's source
 /// half). Nothing in them runs a test, so they need neither the external tools nor a test
 /// build. The lint's other half, glint over the types its compiled roots give it, is
 /// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes (run

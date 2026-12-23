@@ -553,6 +553,19 @@ fn runsPreflight(c: *const C, compiled: C.Step.Compile) bool {
     return false;
 }
 
+/// Whether the top-level step `name` is `other`, or runs it at any depth.
+pub fn runsStep(a: std.mem.Allocator, snapshot: Snapshot, name: []const u8, other: []const u8) !bool {
+    const c = &snapshot.config;
+    var run = try reached(a, snapshot, name);
+    defer run.deinit(a);
+    var each = run.keyIterator();
+    while (each.next()) |index| {
+        const step = index.ptr(c);
+        if (step.owner == .root and step.extended.cast(c, C.Step.TopLevel) != null and std.mem.eql(u8, step.name.slice(c), other)) return true;
+    }
+    return false;
+}
+
 /// The test roots of the configured build: the root files of the package's test artifacts that
 /// a run under one of `steps` (top-level steps CI runs) runs, and those of the ones none runs,
 /// each with the artifacts that compile it. Zig runs a test binary's tests only when a run runs

@@ -8,26 +8,36 @@ const seam = @import("input.zig");
 const command = @import("command.zig");
 const plain = @import("../plain.zig");
 
-/// The step that reads the graph, which a package's `extra_checks` name.
+/// The step that reads the graph, which `addConsumerCheck` adds to a package's build.
 pub const step = "check-consumer";
 
-/// Whether the configuration `config` (ci/preflight.json) has an extra check run `step`.
-pub fn read(a: std.mem.Allocator, config: src.Value) !bool {
-    for (try command.Extra.merged(a, try src.items(src.get(config, "extra_checks")))) |extra| {
-        for (extra.steps) |name| if (std.mem.eql(u8, name, step)) return true;
+/// Whether the build `listing` lists the steps of (`zig build --list-steps` and its options, the
+/// last of `command.fetches`, whose fetch configured it) has `step`.
+pub fn read(c: src.Context, listing: []const []const u8) !bool {
+    const ran = try seam.runReport(c.a, c.io, .{ .argv = listing, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
+    if (!command.succeeded(ran)) {
+        c.report("preflight: the build's steps could not be listed (`{s}`):\n{s}", .{ try std.mem.join(c.a, " ", listing), ran.stderr });
+        return error.CommandFailed;
+    }
+    return lists(ran.stdout);
+}
+
+/// Whether `listed`, a line per step (its name, then what it does), names `step`.
+fn lists(listed: []const u8) bool {
+    var lines = std.mem.tokenizeAny(u8, listed, "\r\n");
+    while (lines.next()) |line| {
+        var words = std.mem.tokenizeScalar(u8, line, ' ');
+        if (std.mem.eql(u8, words.next() orelse continue, step)) return true;
     }
     return false;
 }
 
-test "a package's graph is fetched where one of its extra checks runs the consumer check" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+test "a package's graph is fetched where its build has the consumer check" {
     for ([_]struct { []const u8, bool }{
-        .{ "{\"extra_checks\": [[\"zig\", \"build\", \"check-assets\", \"check-consumer\"]]}", true },
-        .{ "{\"extra_checks\": [[\"zig\", \"build\", \"check-assets\"]]}", false },
-        .{ "{}", false },
-    }) |case| try std.testing.expectEqual(case[1], try read(a, try src.parseValue(a, case[0])));
+        .{ "  install (default)            Copy build artifacts to prefix path\n  check-consumer               Build a project that depends on mail\n", true },
+        .{ "  check-consumer-cold          As check-consumer\n  fetch-consumer               Fetch what check-consumer reads\n", false },
+        .{ "", false },
+    }) |case| try std.testing.expectEqual(case[1], lists(case[0]));
 }
 
 /// Fetches each pin of the graph of the package in the context's directory that `global`, Zig's

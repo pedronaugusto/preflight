@@ -8,7 +8,7 @@ const src = @import("source.zig");
 /// The source checks' configuration, `ci/preflight.json`.
 pub const preflight = [_][]const u8{
     "policy", "site",   "docs",    "layout_exceptions", "test_roots", "test_dependencies",
-    "fuzz",   "binary", "shipped", "extra_checks",
+    "fuzz",   "binary", "shipped", "checks",
 };
 
 /// The options a package writes in `ci/workflow.json`.

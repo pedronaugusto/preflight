@@ -182,7 +182,8 @@ fn checksTool(held_program: ?[]const u8, b: *std.Build, pkg: *std.Build, host: s
 /// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them): a project that depends
 /// on the package, built with nothing fetched, and, for a package with a lazy dependency, one that
 /// calls none of its functions, built with none of its lazy packages there; and `fetch-consumer`,
-/// which fetches what the check reads and which it waits on (`consumer.zig`).
+/// which fetches what the check reads and which it waits on (`consumer.zig`). The lint `addCi`
+/// adds to `b` runs it, whichever of the two is called first.
 pub fn addConsumerCheck(b: *std.Build, package: *std.Build, options: consumer.Options) void {
     if (b.pkg_hash.len != 0) return;
     const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
@@ -437,8 +438,7 @@ const Steps = struct {
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         addCommandSteps(b, package, executable, config);
-        const lint = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
-        const source = lint.checks;
+        const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         if (policy == .family) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
         // Last, so that every run the gate added is in front of the machine too.
@@ -463,9 +463,6 @@ const Steps = struct {
         arguments.addArgs(&.{ "test-arguments", "--" });
         arguments.addPassthruArgs();
         for ([_]*std.Build.Step{ config.tests, steps.tests_only, steps.ci }) |step| step.dependOn(&arguments.step);
-        // Once the source checks sit beside the tests, the steps an extra check runs are as the
-        // build will run them.
-        refuseReentry(b, package, config.config, &lint.runs);
         // Last, after every walk above read the runs as the build wrote them: every run of
         // preflight's steps under its bound, the package's runs of the tests their own.
         run_bound.declare(b, pkg, steps.bound);
@@ -521,7 +518,7 @@ const Steps = struct {
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
     /// the lint (glint's and the rest), or the rest alone with `-Dci-lint=false`, and the snippets.
-    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8) Lint {
+    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8) [2]*std.Build.Step {
         // A package that declares no structure is held to none.
         const checker = structureChecker(b, pkg, ciTarget(b), if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, aegis, ensign, conduit, strand);
         var format_paths: std.ArrayList([]const u8) = .empty;
@@ -608,7 +605,7 @@ const Steps = struct {
         snippets.setCwd(package.path("."));
         const snippets_step = configure.claim(b, "snippets", "Check the documented snippets, each region as zig build docs renders it");
         snippets_step.dependOn(&snippets.step);
-        return .{ .checks = .{ steps.lint, snippets_step }, .runs = .{ &lint_extras.step, &source_extras.step } };
+        return .{ steps.lint, snippets_step };
     }
 
     /// The package's source directories and test patterns for the structure check, which holds no
@@ -623,9 +620,6 @@ const Steps = struct {
         return written;
     }
 
-    /// The configuration's `extra_checks`, run after `lint`, the lint's run, as a step of their
-    /// own: one build of every check's steps that share their options, which Zig's build runner
-    /// runs side by side, never one after another inside the lint.
     /// `check`'s compile of each value of each boolean and enum option the package declares
     /// that no configuration gives it, once (`preflight options`): a value no build compiled
     /// rots unseen. Outside a planned job always; a planned job leaves it to the options jobs
@@ -650,6 +644,10 @@ const Steps = struct {
         configure.claim(b, options_step, "The planned options job: compile each value of the package's options that no configuration gives it, and nothing else").dependOn(&alone.step);
     }
 
+    /// The steps the configuration's `checks` name, and `check-consumer` where the build has it
+    /// (`consumer.join`), run after `lint`, the lint's run, as a step of their own: one build of
+    /// them all, which Zig's build runner runs side by side, never one after another inside the
+    /// lint.
     fn extraChecks(b: *std.Build, package: *std.Build, config: Config, executable: Tool, lint: *std.Build.Step) *std.Build.Step.Run {
         const extras = executable.run(b);
         extras.addArgs(&.{ "extra-checks", "--config", config.config, "--zig-exe", b.graph.zig_exe });
@@ -658,6 +656,7 @@ const Steps = struct {
         if (prebuilt(b, prebuilt_bay)) |path| extras.addArg(b.fmt("--bay={s}", .{path}));
         extras.setCwd(package.path("."));
         extras.step.dependOn(lint);
+        consumer.join(b, extras);
         return extras;
     }
 };
@@ -719,56 +718,6 @@ fn addCommandSteps(b: *std.Build, package: *std.Build, executable: Tool, config:
     docs.addPassthruArgs();
     docs.setCwd(package.path("."));
     configure.claim(b, "docs", "Render a configured documentation region").dependOn(&docs.step);
-}
-
-/// The source checks' steps, and the runs of the configuration's `extra_checks`: after the
-/// lint, and after the lint less glint's.
-const Lint = struct { checks: [2]*std.Build.Step, runs: [2]*std.Build.Step };
-
-/// Each of the configuration's `extra_checks` that runs a step of this build reaching `runs`,
-/// the lint's runs that run the extra checks, fails them, naming the check and the step: the
-/// lint would run the check, the check the step, and the step the lint again, without end
-/// (cloak's `zig build test`, the step its tests and its lint both sit under).
-fn refuseReentry(b: *std.Build, package: *std.Build, config_path: []const u8, runs: []const *std.Build.Step) void {
-    const text = configure.read(package, config_path, 64 * 1024 * 1024) orelse return;
-    // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
-    const config = std.json.parseFromSliceLeaky(std.json.Value, b.allocator, text, .{}) catch |err| switch (err) {
-        error.OutOfMemory => @panic("OOM"),
-        // A configuration that is no JSON object is the lint's to refuse, by name.
-        else => return,
-    };
-    if (config != .object) return;
-    const commands = config.object.get("extra_checks") orelse return;
-    if (commands != .array) return;
-    for (commands.array.items) |command| {
-        if (command != .array) continue;
-        var words: std.ArrayList([]const u8) = .empty;
-        for (command.array.items) |word| if (word == .string) words.append(b.allocator, word.string) catch @panic("OOM");
-        // One not `zig build ...` the lint refuses by name.
-        if (words.items.len < 2 or !std.mem.eql(u8, words.items[0], "zig") or !std.mem.eql(u8, words.items[1], "build")) continue;
-        for (words.items[2..]) |word| {
-            // What follows `--` goes to the steps' runs, and is no step.
-            if (std.mem.eql(u8, word, "--")) break;
-            if (std.mem.startsWith(u8, word, "-")) continue;
-            const top = b.top_level_steps.get(word) orelse continue;
-            if (!reaches(b, &top.step, runs)) continue;
-            const refusal = b.addFail(b.fmt("preflight: the extra check `{s}` runs the step `{s}`, which runs the lint that runs the extra checks, so each run would start another without end; run the check's work under a step the lint does not sit under", .{ std.mem.join(b.allocator, " ", words.items) catch @panic("OOM"), word }));
-            for (runs) |run| run.dependOn(&refusal.step);
-        }
-    }
-}
-
-/// Whether `from`, or a step it depends on, is one of `targets`.
-fn reaches(b: *std.Build, from: *std.Build.Step, targets: []const *std.Build.Step) bool {
-    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Step) = .empty;
-    stack.append(b.allocator, from) catch @panic("OOM");
-    while (stack.pop()) |step| {
-        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        for (targets) |target| if (step == target) return true;
-        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
-    }
-    return false;
 }
 
 /// What a compile apart records for its suite's job (`Steps.recordRuns`), read before `testsOnly`

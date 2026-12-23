@@ -1392,7 +1392,7 @@ fn lintFixtureWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []con
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
-    // The builds the lint starts (its reading of the configured graph, an extra check) share
+    // The builds the lint starts (its reading of the configured graph, the package's own checks) share
     // the fixtures' cache as the lint's own build does, so the build script and the tools it
     // compiled are found there, not compiled again from cold in the fixture's own cache.
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
@@ -1619,23 +1619,33 @@ test "a key ci/preflight.json does not hold fails the lint by name, with where i
     }
 }
 
-test "an extra check that runs a step the lint sits under is refused by name before it runs" {
+test "a check that runs a step the lint sits under, or that the build has no step for, is refused by name before any runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"test\", \"-Dci-bench-smoke=false\"]]}\n" });
-    const recursing = try lintFixture(a, tmp.dir);
-    try std.testing.expect(!command.succeeded(recursing));
-    try std.testing.expect(std.mem.find(u8, recursing.stderr, "the extra check `zig build test -Dci-bench-smoke=false` runs the step `test`, which runs the lint") != null);
-    // The refusal comes before the extra checks, which never run.
-    try std.testing.expect(std.mem.find(u8, recursing.stderr, "build test -Dci-bench-smoke=false: ") == null);
+    // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did;
+    // `after` runs it too, a step the build adds once preflight's are there.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(", "    b.step(\"after\", \"The lint, by another name\").dependOn(&b.top_level_steps.get(\"lint\").?.step);\n    preflight.addConsumerCheck(");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
+    const refused = try lintFixture(a, tmp.dir);
+    try std.testing.expect(!command.succeeded(refused));
+    for ([_][]const u8{
+        "ci/preflight.json: checks: the step `test` runs the lint, which runs the checks",
+        "ci/preflight.json: checks: the step `after` runs the lint, which runs the checks",
+        "ci/preflight.json: checks: the build has no step `gone`",
+    }) |said| if (std.mem.find(u8, refused.stderr, said) == null) {
+        std.debug.print("expected the lint to say:\n{s}\nstderr:\n{s}\n", .{ said, refused.stderr });
+        return error.TestUnexpectedResult;
+    };
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "checks: the step `check-imports`") == null);
+    // The refusal comes before the checks, which never run.
+    try std.testing.expect(std.mem.find(u8, refused.stderr, " build test after gone check-imports") == null);
 }
 
-test "an extra check beside the lint runs and passes" {
+test "the steps `checks` names and the consumer check are one build after the lint, wherever the build adds the consumer check" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1646,19 +1656,27 @@ test "an extra check beside the lint runs and passes" {
     // passes. Not `check`, which starts a build for each of the ci tier's seven targets, each
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
-    // Named twice, it is one build's step: the checks sharing their options are one build.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"check-imports\"], [\"zig\", \"build\", \"check-imports\"]]}\n" });
-    const beside = try lintFixture(a, tmp.dir);
-    if (!command.succeeded(beside)) std.debug.print("{s}\n", .{beside.stderr});
-    try std.testing.expect(command.succeeded(beside));
-    // A passing lint prints each stage's phase, and the extra checks' build its own, after it.
-    const glint = std.mem.find(u8, beside.stderr, "preflight: phase glint: ") orelse return error.TestExpectedGlintPhase;
-    const extra = std.mem.find(u8, beside.stderr, " build check-imports: ") orelse return error.TestExpectedExtraPhase;
-    try std.testing.expect(glint < extra);
-    try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports: "));
+    // Named twice, it is one build's step.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
+    // The consumer check is named nowhere: added after `addCi`, then before it.
+    const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
+    for ([_]bool{ false, true }) |before| {
+        if (before) {
+            try edit(a, tmp.dir, "build.zig", consumer, "");
+            try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", consumer ++ "    preflight.addCi(b, b, .{");
+        }
+        const beside = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+        errdefer std.debug.print("{s}\n", .{beside.stderr});
+        try std.testing.expect(command.succeeded(beside));
+        // A passing lint prints each stage's phase, and the checks' build its own, after it.
+        const layout = std.mem.find(u8, beside.stderr, "preflight: phase namespace layout: ") orelse return error.TestExpectedLayoutPhase;
+        const own = std.mem.find(u8, beside.stderr, " build check-imports check-consumer: ") orelse return error.TestExpectedChecksPhase;
+        try std.testing.expect(layout < own);
+        try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports check-consumer: "));
+    }
 }
 
-test "an extra check's build takes the preflight the lint's was given, and compiles none" {
+test "the build of the lint's checks takes the preflight the lint's was given, and compiles none" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1686,7 +1704,7 @@ test "an extra check's build takes the preflight the lint's was given, and compi
         \\}
         \\
     }) });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"extra_checks\": [[\"zig\", \"build\", \"holds-preflight\"]]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"test_roots\": [\"src/sample.zig\"], \"checks\": [\"holds-preflight\"]}\n" });
     // The step sees a compile where there is one: the same build, given no preflight.
     const compiling = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(compiling));
@@ -1697,7 +1715,7 @@ test "an extra check's build takes the preflight the lint's was given, and compi
     const held = try lintFixtureWith(a, tmp.dir, given);
     if (!command.succeeded(held)) std.debug.print("{s}\n", .{held.stderr});
     try std.testing.expect(command.succeeded(held));
-    try std.testing.expect(std.mem.find(u8, held.stderr, " build holds-preflight: ") != null);
+    try std.testing.expect(std.mem.find(u8, held.stderr, " build holds-preflight check-consumer: ") != null);
 }
 
 /// A target one system alone builds (`built_on`), which is not this one, and what

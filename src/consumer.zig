@@ -132,6 +132,24 @@ const Shape = struct {
 /// The step that fetches what the check reads, which it waits on.
 const fetch_step = "fetch-consumer";
 
+/// The check's step.
+const step_name = "check-consumer";
+
+/// The runs of the lint's checks a build has (`addCi`) while it has no `check-consumer`, each to
+/// run it too once `add` adds it: the configuring thread's own, as the build graph it configures is.
+threadlocal var lints: std.ArrayList(*std.Build.Step.Run) = .empty;
+
+/// Has `run`, `b`'s run of the lint's checks (`preflight extra-checks`), run `check-consumer` too,
+/// once `b` has it: the package's build calls `addCi` and `addConsumerCheck` in either order.
+pub fn join(b: *std.Build, run: *std.Build.Step.Run) void {
+    if (b.top_level_steps.contains(step_name)) return joined(run);
+    lints.append(b.allocator, run) catch @panic("OOM");
+}
+
+fn joined(run: *std.Build.Step.Run) void {
+    run.addArg("--step=" ++ step_name);
+}
+
 /// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them), with `pkg`'s sources,
 /// preflight's. The project is generated under the cache, so the package keeps no consumer files
 /// of its own. The check reads Zig's package store and fetches nothing: `fetch-consumer`, a run
@@ -174,7 +192,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         packages.append(b.allocator, b.fmt("{s}{s}={s}", .{ package_flag, hash, entry.build_root })) catch @panic("OOM");
     }
     const names = if (options.modules.len > 0) options.modules else &.{options.package};
-    const step = configure.claim(b, "check-consumer", b.fmt("Build a project that depends on {s}, with only the packages it needs", .{options.package}));
+    for (lints.items) |run| if (run.step.owner == b) joined(run);
+    const step = configure.claim(b, step_name, b.fmt("Build a project that depends on {s}, with only the packages it needs", .{options.package}));
     const configurations = switch (declared(b, package)) {
         .ok => |list| list,
         .problem => |problem| {

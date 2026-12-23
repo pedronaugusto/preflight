@@ -474,6 +474,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     var timer = checks.phases.Timer.begin(c.*, "the configured build");
     const snapshot = try facts.read(c.*, c.zig, args.build_option);
     timer.end(c.*, log);
+    if (args.half != .types) try refuseChecks(c, args.config, config, snapshot);
     // The jobs the lint holds the build to are the ones generate and plan make: the
     // configuration with the lock and the build's facts (`buildFacts`). Read raw, it planned the macOS links a
     // package's build never makes on the Mac's runners, and visor's ci, with a macOS job of its
@@ -781,7 +782,7 @@ const Refusing = struct {
 /// The top-level steps CI runs tests under, whose runs make a file a test root: `ci`, which
 /// holds the tests step; those the build names (the steps the fuzzer and the hardened profile
 /// run); the steps of the package's own build that its full and nightly tiers' jobs run, their
-/// own and those run within them; and the steps the lint's `extra_checks` run.
+/// own and those run within them; and the steps `checks` names, which the lint runs.
 fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: checks.matrix.Inputs) ![]const []const u8 {
     var steps: std.array_hash_map.String(void) = .empty;
     try steps.put(c.a, "ci", {});
@@ -789,14 +790,9 @@ fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, work
     for ([_]checks.matrix.Tier{ .release, .nightly }) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| {
         for (try checks.matrix.packageSteps(c.a, job)) |each| try steps.put(c.a, each.step, {});
     };
-    for (try src.items(src.get(config, "extra_checks"))) |command| {
-        var building = false;
-        for (try src.items(command)) |word| {
-            const text = try src.string(word, "");
-            if (building and !std.mem.startsWith(u8, text, "-")) try steps.put(c.a, text, {});
-            if (std.mem.eql(u8, text, "build")) building = true;
-        }
-    }
+    // Any other form of the list is `refuseChecks`' to name.
+    const own = src.get(config, "checks");
+    if (own == .array) for (own.array) |name| if (name == .string) try steps.put(c.a, name.string, {});
     return steps.keys();
 }
 
@@ -898,24 +894,42 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *che
     }
 }
 
-/// `extra-checks`: the configuration's `extra_checks`, after the lint and never inside it: one
-/// build of every check's step that shares its options, which Zig's build runner runs side by
-/// side, each build timed as a phase and ended once it stalls (`checks.command.extra_stall`).
+/// `extra-checks`: the steps the configuration's `checks` name and those the build adds
+/// (`check-consumer`, where it has it), each once, after the lint and never inside it: one build,
+/// which Zig's build runner runs side by side, timed as a phase and ended once it stalls
+/// (`checks.command.extra_stall`).
 fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "extra_checks")) !void {
     if (args.zig_exe) |zig| c.zig = zig;
-    const config = try c.options(args.config);
-    const log = checks.phases.Log.init(init.environ_map);
+    var steps: std.array_hash_map.String(void) = .empty;
+    for (try src.strings(c.a, src.get(try c.options(args.config), "checks"))) |name| try steps.put(c.a, name, {});
+    for (args.step) |name| try steps.put(c.a, name, {});
+    if (steps.count() == 0) return;
     var held: std.ArrayList([]const u8) = .empty;
     if (args.checks) |path| try held.append(c.a, try c.a.print("-Dci-checks={s}", .{path}));
     if (args.bay) |path| try held.append(c.a, try c.a.print("-Dci-bay={s}", .{path}));
-    for (try checks.command.Extra.merged(c.a, try src.items(src.get(config, "extra_checks")))) |extra| {
-        // Before the check's own options, whose words from `--` on go to its steps' runs.
-        const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ extra.steps, held.items, extra.options }));
-        // Named as the configuration names it.
-        const label = try std.mem.join(c.a, " ", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), extra.steps, extra.options }));
-        const timer = checks.phases.Timer.begin(c.*, label);
-        defer timer.end(c.*, log);
-        try checks.command.runExtra(c.*, label, argv);
+    const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ steps.keys(), held.items }));
+    // Named by its steps, not by what it was given.
+    const label = try std.mem.join(c.a, " ", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), steps.keys() }));
+    const timer = checks.phases.Timer.begin(c.*, label);
+    defer timer.end(c.*, checks.phases.Log.init(init.environ_map));
+    try checks.command.runExtra(c.*, label, argv);
+}
+
+/// Refuses, by name, each entry of the configuration's `checks` (at `path`) the lint cannot run
+/// after itself: one that is no step of the configured build, and one that reaches the lint, which
+/// would run the checks again, and they the lint, without end (cloak's `test`, the step its tests
+/// and its lint both sit under).
+fn refuseChecks(c: *src.Context, path: []const u8, config: src.Value, snapshot: facts.Snapshot) !void {
+    const names = src.strings(c.a, src.get(config, "checks")) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return c.fail("{s}: checks is a list of steps of the package's build, each by its name", .{path}),
+    };
+    for (names) |name| {
+        if (!facts.hasStep(snapshot, name)) {
+            c.fail("{s}: checks: the build has no step `{s}`", .{ path, name });
+        } else if (try facts.runsStep(c.a, snapshot, name, "lint")) {
+            c.fail("{s}: checks: the step `{s}` runs the lint, which runs the checks, so each run would start another without end; name a step the lint does not sit under", .{ path, name });
+        }
     }
 }
 
@@ -980,7 +994,7 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
 /// A hosted job's fetch: the package store kept to the dependency tree when the setup restored
 /// it from an earlier key (PREFLIGHT_PACKAGES_RESTORED names it), the fetch retried, and its
 /// seconds and what Zig's own cache held before and after it in the job's summary, with the
-/// machine Zig builds for. Then, for a package whose extra checks run the consumer check, the
+/// machine Zig builds for. Then, for a package whose build has the consumer check, the
 /// graph plain `zig build` fetches for it, which the check reads and does not fetch; `--graph`,
 /// the build's own step, fetches that alone. Every job of such a package fetches it: the jobs of
 /// a system share one entry of the package store, saved by whichever ends first.
@@ -1006,8 +1020,9 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
     };
     const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
     const timer: checks.phases.Timer = .begin(c, "fetch");
-    for (try checks.command.fetches(c.a, c.buildCommand(), env.get("BUILD_ARGS") orelse "")) |argv| try checks.command.retry(c, "fetch", argv);
-    const graph = if (try checks.graph.read(c.a, try c.options("ci/preflight.json"))) try fetchGraph(c, env) else 0;
+    const passes = try checks.command.fetches(c.a, c.buildCommand(), env.get("BUILD_ARGS") orelse "");
+    for (passes) |argv| try checks.command.retry(c, "fetch", argv);
+    const graph = if (try checks.graph.read(c, passes[passes.len - 1])) try fetchGraph(c, env) else 0;
     if (graph != 0) try summarize(c, summary, try c.a.print("- packages: {d} fetched that plain zig builds and bay selects another revision of, for {s}\n", .{ graph, checks.graph.step }));
     const cache = global orelse return;
     const seconds: u64 = @intFromFloat(timer.seconds(c));
@@ -1396,8 +1411,9 @@ fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.
 fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded) !void {
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else try c.a.print("{s} in {s}", .{ each.step, each.directory }));
     defer timer.end(c, log);
-    for (try checks.command.fetches(c.a, at.buildCommand(), each.args)) |argv| try checks.command.retry(at, "fetch", argv);
-    if (try checks.graph.read(c.a, try at.options("ci/preflight.json"))) _ = try fetchGraph(at, env);
+    const passes = try checks.command.fetches(c.a, at.buildCommand(), each.args);
+    for (passes) |argv| try checks.command.retry(at, "fetch", argv);
+    if (try checks.graph.read(at, passes[passes.len - 1])) _ = try fetchGraph(at, env);
     // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
     if (each.setup) {
         const general = src.get(try at.options("ci/workflow.json"), "setup_step");

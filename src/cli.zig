@@ -86,7 +86,7 @@ pub const Fetch = struct {
     zig_exe: ?[]const u8 = null,
     global_cache: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Fetch the package's dependencies, retried: what the build asks for with the arguments in BUILD_ARGS, and for a package whose extra checks run check-consumer the graph that check reads",
+        .about = "Fetch the package's dependencies, retried: what the build asks for with the arguments in BUILD_ARGS, and for a package whose build has the step check-consumer the graph that check reads",
         .options = .{
             .graph = .{ .negatable = false, .help = "The graph check-consumer reads alone: every package plain zig build fetches for a consumer, at the revision each manifest pins" },
             .zig_exe = zig_exe,
@@ -283,13 +283,15 @@ pub const ExtraChecks = struct {
     /// The preflight and the bay the lint's build was given in place of compiling them.
     checks: ?[]const u8 = null,
     bay: ?[]const u8 = null,
+    step: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Run the configuration's extra checks after the lint: one build of every check's steps that share their options",
+        .about = "Run the package's own checks after the lint: one build of the steps the configuration's checks name and those --step does",
         .options = .{
-            .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `extra_checks` names the checks" },
+            .config = .{ .value_name = "FILE", .hint = .file, .help = "The source checks' configuration, whose `checks` names the steps" },
             .zig_exe = zig_exe,
-            .checks = .{ .value_name = "PATH", .hint = .file, .help = "The preflight the checks' builds take in place of compiling one (their -Dci-checks)" },
-            .bay = .{ .value_name = "PATH", .hint = .file, .help = "The bay they take in place of compiling one (their -Dci-bay)" },
+            .checks = .{ .value_name = "PATH", .hint = .file, .help = "The preflight their build takes in place of compiling one (its -Dci-checks)" },
+            .bay = .{ .value_name = "PATH", .hint = .file, .help = "The bay it takes in place of compiling one (its -Dci-bay)" },
+            .step = .{ .value_name = "STEP", .help = "A step to run beside them, repeated: the build passes check-consumer where it has it" },
         },
     };
 };
@@ -546,6 +548,12 @@ test "fetch as a hosted job and the consumer check's step call it" {
     try std.testing.expectEqualStrings("/z/cache", fetch.global_cache.?);
 }
 
+test "sources as the structure check's step calls it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("/o/sources.json", (try parsed(arena.allocator(), &.{ "sources", "--out=/o/sources.json" })).command.sources.out);
+}
+
 test "extra-checks as the lint's step calls it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -554,9 +562,11 @@ test "extra-checks as the lint's step calls it" {
     try std.testing.expectEqualStrings("/z/zig", extra.zig_exe.?);
     try std.testing.expectEqual(null, extra.checks);
     try std.testing.expectEqual(null, extra.bay);
-    const held = (try parsed(arena.allocator(), &.{ "extra-checks", "--checks=/held/preflight", "--bay=/held/bay" })).command.extra_checks;
+    try std.testing.expectEqual(0, extra.step.len);
+    const held = (try parsed(arena.allocator(), &.{ "extra-checks", "--checks=/held/preflight", "--bay=/held/bay", "--step=check-consumer" })).command.extra_checks;
     try std.testing.expectEqualStrings("/held/preflight", held.checks.?);
     try std.testing.expectEqualStrings("/held/bay", held.bay.?);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{"check-consumer"}), held.step);
 }
 
 test "facts and lint take the build's configuration, the options keeping their dashes" {

@@ -185,6 +185,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "the watchdog ends a test that spins, by name, once it has used its CPU time" },
     .{ .part = 6, .name = "the tests' process ends with the runner the build kills" },
     .{ .part = 5, .name = "the consumer check builds the package as a dependency with nothing fetched" },
+    .{ .part = 5, .name = "the consumer check calls the functions of the package's build.zig that make a module, and names one that makes none" },
     .{ .part = 1, .name = "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" },
     .{ .part = 6, .name = "a package wired without bay, as sample/zero is, asks its consumers to fetch no preflight" },
     .{ .part = 6, .name = "a test runner of its own fails by name while the watchdog is on" },

@@ -5124,6 +5124,77 @@ test "the consumer check builds the package as a dependency with nothing fetched
     try std.testing.expect(std.mem.find(u8, broken.stderr, "no member named 'missing'") != null);
 }
 
+test "the consumer check calls the functions of the package's build.zig that make a module, and names one that makes none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // parley's shape: a module on a lazy package, made by a public function its users call. The
+    // package's own build calls it, so the package is fetched; as a dependency it does not, so
+    // the module a consumer imports is the one its own call made.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/extra.zig", .data = "const shakedown = @import(\"shakedown\");\ncomptime {\n    _ = shakedown;\n}\npub const count = 3;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\nconst extra = @import(\"preflight_sample.extra\");\npub fn main() void {\n    _ = sample.sum(2, extra.count);\n}\n" });
+    const build = try seam.packageFile(io, tmp.dir, "build.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        build,
+        \\
+        \\/// `preflight_sample.extra`, on shakedown: null until it is fetched.
+        \\pub fn extra(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    const d = dep.builder;
+        \\    if (d.modules.get("preflight_sample.extra")) |made| return made;
+        \\    const core = dep.module("preflight_sample");
+        \\    const target = core.resolved_target.?;
+        \\    const optimize = core.optimize.?;
+        \\    const shakedown = d.dependencyLazy("shakedown", .{ .target = target, .optimize = optimize }) catch return null;
+        \\    return d.addModule("preflight_sample.extra", .{ .root_source_file = d.path("src/extra.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "shakedown", .module = shakedown.module("shakedown") }} });
+        \\}
+        \\
+        \\/// A function that never makes its module.
+        \\pub fn nothing(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    _ = dep;
+        \\    return null;
+        \\}
+        \\
+        \\/// One whose package nothing has fetched.
+        \\pub fn unfetched(dep: *std.Build.Dependency) ?*std.Build.Module {
+        \\    _ = dep.builder.dependencyLazy("absent", .{}) catch return null;
+        \\    return extra(dep);
+        \\}
+        \\
+    }) });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n",
+        \\    if (b.pkg_hash.len == 0) {
+        \\        var self: std.Build.Dependency = .{ .builder = b };
+        \\        _ = extra(&self) orelse return;
+        \\    }
+        \\    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig"), .functions = &.{"extra"} });
+        \\
+    );
+    const built = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(command.succeeded(built));
+    // Null with nothing left to fetch is no module: refused, by the function's name.
+    try edit(a, tmp.dir, "build.zig", ".functions = &.{\"extra\"}", ".functions = &.{ \"extra\", \"nothing\" }");
+    const refused = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    try std.testing.expect(!command.succeeded(refused));
+    const says = "check-consumer: nothing of preflight_sample's build.zig returns no module";
+    if (std.mem.find(u8, refused.stderr, says) == null) std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(std.mem.find(u8, refused.stderr, says) != null);
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "check-consumer: extra of") == null);
+    // Null while a package is still to be fetched is Zig's to end: it names the package, which
+    // the check, fetching nothing, has none of.
+    try edit(a, tmp.dir, "build.zig", ".functions = &.{ \"extra\", \"nothing\" }", ".functions = &.{\"unfetched\"}");
+    try edit(a, tmp.dir, "build.zig.zon", ".dependencies = .{ ", ".dependencies = .{ .absent = .{ .url = \"https://invalid.invalid/absent.tar.gz\", .hash = \"absent-0.0.0-" ++ @as([44]u8, @splat('A')) ++ "\", .lazy = true }, ");
+    const waiting = try buildFixture(a, tmp.dir, &.{"check-consumer"});
+    try std.testing.expect(!command.succeeded(waiting));
+    if (std.mem.find(u8, waiting.stderr, "absent-0.0.0-") == null) std.debug.print("{s}\n", .{waiting.stderr});
+    try std.testing.expect(std.mem.find(u8, waiting.stderr, "absent-0.0.0-") != null);
+    try std.testing.expect(std.mem.find(u8, waiting.stderr, "check-consumer: unfetched of") == null);
+}
+
 test "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -204,6 +204,22 @@ fetch of the package brings, read from the package's manifest. `.modules` names 
 program imports. `.options` gives the package
 the options a consumer would (`.{ .name = "http", .value = .{ .flag = false } }` builds it
 without its optional HTTP), so that a feature a package makes optional is built both ways.
+`.functions` names the public functions of the package's `build.zig` that make a module, each
+`fn (*std.Build.Dependency) ?*std.Build.Module`, as a package gives a module whose lazy
+dependency only the module's users fetch:
+
+```zig
+const package = b.dependency("mail", .{});
+_ = http(package) orelse return; // the package's own `pub fn http`
+tools.preflight.addConsumerCheck(b, package.builder, .{ .package = "mail", .program = package.path("ci/consumer.zig"), .functions = &.{"http"} });
+```
+
+The consumer's build calls each by name and the program imports what it returns under its
+`addModule` name (`mail.http`). A null while a lazy dependency is still to be fetched is waited
+out, as Zig does; a null with nothing left to fetch fails, naming the function. The check fetches
+nothing, so the development build calls each function itself first, as above: what the module is
+built from is then fetched.
+
 The consumer builds for the host in Debug. The check also reads the graph plain `zig build`
 fetches for a consumer, every package at the revision each manifest pins, the manifest of a
 package taken by a path inside another (`vendor/sub`) among them, and fails where it holds one
@@ -1228,6 +1244,7 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    `build.zig`, which a build depending on it imports, a breaking one (`### Breaking` or
    `### Removed`), each declaration named in code form with its container (`` `S.y` ``). The modules are read from `build.zig`'s
    `b.addModule("name", .{ .root_source_file = b.path("...") })` calls at the last tag and now,
+   those in a public function that makes a module for its dependents among them,
    so a module moved or no longer exported is compared too; a build that names a module or its
    root through anything but a literal is refused, since what its tag exported cannot be read.
    The surface is read with glint's project model from the modules' root files, following
@@ -1505,7 +1522,7 @@ but a one-element array literal is named, line by line, for a person.
 |---|---|
 | `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
 | `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
-| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, and `fetch-consumer`, which fetches what it reads |
+| `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, over the modules `.modules` names and those `.functions` make, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
 | `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |

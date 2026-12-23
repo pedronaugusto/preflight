@@ -24,6 +24,16 @@ pub const Options = struct {
     /// Modules the program imports. Empty means the package name alone. A configuration
     /// whose options leave one out names its own.
     modules: []const []const u8 = &.{},
+    /// Public functions of the package's build.zig that make a module, by name, each
+    /// `fn (*std.Build.Dependency) ?*std.Build.Module`, as a package gives a module whose lazy
+    /// dependency only its users fetch: `oauth` for `@import("name").oauth(b.dependency("name", .{}))`.
+    /// The consumer's build calls each, in every configuration, and imports what it returns under
+    /// the name the package's `addModule` gave it. Null while a lazy dependency is still to be
+    /// fetched is waited out, as Zig does; null with nothing left to fetch fails, naming the
+    /// function. The check fetches nothing, so the build that adds it calls each function itself,
+    /// before this: what the modules are built from is then fetched, and the program is checked
+    /// against them in this build too.
+    functions: []const []const u8 = &.{},
     /// Options the consumer gives the package, as `b.dependency(name, .{ ... })` does: `.http = false`
     /// proves a build without a feature the package makes optional. The base of every configuration.
     options: []const Option = &.{},
@@ -115,6 +125,7 @@ const Shape = struct {
     package: []const u8,
     modules: []const []const u8,
     options: []const Option = &.{},
+    functions: []const []const u8 = &.{},
 };
 
 /// The step that fetches what the check reads, which it waits on.
@@ -198,6 +209,7 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
             .number => |number| b.fmt("-D{s}=i64:{d}", .{ option.name, number }),
             .text => |text| b.fmt("-D{s}=str:{s}", .{ option.name, text }),
         });
+        for (options.functions) |function| build.addArg(b.fmt("{s}{s}", .{ function_flag, function }));
         build.addArgs(packages.items);
         build.addArgs(configuration.modules orelse names);
         build.has_side_effects = true;
@@ -216,6 +228,11 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
             program.addImport(name, module);
         } else if (!optional(configurations, name)) @panic(b.fmt("addConsumerCheck: the package has no module {s}", .{name}));
     }
+    // What the functions made in this build is kept among the package's modules, under the name
+    // the program imports.
+    if (options.functions.len != 0) for (package.modules.keys(), package.modules.values()) |name, module| {
+        if (!program.import_table.contains(name)) program.addImport(name, module);
+    };
     step.dependOn(&b.addObject(.{ .name = "consumer-program", .root_module = program }).step);
 }
 
@@ -275,6 +292,9 @@ const consumers_cache = "preflight-consumer/.zig-global-cache";
 /// `--package=<hash>=<path>`.
 const package_flag = "--package=";
 
+/// What names a function of the package's build.zig that makes a module: `--function=<name>`.
+const function_flag = "--function=";
+
 /// What the build passes the consumer check (`add`).
 const Arguments = struct {
     zig: []const u8,
@@ -290,6 +310,8 @@ const Arguments = struct {
     define: []const []const u8 = &.{},
     /// A package the consumer's build takes, `<hash>=<path>`.
     package_place: []const []const u8 = &.{},
+    /// A function of the package's build.zig that makes a module.
+    functions: []const []const u8 = &.{},
     modules: []const []const u8 = &.{},
 
     pub const spec: ensign.Spec(@This()) = .{
@@ -307,6 +329,7 @@ const Arguments = struct {
             .compiled = .{ .positional = true, .hint = .directory, .help = "The local cache the consumer is compiled in" },
             .define = .{ .short = 'D', .value_name = "NAME=VALUE", .help = "An option the consumer passes the package" },
             .package_place = .{ .long = "package", .value_name = "HASH=PATH", .help = "A package the consumer's build takes" },
+            .functions = .{ .long = "function", .value_name = "NAME", .help = "A function of the package's build.zig whose module the consumer imports" },
             .modules = .{ .positional = true, .help = "The package's modules the consumer imports" },
         },
     };
@@ -346,7 +369,7 @@ pub fn main(init: std.process.Init) !void {
             try stderr.interface.flush();
         }
     }
-    const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items };
+    const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items, .functions = args.functions };
     // A consumer that builds without bay takes every pin as written: two packages that pin
     // a third at two revisions link both, which bay's one selection hides.
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
@@ -532,8 +555,9 @@ fn manifest(a: std.mem.Allocator, package: []const u8, path: []const u8) ![]cons
 fn script(a: std.mem.Allocator, shape: Shape) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
+    try w.writeAll("const std = @import(\"std\");\n");
+    if (shape.functions.len != 0) try w.print("const made_by = @import(\"{f}\");\n", .{std.zig.fmtString(shape.package)});
     try w.writeAll(
-        \\const std = @import("std");
         \\pub fn build(b: *std.Build) void {
         \\    const target = b.standardTargetOptions(.{});
         \\    const optimize = b.standardOptimizeOption(.{});
@@ -549,8 +573,35 @@ fn script(a: std.mem.Allocator, shape: Shape) ![]const u8 {
     try w.writeAll("    const exe = b.addExecutable(.{ .name = \"consumer\", ");
     try w.writeAll(".root_module = b.createModule(.{\n        .root_source_file = b.path(\"src/main.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .imports = &.{\n");
     for (shape.modules) |module| try w.print("            .{{ .name = \"{f}\", .module = package.module(\"{f}\") }},\n", .{ std.zig.fmtString(module), std.zig.fmtString(module) });
-    try w.writeAll("        },\n    }) });\n    b.installArtifact(exe);\n}\n");
+    try w.writeAll("        },\n    }) });\n");
+    if (shape.functions.len != 0) try calls(w, shape);
+    try w.writeAll("    b.installArtifact(exe);\n}\n");
     return out.written();
+}
+
+/// The consumer's calls of `shape.functions`, each module imported under every name the package
+/// keeps it by. All are called before any answer is read, so one pass asks for every lazy package.
+fn calls(w: *std.Io.Writer, shape: Shape) !void {
+    try w.writeAll("    const asked = [_]struct { function: []const u8, module: ?*std.Build.Module }{\n");
+    for (shape.functions) |function| try w.print("        .{{ .function = \"{f}\", .module = made_by.{f}(package) }},\n", .{ std.zig.fmtString(function), std.zig.fmtIdPU(function) });
+    try w.print("    }};\n    const maker = \"{f}\";\n", .{std.zig.fmtString(shape.package)});
+    try w.writeAll(
+        \\    for (asked) |each| {
+        \\        const module = each.module orelse {
+        \\            // A package it is built from is still to be fetched: Zig fetches it and configures again.
+        \\            if (b.graph.needed_lazy_dependencies.count() != 0) return;
+        \\            b.getInstallStep().dependOn(&b.addFail(b.fmt("check-consumer: {s} of {s}'s build.zig returns no module, with nothing left to fetch", .{ each.function, maker })).step);
+        \\            continue;
+        \\        };
+        \\        var named = false;
+        \\        for (package.builder.modules.keys(), package.builder.modules.values()) |name, kept| if (kept == module) {
+        \\            exe.root_module.addImport(name, module);
+        \\            named = true;
+        \\        };
+        \\        if (!named) b.getInstallStep().dependOn(&b.addFail(b.fmt("check-consumer: {s} of {s}'s build.zig returns a module the package keeps under no name: make it with addModule, whose name is what a program imports", .{ each.function, maker })).step);
+        \\    }
+        \\
+    );
 }
 
 test "the generated consumer imports each named module from the package" {
@@ -571,6 +622,31 @@ test "the generated consumer imports each named module from the package" {
     try std.testing.expectError(error.InvalidDependencyOption, parseOption("http=float:1"));
     const zon = try manifest(a, "strand", "../..");
     try std.testing.expect(std.mem.find(u8, zon, ".dependencies = .{ .strand = .{ .path = \"../..\" } }") != null);
+}
+
+test "the generated consumer calls each function that makes a module and imports what it returns; one that names none calls none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try script(a, .{ .package = "parley", .modules = &.{"parley"}, .functions = &.{ "oauth", "error" } });
+    for ([_][]const u8{
+        "const made_by = @import(\"parley\");\n",
+        ".{ .name = \"parley\", .module = package.module(\"parley\") }",
+        ".{ .function = \"oauth\", .module = made_by.oauth(package) }",
+        ".{ .function = \"error\", .module = made_by.@\"error\"(package) }",
+        "exe.root_module.addImport(name, module);",
+    }) |line| {
+        errdefer std.debug.print("{s}\nin\n{s}\n", .{ line, text });
+        try std.testing.expect(std.mem.find(u8, text, line) != null);
+    }
+    // Every function is called before the first answer is read, and before the program is installed.
+    const read = std.mem.find(u8, text, "for (asked)").?;
+    try std.testing.expect(std.mem.findLast(u8, text, "(package) }").? < read);
+    try std.testing.expect(std.mem.find(u8, text, "b.installArtifact(exe)").? > read);
+    const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, text, 0), .{});
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const none = try script(a, .{ .package = "parley", .modules = &.{"parley"} });
+    try std.testing.expect(std.mem.find(u8, none, "made_by") == null and std.mem.find(u8, none, "asked") == null);
 }
 
 test "the consumer's package is what .paths lists: a file the manifest leaves out is not there, a path dependency still resolves" {
@@ -662,10 +738,10 @@ test "a package fetched by hash is copied for the consumer, one reached by path 
     try std.testing.expect(!byHash("0f3a8c21d4e5b6a79f0e1d2c3b4a59687f6e5d4c3b2a19087f6e5d4c3b2a1908"));
 }
 
-test "the consumer check's program reads what add writes: its options, packages and modules apart" {
+test "the consumer check's program reads what add writes: its options, packages, functions and modules apart" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "compiled", "-Dlevel=i64:2", "-Dc=bool:false", "--package=aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
+    const outcome = try ensign.parse(Arguments, arena.allocator(), &.{ "zig", "project", "packages", "root", "consumer.zig", "warp", "global", "consumers", "compiled", "-Dlevel=i64:2", "-Dc=bool:false", function_flag ++ "oauth", function_flag ++ "http", package_flag ++ "aegis-0.5.0-x=/p/aegis", "warp", "warp.zon" }, .{});
     const args = outcome.parsed;
     try std.testing.expectEqualStrings("warp", args.package);
     try std.testing.expectEqualStrings("consumers", args.consumers_cache);
@@ -673,6 +749,9 @@ test "the consumer check's program reads what add writes: its options, packages 
     try std.testing.expectEqual(@as(usize, 2), args.define.len);
     try std.testing.expectEqualStrings("level=i64:2", args.define[0]);
     try std.testing.expectEqualStrings("aegis-0.5.0-x=/p/aegis", args.package_place[0]);
+    try std.testing.expectEqual(@as(usize, 2), args.functions.len);
+    try std.testing.expectEqualStrings("oauth", args.functions[0]);
+    try std.testing.expectEqualStrings("http", args.functions[1]);
     try std.testing.expectEqual(@as(usize, 2), args.modules.len);
     try std.testing.expectEqualStrings("warp.zon", args.modules[1]);
 }

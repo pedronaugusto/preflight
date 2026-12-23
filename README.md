@@ -335,11 +335,13 @@ Test code has one definition, glint's, shared by the source checks and the struc
 runner: files named `*_test.zig`, `test_*.zig` or `tests.zig`, and the
 `test_support` patterns of `glint.json` (`src/testing/**` by default). Gantry classifies the
 rest: an import inside a test block, or in a declaration only tests reach, is a
-test edge. Every path pattern uses gantry's dialect, git's globs as sweep reads them: `*`,
-`?` and brackets stay within one path component, `**` standing as a whole component
-spans components (`src/**` is what lies under `src`), `\` escapes, and a pattern without
-`/` matches the file name. A layer pattern with no wildcard, bracket or escape names one
-file. The structure check compiles each pattern once.
+test edge. Every path pattern is git's glob as sweep reads it: `*`, `?` and brackets stay within
+one path component, `**` standing as a whole component spans components (`src/**` is what lies
+under `src`), and `\` escapes. In `ci/layers.zig`, as gantry reads it, a pattern without `/`
+matches the file name at any depth; `test_support`, as glint reads it, is the whole path from the
+package's directory (`src/**/fake.zig`, where `fake.zig` is that one file at the top). A layer
+pattern with no wildcard, bracket or escape names one file. The structure check compiles each
+pattern once.
 
 `ci/preflight.json` names test roots, README regions and the package's own checks. What the
 package's sources are is `glint.json`'s: `sources`, the directories they are in (`src` by

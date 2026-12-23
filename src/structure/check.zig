@@ -17,7 +17,7 @@ pub const Declared = struct {
     modules: []const gantry.NamedModule = &.{},
     references: []const gantry.rules.ReferenceRule = &.{},
     owned: []const gantry.rules.TokenRule = &.{},
-    /// Path patterns of test code, as glint's `Policy.testPaths` gives them.
+    /// Path patterns of test code in gantry's dialect, as `preflight sources` writes them.
     test_paths: []const []const u8,
     /// Imports a namespace file makes to publish the files of its own
     /// directory, which layers and cycles do not read.

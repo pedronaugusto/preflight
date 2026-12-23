@@ -101,7 +101,7 @@ pub fn main(init: std.process.Init) !void {
             try stdout(c, try checks.docs.generate(c, generator));
         },
         .sources => |args| if (try checks.lint_policy.read(&c, .refusals)) |policy| {
-            try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = try src.writeJson(a, .{ .sources = policy.sources(), .test_paths = policy.testPaths() }, .{}) });
+            try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = args.out, .data = try src.writeJson(a, .{ .sources = policy.sources(), .test_paths = try checks.lint_policy.structureTests(a, &policy) }, .{}) });
         },
         .extra_checks => |args| try extraChecksCommand(&c, init, args),
         .snippets => |args| {

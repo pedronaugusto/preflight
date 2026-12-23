@@ -2,6 +2,7 @@
 //! policy every source check asks what the package's sources are, which files are test code and
 //! how a finding weighs, and the floor the family's policy holds it to.
 const std = @import("std");
+const gantry = @import("gantry");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
@@ -59,6 +60,21 @@ pub fn resolve(c: *src.Context, policy: *Policy, held: family.Policy, declared: 
     return under.len == 0;
 }
 
+/// The patterns of `policy`'s test code for the structure check, whose graph is gantry's: gantry
+/// reads a pattern with no `/` at any depth, where glint reads each from the package's directory.
+/// Such a one names files of that directory alone, so it is left out where no source directory is
+/// that one. `**` names every file to both.
+pub fn structureTests(a: std.mem.Allocator, policy: *const Policy) error{OutOfMemory}![]const []const u8 {
+    const top = for (policy.sources()) |directory| {
+        if (directory.len == 0) break true;
+    } else false;
+    var patterns: std.ArrayList([]const u8) = .empty;
+    for (policy.testPaths()) |pattern| {
+        if (top or std.mem.findScalar(u8, pattern, '/') != null or std.mem.eql(u8, pattern, "**")) try patterns.append(a, pattern);
+    }
+    return patterns.items;
+}
+
 /// Each problem glint found, in its order: a refusal fails the run, a note is shown.
 fn tell(c: *src.Context, said: *const Policy.Diagnostics, say: Say) void {
     for (said.items()) |problem| {
@@ -113,6 +129,31 @@ test "what glint refuses is failed by the name of its file, and what it notes is
     try std.testing.expect(c.errors != 0);
     try std.testing.expect(std.mem.find(u8, held.written(), "build.zig.zon:1:") != null);
     try std.testing.expectEqual(0, std.mem.count(u8, held.written(), "build.zig.zon: build.zig.zon"));
+}
+
+test "a source is test code to the structure check where it is to glint, whatever its pattern" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "{}",
+        // A name with no `/` is a file of the package's own directory, and none under src.
+        "{\"test_support\":[\"support.zig\",\"src/fakes/*.zig\"]}",
+        "{\"test_support\":[\"*.zig\"]}",
+        "{\"test_support\":[\"**\"]}",
+    }) |document| {
+        const policy = try Policy.read(a, document, manifest_text, .{});
+        const patterns = try structureTests(a, &policy);
+        for ([_][]const u8{ "src/support.zig", "src/fakes/clock.zig", "src/fakes/deep/clock.zig", "src/a_test.zig", "src/testing/disk.zig" }) |path| {
+            const matched = for (patterns) |pattern| {
+                if (try gantry.rules.matches(pattern, path)) break true;
+            } else false;
+            try std.testing.expectEqual(policy.kind(path) != .production, matched);
+        }
+    }
+    // Where the package's own directory is a source directory, its files are among the sources.
+    const flat = try Policy.read(a, "{\"sources\":[\".\"],\"test_support\":[\"support.zig\"]}", manifest_text, .{});
+    try std.testing.expectEqualDeep(flat.testPaths(), try structureTests(a, &flat));
 }
 
 test "a document under the floor is refused, each rule named" {

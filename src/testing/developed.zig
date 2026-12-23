@@ -30,8 +30,8 @@ const Arguments = struct {
 /// The sample's files the package takes as they are: what its gate and its consumer check read.
 const copied = [_][]const u8{ "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md", "bench/sum.zig" };
 
-/// What the package ships is `build`'s, with nothing but std; preflight and shakedown are dev
-/// dependencies, which `dev` wires and Zig never shows a consumer.
+/// What the package ships is `build`'s, with nothing but std; preflight, a tool, and shakedown, a
+/// dev dependency, are what `dev` wires, and Zig never shows a consumer either.
 const build_zig =
     \\const std = @import("std");
     \\
@@ -47,7 +47,7 @@ const build_zig =
     \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
     \\    const step = b.step("test", "Run the sample tests");
     \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = package.module("preflight_sample") })).step);
-    \\    // The hook comes from the dev dependency, which only `dev` is given (`tools`); the
+    \\    // The hook comes from the tool, which only `dev` is given (`tools`); the
     \\    // function it calls names nothing of preflight's, so it lives where the rest does.
     \\    tools.preflight.addCi(b, package.builder, .{ .tests = step, .bench = .{ .programs = &.{.{ .name = "sum", .source = "bench/sum.zig" }}, .imports = tools.preflight.Bench.importsFrom(benchImports), .target = target, .optimize = optimize } });
     \\    tools.preflight.addConsumerCheck(b, package.builder, .{ .package = "preflight_sample", .program = package.path("ci/consumer.zig") });
@@ -77,7 +77,7 @@ pub fn main(init: std.process.Init) !u8 {
     // The benchmarks take preflight's own shakedown: its pin, read from its manifest, so it never drifts.
     const shakedown = try shakedownPin(io, a, root);
     const relative = try std.Io.Dir.path.relativeAlloc(a, root, null, directory, root);
-    try put(io, a, dir, "build.zig.zon", try a.print(".{{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x5460136369dcf618, .paths = .{{ \"build.zig\", \"build.zig.zon\", \"src\", \"LICENSE\", \"README.md\", \"CHANGELOG.md\" }}, .dependencies = .{{}}, .dev_dependencies = .{{ .preflight = .{{ .path = \"{f}\" }}, .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\" }} }} }}", .{ std.zig.fmtString(relative), std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) }));
+    try put(io, a, dir, "build.zig.zon", try a.print(".{{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x5460136369dcf618, .paths = .{{ \"build.zig\", \"build.zig.zon\", \"src\", \"LICENSE\", \"README.md\", \"CHANGELOG.md\" }}, .dependencies = .{{}}, .tools = .{{ .preflight = .{{ .path = \"{f}\" }} }}, .dev_dependencies = .{{ .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\" }} }} }}", .{ std.zig.fmtString(relative), std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) }));
     // One development build runs the gate and the benchmarks, as a runner would: with the
     // cache outside the package, where `ZIG_LOCAL_CACHE_DIR` names the workspace's.
     var env = try init.environ_map.clone(a);

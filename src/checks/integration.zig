@@ -6564,8 +6564,8 @@ test "a package developed with bay runs the gate from dev, and its consumers fet
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     // The package is the suite's warm run's (src/testing/developed.zig): what it ships is
-    // `build`'s, with nothing but std, and preflight and shakedown are dev dependencies, which
-    // `dev` wires. The warm run wrote it at one place and built it there; here the same build
+    // `build`'s, with nothing but std, and preflight, a tool, and shakedown, a dev dependency, are
+    // what `dev` wires. The warm run wrote it at one place and built it there; here the same build
     // must succeed again, with every compile of it done.
     var developed = try std.Io.Dir.cwd().openDir(io, @import("test_options").developed, .{});
     defer developed.close(io);

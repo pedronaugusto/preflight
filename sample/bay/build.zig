@@ -1,5 +1,5 @@
-//! A project outside preflight's package family, developed with bay: aegis is
-//! what it ships with, and preflight and shakedown are its development tools.
+//! A project outside preflight's package family, developed with bay: aegis is what it ships
+//! with, shakedown what its tests compile against, and preflight a tool of its development build.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

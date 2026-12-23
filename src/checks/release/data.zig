@@ -21,6 +21,7 @@
 const std = @import("std");
 const strand = @import("strand");
 const almanac = @import("almanac");
+const gantry = @import("gantry");
 const src = @import("../source.zig");
 const zon = @import("../../zon.zig");
 const matrix = @import("../matrix.zig");
@@ -272,14 +273,17 @@ fn readManifest(a: std.mem.Allocator, text: []const u8) !Manifest {
         else => return error.InvalidManifest,
     } else null;
     var dependencies: std.ArrayList(Dependency) = .empty;
-    for (zon.lists) |list| {
+    for (gantry.manifests.zon_lists) |list| {
+        const scope = src.scopeOf(list);
+        // Which copy of a package this build takes, not a package it depends on.
+        if (scope == .override) continue;
         const pinned = field(zoir, top, list) orelse continue;
         if (pinned == .empty_literal) continue;
         if (pinned != .struct_literal) return error.InvalidManifest;
         for (pinned.struct_literal.names, 0..) |each, i| {
             const entry = pinned.struct_literal.vals.at(@intCast(i)).get(zoir); // safe: i < names.len, which is vals.len, a u32
             if (entry != .struct_literal) return error.InvalidManifest;
-            try dependencies.append(a, try dependency(zoir, entry, each.get(zoir), zon.development(list)));
+            try dependencies.append(a, try dependency(zoir, entry, each.get(zoir), scope == .development));
         }
     }
     return .{ .name = name.enum_literal.get(zoir), .version = version.string_literal, .minimum_zig_version = minimum, .dependencies = dependencies.items };
@@ -379,6 +383,7 @@ const sample_manifest =
     \\        },
     \\    },
     \\    .tools = .{ .preflight = .{ .path = "../preflight" } },
+    \\    .overrides = .{ .strand = .{ .path = "../strand" } },
     \\    .paths = .{""},
     \\}
 ;

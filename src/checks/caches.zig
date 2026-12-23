@@ -13,9 +13,12 @@ const plain = @import("../plain.zig");
 pub const Pruned = struct { named: usize, pruned: usize };
 
 /// The package store of Zig's global cache `global` (its `p`) keeps only what the dependency
-/// tree names: each `.hash` of the manifests under `roots` and, transitively, of each named
-/// package's own manifest, read from the archive the store holds it as (`plain.stored`). A
-/// restore from an earlier key holds what an earlier pin named, which a save would keep on.
+/// tree names: each `.hash` of the manifests under `roots`, in every list of theirs (what a
+/// package is developed with, and what it overrides, is fetched where it is the root), and,
+/// transitively, of each named package's own `.dependencies`, read from the archive the store
+/// holds it as (`plain.stored`): what a stored package is developed with, no build of the root
+/// fetches. A restore from an earlier key holds what an earlier pin named, which a save would
+/// keep on.
 pub fn prune(c: src.Context, global: []const u8, roots: []const []const u8) !Pruned {
     const cwd = std.Io.Dir.cwd();
     var cache = cwd.openDir(c.io, global, .{}) catch |err| switch (err) {
@@ -46,10 +49,11 @@ pub fn prune(c: src.Context, global: []const u8, roots: []const []const u8) !Pru
         };
         for (dependencies) |dependency| {
             if (dependency.origin != .remote or dependency.requirement.len == 0) continue;
+            if (manifest.stored and dependency.scope() != .runtime) continue;
             const archive = try plain.archiveName(c.a, dependency.requirement);
             if ((try named.getOrPut(c.a, archive)).found_existing) continue;
             switch (try plain.stored(c.a, c.io, cache, dependency.requirement)) {
-                .manifest => |own| try queue.append(c.a, .{ .path = archive, .text = own }),
+                .manifest => |own| try queue.append(c.a, .{ .path = archive, .text = own, .stored = true }),
                 .bare, .absent => {},
             }
         }
@@ -63,8 +67,9 @@ pub fn prune(c: src.Context, global: []const u8, roots: []const []const u8) !Pru
     return .{ .named = named.count(), .pruned = gone.items.len };
 }
 
-/// A manifest `prune` reads: where it is, a file's path or its package's archive, and its text.
-const Manifest = struct { path: []const u8, text: []const u8 };
+/// A manifest `prune` reads: where it is, a file's path or its package's archive, its text, and
+/// whether it is of a package the store holds.
+const Manifest = struct { path: []const u8, text: []const u8, stored: bool = false };
 
 /// Every `build.zig.zon` under `root`, a missing root holding none; Zig's caches, its package
 /// directories and git's own are no part of the tree.
@@ -212,6 +217,47 @@ test "the package store keeps what the dependency tree names, transitively, and 
     try std.testing.expect(std.mem.find(u8, said.written(), try std.Io.Dir.path.join(a, &.{ root, "package", "testdata", "build.zig.zon" })) != null);
     // No store: nothing to prune.
     try std.testing.expectEqual(@as(usize, 0), (try prune(c, try std.Io.Dir.path.join(a, &.{ root, "none" }), &.{})).named);
+}
+
+test "the package store keeps every list of a root manifest, and of a stored package its dependencies alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const c: src.Context = .{ .a = a, .io = io };
+    // A manifest that pins one package in each of its lists, named for the list it is in.
+    const text = struct {
+        fn of(alloc: std.mem.Allocator, name: []const u8) ![]const u8 {
+            var out: std.ArrayList(u8) = .empty;
+            try out.print(alloc, ".{{ .name = .{s}, .version = \"0.0.0\"", .{name});
+            for (gantry.manifests.zon_lists) |list| try out.print(alloc, ", .{s} = .{{ .{s}_{s} = .{{ .url = \"git+https://example.com/x#0000\", .hash = \"{s}_{s}-1\" }} }}", .{ list, name, list, name, list });
+            try out.appendSlice(alloc, " }\n");
+            return out.items;
+        }
+    }.of;
+    try tmp.dir.createDirPath(io, "package");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try text(a, "root") });
+    var cache = try tmp.dir.createDirPathOpen(io, "cache", .{});
+    defer cache.close(io);
+    for (gantry.manifests.zon_lists) |list| {
+        const own = try a.print("root_{s}", .{list});
+        try plain.testArchive(a, io, cache, try a.print("{s}-1", .{own}), try text(a, own));
+        for (gantry.manifests.zon_lists) |inner| {
+            const under = try a.print("{s}_{s}", .{ own, inner });
+            try plain.testArchive(a, io, cache, try a.print("{s}-1", .{under}), try a.print(".{{ .name = .{s}, .version = \"0.0.0\" }}\n", .{under}));
+        }
+    }
+    _ = try prune(c, try std.Io.Dir.path.join(a, &.{ root, "cache" }), &.{try std.Io.Dir.path.join(a, &.{ root, "package" })});
+    for (gantry.manifests.zon_lists) |list| {
+        try cache.access(io, try a.print("p/root_{s}-1.tar.gz", .{list}), .{});
+        for (gantry.manifests.zon_lists) |inner| {
+            const under = try a.print("p/root_{s}_{s}-1.tar.gz", .{ list, inner });
+            if (std.mem.eql(u8, inner, "dependencies")) try cache.access(io, under, .{}) else try std.testing.expectError(error.FileNotFound, cache.access(io, under, .{}));
+        }
+    }
 }
 
 test "a compile cache is bounded by age before its save, its configurations kept whatever theirs" {

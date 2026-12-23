@@ -20,11 +20,11 @@
 //! (conduit's pinned job 155522968217, aegis's remote).
 const std = @import("std");
 const aegis = @import("aegis");
+const gantry = @import("gantry");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
 const tries = @import("../held/tries.zig");
-const zon = @import("../zon.zig");
 
 /// How each remote is fetched: git's bound on a transfer, the run's on a tree that makes no
 /// progress (a connection that never completes, which git leaves to curl's 300 s), and the waits
@@ -43,7 +43,8 @@ pub const Patience = struct {
 /// ref it names, if any.
 pub const Pin = struct { name: []const u8, remote: []const u8, commit: []const u8, ref: ?[]const u8 = null };
 
-/// The git pins of the manifest's lists (`zon.lists`), read with Zig's parser: each entry whose
+/// The git pins of the manifest's lists (gantry's `manifests.zon_lists`, the overrides among
+/// them: a revision one names is built), read with Zig's parser: each entry whose
 /// `url` is a git URL naming a full commit.
 pub fn pins(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     var found: std.ArrayList(Pin) = .empty;
@@ -51,8 +52,8 @@ pub fn pins(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     return found.items;
 }
 
-/// Every git URL of the manifest's lists (`zon.lists`), its fragment in `commit` whether
-/// or not it names one (`#main` names a branch).
+/// Every git URL of the manifest's lists (gantry's `manifests.zon_lists`), its fragment in
+/// `commit` whether or not it names one (`#main` names a branch).
 fn gitDependencies(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     var tree = try std.zig.Ast.parse(a, text, .{ .mode = .zon });
     if (tree.errors.len != 0) return error.InvalidManifest;
@@ -62,7 +63,7 @@ fn gitDependencies(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
     const manifest = tree.fullStructInit(&buffer, root) orelse return error.InvalidManifest;
     for (manifest.ast.fields) |field| {
         const key = tree.tokenSlice(tree.firstToken(field) - 2);
-        for (zon.lists) |list| {
+        for (gantry.manifests.zon_lists) |list| {
             if (std.mem.eql(u8, key, list)) break;
         } else continue;
         var dependencies_buffer: [2]std.zig.Ast.Node.Index = undefined;
@@ -224,9 +225,12 @@ test "a manifest's git pins are read by dependency, each with its remote and its
         \\    .tools = .{
         \\        .preflight = .{ .url = "git+https://github.com/o/preflight#5c92696b4502200896531a098465ac54beb31015", .hash = "h" },
         \\    },
+        \\    .overrides = .{
+        \\        .aegis = .{ .url = "git+https://github.com/o/aegis#924b6b5cab6dbb19d9431c65ee3f41fbaa74d9af", .hash = "h" },
+        \\    },
         \\}
     );
-    try std.testing.expectEqual(@as(usize, 4), found.len);
+    try std.testing.expectEqual(@as(usize, 5), found.len);
     try std.testing.expectEqualStrings("strand", found[0].name);
     try std.testing.expectEqualStrings("https://github.com/o/strand", found[0].remote);
     try std.testing.expectEqualStrings("two-words", found[1].name);
@@ -234,6 +238,7 @@ test "a manifest's git pins are read by dependency, each with its remote and its
     try std.testing.expectEqualStrings("0db3ec9e655576bb046cf21d2be41d67afb04452", found[1].commit);
     try std.testing.expectEqualStrings("shakedown", found[2].name);
     try std.testing.expectEqualStrings("preflight", found[3].name);
+    try std.testing.expectEqualStrings("aegis", found[4].name);
 }
 
 test "a pin to a commit no branch or tag of its remote holds is refused by name, and one a branch holds passes" {

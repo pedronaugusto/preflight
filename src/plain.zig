@@ -41,7 +41,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, root: []const u8
     var pending: std.ArrayList(Manifest) = .empty;
     try pending.append(a, .{ .text = root, .by = name });
     while (pending.pop()) |manifest| {
-        const taken = try nested.takenIn(a, manifest.text, &.{"dependencies"});
+        const taken = try nested.takenIn(a, manifest.text);
         for (taken.paths) |dependency| {
             const directory = (try inside(a, manifest.directory, dependency.path)) orelse continue;
             if ((try walked.getOrPut(a, try a.print("{s}/{s}", .{ manifest.package orelse "", directory }))).found_existing) continue;

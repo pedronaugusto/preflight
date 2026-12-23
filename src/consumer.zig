@@ -285,7 +285,7 @@ const Runs = struct {
 fn hasLazy(package: *std.Build) bool {
     const text = configure.read(package, "build.zig.zon", 1024 * 1024) orelse return false;
     // One that does not parse is the run's to refuse, which reads it again.
-    const taken = nested.takenIn(package.allocator, text, &.{"dependencies"}) catch return true;
+    const taken = nested.takenIn(package.allocator, text) catch return true;
     for (taken.pins) |pin| if (pin.lazy) return true;
     return false;
 }
@@ -519,7 +519,7 @@ const Always = struct {
 /// depends on in turn. A lazy dependency of one of them is there where this build fetched it, for
 /// that package's own `build` may ask for it, but for one the package has as lazy itself.
 fn alwaysFetched(a: std.mem.Allocator, io: std.Io, root: []const u8, manifest_text: []const u8, places: []const Place) !Always {
-    const own = try nested.takenIn(a, manifest_text, &.{"dependencies"});
+    const own = try nested.takenIn(a, manifest_text);
     var packages: std.array_hash_map.String(void) = .empty;
     // The directories whose manifests are read: a package taken by path has no hash.
     var walked: std.array_hash_map.String(void) = .empty;
@@ -544,7 +544,7 @@ fn alwaysFetched(a: std.mem.Allocator, io: std.Io, root: []const u8, manifest_te
                 error.FileNotFound, error.NotDir => continue,
                 else => return err,
             };
-            try pending.append(a, .{ .directory = directory, .taken = try nested.takenIn(a, text, &.{"dependencies"}) });
+            try pending.append(a, .{ .directory = directory, .taken = try nested.takenIn(a, text) });
         }
     }
     var lazy: std.ArrayList(nested.Pin) = .empty;

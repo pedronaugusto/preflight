@@ -72,7 +72,7 @@ A field that is absent means the package does not say it; a reader never sees `n
   `.tools`, each in the order written. `development` is true for one of the last two, which a
   consumer never fetches. `version` is the version its package hash names; `url` is where it is
   fetched from, up to the `#`; `ref` is what follows the `#`, a commit. A path dependency has
-  `path` in their place.
+  `path` in their place. `.overrides` names no dependency and is not listed.
 - `systems`: each system the package runs on, `<arch>-<os>`, as `systems` in
   `ci/workflow.json` names them (every system preflight proves but x86_64-macos where it names
   none), with where the release's runs ran its suites: the hosted runner, or the kernel and

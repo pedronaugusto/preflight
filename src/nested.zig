@@ -207,8 +207,13 @@ fn pin(w: *std.Io.Writer, each: Pin) !void {
     try w.print("        .{f} = .{{\n            .url = \"{f}\",\n            .hash = \"{f}\",\n        }},\n", .{ std.zig.fmtId(each.name), std.zig.fmtString(each.url), std.zig.fmtString(each.hash) });
 }
 
+/// The lists a package is built from, in the order one shared with a nested build is looked for:
+/// gantry's (`manifests.zon_lists`) less `.overrides`, which says which copy of a package is built
+/// and declares none. Named here because a build script compiles without gantry.
+pub const pinning_lists = [_][]const u8{ "dependencies", "dev_dependencies", "tools" };
+
 /// The source and hash `root` (a `build.zig.zon`) pins `name` at, in any of
-/// its lists (`zon.lists`).
+/// `pinning_lists`.
 pub fn sharedPin(a: std.mem.Allocator, root: []const u8, name: []const u8) !Pin {
     const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
     const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
@@ -217,7 +222,7 @@ pub fn sharedPin(a: std.mem.Allocator, root: []const u8, name: []const u8) !Pin 
     if (zoir.hasCompileErrors()) return error.InvalidManifest;
     const top = std.zig.Zoir.Node.Index.root.get(&zoir);
     if (top != .struct_literal) return error.InvalidManifest;
-    const entry = for (zon.lists) |list| {
+    const entry = for (pinning_lists) |list| {
         const dependencies = field(&zoir, top, list) orelse continue;
         if (dependencies == .empty_literal) continue;
         if (dependencies != .struct_literal) return error.InvalidManifest;
@@ -230,18 +235,12 @@ pub fn sharedPin(a: std.mem.Allocator, root: []const u8, name: []const u8) !Pin 
     return .{ .name = name, .url = url.string_literal, .hash = hash.string_literal };
 }
 
-/// Every package `root` (a `build.zig.zon`) pins by source and hash, in the order of
-/// `zon.lists`. A package taken by path is no pin.
-pub fn pins(a: std.mem.Allocator, root: []const u8) ![]const Pin {
-    return (try takenIn(a, root, &zon.lists)).pins;
-}
-
-/// What a manifest's lists take: the packages pinned by source and hash, and those taken by path,
-/// each path as the manifest writes it.
+/// What a manifest's `.dependencies` take: the packages pinned by source and hash, and those taken
+/// by path, each path as the manifest writes it.
 pub const Taken = struct { pins: []const Pin, paths: []const PathDependency };
 
-/// What the lists named take, of `zon.lists`.
-pub fn takenIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8) !Taken {
+/// What the `.dependencies` of `root` (a `build.zig.zon`) take, in their order.
+pub fn takenIn(a: std.mem.Allocator, root: []const u8) !Taken {
     const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
     const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
     if (ast.errors.len != 0) return error.InvalidManifest;
@@ -251,24 +250,22 @@ pub fn takenIn(a: std.mem.Allocator, root: []const u8, lists: []const []const u8
     if (top != .struct_literal) return error.InvalidManifest;
     var found: std.ArrayList(Pin) = .empty;
     var paths: std.ArrayList(PathDependency) = .empty;
-    for (lists) |list| {
-        const dependencies = field(&zoir, top, list) orelse continue;
-        if (dependencies == .empty_literal) continue;
-        if (dependencies != .struct_literal) return error.InvalidManifest;
-        for (dependencies.struct_literal.names, 0..) |name, i| {
-            const entry = dependencies.struct_literal.vals.at(@intCast(i)).get(&zoir); // safe: i < names.len, which is vals.len, a u32
-            if (entry != .struct_literal) return error.InvalidManifest;
-            const url = field(&zoir, entry, "url") orelse {
-                const path = field(&zoir, entry, "path") orelse continue;
-                if (path != .string_literal) return error.InvalidManifest;
-                try paths.append(a, .{ .name = name.get(&zoir), .path = path.string_literal });
-                continue;
-            };
-            const hash = field(&zoir, entry, "hash") orelse continue;
-            if (url != .string_literal or hash != .string_literal) return error.InvalidManifest;
-            const lazy = if (field(&zoir, entry, "lazy")) |value| value == .true else false;
-            try found.append(a, .{ .name = name.get(&zoir), .url = url.string_literal, .hash = hash.string_literal, .lazy = lazy });
-        }
+    const dependencies = field(&zoir, top, "dependencies") orelse return .{ .pins = &.{}, .paths = &.{} };
+    if (dependencies == .empty_literal) return .{ .pins = &.{}, .paths = &.{} };
+    if (dependencies != .struct_literal) return error.InvalidManifest;
+    for (dependencies.struct_literal.names, 0..) |name, i| {
+        const entry = dependencies.struct_literal.vals.at(@intCast(i)).get(&zoir); // safe: i < names.len, which is vals.len, a u32
+        if (entry != .struct_literal) return error.InvalidManifest;
+        const url = field(&zoir, entry, "url") orelse {
+            const path = field(&zoir, entry, "path") orelse continue;
+            if (path != .string_literal) return error.InvalidManifest;
+            try paths.append(a, .{ .name = name.get(&zoir), .path = path.string_literal });
+            continue;
+        };
+        const hash = field(&zoir, entry, "hash") orelse continue;
+        if (url != .string_literal or hash != .string_literal) return error.InvalidManifest;
+        const lazy = if (field(&zoir, entry, "lazy")) |value| value == .true else false;
+        try found.append(a, .{ .name = name.get(&zoir), .url = url.string_literal, .hash = hash.string_literal, .lazy = lazy });
     }
     return .{ .pins = found.items, .paths = paths.items };
 }
@@ -370,27 +367,28 @@ test "a shared package the package does not pin by source is refused" {
     try std.testing.expectError(error.SharedPackageIsNotPinned, sharedPin(a, root_manifest, "local"));
 }
 
-test "the pins of a manifest are every list's packages by source, and none by path" {
+test "what a manifest takes is its dependencies, by source or by path, and none it is developed with" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const found = try pins(a, root_manifest);
-    try std.testing.expectEqual(@as(usize, 1), found.len);
-    try std.testing.expectEqualStrings("shakedown", found[0].name);
-    const developed = try pins(a, ".{ .dependencies = .{ .a = .{ .url = \"u\", .hash = \"h\" } }, .dev_dependencies = .{ .b = .{ .url = \"v\", .hash = \"i\" }, .c = .{ .path = \"c\" } }, .tools = .{ .d = .{ .url = \"w\", .hash = \"j\" }, .e = .{ .path = \"e\" } } }");
-    try std.testing.expectEqual(@as(usize, 3), developed.len);
-    try std.testing.expectEqualStrings("b", developed[1].name);
-    try std.testing.expectEqualStrings("i", developed[1].hash);
-    try std.testing.expectEqualStrings("d", developed[2].name);
-    try std.testing.expectEqualStrings("j", developed[2].hash);
-    try std.testing.expectEqual(@as(usize, 0), (try pins(a, ".{ .dependencies = .{} }")).len);
+    const found = try takenIn(a, ".{ .dependencies = .{ .a = .{ .url = \"u\", .hash = \"h\", .lazy = true }, .c = .{ .path = \"c\" } }, .dev_dependencies = .{ .b = .{ .url = \"v\", .hash = \"i\" } }, .tools = .{ .d = .{ .path = \"d\" } } }");
+    try std.testing.expectEqual(1, found.pins.len);
+    try std.testing.expectEqualStrings("a", found.pins[0].name);
+    try std.testing.expectEqualStrings("h", found.pins[0].hash);
+    try std.testing.expect(found.pins[0].lazy);
+    try std.testing.expectEqual(1, found.paths.len);
+    try std.testing.expectEqualStrings("c", found.paths[0].path);
+    for ([_][]const u8{ ".{ .dependencies = .{} }", ".{ .name = .p }" }) |none| {
+        const taken = try takenIn(a, none);
+        try std.testing.expectEqual(0, taken.pins.len + taken.paths.len);
+    }
 }
 
 test "a shared package pinned as a dev dependency or a tool is pinned as the package does" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    for (zon.development_lists) |list| {
+    for (pinning_lists[1..]) |list| {
         const developed = try a.print(".{{ .dependencies = .{{}}, .{s} = .{{ .shakedown = .{{ .url = \"git+https://example.invalid/shakedown#1\", .hash = \"shakedown-1\" }} }} }}", .{list});
         const shared = try sharedPin(a, developed, "shakedown");
         try std.testing.expectEqualStrings("git+https://example.invalid/shakedown#1", shared.url);

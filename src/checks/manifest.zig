@@ -97,13 +97,15 @@ pub fn coexist(c: *src.Context) ![]const []const u8 {
     return names;
 }
 
-/// Whether the manifest declares the package `wanted`, in any of its lists (`zon.lists`): what
-/// the build finds among its packages (`configure.declared`), read without configuring it. A
-/// directory with no manifest declares none.
+/// Whether the manifest declares the package `wanted`, in any of its lists (gantry's
+/// `manifests.zon_lists`): what the build finds among its packages (`configure.declared`), read
+/// without configuring it. An override declares none: it says which copy of a package is built.
+/// A directory with no manifest declares none.
 pub fn declares(c: *src.Context, wanted: []const u8) !bool {
     if (!try c.exists("build.zig.zon")) return false;
     const manifest = try parsed(c);
-    for (zon.lists) |group| {
+    for (gantry.manifests.zon_lists) |group| {
+        if (src.scopeOf(group) == .override) continue;
         const value = field(manifest, group) orelse continue;
         if (value != .struct_literal) continue;
         for (value.struct_literal.names) |each| if (std.mem.eql(u8, each.get(manifest.zoir), wanted)) return true;
@@ -111,7 +113,7 @@ pub fn declares(c: *src.Context, wanted: []const u8) !bool {
     return false;
 }
 
-test "a manifest declares a package among its dependencies, its dev dependencies or its tools" {
+test "a manifest declares a package among its dependencies, its dev dependencies or its tools, and by no override" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -119,9 +121,9 @@ test "a manifest declares a package among its dependencies, its dev dependencies
     defer tmp.cleanup();
     var c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };
     try std.testing.expect(!try declares(&c, "shakedown"));
-    for (zon.lists) |group| {
+    for (gantry.manifests.zon_lists) |group| {
         try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .name = .p, .{s} = .{{ .shakedown = .{{ .path = \"../shakedown\" }} }} }}", .{group}) });
-        try std.testing.expect(try declares(&c, "shakedown"));
+        try std.testing.expectEqual(!std.mem.eql(u8, group, "overrides"), try declares(&c, "shakedown"));
         try std.testing.expect(!try declares(&c, "shake"));
     }
     try tmp.dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .dependencies = .{} }" });
@@ -276,7 +278,8 @@ test "the manifest's .coexist names the packages that may meet in two revisions,
 /// Every other manifest in the repository (a fixture's, a conformance build's)
 /// pins each package the package's own manifest pins exactly as it does: a
 /// fixture that pins its own copy goes stale at the next re-pin, and tests a
-/// revision nothing ships. A package it does not share is its own business.
+/// revision nothing ships. A package it does not share is its own business, and so is an
+/// override, which says which copy is built where that manifest is the root.
 pub fn nested(c: *src.Context) !void {
     const own = try gantry.manifests.parse(c.a, "build.zig.zon", try c.read("build.zig.zon"));
     var dir = try c.directory().openDir(c.io, ".", .{ .iterate = true });
@@ -300,8 +303,9 @@ pub fn nested(c: *src.Context) !void {
 }
 
 /// The directories, relative to the package, of the other manifests that take the package
-/// itself by `.path` (a sample, a fixture built on it): the package is in their graph, so
-/// what they pin must follow what it pins, and bay refuses one whose pins are behind.
+/// itself by `.path` (a sample, a fixture built on it), an override among what takes it: the
+/// package is in their graph, so what they pin must follow what it pins, and bay refuses one
+/// whose pins are behind.
 pub fn builtOn(c: *src.Context) ![]const []const u8 {
     var found: std.ArrayList([]const u8) = .empty;
     var dir = try c.directory().openDir(c.io, ".", .{ .iterate = true });
@@ -336,13 +340,14 @@ pub fn builtOn(c: *src.Context) ![]const []const u8 {
 
 pub const Drift = struct { name: []const u8, ours: []const u8, theirs: []const u8 };
 
-/// The remote pins in `pins` that name a package `own` also pins remotely, at another revision.
+/// The remote pins in `pins` that name a package `own` also pins remotely, at another revision;
+/// an override of either pins nothing.
 pub fn drift(a: std.mem.Allocator, own: []const gantry.Dependency, pins: []const gantry.Dependency) ![]const Drift {
     var found: std.ArrayList(Drift) = .empty;
     for (pins) |pin| {
-        if (pin.origin != .remote) continue;
+        if (pin.origin != .remote or pin.scope() == .override) continue;
         for (own) |ours| {
-            if (ours.origin != .remote or !std.mem.eql(u8, ours.name, pin.name)) continue;
+            if (ours.origin != .remote or ours.scope() == .override or !std.mem.eql(u8, ours.name, pin.name)) continue;
             if (std.mem.eql(u8, ours.source, pin.source) and std.mem.eql(u8, ours.requirement, pin.requirement)) continue;
             try found.append(a, .{ .name = pin.name, .ours = ours.source, .theirs = pin.source });
         }
@@ -378,4 +383,58 @@ test "a nested manifest pins a shared package as the package does, and anything 
     try std.testing.expectEqual(@as(usize, 2), found.len);
     try std.testing.expectEqualStrings("core", found[0].name);
     try std.testing.expectEqualStrings("tools", found[1].name);
+}
+
+test "an override in the package's manifest or a nested one is no pin the two must share" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plain =
+        \\.{ .name = .pkg, .version = "0.0.0", .dependencies = .{
+        \\    .core = .{ .url = "git+https://example.com/core#1111111111111111111111111111111111111111", .hash = "core-0.1.0-AAAA" },
+        \\} }
+    ;
+    const overriding =
+        \\.{ .name = .pkg, .version = "0.0.0", .dependencies = .{
+        \\    .core = .{ .url = "git+https://example.com/core#1111111111111111111111111111111111111111", .hash = "core-0.1.0-AAAA" },
+        \\}, .overrides = .{
+        \\    .core = .{ .url = "git+https://example.com/core#2222222222222222222222222222222222222222", .hash = "core-0.2.0-BBBB" },
+        \\} }
+    ;
+    const pins = try gantry.manifests.parse(a, "build.zig.zon", plain);
+    const overridden = try gantry.manifests.parse(a, "build.zig.zon", overriding);
+    try std.testing.expectEqual(0, (try drift(a, pins, overridden)).len);
+    try std.testing.expectEqual(0, (try drift(a, overridden, pins)).len);
+}
+
+test "a nested manifest that takes the package by path is built on it, an override's path among them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir) };
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .pkg, .version = \"0.0.0\" }" });
+    for ([_][2][]const u8{
+        .{ "sample", ".{ .name = .sample, .dependencies = .{ .pkg = .{ .path = \"..\" } } }" },
+        .{ "overriding", ".{ .name = .overriding, .dependencies = .{ .user = .{ .path = \"user\" } }, .overrides = .{ .pkg = .{ .path = \"..\" } } }" },
+        .{ "apart", ".{ .name = .apart, .dependencies = .{ .user = .{ .path = \"user\" } } }" },
+    }) |each| {
+        try tmp.dir.createDirPath(io, each[0]);
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ each[0], "build.zig.zon" }), .data = each[1] });
+    }
+    const found = try builtOn(&c);
+    try std.testing.expectEqual(2, found.len);
+    for (found) |directory| try std.testing.expect(!std.mem.eql(u8, directory, "apart"));
+}
+
+test "a nested build shares a pin from every list of gantry's but the overrides, in gantry's order" {
+    const pinning = @import("../nested.zig").pinning_lists;
+    var at: usize = 0;
+    for (gantry.manifests.zon_lists) |list| {
+        if (src.scopeOf(list) == .override) continue;
+        try std.testing.expectEqualStrings(list, pinning[at]);
+        at += 1;
+    }
+    try std.testing.expectEqual(pinning.len, at);
 }

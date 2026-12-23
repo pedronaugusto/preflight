@@ -2,7 +2,6 @@ const std = @import("std");
 const jobs_given = @import("../jobs.zig");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
-const zon = @import("../zon.zig");
 const conduit = @import("conduit");
 const strand = @import("strand");
 const Io = std.Io;
@@ -153,8 +152,8 @@ pub const Context = struct {
         return beside;
     }
 
-    /// Whether the manifest here declares a list only bay reads (`zon.development_lists`), empty
-    /// or not. One that does not parse declares nothing: the command that needs it names its error.
+    /// Whether the manifest here declares a list only bay reads (any of gantry's
+    /// `manifests.zon_lists` but Zig's own `.dependencies`), empty or not. One that does not parse declares nothing: the command that needs it names its error.
     pub fn developedWithBay(c: Context) bool {
         const text = c.read("build.zig.zon") catch return false;
         const source = c.a.dupeSentinel(u8, text, 0) catch @panic("OOM");
@@ -164,7 +163,8 @@ pub const Context = struct {
         var buffer: [2]std.zig.Ast.Node.Index = undefined;
         const fields = (tree.fullStructInit(&buffer, tree.nodeData(.root).node) orelse return false).ast.fields;
         for (fields) |field| {
-            if (zon.development(tree.tokenSlice(tree.firstToken(field) - 2))) return true;
+            const declared = tree.tokenSlice(tree.firstToken(field) - 2);
+            for (gantry.manifests.zon_lists) |list| if (scopeOf(list) != .runtime and std.mem.eql(u8, list, declared)) return true;
         }
         return false;
     }
@@ -316,6 +316,14 @@ pub fn strings(a: std.mem.Allocator, v: Value) ![]const []const u8 {
 /// A module of the configured build: where its root file is, and which module
 /// each name its code imports leads to (an index into the same list).
 pub const BuildModule = gantry.zig_build.Module;
+
+/// What the packages of `list`, one of a manifest's (gantry's `manifests.zon_lists`), are to the
+/// package that names them: what it is built from, what it is developed with, or the root's word
+/// on which copy of a package is built.
+pub fn scopeOf(list: []const u8) gantry.Dependency.Scope {
+    const entry: gantry.Dependency = .{ .manifest = "build.zig.zon", .name = "", .group = list };
+    return entry.scope();
+}
 
 /// Test files by name, wherever they sit.
 pub const test_files = [_][]const u8{ "*_test.zig", "test_*.zig", "tests.zig" };
@@ -616,6 +624,7 @@ test "a manifest that does not parse declares no bay, and one that does declares
         .{ ".{ .name = .x, .dependencies = .{} }\n", false },
         .{ ".{ .name = .x, .dev_dependencies = .{} }\n", true },
         .{ ".{ .name = .x, .tools = .{} }\n", true },
+        .{ ".{ .name = .x, .overrides = .{} }\n", true },
     }) |case| {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = case[0] });
         try std.testing.expectEqual(case[1], c.developedWithBay());

@@ -513,6 +513,12 @@ test "fix puts a source's new bytes in place of the file whole, and leaves one t
     try std.testing.expect(std.mem.find(u8, held.written(), "fix: src/root.zig: it changed since it was read") != null);
 }
 
+test "the step a build compiles its roots by, and where it installs them, are the ones glint's programs read" {
+    const roots = @import("../compiled.zig");
+    try std.testing.expectEqualStrings(glint.Compiled.step_name, roots.step_name);
+    try std.testing.expectEqualStrings(glint.Compiled.directory, roots.directory);
+}
+
 test "a clean repository passes and one finding of the policy's gate fails it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

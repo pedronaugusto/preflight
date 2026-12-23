@@ -872,6 +872,24 @@ test "the compiled roots reach the package's own module as it is: a module an im
     _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
 }
 
+test "the compiled roots join the step a build gives glint its own roots by, none in another's place" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const alone = try compiledRoots(a, tmp.dir);
+    // As glint's `addCompiledRoots` leaves the step: its first root, numbered 0.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\    const own = b.step("compiled-roots", "The package's own roots");
+        \\    own.dependOn(&b.addInstallFileWithDir(b.addWriteFiles().add("own.o", "own"), .{ .custom = "compiled-roots" }, "0-own.o").step);
+        \\
+    );
+    try std.testing.expectEqual(alone + 1, try compiledRoots(a, tmp.dir));
+}
+
 test "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -921,7 +939,7 @@ test "the compiled API roots never share a compile between two modules of one wr
     _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
 }
 
-/// How many objects the fixture's `preflight-compiled-roots` step installs, configured for
+/// How many objects the fixture's `compiled-roots` step installs, configured for
 /// x86_64 Linux as the lint configures it.
 fn compiledRoots(a: std.mem.Allocator, dir: std.Io.Dir) !usize {
     return compiledRootsWith(a, dir, &.{});
@@ -932,7 +950,7 @@ fn compiledRootsWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []c
     const io = std.testing.io;
     const prefix = try dir.realPathFileAlloc(io, ".", a);
     const installed = try std.Io.Dir.path.join(a, &.{ prefix, "roots" });
-    const argv = try std.mem.concat(a, []const u8, &.{ &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux" }, options, &.{ "--prefix", installed } });
+    const argv = try std.mem.concat(a, []const u8, &.{ &.{ "compiled-roots", "-Dtarget=x86_64-linux" }, options, &.{ "--prefix", installed } });
     const built = try buildFixture(a, dir, argv);
     if (built.term != .exited or built.term.exited != 0) std.log.err("the compiled roots did not build; it printed:\n{s}", .{built.stderr});
     try std.testing.expect(built.term == .exited and built.term.exited == 0);
@@ -955,7 +973,7 @@ test "a prebuilt preflight lists what the API roots leave unnamed in a cached ru
     try fixture(a, tmp.dir);
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
     const given: []const []const u8 = if (held_checks == null) &.{try a.print("-Dci-checks={s}", .{program})} else &.{};
-    const argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "preflight-compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots", "--summary", "all" }, given }));
+    const argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots", "--summary", "all" }, given }));
     const job: seam.Command = .{ .argv = argv, .cwd = .{ .dir = tmp.dir } };
     // A declaration no other fixture has, so this fixture's listings are its own: one build's
     // API roots list the same files more than once, and each listing with side effects removed

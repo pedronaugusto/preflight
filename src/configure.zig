@@ -156,6 +156,14 @@ pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Buil
     return &detached.step;
 }
 
+/// As `claim`, for a step whose work another helper of the same build may add to: the one the
+/// build has already, under the name both give it.
+pub fn share(b: *std.Build, name: []const u8, description: []const u8) *std.Build.Step {
+    const top = b.top_level_steps.get(name) orelse return claim(b, name, description);
+    claimed.append(b.allocator, name) catch @panic("OOM");
+    return &top.step;
+}
+
 /// Fails each of `steps` naming every option `package`'s build passes a dependency that it
 /// does not declare. Zig 0.17 only logs one
 /// ("invalid option", with a stack trace), and only on a configuration it does not take from

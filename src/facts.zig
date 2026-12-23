@@ -580,7 +580,7 @@ pub const TestRoots = struct { run: []const []const u8, unrun: []const Unrun };
 pub const Unrun = struct { root: []const u8, artifacts: []const []const u8 };
 
 /// The test roots the run steps `steps` run, and those compiled where none runs them. A compile
-/// the step `unowed` reaches owes no run: glint's compiled roots (`preflight-compiled-roots`),
+/// the step `unowed` reaches owes no run: glint's compiled roots (`compiled-roots`),
 /// objects that are read and never run, the generated API root among them.
 pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []const u8, unowed: []const u8) !TestRoots {
     const c = &snapshot.config;

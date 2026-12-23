@@ -118,6 +118,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" },
     .{ .part = 6, .name = "the compiled API roots share a compile where their files are apart: programs that each make their own copy of a module compile it once" },
     .{ .part = 1, .name = "the compiled roots reach the package's own module as it is: a module an import reaches back, with a flag of its own, is never made again over its file" },
+    .{ .part = 6, .name = "the compiled roots join the step a build gives glint its own roots by, none in another's place" },
     .{ .part = 6, .name = "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" },
     .{ .part = 6, .name = "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile" },
     .{ .part = 2, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" },

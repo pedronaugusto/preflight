@@ -503,7 +503,7 @@ pub const Poisoned = struct {
     import: []const []const u8 = &.{},
     roots: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "The declarations whose value is a bare @compileError in the modules rooted at each ROOT, which the generated API root (preflight-compiled-roots) leaves unnamed",
+        .about = "The declarations whose value is a bare @compileError in the modules rooted at each ROOT, which the generated API root (compiled-roots) leaves unnamed",
         .options = .{
             .out = .{ .value_name = "FILE", .hint = .file, .help = "Where their names are written, a Zig file the API root imports" },
             .depfile = .{ .value_name = "FILE", .hint = .file, .help = "Where the files read are written, a Makefile rule the build's cache reads" },

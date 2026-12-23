@@ -1,7 +1,7 @@
 //! The package's compiled roots, what glint's lint takes its types from (glint 0.9: a type is
 //! the compiler's, read from the DWARF a compilation wrote, or unknown, and a function no
 //! compiled root holds is not reached, its ban sites counted and never decided). The lint runs
-//! the build's `preflight-compiled-roots` step configured for x86_64 Linux
+//! the build's `compiled-roots` step configured for x86_64 Linux
 //! (`-Dtarget=x86_64-linux`), the target glint reads, so the package picks its modules for that
 //! target itself (warp's AVX2 kernels are a module its build adds for x86_64 only), the same on
 //! every host. Each test the gate runs is compiled again as an object by Zig's self-hosted
@@ -47,22 +47,25 @@ const configure = @import("configure.zig");
 const package_listing = @import("package_listing.zig");
 const Tool = @import("tool.zig").Tool;
 
-/// The step the lint runs, configured for x86_64 Linux, to build the roots.
-pub const step_name = "preflight-compiled-roots";
+/// The step the lint runs, configured for x86_64 Linux, to build the roots: glint's own name for
+/// it (`glint.Compiled.step_name`), so the roots a build gives glint's `addCompiledRoots` and
+/// these are one step's. Written here, as a build that takes preflight's program built
+/// (`-Dci-checks`) fetches no glint.
+pub const step_name = "compiled-roots";
 
-/// Where under the install prefix the roots are, each `<name>.o`.
+/// Where under the install prefix the roots are, each `<n>-<name>.o` (`glint.Compiled.directory`).
 pub const directory = "compiled-roots";
 
 /// The option the lint configures the roots with: the API roots share compiles.
 pub const together_option = "ci-roots-together";
 
-/// Declares `preflight-compiled-roots` on `b`: each compiled root of `tests`, of the modules
+/// Declares `compiled-roots` on `b`: each compiled root of `tests`, of the modules
 /// `package` exports, of `package`'s own artifacts and of the build scripts, installed as
-/// `compiled-roots/<name>.o`. `tool`, preflight's program, lists the declarations each API root
+/// `compiled-roots/<n>-<name>.o`, beside those the step has already. `tool`, preflight's program, lists the declarations each API root
 /// leaves unnamed (`poisoned`).
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, together: bool) void {
-    const step = configure.claim(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
-    var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = together };
+    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
+    var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = together, .count = step.dependencies.items.len };
     roots.collect(tests);
     for (b.top_level_steps.values()) |top| roots.artifacts(package, &top.step);
     roots.api(package);
@@ -127,6 +130,7 @@ const Roots = struct {
     together: bool,
     /// The target of the first root, which the API root is built for: the configured one.
     target: ?std.Build.ResolvedTarget = null,
+    /// The next root's number, past the dependencies the step had: no root takes another's file.
     count: usize = 0,
     visited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     /// Each test root compiled: another test alike to one compiles nothing more.

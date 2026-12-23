@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const ensign = @import("ensign");
 const strand = @import("strand");
 const aegis = @import("aegis");
+const glint = @import("glint");
 const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
@@ -569,11 +570,11 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 }
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
-/// them (src/compiled.zig's `step_name` and `directory`).
-const compiled_roots = .{ .step = "preflight-compiled-roots", .directory = "compiled-roots", .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out" };
+/// them, as glint names both (src/compiled.zig declares it).
+const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out" };
 
 /// The package's compiled roots, what glint takes its types from: the build's
-/// `preflight-compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
+/// `compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
 /// package picks its modules for that target itself and every host decides what CI decides,
 /// and with its tools for that target where it builds them for `toolTarget`
 /// (`-Dci-roots-target`). A tool built for the host is a root only where the host is x86_64

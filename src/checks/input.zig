@@ -59,6 +59,9 @@ pub const Limit = enum {
     /// A file of the package's site (`pages.zig`): an autodoc's sources archive, its docs'
     /// archive whole.
     site,
+    /// A manifest of Zig's cache (`caches.zig`): a record per file a compile read, a few
+    /// thousand for the largest.
+    manifest,
     /// One test process's times, a line per test (`times.zig`): relic's largest binary
     /// holds a few thousand tests, a couple of hundred bytes each.
     timings,
@@ -67,7 +70,7 @@ pub const Limit = enum {
         return .fromRaw(switch (limit) {
             .record, .settings => 1024 * 1024,
             .program => 512 * 1024 * 1024,
-            .coverage, .timings => 64 * 1024 * 1024,
+            .coverage, .manifest, .timings => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,
         });
     }

@@ -7,6 +7,7 @@ const aegis = @import("aegis");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const plain = @import("../plain.zig");
+const Cache = std.Build.Cache;
 
 /// What a prune of the package store did: the packages the dependency tree names, and the
 /// entries it took out.
@@ -117,14 +118,18 @@ pub const Bounded = struct { made: bool, bytes: aegis.units.Bytes(u64) };
 
 /// The package's compile cache `cache` bounded before its save: each entry of o, h and z made
 /// before `now` less `compiled_age` goes (the save keeps each entry's time, so a restored one is
-/// as old as the run that made it, and one still in use is compiled again once). The
-/// configurations (c) stay whatever their age: a run that uses one rewrites its manifest (h)
-/// and only reads it, so one pruned by its own age is one a kept manifest still names, which
-/// Zig reads and fails on.
+/// as old as the run that made it, and one still in use is compiled again once). An output (o)
+/// stays as long as a manifest (h) that names it: Zig takes a manifest that holds for its output's
+/// being there, and fails on one that is gone, and a run may write a manifest again over an output
+/// whose directory keeps its first time. The configurations (c) stay whatever their age: a run
+/// that uses one rewrites its manifest and only reads it, so one pruned by its own age is one a
+/// kept manifest still names.
 pub fn bound(c: src.Context, cache: []const u8, now: std.Io.Timestamp) !Bounded {
     const cwd = std.Io.Dir.cwd();
     const oldest = now.subDuration(compiled_age.toIoDuration());
-    for ([_][]const u8{ "o", "h", "z" }) |part| {
+    // The outputs the kept manifests name, by their directories' names.
+    var held: std.array_hash_map.Auto(Cache.HexDigest, void) = .empty;
+    for ([_][]const u8{ "h", "z", "o" }) |part| {
         var dir = cwd.openDir(c.io, try std.Io.Dir.path.join(c.a, &.{ cache, part }), .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => continue,
             else => return err,
@@ -134,7 +139,14 @@ pub fn bound(c: src.Context, cache: []const u8, now: std.Io.Timestamp) !Bounded 
         var listing = dir.iterate();
         while (try listing.next(c.io)) |entry| {
             const stat = try dir.statFile(c.io, entry.name, .{ .follow_symlinks = false });
-            if (stat.mtime.compare(.lt, oldest)) try stale.append(c.a, try c.a.dupe(u8, entry.name));
+            if (stat.mtime.compare(.lt, oldest)) {
+                if (entry.name.len == Cache.hex_digest_len and part[0] == 'o' and held.contains(entry.name[0..Cache.hex_digest_len].*)) continue;
+                try stale.append(c.a, try c.a.dupe(u8, entry.name));
+            } else if (part[0] == 'h' and entry.kind == .file) {
+                const manifest = try seam.file(c.io, dir, entry.name, c.a, .manifest);
+                defer c.a.free(manifest);
+                if (outputOf(entry.name, manifest)) |output| try held.put(c.a, output, {});
+            }
         }
         for (stale.items) |name| try dir.deleteTree(c.io, name);
     }
@@ -142,6 +154,30 @@ pub fn bound(c: src.Context, cache: []const u8, now: std.Io.Timestamp) !Bounded 
     var bytes: u64 = 0;
     for (compiled_parts) |part| bytes +|= try size(c, try std.Io.Dir.path.join(c.a, &.{ cache, part }));
     return .{ .made = true, .bytes = .fromRaw(bytes) };
+}
+
+/// The directory of `o` that the manifest `name` of `h` stands for, as Zig 0.17 names it: the hash
+/// of the manifest's own name, which is its inputs', and of each file it lists. Null for a file
+/// that is no manifest of Zig's.
+fn outputOf(name: []const u8, manifest: []const u8) ?Cache.HexDigest {
+    const File = Cache.Manifest.File;
+    if (name.len != Cache.hex_digest_len) return null;
+    var inputs: Cache.BinDigest = undefined;
+    _ = std.fmt.hexToBytes(&inputs, name) catch return null;
+    var hasher = Cache.hasher_init;
+    hasher.update(&inputs);
+    // A zero byte ends the records.
+    var at: usize = 0;
+    while (at + 1 < manifest.len) {
+        const offset: File.Offset = @fromBackingInt(std.math.cast(u32, at) orelse return null);
+        const file = offset.getFallibleConst(manifest) catch return null;
+        const path = offset.pathFallible(manifest) catch return null;
+        hasher.update(&file.digest);
+        at += File.sizeOf(path.len);
+    }
+    var output: Cache.BinDigest = undefined;
+    hasher.final(&output);
+    return Cache.binToHex(output);
 }
 
 /// The bytes of every file under `path`; none where there is nothing.
@@ -302,4 +338,58 @@ test "a compile cache is bounded by age before its save, its configurations kept
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/o/made", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/h/made.txt", .{}));
     try std.testing.expectEqual(@as(usize, 0), try entries(c, cache));
+}
+
+test "an output older than the age stays while a manifest that names it does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const c: src.Context = .{ .a = a, .io = io };
+    try tmp.dir.createDirPath(io, "cache/o");
+    try tmp.dir.writeFile(io, .{ .sub_path = "input.zig", .data = "pub const a = 1;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "found.zig", .data = "pub const b = 2;\n" });
+    // A manifest as Zig itself writes one, of a file it is given and one it finds on its way.
+    var zig: Cache = .{ .gpa = a, .io = io, .manifest_dir = try tmp.dir.createDirPathOpen(io, "cache/h", .{}), .cwd = root };
+    defer zig.manifest_dir.close(io);
+    zig.addPrefix(.{ .path = root, .handle = tmp.dir });
+    var manifest = zig.obtain();
+    var closed = false;
+    defer if (!closed) manifest.deinit();
+    manifest.hash.addBytes("a generator");
+    _ = try manifest.addInputPath(.{ .root_dir = zig.prefixes()[0], .sub_path = "input.zig" }, .{});
+    var diagnostic: Cache.Manifest.CheckDiagnostic = undefined;
+    try std.testing.expect(try manifest.check(&diagnostic, .none) != .hit);
+    try manifest.addDiscoveredPath(.{ .discovered_path = .{ .unresolved = .{ .root_dir = zig.prefixes()[0], .sub_path = "found.zig" } } });
+    const output = manifest.missDigestHex();
+    try manifest.finalize();
+    manifest.deinit();
+    closed = true;
+    const named = try a.print("cache/o/{s}", .{&output});
+    for ([_][]const u8{ named, "cache/o/00000000000000000000000000000000" }) |path| {
+        try tmp.dir.createDirPath(io, path);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/out", .{path}), .data = "1" });
+    }
+    // The manifest was written again a while after the outputs: `bound` runs past their age.
+    const aged = std.Io.Timestamp.now(io, .real).addDuration(compiled_age.toIoDuration());
+    var name: ?[]const u8 = null;
+    {
+        var dir = try tmp.dir.openDir(io, "cache/h", .{ .iterate = true });
+        defer dir.close(io);
+        var listing = dir.iterate();
+        while (try listing.next(io)) |entry| if (entry.name.len == Cache.hex_digest_len) {
+            name = try a.dupe(u8, entry.name);
+        };
+        const again = try dir.openFile(io, name.?, .{ .mode = .read_write });
+        defer again.close(io);
+        try again.setTimestamps(io, .{ .modify_timestamp = .{ .new = aged } });
+    }
+    const minute = aegis.units.Duration(.minute, u32).fromRaw(1).toIoDuration();
+    _ = try bound(c, try std.Io.Dir.path.join(a, &.{ root, "cache" }), aged.addDuration(minute));
+    try tmp.dir.access(io, try a.print("cache/h/{s}", .{name.?}), .{});
+    try tmp.dir.access(io, try a.print("{s}/out", .{named}), .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache/o/00000000000000000000000000000000", .{}));
 }

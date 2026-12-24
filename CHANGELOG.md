@@ -55,6 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The gate and the lint read the action at the repository's top, which a workflow uses as `./`: a `uses:` in it that names no commit passed unseen, and so did a `./` where no action is.
 - `preflight cache --cap` takes bytes, as its help said: it read its value as KiB, so a cap of 1 GiB given in bytes was 1 TiB and pruned nothing. The default stays 1 GiB.
 - A build given `--release=fast` or `--release=small` passes the lint, as one given `-Doptimize` does: the lint said no mode was chosen.
+- A compile cache is saved with each output its manifests name: one older than 14 days went from under a manifest written since, and each later job that restored the cache failed on the missing file.
 
 ## [0.24.0] - 2026-12-24
 

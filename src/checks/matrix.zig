@@ -3379,6 +3379,11 @@ fn stepName(job: Job, place: usize) []const u8 {
     return folded.name orelse folded.step;
 }
 
+/// How many steps `job` runs: its own, at place 0, and those folded after it.
+pub fn stepCount(job: Job) usize {
+    return 1 + if (job.then) |folded| folded.len else 0;
+}
+
 /// The name the lock gives the seconds of the step at `place` of `job` by (`steps_key`), in a
 /// release that deals links; null for a step they are not dealt by. An options job's own step is
 /// sized by its values (`options_seconds`).
@@ -3476,7 +3481,7 @@ fn dealLinks(a: std.mem.Allocator, inputs: Inputs, jobs: *std.ArrayList(Job)) !v
         try names.append(a, each.link.name.?);
         if (each.suite) |suite| try names.append(a, suite.name.?);
     }
-    for (jobs.items) |job| for (0..1 + (job.then orelse &.{}).len) |place| {
+    for (jobs.items) |job| for (0..stepCount(job)) |place| {
         if (measuredStep(job, place)) |name| try names.append(a, name);
     };
     const weights: StepWeights = .init(measured, names.items);
@@ -3528,7 +3533,7 @@ fn fitsItsSteps(a: std.mem.Allocator, lock: Lock, job: Job, known: u64) !void {
     const budget = legsBudget(lock, .release);
     if (known <= budget) return;
     var steps: std.ArrayList([]const u8) = .empty;
-    for (0..1 + (job.then orelse &.{}).len) |place| {
+    for (0..stepCount(job)) |place| {
         const name = measuredStep(job, place) orelse {
             try steps.append(a, "its option values");
             continue;
@@ -5764,7 +5769,7 @@ test "a suite's suite_args reach that suite alone, its compile and what replays 
         var compiled: usize = 0;
         var replayed: usize = 0;
         for (try plan(a, named, tier)) |job| {
-            for (0..1 + (job.then orelse &.{}).len) |place| {
+            for (0..stepCount(job)) |place| {
                 const args = if (place == 0) job.args else job.then.?[place - 1].args;
                 if (std.mem.find(u8, args, "-Dlarge-objects=true") == null) continue;
                 // One suite's, ReleaseSafe's on Linux, its values in the place of the others'.
@@ -5988,7 +5993,7 @@ test "each declared target is linked in the release tier exactly once, by a suit
 /// The names of the steps of the release's job `name`, its own first, by `measuredStep`.
 fn stepsOf(a: std.mem.Allocator, jobs: []const Job, name: []const u8) ![]const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    for (jobs) |job| if (std.mem.eql(u8, job.name, name)) for (0..1 + (job.then orelse &.{}).len) |place| try names.append(a, measuredStep(job, place) orelse "options");
+    for (jobs) |job| if (std.mem.eql(u8, job.name, name)) for (0..stepCount(job)) |place| try names.append(a, measuredStep(job, place) orelse "options");
     return std.mem.join(a, ", ", names.items);
 }
 

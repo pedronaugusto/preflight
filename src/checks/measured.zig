@@ -791,7 +791,7 @@ test "the steps the release's links are dealt by are sized by name, at the least
     for (plans[0].jobs) |job| {
         // The snippets' cache came cold, the source checks' from the default branch.
         const cache: []const u8 = if (std.mem.eql(u8, job.name, "documented snippets")) "cold" else "warm";
-        const steps = try a.alloc(times.Ran, 1 + (job.then orelse &.{}).len);
+        const steps = try a.alloc(times.Ran, matrix.stepCount(job));
         for (steps, 0..) |*step, place| step.* = .{ .suite = place, .step = if (place == 0) job.step else job.then.?[place - 1].step, .args = "", .seconds = @floatFromInt(100 + 10 * place), .passed = true, .cache = cache };
         try artifacts.append(a, .{ .tier = .release, .key = job.cache_key, .steps = steps, .tests = &.{} });
     }

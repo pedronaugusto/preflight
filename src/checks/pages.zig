@@ -39,7 +39,8 @@ pub const coverage_artifact = "preflight-coverage";
 /// site's data is the release's (`release_data`).
 const Shown = struct {
     name: []const u8,
-    version: []const u8,
+    /// The version of a release's run; null in a nightly's, whose commit no version names yet.
+    version: ?[]const u8,
     /// The commit the run published from.
     commit: []const u8,
     /// The docs' directory under the site, and each module documented there, by name (its
@@ -49,7 +50,8 @@ const Shown = struct {
     /// The coverage report's directory and its totals; null before any nightly reported.
     coverage: ?Coverage,
 
-    pub const Docs = struct { path: []const u8, modules: []const []const u8 };
+    /// `version`: the release's whose docs they are, as its `site.json` says; null without one.
+    pub const Docs = struct { path: []const u8, modules: []const []const u8, version: ?[]const u8 = null };
     pub const Coverage = struct { path: []const u8, lines: coverage.Tally, branches: coverage.Tally };
 };
 
@@ -251,7 +253,8 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     try cwd.deleteTree(c.io, out);
     var site_dir = try cwd.createDirPathOpen(c.io, out, .{});
     defer site_dir.close(c.io);
-    var site: Shown = .{ .name = try manifest.name(c), .version = try manifest.version(c), .commit = commit, .docs = null, .coverage = null };
+    const version = try manifest.version(c);
+    var site: Shown = .{ .name = try manifest.name(c), .version = if (tier == .release) version else null, .commit = commit, .docs = null, .coverage = null };
     // The docs: the tree a release's run built, else the latest release's archive.
     if (try exists(c, given, docs_tree)) {
         var tree = try given.openDir(c.io, docs_tree, .{ .iterate = true });
@@ -269,7 +272,7 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
         var entries = docs.iterate();
         while (try entries.next(c.io)) |entry| if (entry.kind == .directory) try modules.append(a, try a.dupe(u8, entry.name));
         std.mem.sort([]const u8, modules.items, {}, lessThan);
-        site.docs = .{ .path = "docs/", .modules = modules.items };
+        site.docs = .{ .path = "docs/", .modules = modules.items, .version = try docsVersion(c, given) };
     }
     // The coverage: the summary the nightly's job wrote, as its report.
     if (try exists(c, given, coverage_summary)) {
@@ -308,8 +311,19 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     if (site.coverage != null and !try publishData(c, given, site_dir, release_data.coverage_file)) return false;
     try site_dir.writeFile(c.io, .{ .sub_path = "index.html", .data = try siteIndex(a, site) });
     const docs_said = if (site.docs != null) "published" else if (try exists(c, given, no_docs)) "none (it exports no module)" else "none yet";
-    c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, site.version, docs_said, if (site.coverage != null) "published" else "none yet" });
+    c.report("pages: {s} {s}: docs {s}, coverage {s}\n", .{ site.name, version, docs_said, if (site.coverage != null) "published" else "none yet" });
     return true;
+}
+
+/// The version of the release `given`'s docs are, as its `site.json` says; null where it holds none,
+/// or one `publishData` refuses.
+fn docsVersion(c: *src.Context, given: std.Io.Dir) !?[]const u8 {
+    if (!try exists(c, given, release_data.site_file)) return null;
+    const described = release_data.parseSite(c.a, try seam.file(c.io, given, release_data.site_file, c.a, .site)) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return null,
+    };
+    return described.version;
 }
 
 /// Whether the run deploys the site to `repository`'s Pages, as GitHub answers its Pages site: one once its owner
@@ -505,9 +519,16 @@ fn siteIndex(a: std.mem.Allocator, site: Shown) ![]u8 {
     try head(w, site.name);
     try w.writeAll("<h1>");
     try escaped(w, site.name);
-    try w.writeAll(" ");
-    try escaped(w, site.version);
-    try w.writeAll("</h1><h2>API docs</h2>");
+    if (site.version) |version| {
+        try w.writeAll(" ");
+        try escaped(w, version);
+    }
+    try w.writeAll("</h1><h2>API docs");
+    if (site.docs) |docs| if (docs.version) |version| {
+        try w.writeAll(" of ");
+        try escaped(w, version);
+    };
+    try w.writeAll("</h2>");
     if (site.docs) |docs| {
         try w.writeAll("<ul>");
         for (docs.modules) |module| {
@@ -802,6 +823,36 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
         try std.testing.expect(std.mem.find(u8, held.written(), case.said) != null);
         try std.testing.expectEqual(case.asked, std.mem.count(u8, try seam.file(io, tmp.dir, "bin/gh.asked", a, .record), "\n"));
         if (!case.made) try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site", .{}));
+    }
+}
+
+test "a nightly's site names the release its docs are, not the version its commit is yet to be" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const zon = ".{{ .name = .warp, .version = \"{s}\", .fingerprint = 0x1, .paths = .{{\"\"}} }}\n";
+    try tmp.dir.createDirPath(io, "package");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try a.print(zon, .{"0.4.0"}) });
+    try tmp.dir.createDirPath(io, "in/" ++ docs_tree ++ "/warp");
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ docs_tree ++ "/warp/index.html", .data = "<html>" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ coverage_summary, .data = "preflight coverage 1\nF src/a.zig\nL 4 1\n" });
+    // The last release's.
+    const described = try release_data.writeSite(a, try release_data.site(a, try a.print(zon, .{"0.3.0"}), .{ .object = &.{} }, null, &.{"warp"}, &.{}, .{ .server = "https://github.com", .repository = "o/warp", .commit = "abc" }));
+    try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ release_data.site_file, .data = described });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    for ([_]struct { Tier, []const u8 }{ .{ .nightly, "<h1>warp</h1>" }, .{ .release, "<h1>warp 0.4.0</h1>" } }) |case| {
+        var held: std.Io.Writer.Allocating = .init(a);
+        var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .held = &held };
+        errdefer std.debug.print("{s}\n", .{held.written()});
+        try std.testing.expect(try assemble(&c, case[0], try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), null, "abc", &.{}));
+        const index = try seam.file(io, tmp.dir, "site/index.html", a, .site);
+        try std.testing.expect(std.mem.find(u8, index, case[1]) != null);
+        try std.testing.expect(std.mem.find(u8, index, "<h2>API docs of 0.3.0</h2>") != null);
     }
 }
 

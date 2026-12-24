@@ -607,7 +607,8 @@ branch, each through `gh` and the run's token, as a nightly does whose own
 summary did not reach the job. A part GitHub does not answer for (a 5xx, a rate limit) is asked for
 three times, then fails the job, and the site published before it stays; a site holds what there is (docs
 alone before any nightly, coverage alone before any release or for a package with no module;
-none, said and not failed, for such a package before any nightly). The site is `index.html`,
+none, said and not failed, for such a package before any nightly, or in a nightly that runs no
+coverage before a release carries docs). Its page names the release its docs are. The site is `index.html`,
 `docs/<module>/`, `coverage/` (the report, and its `coverage.txt`), and at its root the release's
 own data: the `site.json` its docs came with and the nightly's `coverage.json`, each the file the
 Release attaches (below), so a package is described one way wherever it is read. A file that is

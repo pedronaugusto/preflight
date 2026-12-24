@@ -673,9 +673,9 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     const store = "${{ env.PREFLIGHT_CACHE_ROOT || format('{0}/.zig-cache', matrix.directory || inputs.working-directory) }}/preflight-fuzz/*/";
     try contains(gate, "      - name: Restore the fuzz corpora\n        if: matrix.step == 'ci-fuzz' && matrix.operation != 'compile' && ");
     // The corpora come back before the gate and are saved after it, whatever it found.
-    const restore = std.mem.find(u8, gate, "uses: actions/cache/restore@").?;
+    const restore = std.mem.find(u8, gate, "- name: Restore the fuzz corpora\n").?;
     const run = std.mem.find(u8, gate, "run: preflight run").?;
-    const save = std.mem.find(u8, gate, "uses: actions/cache/save@").?;
+    const save = std.mem.find(u8, gate, "- name: Save the fuzz corpora\n").?;
     try std.testing.expect(restore < run and run < save);
     try contains(gate, try a.print("path: {s}cache/f\n", .{store}));
     try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'\n");
@@ -868,15 +868,18 @@ test "only a run on main saves a cache: every save in the shared workflow and th
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // The held git, the caches in the gate and the master job, and the fuzz corpora; Zig's Maker.
+    // The test machine's packages, the held git and the caches in the gate and the master job, and
+    // the fuzz corpora; Zig's Maker.
     const sources = [_]struct { path: []const u8, indent: []const u8, saves: usize }{
-        .{ .path = ".github/workflows/zig.yml", .indent = "      ", .saves = 5 },
+        .{ .path = ".github/workflows/zig.yml", .indent = "      ", .saves = 6 },
         .{ .path = ".github/actions/maker/action.yml", .indent = "    ", .saves = 1 },
     };
     for (sources) |source| {
         const text = try read(a, source.path);
         const name = try a.print("{s}- name: ", .{source.indent});
-        const condition = try a.print("{s}  if: always() && {s} && ", .{ source.indent, on_main });
+        // Whatever the gate's outcome, or, of the machine's packages, once the machine is ready.
+        const always = try a.print("{s}  if: always() && {s} && ", .{ source.indent, on_main });
+        const passing = try a.print("{s}  if: {s} && ", .{ source.indent, on_main });
         var saves: usize = 0;
         var at: usize = 0;
         while (std.mem.findPos(u8, text, at, name)) |start| {
@@ -886,7 +889,7 @@ test "only a run on main saves a cache: every save in the shared workflow and th
             const saving = std.mem.find(u8, step, "uses: actions/cache/save@") != null or std.mem.find(u8, step, "uses: ./.preflight/.github/actions/save\n") != null;
             if (!saving) continue;
             saves += 1;
-            try contains(step, condition);
+            if (std.mem.find(u8, step, passing) == null) try contains(step, always);
         }
         try std.testing.expectEqual(source.saves, saves);
     }

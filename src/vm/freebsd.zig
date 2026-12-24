@@ -562,6 +562,6 @@ test "a FreeBSD signal ends the host by Linux's number for it, or by none" {
 }
 
 test "the machine is refused by name on a host other than x86_64 Linux" {
-    if (builtin.target.os.tag == .linux and builtin.target.cpu.arch == .x86_64) return;
+    if (builtin.target.os.tag == .linux and builtin.target.cpu.arch == .x86_64) return error.SkipZigTest;
     try std.testing.expect(std.mem.find(u8, hostRefusal(std.testing.io).?, "Linux host") != null);
 }

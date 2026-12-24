@@ -3288,7 +3288,7 @@ test "the Linux legs' job replays each leg its compiles recorded, the hardened a
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    if (builtin.target.os.tag == .windows) return;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
@@ -4137,7 +4137,7 @@ test "a compile apart of the fuzz runs builds their tests plain and as Zig's --f
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
@@ -4198,7 +4198,7 @@ test "the fuzz job's sessions run on the store a compile apart carried, packed a
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
@@ -4263,7 +4263,7 @@ test "the hardened-fuzz compile job and its campaign's job, carried as a hosted 
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
@@ -6172,7 +6172,7 @@ test "a campaign longer than its budget ends before the job's deadline and passe
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
@@ -6250,7 +6250,7 @@ test "the fuzz job fails on an input the fuzzer finds failing, and keeps it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return;
+    if (builtin.target.os.tag == .windows or @bitSizeOf(usize) != 64) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);

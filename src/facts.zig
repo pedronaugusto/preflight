@@ -757,7 +757,7 @@ test "a build.zig that does not compile is named by its errors, which a build un
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {\n    _ = \"D:\\a\\_temp\";\n}\n" });
     var held: Io.Writer.Allocating = .init(a);
     const c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir), .held = &held };
-    try std.testing.expectError(error.BuildConfigurationFailed, capture(c, &.{ "zig", "build", "--listen=-" }));
+    try std.testing.expectError(error.BuildConfigurationFailed, capture(c, &.{ @import("test_options").zig, "build", "--listen=-" }));
     for ([_][]const u8{ "build.zig:2:", "invalid escape character" }) |said| if (std.mem.find(u8, held.written(), said) == null) {
         std.debug.print("expected the report to say {s}:\n{s}\n", .{ said, held.written() });
         return error.TestUnexpectedResult;

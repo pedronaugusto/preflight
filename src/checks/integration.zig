@@ -2,6 +2,8 @@ const std = @import("std");
 const aegis = @import("aegis");
 const builtin = @import("builtin");
 const root = @import("test_options").root;
+/// The Zig the build runs, which these tests run too: a machine need have none on its path.
+const zig_exe = @import("test_options").zig;
 /// The preflight the hosted job built of this commit (`-Dci-checks`), where the run holds it.
 const held_checks = @import("test_options").checks;
 const command = @import("command.zig");
@@ -234,7 +236,7 @@ test "-Dci-lint=false leaves out glint's lint alone: an import of the tests from
     // It compiles, so only the declared structure catches it: production reaching a test file.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub const cases = @import(\"testing/cases.zig\");\ntest {}\n" });
     // Formatted, so the formatting check passes and the structure check is the one to answer.
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     const result = try buildFixture(a, tmp.dir, &.{ "test", "-Dci-lint=false" });
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
@@ -295,7 +297,7 @@ test "format checks owned sources and ignores extracted dependency packages" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
     try tmp.dir.createDirPath(io, "zig-pkg/third-party");
@@ -413,7 +415,7 @@ test "lint reads each module shape a build makes: options naming paths, an embed
     // dependencies, and the two bound files as its sources.
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"options\", \"listing\", \"dep\" }");
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/first.zig\", \"src/second.zig\" } }");
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     // The build holds the negative fixture's error as the one it expects. The other shapes are
     // read, never built, as their packages' lints read them.
@@ -443,7 +445,7 @@ test "glint reads the public surface from the package's exported roots: a type r
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nconst helper = @import(\"helper.zig\");\nconst Private = struct { x: u8 };\npub const Leak = struct { inner: Private };\npub fn shown() u8 {\n    const kept: helper.Shown = .{ .inner = .{ .y = 1 } };\n    return kept.inner.y;\n}\n" }) });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/helper.zig", .data = "const Hidden = struct { y: u8 };\npub const Shown = struct { inner: Hidden };\n" });
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/helper.zig\" } }");
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const linted = try buildFixture(a, tmp.dir, &.{"lint"});
     const leak = std.mem.find(u8, linted.stderr, "src/sample.zig") != null and std.mem.find(u8, linted.stderr, "private type 'Private'") != null;
@@ -464,7 +466,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     // A pointer conversion the public surface reaches: the roots the build compiles hold it, so
     // P007 decides it, a finding the family's policy fails.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const reached = try buildFixture(a, tmp.dir, &.{"lint"});
     const decided = std.mem.find(u8, reached.stderr, "P007: src/sample.zig:") != null;
@@ -476,7 +478,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     // The same conversion in a function nothing calls: no root holds it, so the lint counts it
     // and judges nothing of it.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\nfn unused(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
-    const reformatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const reformatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(reformatted.term == .exited and reformatted.term.exited == 0);
     const unreached = try buildFixture(a, tmp.dir, &.{"lint"});
     const counted = notReached(unreached.stderr, "P007") == before + 1;
@@ -521,7 +523,7 @@ test "lint-types decides a tool the host chooses the target of only where the ho
         \\
     );
     try appendKernelTool(a, tmp.dir);
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
     // The x86_64 Linux host's tool is a root on every host: its kernel's site decided.
@@ -555,7 +557,7 @@ test "lint-types decides a tool built for toolTarget on every host, through the 
         \\
     );
     try appendKernelTool(a, tmp.dir);
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const help = try buildFixture(a, tmp.dir, &.{"-h"});
     if (help.term != .exited or help.term.exited != 0) std.debug.print("{s}", .{help.stderr});
@@ -661,7 +663,7 @@ test "the lint's halves divide it: lint-types compiles the roots and decides gli
     const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
     // A site only the types half decides: a pointer conversion a compiled root holds (P007).
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
     const decided = std.mem.find(u8, types.stderr, "P007: src/sample.zig:") != null;
@@ -1050,7 +1052,7 @@ test "lint refuses by name a build with no target option, which cannot compile t
     try fixture(a, tmp.dir);
     // The build compiles for the host alone: no -Dtarget configures it for x86_64-linux.
     try edit(a, tmp.dir, "build.zig", "b.standardTargetOptions(.{})", "b.graph.host");
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const linted = try buildFixture(a, tmp.dir, &.{"lint"});
     const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
@@ -1072,7 +1074,7 @@ test "lint names once a selected file no module of the build compiles, where it 
     // Declared to the layer check, which runs first, so what fails is glint's reading of it.
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"other\", \"more\" }");
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/elsewhere.zig\" } }");
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const linted = try buildFixture(a, tmp.dir, &.{"lint"});
     try std.testing.expect(linted.term == .exited and linted.term.exited != 0);
@@ -1330,7 +1332,7 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     for (machines) |hash| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", hash }));
     const codecs = (try ownManifest(struct { dependencies: struct { warp: Pin, hold: Pin } }, a)).dependencies;
     for ([_][]const u8{ codecs.warp.hash, codecs.hold.hash }) |hash| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", hash }));
-    const formatted = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     // And no network: a build that asks for a machine's package fails.
     var env = try std.testing.environ.createMap(a);
@@ -1360,7 +1362,7 @@ fn fixtureCache(a: std.mem.Allocator) ![]const u8 {
 /// past which the arguments are the program's.
 fn fixtureBuild(a: std.mem.Allocator, args: []const []const u8) ![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ "zig", "build", "--cache-dir", try fixtureCache(a) });
+    try argv.appendSlice(a, &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a) });
     const end = for (args, 0..) |arg, i| {
         if (std.mem.eql(u8, arg, "--")) break i;
     } else args.len;
@@ -1387,7 +1389,7 @@ fn lintFixture(a: std.mem.Allocator, dir: std.Io.Dir) !seam.Ran {
 
 /// The fixture's lint with build options `options` after the step.
 fn lintFixtureWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []const u8) !seam.Ran {
-    const format = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = dir } });
+    const format = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = dir } });
     if (!command.succeeded(format)) return error.FixtureFormatFailed;
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
@@ -1472,7 +1474,7 @@ test "a red lint and a failing unit test are each reported: the suite runs whate
     try fixture(a, tmp.dir);
     // A debug print the lint gates (P005), and a unit test that fails.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\npub fn work() void {\n    std.debug.print(\"hi\", .{});\n}\ntest \"the sample's own check\" {\n    try std.testing.expect(false);\n}\n" });
-    const format = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const format = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(format)) return error.FixtureFormatFailed;
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
@@ -1706,7 +1708,7 @@ test "the build of the lint's checks takes the preflight the lint's was given, a
     }) });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"holds-preflight\"]}\n" });
     // The step sees a compile where there is one: the same build, given no preflight.
-    const compiling = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
+    const compiling = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(!command.succeeded(compiling));
     try std.testing.expect(std.mem.find(u8, compiling.stderr, "check-consumer compiles preflight") != null);
     // A run that holds a preflight gives it to every fixture's build already (`fixtureBuild`).
@@ -1772,7 +1774,7 @@ test "a package whose suites compile apart lints on a machine of another archite
     try fixture(a, tmp.dir);
     // The plan gives its x86_64 runners' suites `-Dcpu=x86_64_v3`, a CPU no aarch64 Mac has.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"compile_timeout_minutes\": 19}" });
-    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(command.succeeded(formatted));
     const result = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
     errdefer std.debug.print("{s}\n", .{result.stderr});
@@ -1835,7 +1837,7 @@ test "ci-check compiles the package and none of preflight's own program, which t
         \\
     }) });
     // Given no preflight, as a build at hand and each of `check`'s own is.
-    const held = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "holds-program" }, .cwd = .{ .dir = tmp.dir } });
+    const held = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "holds-program" }, .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(held)) std.debug.print("{s}\n", .{held.stderr});
     try std.testing.expect(command.succeeded(held));
 }
@@ -2066,7 +2068,7 @@ test "compiled caches never skip a second CI execution" {
         \\}
         \\
     });
-    const format = try seam.build(a, io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const format = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(format.term == .exited and format.term.exited == 0);
     for (0..2) |_| {
         const result = try buildFixture(a, tmp.dir, &.{"ci"});
@@ -2191,7 +2193,7 @@ test "the cross job's checks take the preflight that runs them, and compile none
         script[end + 3 ..],
     }) });
     // The count sees a compile where there is one: the same check, given no preflight.
-    const alone = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "preflights", "-Dci-lint=false", "-Dci-semantic=true" }, .cwd = .{ .dir = tmp.dir } });
+    const alone = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "preflights", "-Dci-lint=false", "-Dci-semantic=true" }, .cwd = .{ .dir = tmp.dir } });
     errdefer std.debug.print("{s}\n", .{alone.stderr});
     try std.testing.expect(std.mem.find(u8, alone.stderr, "ci-check compiles 1 preflight") != null);
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-linux-gnu\"]}" });
@@ -3943,7 +3945,7 @@ test "a compile for a machine's target records its run through the runner's preb
     try held.dir.writeFile(io, .{ .sub_path = "machine.zig", .data = machine_helper });
     const held_root = try held.dir.realPathFileAlloc(io, ".", a);
     const host_side = try std.Io.Dir.path.join(a, &.{ held_root, "sample-vm" });
-    const built = try seam.build(a, io, .{ .argv = &.{ "zig", "build-exe", "machine.zig", try a.print("-femit-bin={s}", .{host_side}) }, .cwd = .{ .dir = held.dir } });
+    const built = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build-exe", "machine.zig", try a.print("-femit-bin={s}", .{host_side}) }, .cwd = .{ .dir = held.dir } });
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // A run as `vm.zig`'s Machine.wrap makes one with a prebuilt host side: its path first, as a
@@ -5489,12 +5491,12 @@ test "a package wired without bay, as sample/zero is, asks its consumers to fetc
     try tmp.dir.writeFile(io, .{ .sub_path = "app/build.zig", .data = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.dependency(\"zero\", .{}).module(\"zero\");\n}\n" });
     var app = try tmp.dir.openDir(io, "app", .{});
     defer app.close(io);
-    const built = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
+    const built = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
     if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
     try std.testing.expect(command.succeeded(built));
     // Unguarded, the dependency's build asks for its lazy preflight, and the consumer fetches it.
     try edit(a, tmp.dir, "zero/build.zig", "if (b.pkg_hash.len == 0) ", "");
-    const fetching = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
+    const fetching = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a) }, .cwd = .{ .dir = app } });
     try std.testing.expect(!command.succeeded(fetching));
     try std.testing.expect(std.mem.find(u8, fetching.stderr, "invalid.invalid") != null);
 }
@@ -6006,7 +6008,7 @@ test "a test whose root a step writes as the build runs is refused by the lint b
     );
     try std.testing.expect(!std.mem.eql(u8, build_zig, written));
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = written });
-    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const result = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
     try std.testing.expect(!command.succeeded(result));
@@ -6979,7 +6981,7 @@ test "a package developed with bay runs the gate from dev, and its consumers fet
     try std.testing.expect(std.mem.find(u8, steps.stdout, "\n  check-consumer ") != null);
     // The package's own build knows nothing of the gate, and builds with nothing fetched.
     const none = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const listed = try seam.build(a, io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-l", "--system", none }, .cwd = .{ .dir = developed } });
+    const listed = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "-l", "--system", none }, .cwd = .{ .dir = developed } });
     try std.testing.expect(command.succeeded(listed));
     try std.testing.expect(std.mem.find(u8, listed.stdout, "\n  ci ") == null);
 }
@@ -7552,7 +7554,7 @@ test "toolchain canonical sample declares its benchmark artifacts" {
     defer arena.deinit();
     const a = arena.allocator();
     const sample = try std.Io.Dir.path.join(a, &.{ root, "sample" });
-    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "bench-build" }, .cwd = .{ .path = sample } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "bench-build" }, .cwd = .{ .path = sample } });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -7633,7 +7635,7 @@ const undeclared_option = "preflight-undeclared-probe";
 /// refuses an option no build declared there, before it fetches a lazy package, and names each
 /// one it has (`available option: "<name>"`).
 fn declaredOptions(a: std.mem.Allocator, dir: std.Io.Dir) ![]const []const u8 {
-    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "--list-steps", "-D" ++ undeclared_option ++ "=x" }, .cwd = .{ .dir = dir } });
+    const result = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "--list-steps", "-D" ++ undeclared_option ++ "=x" }, .cwd = .{ .dir = dir } });
     if (std.mem.find(u8, result.stderr, "invalid option: \"" ++ undeclared_option ++ "\"") == null) {
         std.log.err("the configure took -D{s}, or failed before its first pass ended:\n{s}", .{ undeclared_option, result.stderr });
         return error.UndeclaredOptionTaken;
@@ -7725,7 +7727,7 @@ test "every option preflight's build declares, a runner's first configure on an 
     // And the copy was cold: handed the options a hosted job hands it, its first pass ends at a
     // lazy dependency it then fails to fetch, and refuses none of them.
     const result = try seam.build(a, io, .{
-        .argv = &.{ "zig", "build", "--cache-dir", try fixtureCache(a), "-Dci-bench-smoke=false", "-Dci-hardened=false", "-Dci-tsan=false", "-Dci-lint=false" },
+        .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "-Dci-bench-smoke=false", "-Dci-hardened=false", "-Dci-tsan=false", "-Dci-lint=false" },
         .cwd = .{ .dir = tmp.dir },
     });
     if (std.mem.find(u8, result.stderr, "invalid option:") != null or std.mem.find(u8, result.stderr, "fetching lazy dependency") == null) std.debug.print("{s}", .{result.stderr});

@@ -1134,7 +1134,7 @@ test "git keeps its assert()s, which zig cc's -O2 alone compiles out" {
         const p = platform(try std.zig.system.resolveTargetQuery(std.testing.io, try std.Target.Query.parse(.{ .arch_os_abi = name }))).?;
         for ([_]struct { []const u8, bool }{ .{ try gitCflags(a, p, in, "/w/prefix"), true }, .{ library_cflags, false } }) |case| {
             var argv: std.ArrayList([]const u8) = .empty;
-            try argv.appendSlice(a, &.{ "zig", "cc", "-target", p.zig, "-c", "probe.c", "-o", "probe.o" });
+            try argv.appendSlice(a, &.{ @import("test_options").zig, "cc", "-target", p.zig, "-c", "probe.c", "-o", "probe.o" });
             var flags = std.mem.tokenizeScalar(u8, case[0], ' ');
             while (flags.next()) |flag| try argv.append(a, flag);
             const compiled = try seam.build(a, std.testing.io, .{ .argv = argv.items, .cwd = .{ .dir = tmp.dir } });

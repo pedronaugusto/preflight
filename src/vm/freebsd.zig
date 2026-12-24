@@ -279,7 +279,7 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
     var owned_input = machine.child.takeStdin() orelse return error.MachineInput;
     var input: Io.File = undefined;
     owned_input.take(&input);
-    var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path, .seconds = boot_seconds };
+    var deadline: Deadline = .{ .child = &machine.child, .status_path = status_path, .limit = .fromRaw(boot_seconds) };
     var threads: Deadline.Threads = .{ .deadline = &deadline };
     // Whatever way out of here: the threads read `deadline`, and stop the machine by its child.
     defer _ = threads.join();
@@ -363,7 +363,7 @@ const Deadline = struct {
     child: *conduit.Child,
     status_path: []const u8,
     /// How long the machine has to start its program (`bootSeconds`).
-    seconds: u32,
+    limit: aegis.units.Duration(.second, u32),
     state: aegis.Atomic(State) = .init(.booting),
 
     const State = enum(u8) {
@@ -405,7 +405,7 @@ const Deadline = struct {
     /// A canceled wait ends the watch, as the machine's end does, and passes to the thread,
     /// which names it.
     fn watch(d: *Deadline, io: Io) Io.Cancelable!void {
-        const expires: Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromSeconds(d.seconds), .clock = .awake });
+        const expires: Io.Clock.Timestamp = .fromNow(io, .{ .raw = d.limit.toIoDuration(), .clock = .awake });
         while (Io.Clock.Timestamp.compare(.now(io, .awake), .lt, expires)) {
             if (d.state.load(.acquire) == .done) return;
             var buffer: [256]u8 = undefined;
@@ -423,7 +423,7 @@ const Deadline = struct {
         d.child.kill(io, .kill) catch |err| {
             // A machine past its deadline that cannot be stopped leaves the run waiting on it
             // without end: this program ends instead, naming why.
-            std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ d.seconds, err });
+            std.process.fatal("the FreeBSD machine did not start its program within {d} s and could not be stopped: {t}", .{ d.limit.raw(), err });
         };
     }
 
@@ -456,7 +456,7 @@ test "a run's end waits for each thread that reads its deadline, and for no inpu
     };
     // Ended while it boots: the input's thread has returned once the run is over.
     for ([_]Deadline.State{ .booting, .fired }) |state| {
-        var deadline: Deadline = .{ .child = undefined, .status_path = "", .seconds = 0, .state = .init(state) };
+        var deadline: Deadline = .{ .child = undefined, .status_path = "", .limit = .fromRaw(0), .state = .init(state) };
         var threads: Deadline.Threads = .{ .deadline = &deadline };
         threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.none });
         try std.testing.expectEqual(state == .fired, threads.join());
@@ -465,7 +465,7 @@ test "a run's end waits for each thread that reads its deadline, and for no inpu
         try std.testing.expectEqual(state == .fired, threads.join());
     }
     // Forwarding: the run ends with the input still open, and its thread reads the state no more.
-    var deadline: Deadline = .{ .child = undefined, .status_path = "", .seconds = 0, .state = .init(.started) };
+    var deadline: Deadline = .{ .child = undefined, .status_path = "", .limit = .fromRaw(0), .state = .init(.started) };
     var threads: Deadline.Threads = .{ .deadline = &deadline };
     threads.feed = try std.Thread.spawn(.{}, Deadline.feed, .{ &deadline, io, Io.File.stdin(), Input.held });
     Input.forwarded.waitUncancelable(io);

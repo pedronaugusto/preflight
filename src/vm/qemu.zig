@@ -9,6 +9,7 @@
 //! itself by the same signal.
 const std = @import("std");
 const builtin = @import("builtin");
+const aegis = @import("aegis");
 const conduit = @import("conduit");
 const Io = std.Io;
 
@@ -19,10 +20,9 @@ const by_signal = builtin.target.os.tag.isDarwin();
 /// A machine's QEMU, running.
 pub const Machine = struct {
     child: conduit.Child,
-    /// Held while the machine is ended, by a signal or by `end`.
-    ending: Io.Mutex = .init,
-    /// Whether `end` has let go of the machine.
-    over: bool = false,
+    /// Whether `end` has let go of the machine; held while the machine is ended, by a signal or
+    /// by `end`.
+    over: aegis.BlockingGuarded(bool) = .init(false),
 
     /// Starts QEMU as `argv` names it, its input a pipe (`child.takeStdin`) and its output this
     /// program's. A program starts one machine and `end`s it: a second's signals could reach the
@@ -46,9 +46,9 @@ pub const Machine = struct {
 
     /// Lets go of the machine, ending it if it has not ended.
     pub fn end(machine: *Machine, io: Io) void {
-        machine.ending.lockUncancelable(io);
-        defer machine.ending.unlock(io);
-        machine.over = true;
+        var over = machine.over.acquireUncancelable(io);
+        defer over.deinit(io);
+        over.value().* = true;
         machine.child.deinit(io);
     }
 
@@ -59,8 +59,8 @@ pub const Machine = struct {
         const failed = std.c.sigwait(&set, &number);
         if (failed != 0) std.debug.panic("preflight-vm: waiting for the signals that end it: error {d}", .{failed});
         // Never let go: `end` has nothing to do once this program is ending.
-        machine.ending.lockUncancelable(io);
-        if (!machine.over) machine.child.kill(io, .kill) catch |err| std.log.err("preflight-vm: the machine is left running: {t}", .{err});
+        const over = machine.over.acquireUncancelable(io);
+        if (!over.value().*) machine.child.kill(io, .kill) catch |err| std.log.err("preflight-vm: the machine is left running: {t}", .{err});
         const code: u8 = @truncate(128 +% @as(c_uint, @bitCast(number))); // safe: an exit code is a byte, as a shell takes 128 + a signal
         hold(std.posix.SIG.UNBLOCK);
         std.posix.raise(@fromBackingInt(@intCast(number))) catch std.process.exit(code); // safe: a signal sigwait returned is one of the set's

@@ -142,7 +142,8 @@ const Project = struct {
         io.random(&random);
         const name = (prefix ++ std.fmt.hex(std.mem.readInt(u64, &random, .little))).*;
         try under.createDirPath(io, &name);
-        errdefer under.deleteTree(io, &name) catch {}; // The error that ended it is the one to say.
+        // glint-ignore: Z026 -- the error that ended it is the one to say
+        errdefer under.deleteTree(io, &name) catch {};
         const dir = try under.openDir(io, &name, .{});
         errdefer dir.close(io);
         // Zig knows a project by its build file, and writes the manifest it saves the package in.
@@ -165,7 +166,7 @@ const Project = struct {
 
     fn clear(project: *Project, io: Io, under: Io.Dir) void {
         project.dir.close(io);
-        under.deleteTree(io, &project.name) catch |err| std.debug.print("{s}: left behind ({t})\n", .{ project.name, err });
+        under.deleteTree(io, &project.name) catch |err| std.log.warn("{s}: left behind ({t})", .{ project.name, err });
         project.* = undefined;
     }
 };

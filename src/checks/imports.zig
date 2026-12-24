@@ -630,8 +630,13 @@ fn expectTrials(trials: []const Trial) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     for (trials) |trial| {
-        errdefer std.debug.print("{s}\n", .{trial.root});
-        try std.testing.expectEqual(@as(usize, if (trial.runs) 0 else 1), try refused(arena.allocator(), trial.root));
+        const runs = switch (try refused(arena.allocator(), trial.root)) {
+            0 => true,
+            1 => false,
+            else => return error.RefusedTwice,
+        };
+        // Compared as text, so that a failure shows the root it is about.
+        try std.testing.expectEqualStrings(if (trial.runs) trial.root else "", if (runs) trial.root else "");
     }
 }
 

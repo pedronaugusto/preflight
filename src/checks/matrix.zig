@@ -4384,8 +4384,12 @@ test "the runner kind's CPU is only a suite's: what a package releases, its cros
                 const suite = job.operation != .objects and job.operation != .link and compiledStep(part.step) and job.compiled != null and job.target == null and job.machine == .none;
                 if (std.mem.eql(u8, part.step, "dist")) dists += 1;
                 if (!suite) {
-                    // None, or the one the package names for its target (its own target's suite).
-                    if (given == 1) try std.testing.expect(job.target != null and std.mem.find(u8, part.args, "-Dcpu=znver4") != null);
+                    // None, or the one the package names for its target: its own target's suite,
+                    // and its link, a step of another job.
+                    if (given != 0) {
+                        try std.testing.expectEqual(@as(usize, 1), given);
+                        try std.testing.expect((job.target != null or std.mem.eql(u8, part.step, "ci-link")) and std.mem.find(u8, part.args, "-Dcpu=znver4") != null);
+                    }
                     continue;
                 }
                 try std.testing.expectEqual(@as(usize, 1), given);
@@ -4574,8 +4578,14 @@ test "every suite the release tier runs and the ci tier does not runs nightly to
         if (in_nightly == artifact) std.debug.print("the release tier's {s} {s} the nightly\n", .{ job.name, if (artifact) "runs in" else "runs in no job of" });
         try std.testing.expectEqual(!artifact, in_nightly);
     }
-    // The cross job, a link of each system, and the link of the target no suite runs.
-    try std.testing.expectEqual(@as(usize, 4), artifacts);
+    // The cross job and a link of each system; the target no suite runs is linked within another
+    // job, a step of its own.
+    try std.testing.expectEqual(@as(usize, 3), artifacts);
+    var linked: usize = 0;
+    for (release) |job| for (job.then orelse &.{}) |folded| {
+        linked += @intFromBool(std.mem.eql(u8, folded.step, "ci-link"));
+    };
+    try std.testing.expectEqual(@as(usize, 1), linked);
     // The release bar's source checks, the release suites and the package's job that names
     // release alone, among them; no cross job and no link.
     for ([_][]const u8{ "source checks", "test (ubuntu-latest, ReleaseSafe)", coverage_leg, "report formats" }) |name| {
@@ -4588,6 +4598,7 @@ test "every suite the release tier runs and the ci tier does not runs nightly to
     }
     for (nightly) |job| {
         try std.testing.expect(job.operation != .link and job.operation != .objects);
+        for (job.then orelse &.{}) |folded| try std.testing.expect(!std.mem.eql(u8, folded.step, "ci-link"));
         // A job of the package's own that the ci tier runs stays out of the nightly.
         try std.testing.expect(!std.mem.eql(u8, job.name, "sizes"));
     }

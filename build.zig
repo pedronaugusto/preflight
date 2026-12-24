@@ -226,7 +226,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory" },
     .{ .part = 4, .name = "a campaign longer than its budget ends before the job's deadline and passes with its run count" },
     .{ .part = 4, .name = "toolchain hosted runner refuses a test that joined the tests after addCi read them" },
-    .{ .part = 3, .name = "lint fails a test artifact compiled and never run, and the files only it reaches, and passes a root compiled again beside the run that runs it" },
+    .{ .part = 3, .name = "lint fails a test artifact compiled and never run, and passes a root compiled again beside the run that runs it" },
     .{ .part = 5, .name = "lint counts the tests a job runs within another as run" },
     .{ .part = 6, .name = "lint takes a test root kept beside the package, in ci, without shipping it" },
     .{ .part = 2, .name = "the tests step fails a run root that holds no test" },

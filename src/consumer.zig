@@ -616,19 +616,38 @@ const compiled_dirs = [_][]const u8{ "h", "o", "z", "b", "tmp" };
 /// Links each of the consumers' global cache's `compiled_dirs` to the build's own, so a
 /// consumer's build takes what the build compiled. A cache of their own compiled Zig's
 /// `maker` from cold in each job's first consumer build (54 s on a Mac at rest, more on a
-/// hosted runner), and the fixture tests' first consumer check with it. A directory there
-/// already (an earlier preflight's) holds what it compiled and is kept. Where the system
+/// hosted runner), and the fixture tests' first consumer check with it. A link to another cache,
+/// an earlier check's, is made again; a directory there already (an earlier preflight's) holds
+/// what it compiled and is kept. Where the system
 /// refuses a link, the consumers keep directories of their own: `.apart`, which the check says.
 fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_path: []const u8, consumers: std.Io.Dir) !enum { shared, apart } {
     for (compiled_dirs) |name| {
         try global.createDirPath(io, name);
-        consumers.symLink(io, try std.Io.Dir.path.join(a, &.{ global_path, name }), name, .{ .is_directory = true }) catch |err| switch (err) {
-            // Linked by an earlier check, or another configuration's at once; or a directory
-            // of an earlier preflight's.
-            error.PathAlreadyExists => {},
-            error.AccessDenied, error.PermissionDenied => return .apart,
-            else => return err,
-        };
+        const target = try std.Io.Dir.path.join(a, &.{ global_path, name });
+        // Again where a link is deleted for leading elsewhere: another configuration's check may
+        // do as much at once.
+        for (0..3) |_| {
+            consumers.symLink(io, target, name, .{ .is_directory = true }) catch |err| switch (err) {
+                error.PathAlreadyExists => {
+                    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+                    const length = consumers.readLink(io, name, &buffer) catch |unread| switch (unread) {
+                        // A directory of an earlier preflight's.
+                        error.NotLink => break,
+                        error.FileNotFound => continue,
+                        else => return unread,
+                    };
+                    if (std.mem.eql(u8, buffer[0..length], target)) break;
+                    consumers.deleteTree(io, name) catch |undeleted| switch (undeleted) {
+                        error.AccessDenied, error.PermissionDenied => return .apart,
+                        else => return undeleted,
+                    };
+                    continue;
+                },
+                error.AccessDenied, error.PermissionDenied => return .apart,
+                else => return err,
+            };
+            break;
+        }
     }
     return .shared;
 }
@@ -1004,6 +1023,15 @@ test "the consumer check's program reads what add writes: its options, packages,
     try std.testing.expectEqual(@as(usize, 2), args.functions.len);
     try std.testing.expectEqualStrings("oauth", args.functions[0]);
     try std.testing.expectEqualStrings("http", args.functions[1]);
+    // The build's cache is another now, and the one linked is gone.
+    try tmp.dir.createDirPath(io, "moved");
+    var moved = try tmp.dir.openDir(io, "moved", .{});
+    defer moved.close(io);
+    try tmp.dir.deleteTree(io, "global/o");
+    try std.testing.expectEqual(.shared, try shareCompiled(io, a, moved, try tmp.dir.realPathFileAlloc(io, "moved", a), consumers));
+    try consumers.createDirPath(io, "o/def");
+    try moved.access(io, "o/def", .{});
+    try consumers.access(io, "z/kept", .{});
     try std.testing.expectEqual(@as(usize, 2), args.modules.len);
     try std.testing.expectEqualStrings("warp.zon", args.modules[1]);
 }

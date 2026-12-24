@@ -69,6 +69,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The nightly names a test block in a type function no test instantiates where another container of its file has a test of the same name: it took that one's run for the block's.
 - `generate` takes its own pages job away once `pages` is off: it refused, and asked for the job to be declared.
 - A property in `test @"name" {}` is fuzzed: its name was read with its quotes, which no compiled test has.
+- `check-consumer` run with another global cache than the last time compiles into that one: its links led to the earlier cache, and it failed once that was gone.
 
 ## [0.24.0] - 2026-12-24
 

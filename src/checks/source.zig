@@ -6,6 +6,7 @@ const conduit = @import("conduit");
 const strand = @import("strand");
 const Io = std.Io;
 const gantry = @import("gantry");
+const zon = @import("../zon.zig");
 const configure = @import("../configure.zig");
 const family = @import("../family.zig");
 
@@ -156,15 +157,13 @@ pub const Context = struct {
     /// `manifests.zon_lists` but Zig's own `.dependencies`), empty or not. One that does not parse declares nothing: the command that needs it names its error.
     pub fn developedWithBay(c: Context) bool {
         const text = c.read("build.zig.zon") catch return false;
-        const source = c.a.dupeSentinel(u8, text, 0) catch @panic("OOM");
-        const tree = std.zig.Ast.parse(c.a, source, .{ .mode = .zon }) catch @panic("OOM");
-        // Of a file that does not parse, the root names no expression.
-        if (tree.errors.len != 0) return false;
-        var buffer: [2]std.zig.Ast.Node.Index = undefined;
-        const fields = (tree.fullStructInit(&buffer, tree.nodeData(.root).node) orelse return false).ast.fields;
-        for (fields) |field| {
-            const declared = tree.tokenSlice(tree.firstToken(field) - 2);
-            for (gantry.manifests.zon_lists) |list| if (scopeOf(list) != .runtime and std.mem.eql(u8, list, declared)) return true;
+        var said: []const u8 = "";
+        const manifest = zon.Manifest.init(c.a, text, &said) catch |err| switch (err) {
+            error.OutOfMemory => @panic("OOM"),
+            error.InvalidManifest => return false,
+        };
+        for (manifest.fields) |field| {
+            for (gantry.manifests.zon_lists) |list| if (scopeOf(list) != .runtime and std.mem.eql(u8, list, field.name)) return true;
         }
         return false;
     }

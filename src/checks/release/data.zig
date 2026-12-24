@@ -257,54 +257,36 @@ const Manifest = struct {
 };
 
 fn readManifest(a: std.mem.Allocator, text: []const u8) !Manifest {
-    const source = (try zon.source(a, text)) orelse return error.InvalidManifest;
-    const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
-    if (ast.errors.len != 0) return error.InvalidManifest;
-    const zoir = try a.create(std.zig.Zoir);
-    zoir.* = try std.zig.ZonGen.generate(a, ast, .{});
-    if (zoir.hasCompileErrors()) return error.InvalidManifest;
-    const top = std.zig.Zoir.Node.Index.root.get(zoir);
-    if (top != .struct_literal) return error.InvalidManifest;
-    const name = field(zoir, top, "name") orelse return error.InvalidManifest;
-    const version = field(zoir, top, "version") orelse return error.InvalidManifest;
-    if (name != .enum_literal or version != .string_literal) return error.InvalidManifest;
-    const minimum: ?[]const u8 = if (field(zoir, top, "minimum_zig_version")) |value| switch (value) {
-        .string_literal => |given| given,
-        else => return error.InvalidManifest,
-    } else null;
+    var said: []const u8 = "";
+    const read: zon.Manifest = try .init(a, text, &said);
+    const name = try read.field("name") orelse return error.InvalidManifest;
     var dependencies: std.ArrayList(Dependency) = .empty;
     for (gantry.manifests.zon_lists) |list| {
         const scope = src.scopeOf(list);
         // Which copy of a package this build takes, not a package it depends on.
         if (scope == .override) continue;
-        const pinned = field(zoir, top, list) orelse continue;
-        if (pinned == .empty_literal) continue;
-        if (pinned != .struct_literal) return error.InvalidManifest;
-        for (pinned.struct_literal.names, 0..) |each, i| {
-            const entry = pinned.struct_literal.vals.at(@intCast(i)).get(zoir); // safe: i < names.len, which is vals.len, a u32
-            if (entry != .struct_literal) return error.InvalidManifest;
-            try dependencies.append(a, try dependency(zoir, entry, each.get(zoir), scope == .development));
-        }
+        for (try read.packages(list)) |package| try dependencies.append(a, try dependency(&read.tree, package, scope == .development));
     }
-    return .{ .name = name.enum_literal.get(zoir), .version = version.string_literal, .minimum_zig_version = minimum, .dependencies = dependencies.items };
+    return .{
+        .name = try read.tree.enumLiteral(name) orelse return error.InvalidManifest,
+        .version = try read.string("version") orelse return error.InvalidManifest,
+        .minimum_zig_version = try read.string("minimum_zig_version"),
+        .dependencies = dependencies.items,
+    };
 }
 
-fn dependency(zoir: *const std.zig.Zoir, entry: std.zig.Zoir.Node, name: []const u8, development: bool) !Dependency {
-    var found: Dependency = .{ .name = name, .development = development };
-    if (field(zoir, entry, "path")) |path| {
-        if (path != .string_literal) return error.InvalidManifest;
-        found.path = path.string_literal;
+fn dependency(tree: *const zon.Tree, package: zon.Tree.Field, development: bool) !Dependency {
+    var found: Dependency = .{ .name = package.name, .development = development };
+    const all = try tree.fields(package.value) orelse return error.InvalidManifest;
+    if (try tree.field(all, "path")) |path| {
+        found.path = try tree.string(path) orelse return error.InvalidManifest;
         return found;
     }
-    const url = field(zoir, entry, "url") orelse return error.InvalidManifest;
-    if (url != .string_literal) return error.InvalidManifest;
-    const at = std.mem.findScalar(u8, url.string_literal, '#');
-    found.url = if (at) |hash_at| url.string_literal[0..hash_at] else url.string_literal;
-    found.ref = if (at) |hash_at| url.string_literal[hash_at + 1 ..] else null;
-    if (field(zoir, entry, "hash")) |hash| {
-        if (hash != .string_literal) return error.InvalidManifest;
-        found.version = hashVersion(hash.string_literal);
-    }
+    const url = try tree.string(try tree.field(all, "url") orelse return error.InvalidManifest) orelse return error.InvalidManifest;
+    const at = std.mem.findScalar(u8, url, '#');
+    found.url = if (at) |hash_at| url[0..hash_at] else url;
+    found.ref = if (at) |hash_at| url[hash_at + 1 ..] else null;
+    if (try tree.field(all, "hash")) |hash| found.version = hashVersion(try tree.string(hash) orelse return error.InvalidManifest);
     return found;
 }
 
@@ -319,14 +301,6 @@ pub fn hashVersion(hash: []const u8) ?[]const u8 {
     const version = named[dash + 1 ..];
     _ = std.SemanticVersion.parse(version) catch return null;
     return version;
-}
-
-fn field(zoir: *const std.zig.Zoir, node: std.zig.Zoir.Node, wanted: []const u8) ?std.zig.Zoir.Node {
-    if (node != .struct_literal) return null;
-    for (node.struct_literal.names, 0..) |name, i| {
-        if (std.mem.eql(u8, name.get(zoir), wanted)) return node.struct_literal.vals.at(@intCast(i)).get(zoir); // safe: i < names.len, which is vals.len, a u32
-    }
-    return null;
 }
 
 /// `site.json` beside the docs in `out`, for `modules`, of the package in the context's

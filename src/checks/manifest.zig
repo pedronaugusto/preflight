@@ -11,14 +11,11 @@ const configure = @import("../configure.zig");
 /// The files every fetched package ships besides its source roots.
 pub const shipped = [_][]const u8{ "build.zig", "build.zig.zon", "LICENSE", "README.md", "CHANGELOG.md" };
 
-const Manifest = struct { paths: []const []const u8 };
-
 /// The package's name, as its manifest declares it.
 pub fn name(c: *src.Context) ![]const u8 {
     const manifest = try parsed(c);
-    const value = field(manifest, "name") orelse return error.InvalidManifest;
-    if (value != .enum_literal) return error.InvalidManifest;
-    return try c.a.dupe(u8, value.enum_literal.get(manifest.zoir));
+    const value = try fieldOf(c, "build.zig.zon", &manifest, "name") orelse return error.InvalidManifest;
+    return try manifest.tree.enumLiteral(value) orelse error.InvalidManifest;
 }
 
 /// The name the package in the directory `root` declares; null where it holds no manifest, or
@@ -27,17 +24,14 @@ pub fn nameAt(c: *src.Context, root: []const u8) !?[]const u8 {
     const path = try std.Io.Dir.path.join(c.a, &.{ root, "build.zig.zon" });
     if (!try c.exists(path)) return null;
     const manifest = try parsedAt(c, path);
-    const value = field(manifest, "name") orelse return null;
-    if (value != .enum_literal) return null;
-    return try c.a.dupe(u8, value.enum_literal.get(manifest.zoir));
+    return try manifest.tree.enumLiteral(try fieldOf(c, path, &manifest, "name") orelse return null);
 }
 
 /// The package's version, as its manifest declares it.
 pub fn version(c: *src.Context) ![]const u8 {
     const manifest = try parsed(c);
-    const value = field(manifest, "version") orelse return error.InvalidManifest;
-    if (value != .string_literal) return error.InvalidManifest;
-    return try c.a.dupe(u8, value.string_literal);
+    const value = try fieldOf(c, "build.zig.zon", &manifest, "version") orelse return error.InvalidManifest;
+    return try manifest.tree.string(value) orelse error.InvalidManifest;
 }
 
 /// The Zig the package builds with, by bay's rule (bay's `toolchain.forPackage`): its
@@ -47,12 +41,11 @@ pub fn version(c: *src.Context) ![]const u8 {
 pub fn buildZig(c: *src.Context, path: []const u8) !?[]const u8 {
     const manifest = try parsedAt(c, path);
     for ([_][]const u8{ "zig_version", "minimum_zig_version" }) |wanted| {
-        const value = field(manifest, wanted) orelse continue;
-        if (value != .string_literal) {
+        const value = try fieldOf(c, path, &manifest, wanted) orelse continue;
+        return try manifest.tree.string(value) orelse {
             c.fail("{s}: .{s} is a Zig version, as \"0.17.1\"", .{ path, wanted });
             return error.InvalidManifest;
-        }
-        return try c.a.dupe(u8, value.string_literal);
+        };
     }
     return null;
 }
@@ -76,25 +69,16 @@ test "the package's Zig is bay's: .zig_version, else .minimum_zig_version, exact
 /// ignores): packages of which an artifact may link two revisions.
 pub fn coexist(c: *src.Context) ![]const []const u8 {
     const manifest = try parsed(c);
-    const value = field(manifest, "coexist") orelse return &.{};
-    const items = switch (value) {
-        .empty_literal => return &.{},
-        .array_literal => |items| items,
-        else => {
-            c.fail("build.zig.zon: .coexist names packages, as .{{ .name }}", .{});
-            return error.InvalidManifest;
-        },
-    };
+    const value = try fieldOf(c, "build.zig.zon", &manifest, "coexist") orelse return &.{};
+    const items = try manifest.tree.items(value) orelse return coexistRefused(c);
     const names = try c.a.alloc([]const u8, items.len);
-    for (names, 0..) |*slot, i| {
-        const item = items.at(@intCast(i)).get(manifest.zoir);
-        if (item != .enum_literal) {
-            c.fail("build.zig.zon: .coexist names packages, as .{{ .name }}", .{});
-            return error.InvalidManifest;
-        }
-        slot.* = try c.a.dupe(u8, item.enum_literal.get(manifest.zoir));
-    }
+    for (items, names) |item, *each| each.* = try manifest.tree.enumLiteral(item) orelse return coexistRefused(c);
     return names;
+}
+
+fn coexistRefused(c: *src.Context) error{InvalidManifest} {
+    c.fail("build.zig.zon: .coexist names packages, as .{{ .name }}", .{});
+    return error.InvalidManifest;
 }
 
 /// Whether the manifest declares the package `wanted`, in any of its lists (gantry's
@@ -106,9 +90,8 @@ pub fn declares(c: *src.Context, wanted: []const u8) !bool {
     const manifest = try parsed(c);
     for (gantry.manifests.zon_lists) |group| {
         if (src.scopeOf(group) == .override) continue;
-        const value = field(manifest, group) orelse continue;
-        if (value != .struct_literal) continue;
-        for (value.struct_literal.names) |each| if (std.mem.eql(u8, each.get(manifest.zoir), wanted)) return true;
+        const packages = try manifest.tree.entries(try fieldOf(c, "build.zig.zon", &manifest, group) orelse continue) orelse continue;
+        if (try manifest.tree.field(packages, wanted) != null) return true;
     }
     return false;
 }
@@ -130,62 +113,53 @@ test "a manifest declares a package among its dependencies, its dev dependencies
     try std.testing.expect(!try declares(&c, "shakedown"));
 }
 
-const Parsed = struct { zoir: *const std.zig.Zoir, root: std.zig.Zoir.Node };
-
-fn parsed(c: *src.Context) !Parsed {
+fn parsed(c: *src.Context) !zon.Manifest {
     return parsedAt(c, "build.zig.zon");
 }
 
-fn parsedAt(c: *src.Context, path: []const u8) !Parsed {
-    const text = try c.read(path);
-    if (try zon.source(c.a, text) == null) {
-        c.fail("{s}: not UTF-8", .{path});
-        return error.InvalidManifest;
-    }
-    return (try parse(c.a, text)) orelse {
-        c.fail("{s}: not valid ZON", .{path});
-        return error.InvalidManifest;
+fn parsedAt(c: *src.Context, path: []const u8) !zon.Manifest {
+    // Kept past this call: the manifest writes there why it refuses what is read of it later.
+    const said = try c.a.create([]const u8);
+    said.* = "";
+    return zon.Manifest.init(c.a, try c.read(path), said) catch |err| {
+        if (err == error.InvalidManifest) c.fail("{s}:{s}", .{ path, said.* });
+        return err;
     };
 }
 
-fn parse(a: std.mem.Allocator, text: []const u8) !?Parsed {
-    const source = (try zon.source(a, text)) orelse return null;
-    const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
-    const zoir = try a.create(std.zig.Zoir);
-    zoir.* = try std.zig.ZonGen.generate(a, ast, .{});
-    if (ast.errors.len != 0 or zoir.hasCompileErrors()) return null;
-    const root = std.zig.Zoir.Node.Index.root.get(zoir);
-    if (root != .struct_literal) return null;
-    return .{ .zoir = zoir, .root = root };
+/// The value of the field `wanted` of the manifest at `path`, or null; one given twice is failed.
+fn fieldOf(c: *src.Context, path: []const u8, manifest: *const zon.Manifest, wanted: []const u8) zon.Tree.Error!?zon.Tree.Node {
+    return manifest.field(wanted) catch |err| {
+        if (err == error.InvalidManifest) c.fail("{s}:{s}", .{ path, manifest.tree.said.* });
+        return err;
+    };
 }
-fn field(manifest: Parsed, wanted: []const u8) ?std.zig.Zoir.Node {
-    for (manifest.root.struct_literal.names, 0..) |each, i| {
-        if (std.mem.eql(u8, each.get(manifest.zoir), wanted)) return manifest.root.struct_literal.vals.at(@intCast(i)).get(manifest.zoir);
-    }
-    return null;
+
+test "a manifest is read whatever float a field preflight does not read holds, and a field it reads is given once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c: src.Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir) };
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .app, .version = \"0.1.0\", .x = 0x.P0, .y = 0.0_05e94 }" });
+    try std.testing.expectEqualStrings("app", try name(&c));
+    try std.testing.expectEqualStrings("0.1.0", try version(&c));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .app, .version = \"0.1.0\", .version = \"0.2.0\" }" });
+    try std.testing.expectEqualStrings("app", try name(&c));
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expectError(error.InvalidManifest, version(&c));
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
 }
 
 /// The manifest's `.paths` against what the package ships: `sources`, its source directories, among it.
 pub fn paths(c: *src.Context, config: src.Value, sources: []const []const u8) !void {
-    const text = (try zon.source(c.a, try c.read("build.zig.zon"))) orelse {
-        c.fail("build.zig.zon: not UTF-8", .{});
-        return;
-    };
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const manifest = std.zon.parse.fromSlice(Manifest, .{
-        .gpa = c.a,
-        .arena = c.a,
-        .source = text,
-        .diagnostics = &diagnostics,
-        .ignore_unknown_fields = true,
-    }) catch |err| switch (err) {
+    const manifest = parsed(c) catch |err| return if (err != error.InvalidManifest) err;
+    const listed = manifest.paths() catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ParseZon => {
-            c.fail("{f}", .{diagnostics.fmt("build.zig.zon")});
-            return;
-        },
+        error.InvalidManifest => return c.fail("build.zig.zon:{s}", .{manifest.tree.said.*}),
     };
-    try check(c, manifest.paths, sources, src.get(config, "shipped"));
+    try check(c, listed, sources, src.get(config, "shipped"));
 }
 
 /// `listed` is the manifest's `.paths`; `extra` maps each further path the

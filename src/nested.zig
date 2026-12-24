@@ -215,24 +215,16 @@ pub const pinning_lists = [_][]const u8{ "dependencies", "dev_dependencies", "to
 /// The source and hash `root` (a `build.zig.zon`) pins `name` at, in any of
 /// `pinning_lists`.
 pub fn sharedPin(a: std.mem.Allocator, root: []const u8, name: []const u8) !Pin {
-    const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
-    const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
-    if (ast.errors.len != 0) return error.InvalidManifest;
-    const zoir = try std.zig.ZonGen.generate(a, ast, .{});
-    if (zoir.hasCompileErrors()) return error.InvalidManifest;
-    const top = std.zig.Zoir.Node.Index.root.get(&zoir);
-    if (top != .struct_literal) return error.InvalidManifest;
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(a, root, &said);
+    const tree = &manifest.tree;
     const entry = for (pinning_lists) |list| {
-        const dependencies = field(&zoir, top, list) orelse continue;
-        if (dependencies == .empty_literal) continue;
-        if (dependencies != .struct_literal) return error.InvalidManifest;
-        if (field(&zoir, dependencies, name)) |found| break found;
+        if (try tree.field(try manifest.packages(list), name)) |found| break found;
     } else return error.NotPinnedByPackage;
-    if (entry != .struct_literal) return error.InvalidManifest;
-    const url = field(&zoir, entry, "url") orelse return error.SharedPackageIsNotPinned;
-    const hash = field(&zoir, entry, "hash") orelse return error.SharedPackageIsNotPinned;
-    if (url != .string_literal or hash != .string_literal) return error.InvalidManifest;
-    return .{ .name = name, .url = url.string_literal, .hash = hash.string_literal };
+    const all = try tree.fields(entry) orelse return error.InvalidManifest;
+    const url = try tree.field(all, "url") orelse return error.SharedPackageIsNotPinned;
+    const hash = try tree.field(all, "hash") orelse return error.SharedPackageIsNotPinned;
+    return .{ .name = name, .url = try tree.string(url) orelse return error.InvalidManifest, .hash = try tree.string(hash) orelse return error.InvalidManifest };
 }
 
 /// What a manifest's `.dependencies` take: the packages pinned by source and hash, and those taken
@@ -241,64 +233,34 @@ pub const Taken = struct { pins: []const Pin, paths: []const PathDependency };
 
 /// What the `.dependencies` of `root` (a `build.zig.zon`) take, in their order.
 pub fn takenIn(a: std.mem.Allocator, root: []const u8) !Taken {
-    const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
-    const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
-    if (ast.errors.len != 0) return error.InvalidManifest;
-    const zoir = try std.zig.ZonGen.generate(a, ast, .{});
-    if (zoir.hasCompileErrors()) return error.InvalidManifest;
-    const top = std.zig.Zoir.Node.Index.root.get(&zoir);
-    if (top != .struct_literal) return error.InvalidManifest;
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(a, root, &said);
+    const tree = &manifest.tree;
     var found: std.ArrayList(Pin) = .empty;
     var paths: std.ArrayList(PathDependency) = .empty;
-    const dependencies = field(&zoir, top, "dependencies") orelse return .{ .pins = &.{}, .paths = &.{} };
-    if (dependencies == .empty_literal) return .{ .pins = &.{}, .paths = &.{} };
-    if (dependencies != .struct_literal) return error.InvalidManifest;
-    for (dependencies.struct_literal.names, 0..) |name, i| {
-        const entry = dependencies.struct_literal.vals.at(@intCast(i)).get(&zoir); // safe: i < names.len, which is vals.len, a u32
-        if (entry != .struct_literal) return error.InvalidManifest;
-        const url = field(&zoir, entry, "url") orelse {
-            const path = field(&zoir, entry, "path") orelse continue;
-            if (path != .string_literal) return error.InvalidManifest;
-            try paths.append(a, .{ .name = name.get(&zoir), .path = path.string_literal });
+    for (try manifest.packages("dependencies")) |package| {
+        const all = try tree.fields(package.value) orelse return error.InvalidManifest;
+        const url = try tree.field(all, "url") orelse {
+            const path = try tree.field(all, "path") orelse continue;
+            try paths.append(a, .{ .name = package.name, .path = try tree.string(path) orelse return error.InvalidManifest });
             continue;
         };
-        const hash = field(&zoir, entry, "hash") orelse continue;
-        if (url != .string_literal or hash != .string_literal) return error.InvalidManifest;
-        const lazy = if (field(&zoir, entry, "lazy")) |value| value == .true else false;
-        try found.append(a, .{ .name = name.get(&zoir), .url = url.string_literal, .hash = hash.string_literal, .lazy = lazy });
+        const hash = try tree.field(all, "hash") orelse continue;
+        const lazy = if (try tree.field(all, "lazy")) |value| tree.boolean(value) orelse false else false;
+        try found.append(a, .{ .name = package.name, .url = try tree.string(url) orelse return error.InvalidManifest, .hash = try tree.string(hash) orelse return error.InvalidManifest, .lazy = lazy });
     }
     return .{ .pins = found.items, .paths = paths.items };
 }
 
 /// The names `.coexist` lists, which may meet in a graph at one revision per line.
 pub fn coexistIn(a: std.mem.Allocator, root: []const u8) ![]const []const u8 {
-    const source = (try zon.source(a, root)) orelse return error.InvalidManifest;
-    const ast = try std.zig.Ast.parse(a, source, .{ .mode = .zon });
-    if (ast.errors.len != 0) return error.InvalidManifest;
-    const zoir = try std.zig.ZonGen.generate(a, ast, .{});
-    if (zoir.hasCompileErrors()) return error.InvalidManifest;
-    const top = std.zig.Zoir.Node.Index.root.get(&zoir);
-    if (top != .struct_literal) return error.InvalidManifest;
-    const list = field(&zoir, top, "coexist") orelse return &.{};
-    var names: std.ArrayList([]const u8) = .empty;
-    switch (list) {
-        .empty_literal => {},
-        .array_literal => |items| for (0..items.len) |i| {
-            const item = items.at(@intCast(i)).get(&zoir); // safe: i < items.len, a u32
-            // As bay reads it: `.coexist = .{ .name }`.
-            if (item != .enum_literal) return error.InvalidManifest;
-            try names.append(a, item.enum_literal.get(&zoir));
-        },
-        else => return error.InvalidManifest,
-    }
-    return names.items;
-}
-
-fn field(zoir: *const std.zig.Zoir, node: std.zig.Zoir.Node, name: []const u8) ?std.zig.Zoir.Node {
-    for (node.struct_literal.names, 0..) |each, i| {
-        if (std.mem.eql(u8, each.get(zoir), name)) return node.struct_literal.vals.at(@intCast(i)).get(zoir);
-    }
-    return null;
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(a, root, &said);
+    const items = try manifest.tree.items(try manifest.field("coexist") orelse return &.{}) orelse return error.InvalidManifest;
+    const names = try a.alloc([]const u8, items.len);
+    // As bay reads it: `.coexist = .{ .name }`.
+    for (items, names) |item, *name| name.* = try manifest.tree.enumLiteral(item) orelse return error.InvalidManifest;
+    return names;
 }
 
 const root_manifest =
@@ -378,7 +340,8 @@ test "what a manifest takes is its dependencies, by source or by path, and none 
     try std.testing.expect(found.pins[0].lazy);
     try std.testing.expectEqual(1, found.paths.len);
     try std.testing.expectEqualStrings("c", found.paths[0].path);
-    for ([_][]const u8{ ".{ .dependencies = .{} }", ".{ .name = .p }" }) |none| {
+    // A field not read here is parsed and no more: std's float reader takes neither number.
+    for ([_][]const u8{ ".{ .dependencies = .{} }", ".{ .name = .p }", ".{ .x = 0x.P0, .y = 0.0_05e94 }" }) |none| {
         const taken = try takenIn(a, none);
         try std.testing.expectEqual(0, taken.pins.len + taken.paths.len);
     }

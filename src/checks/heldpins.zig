@@ -21,6 +21,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const gantry = @import("gantry");
+const zon = @import("../zon.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
@@ -46,7 +47,7 @@ pub const Pin = struct { name: []const u8, remote: []const u8, commit: []const u
 /// The git pins of the manifest's lists (gantry's `manifests.zon_lists`, the overrides among
 /// them: a revision one names is built), read with Zig's parser: each entry whose
 /// `url` is a git URL naming a full commit.
-pub fn pins(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
+pub fn pins(a: std.mem.Allocator, text: []const u8) ![]const Pin {
     var found: std.ArrayList(Pin) = .empty;
     for (try gitDependencies(a, text)) |pin| if (isCommit(pin.commit)) try found.append(a, pin);
     return found.items;
@@ -54,31 +55,17 @@ pub fn pins(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
 
 /// Every git URL of the manifest's lists (gantry's `manifests.zon_lists`), its fragment in
 /// `commit` whether or not it names one (`#main` names a branch).
-fn gitDependencies(a: std.mem.Allocator, text: [:0]const u8) ![]const Pin {
-    var tree = try std.zig.Ast.parse(a, text, .{ .mode = .zon });
-    if (tree.errors.len != 0) return error.InvalidManifest;
+fn gitDependencies(a: std.mem.Allocator, text: []const u8) ![]const Pin {
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(a, text, &said);
+    const tree = &manifest.tree;
     var found: std.ArrayList(Pin) = .empty;
-    var buffer: [2]std.zig.Ast.Node.Index = undefined;
-    const root = tree.nodeData(.root).node;
-    const manifest = tree.fullStructInit(&buffer, root) orelse return error.InvalidManifest;
-    for (manifest.ast.fields) |field| {
-        const key = tree.tokenSlice(tree.firstToken(field) - 2);
-        for (gantry.manifests.zon_lists) |list| {
-            if (std.mem.eql(u8, key, list)) break;
-        } else continue;
-        var dependencies_buffer: [2]std.zig.Ast.Node.Index = undefined;
-        const dependencies = tree.fullStructInit(&dependencies_buffer, field) orelse continue;
-        for (dependencies.ast.fields) |dependency| {
-            const name = std.mem.trim(u8, tree.tokenSlice(tree.firstToken(dependency) - 2), "@\"");
-            var entry_buffer: [2]std.zig.Ast.Node.Index = undefined;
-            const entry = tree.fullStructInit(&entry_buffer, dependency) orelse continue;
-            for (entry.ast.fields) |value| {
-                if (!std.mem.eql(u8, tree.tokenSlice(tree.firstToken(value) - 2), "url")) continue;
-                const token = tree.firstToken(value);
-                if (tree.tokenTag(token) != .string_literal) continue;
-                const url = try std.zig.string_literal.parseAlloc(a, tree.tokenSlice(token));
-                if (parse(url)) |pin| try found.append(a, .{ .name = name, .remote = pin.remote, .commit = pin.commit, .ref = pin.ref });
-            }
+    for (gantry.manifests.zon_lists) |list| {
+        const packages = try tree.entries(try manifest.field(list) orelse continue) orelse continue;
+        for (packages) |package| {
+            const all = try tree.fields(package.value) orelse continue;
+            const url = try tree.string(try tree.field(all, "url") orelse continue) orelse continue;
+            if (parse(url)) |pin| try found.append(a, .{ .name = package.name, .remote = pin.remote, .commit = pin.commit, .ref = pin.ref });
         }
     }
     return found.items;
@@ -117,7 +104,7 @@ pub fn check(c: *src.Context, manifest_path: []const u8, work: []const u8, relea
 
 /// `check`, each remote fetched with `patience`.
 pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, released: bool, patience: Patience) !void {
-    const text = try c.a.dupeSentinel(u8, try c.read(manifest_path), 0);
+    const text = try c.read(manifest_path);
     var unreleased: usize = 0;
     if (released) for (try gitDependencies(c.a, text)) |pin| {
         if (isCommit(pin.commit)) continue;

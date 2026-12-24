@@ -114,15 +114,10 @@ fn preflightEntry(a: std.mem.Allocator, text: []const u8) gantry.manifests.Parse
 
 /// The manifest's fingerprint, which seeds the package's nightly time; 0 for a manifest without one.
 pub fn fingerprint(c: src.Context, manifest_path: []const u8) !u64 {
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const manifest = try std.zon.parse.fromSlice(struct { fingerprint: u64 = 0 }, .{
-        .gpa = c.a,
-        .arena = c.a,
-        .source = (try zon.source(c.a, try c.read(manifest_path))) orelse return error.InvalidManifest,
-        .diagnostics = &diagnostics,
-        .ignore_unknown_fields = true,
-    });
-    return manifest.fingerprint;
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(c.a, try c.read(manifest_path), &said);
+    const value = try manifest.field("fingerprint") orelse return 0;
+    return manifest.tree.unsigned(value) orelse error.InvalidManifest;
 }
 
 /// A manifest's preflight pin: the commit the caller runs, and the release's tag where it pins

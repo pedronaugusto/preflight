@@ -13,38 +13,22 @@ const zon = @import("../zon.zig");
 const surface = @import("surface.zig");
 const assembly = @import("glint/assembly.zig");
 
-const Manifest = struct { version: []const u8 };
-
-fn parseManifest(c: *src.Context, text: []const u8) !Manifest {
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    return std.zon.parse.fromSlice(
-        Manifest,
-        .{
-            .gpa = c.a,
-            .arena = c.a,
-            .source = (try zon.source(c.a, text)) orelse {
-                c.fail("build.zig.zon: not UTF-8", .{});
-                return error.InvalidManifest;
-            },
-            .diagnostics = &diagnostics,
-            .ignore_unknown_fields = true,
-        },
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ParseZon => {
-            c.fail("{f}", .{diagnostics.fmt("build.zig.zon")});
-            return error.InvalidManifest;
-        },
+/// The package's version as `build.zig.zon` declares it: what a tag of the commit names.
+pub fn declared(c: *src.Context) !std.SemanticVersion {
+    var said: []const u8 = "";
+    const version = versionIn(c, &said) catch |err| {
+        if (err == error.InvalidManifest) c.fail("build.zig.zon:{s}", .{said});
+        return err;
+    };
+    return changelog.parseVersion(version) orelse {
+        c.fail("build.zig.zon: .version \"{s}\" is not major.minor.patch", .{version});
+        return error.InvalidVersion;
     };
 }
 
-/// The package's version as `build.zig.zon` declares it: what a tag of the commit names.
-pub fn declared(c: *src.Context) !std.SemanticVersion {
-    const manifest = try parseManifest(c, try c.read("build.zig.zon"));
-    return changelog.parseVersion(manifest.version) orelse {
-        c.fail("build.zig.zon: .version \"{s}\" is not major.minor.patch", .{manifest.version});
-        return error.InvalidVersion;
-    };
+fn versionIn(c: *src.Context, said: *[]const u8) ![]const u8 {
+    const manifest: zon.Manifest = try .init(c.a, try c.read("build.zig.zon"), said);
+    return try manifest.string("version") orelse manifest.tree.refuse(manifest.tree.root(), "missing required field version");
 }
 
 /// The version `build.zig.zon` declares is the changelog's newest release:

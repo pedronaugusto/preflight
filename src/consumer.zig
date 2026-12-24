@@ -694,18 +694,22 @@ fn fetched(a: std.mem.Allocator, io: std.Io, root: []const u8, project: std.Io.D
 /// The manifest's `.paths`, each as Zig resolves it (`./` and a closing `/` gone, `""` the whole
 /// directory), or null where it does not parse or names none.
 fn shippedPaths(a: std.mem.Allocator, manifest_text: []const u8) !?[]const []const u8 {
-    const source = (try zon_text.source(a, manifest_text)) orelse return null;
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const parsed = std.zon.parse.fromSlice(struct { paths: []const []const u8 }, .{ .gpa = a, .arena = a, .source = source, .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch |err| switch (err) {
+    const paths = shippedAsWritten(a, manifest_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ParseZon => return null,
+        error.InvalidManifest => return null,
     };
-    const out = try a.alloc([]const u8, parsed.paths.len);
-    for (parsed.paths, out) |path, *clean| {
+    const out = try a.alloc([]const u8, paths.len);
+    for (paths, out) |path, *clean| {
         const whole = try std.Io.Dir.path.resolveAllocPosix(a, &.{path});
         clean.* = if (std.mem.eql(u8, whole, ".")) "" else whole;
     }
     return out;
+}
+
+fn shippedAsWritten(a: std.mem.Allocator, manifest_text: []const u8) zon_text.Tree.Error![]const []const u8 {
+    var said: []const u8 = "";
+    const read: zon_text.Manifest = try .init(a, manifest_text, &said);
+    return read.paths();
 }
 
 /// `name=bool:false`, `name=i64:3` or `name=str:text`.

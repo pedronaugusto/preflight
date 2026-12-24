@@ -59,6 +59,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A compile cache is saved with each output its manifests name: one older than 14 days went from under a manifest written since, and each later job that restored the cache failed on the missing file.
 - A hosted job's restored package store keeps what a package taken by path names, beside the package or in the archive of the one that takes it: it was pruned, and fetched again by every job.
 - `zig build bench-ab` compares a package below its repository's top: it cloned the package's directory, which is no repository.
+- A nightly's pages job passes where the package runs no coverage (no x86_64 Linux in `systems`) and no release carries docs: it has no site yet, which it says. It failed every night.
+- The pages job asks again whether the repository has a Pages site, as it does its other questions: one 502 failed a run whose site was made.
 
 ## [0.24.0] - 2026-12-24
 

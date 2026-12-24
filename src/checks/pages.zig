@@ -229,9 +229,10 @@ pub const Tier = enum { release, nightly };
 /// `site.json`; the coverage summary and `coverage.json`), the
 /// other part's last one fetched through `gh` from `repository` where `input` lacks it, and the
 /// package's manifest here for its name and version. `commit` is the run's. Returns whether it
-/// made a site: none where a package with no module to document has no coverage yet either,
-/// which is said, not failed; a run with neither part otherwise fails, and so does one whose
-/// other part went unread after a wait of each of `waits`: the site it made would take the
+/// made a site: none where a package with no module to document has no coverage yet either, or a
+/// nightly has no coverage (its plan has no coverage job without x86_64 Linux) and no release
+/// carries docs yet, which is said, not failed; a run with neither part otherwise fails, and so
+/// does one whose other part went unread after a wait of each of `waits`: the site it made would take the
 /// published one's place without that part.
 pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8, repository: ?[]const u8, commit: []const u8, waits: []const std.Io.Duration) !bool {
     const a = c.a;
@@ -294,6 +295,11 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
             c.report("pages: nothing to publish yet: {s} exports no module to document, and no nightly has reported coverage\n", .{site.name});
             return false;
         }
+        // GitHub answered, both times, that it holds none (`latestDocs`, `lastCoverage`).
+        if (tier == .nightly and repository != null) {
+            c.report("pages: nothing to publish yet: no release of {s} carries docs, and no nightly has reported coverage\n", .{site.name});
+            return false;
+        }
         c.fail("pages: nothing to publish: no docs in {s} or from a release, and no coverage summary", .{input});
         return false;
     }
@@ -306,33 +312,18 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     return true;
 }
 
-/// Whether a repository publishes a site, as GitHub answers its Pages site: one once its owner
+/// Whether the run deploys the site to `repository`'s Pages, as GitHub answers its Pages site: one once its owner
 /// enabled Pages (Settings, Pages, source GitHub Actions), and 404 where none did. A site built
 /// for a repository with none is uploaded all the same and deployed nowhere: its deploy was
 /// refused, "Ensure GitHub Pages has been enabled", in every nightly of a package that had not
 /// (preflight's 50414008698, where no package of the family had). Any other answer is unread,
-/// which is no reason to skip a deploy: the job fails.
-pub const Publishing = enum { enabled, not_enabled, unread };
-
-/// `answered` and `stderr` are `gh api repos/OWNER/REPO/pages`'s: whether it succeeded, and
-/// what it wrote on failing, which names the status as `(HTTP 404)`.
-pub fn publishing(answered: bool, stderr: []const u8) Publishing {
-    if (answered) return .enabled;
-    return if (std.mem.find(u8, stderr, "(HTTP 404)") != null) .not_enabled else .unread;
-}
-
-/// Whether the run deploys the site to `repository`'s Pages (`publishing`); an answer that went
-/// unread fails the run.
-pub fn deploys(c: *src.Context, repository: []const u8) !bool {
-    const ran = try seam.run(c.a, c.io, .{ .argv = &.{ "gh", "api", try c.a.print("repos/{s}/pages", .{repository}) }, .environ_map = c.environ_map }, .listing);
-    switch (publishing(@import("conduit").succeeded(ran.term), ran.stderr)) {
-        .enabled => return true,
-        .not_enabled => return false,
-        .unread => {
-            c.fail("pages: whether {s} publishes a site went unread: {s}", .{ repository, std.mem.trim(u8, ran.stderr, " \n") });
-            return false;
-        },
-    }
+/// which is no reason to skip a deploy: asked again after each of `waits`, the last fails the run.
+pub fn deploys(c: *src.Context, repository: []const u8, waits: []const std.Io.Duration) !bool {
+    const what = try c.a.print("whether {s} publishes a site", .{repository});
+    return switch (try ask(c, what, &.{ "gh", "api", try c.a.print("repos/{s}/pages", .{repository}) }, .listing, &.{"(HTTP 404)"}, waits)) {
+        .given => true,
+        .none, .unread => false,
+    };
 }
 
 /// `name`, one of the release's data files, from `given` into the site as it is: none where
@@ -391,7 +382,7 @@ fn ask(c: *src.Context, what: []const u8, argv: []const []const u8, output: seam
         for (absences) |absence| if (std.mem.find(u8, said, absence) != null) return .{ .none = said };
         if (attempt < waits.len) {
             c.report("pages: {s} went unread ({s}); try {d}/{d}\n", .{ what, said, attempt + 2, waits.len + 1 });
-        } else c.fail("pages: {s} went unread, asked {d} times ({s}): no site is made without it, and the published one stays", .{ what, attempt + 1, said });
+        } else c.fail("pages: {s} went unread, asked {d} times ({s}): nothing is published without it, and the published site stays", .{ what, attempt + 1, said });
     }
     return .unread;
 }
@@ -592,12 +583,31 @@ fn missed(a: std.mem.Allocator, w: *std.Io.Writer, f: coverage.File) !void {
     }
 }
 
-test "a repository deploys its site once it answers a Pages site, not where GitHub answers none, and fails on any other answer" {
-    try std.testing.expectEqual(Publishing.enabled, publishing(true, ""));
-    // gh's own words for the nightly's repository, which had enabled no Pages.
-    try std.testing.expectEqual(Publishing.not_enabled, publishing(false, "gh: Not Found (HTTP 404)\n"));
-    try std.testing.expectEqual(Publishing.unread, publishing(false, "gh: Server Error (HTTP 502)\n"));
-    try std.testing.expectEqual(Publishing.unread, publishing(false, "error connecting to api.github.com\n"));
+test "a repository deploys its site once it answers a Pages site, not where GitHub answers none, and any other answer is asked again before it fails" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for gh is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    for ([_]struct { gh: []const u8, deploys: bool, errors: usize, asked: usize }{
+        .{ .gh = "echo '{}'\n", .deploys = true, .errors = 0, .asked = 1 },
+        // gh's own words for the nightly's repository, which had enabled no Pages.
+        .{ .gh = "echo 'gh: Not Found (HTTP 404)' >&2; exit 1\n", .deploys = false, .errors = 0, .asked = 1 },
+        .{ .gh = "if [ \"$(wc -l < \"$0.asked\")\" -eq 1 ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi\necho '{}'\n", .deploys = true, .errors = 0, .asked = 2 },
+        .{ .gh = "echo 'error connecting to api.github.com' >&2; exit 1\n", .deploys = false, .errors = 1, .asked = 3 },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "gh", .data = try std.mem.concat(a, u8, &.{ "#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n", case.gh }), .flags = .{ .permissions = .fromMode(0o755) } });
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("PATH", try a.print("{s}:/usr/bin:/bin", .{try tmp.dir.realPathFileAlloc(io, ".", a)}));
+        var held: std.Io.Writer.Allocating = .init(a);
+        var c: src.Context = .{ .a = a, .io = io, .environ_map = &env, .held = &held };
+        errdefer std.debug.print("{s}\n", .{held.written()});
+        try std.testing.expectEqual(case.deploys, try deploys(&c, "o/r", &.{ .zero, .zero }));
+        try std.testing.expectEqual(case.errors, c.errors);
+        try std.testing.expectEqual(case.asked, std.mem.count(u8, try seam.file(io, tmp.dir, "gh.asked", a, .record), "\n"));
+    }
 }
 
 test "a docs archive unpacks to the tree it was packed from, and a member that leaves it is refused" {
@@ -759,7 +769,7 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
         said: []const u8,
     };
     for ([_]Case{
-        .{ .tier = .nightly, .part = coverage_summary, .gh = down, .made = false, .asked = 3, .said = "pages: the latest release's docs went unread, asked 3 times (HTTP 502: Server Error (https://api.github.com/)): no site is made without it, and the published one stays\n" },
+        .{ .tier = .nightly, .part = coverage_summary, .gh = down, .made = false, .asked = 3, .said = "pages: the latest release's docs went unread, asked 3 times (HTTP 502: Server Error (https://api.github.com/)): nothing is published without it, and the published site stays\n" },
         .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = down, .made = false, .asked = 3, .said = "pages: the repository's default branch went unread, asked 3 times" },
         .{ .tier = .release, .part = docs_tree ++ "/airlock/index.html", .gh = main ++ down, .made = false, .asked = 4, .said = "pages: the listing of the nightlies' coverage went unread, asked 3 times" },
         // The listing answered, and the artifact's zip not.
@@ -792,6 +802,33 @@ test "a part GitHub does not answer is asked again, then fails the run with no s
         try std.testing.expect(std.mem.find(u8, held.written(), case.said) != null);
         try std.testing.expectEqual(case.asked, std.mem.count(u8, try seam.file(io, tmp.dir, "bin/gh.asked", a, .record), "\n"));
         if (!case.made) try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "site", .{}));
+    }
+}
+
+test "a nightly of a package that runs no coverage and has no released docs has no site yet, said and not failed" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for gh is a shell script
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    for ([_][]const u8{ "bin", "package", "in" }) |path| try tmp.dir.createDirPath(io, path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data = "#!/bin/sh\ncase \"$*\" in 'api repos/o/mac') echo '{\"default_branch\":\"main\"}' ;; api*) echo '{\"total_count\":0,\"artifacts\":[]}' ;; *) echo 'release not found' >&2; exit 1 ;; esac\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .mac, .version = \"0.1.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", try a.print("{s}/bin:/usr/bin:/bin", .{root}));
+    var package = try tmp.dir.openDir(io, "package", .{});
+    defer package.close(io);
+    for ([_]struct { Tier, usize }{ .{ .nightly, 0 }, .{ .release, 1 } }) |case| {
+        var held: std.Io.Writer.Allocating = .init(a);
+        var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
+        errdefer std.debug.print("{s}\n", .{held.written()});
+        try std.testing.expect(!try assemble(&c, case[0], try std.Io.Dir.path.join(a, &.{ root, "in" }), try std.Io.Dir.path.join(a, &.{ root, "site" }), "o/mac", "abc", &.{}));
+        // A release makes its own docs: without them it has failed.
+        try std.testing.expectEqual(case[1], c.errors);
+        try std.testing.expectEqual(case[0] == .nightly, std.mem.find(u8, held.written(), "pages: nothing to publish yet: no release of mac carries docs, and no nightly has reported coverage\n") != null);
     }
 }
 

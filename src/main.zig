@@ -201,7 +201,7 @@ fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
     if (!made) return;
     const repository = args.repository orelse return;
     const path = outputs orelse return;
-    const deploys = try checks.pages.deploys(c, repository);
+    const deploys = try checks.pages.deploys(c, repository, &checks.command.backoff);
     try append(c.*, path, if (deploys) "deploy=true\n" else "deploy=false\n");
     if (!deploys and c.errors == 0) {
         try stdout(c.*, try c.a.print("::notice title=GitHub Pages::{s} has not enabled GitHub Pages; the site was built and not deployed\n", .{repository}));

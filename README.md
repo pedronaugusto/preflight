@@ -1276,7 +1276,7 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    enum's tags and a tagged union's fields as one set, which every exhaustive switch names. A
    type is written as what it names, a container by the public path it is listed under, so
    respelling one through an alias is no change, and changing what a private alias names is. A
-   private type a public signature names is listed too, under `private.<name>`, since a caller writes its fields.
+   private type a public function takes or returns is listed too, under `private.<name>`, since a caller writes or reads its fields; one only a public type's field names is that type's own state, and is not.
    Compared with a tag, a type is written by a path both sides have, so a second, shorter name
    for it, or a private type made public, is an addition alone.
    Layout, comments and parameter names are not part of it (a type that names a parameter is

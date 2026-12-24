@@ -18,7 +18,6 @@
 //! `toolchain` is left out where nothing is recorded, as each member of `measured` is, and a
 //! package with neither needs no file.
 const std = @import("std");
-const strand = @import("strand");
 const src = @import("source.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 

@@ -17,6 +17,19 @@ const Io = std.Io;
 /// nothing else would.
 const by_signal = builtin.target.os.tag.isDarwin();
 
+/// `path` as a value of one of QEMU's comma-separated options (`-drive`, `-chardev`, `-fsdev`),
+/// which reads a comma of the value's own written twice, and ends the value at a single one.
+pub fn optionValue(gpa: std.mem.Allocator, path: []const u8) std.mem.Allocator.Error![]const u8 {
+    return std.mem.replaceOwned(u8, gpa, path, ",", ",,");
+}
+
+test "a path that holds a comma is one value of an option of QEMU's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("/a,,b/run", try optionValue(arena.allocator(), "/a,b/run"));
+    try std.testing.expectEqualStrings("/a/run", try optionValue(arena.allocator(), "/a/run"));
+}
+
 /// A machine's QEMU, running.
 pub const Machine = struct {
     child: conduit.Child,

@@ -26,7 +26,9 @@ const gzip = @import("gzip.zig");
 const seam = @import("input.zig");
 const cpu = @import("cpu.zig");
 const kindOf = @import("freebsd/tree.zig").kindOf;
+const known = @import("freebsd/tree.zig").known;
 const Machine = @import("qemu.zig").Machine;
+const optionValue = @import("qemu.zig").optionValue;
 const Ending = @import("ending.zig").Ending;
 
 /// The machine's QEMU, found on PATH.
@@ -104,13 +106,17 @@ pub fn image(io: Io, gpa: std.mem.Allocator, paths: ImagePaths) !void {
 /// file 0755 where it is executable and 0644 otherwise (the store keeps no other bits), a
 /// link as its target.
 fn addTree(io: Io, gpa: std.mem.Allocator, root: *iso9660.Writer, tree: Io.Dir, under: []const u8) !void {
-    var walker = try tree.walk(gpa);
+    var walker = try tree.walkSelectively(gpa);
     defer walker.deinit();
     var link_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-    while (try walker.next(io)) |entry| {
+    while (try walker.next(io)) |listed| {
+        const entry = try known(io, listed);
         const name = try gpa.print("{s}/{s}", .{ under, entry.path });
         switch (entry.kind) {
-            .directory => try root.add(.{ .name = name, .kind = .directory, .mode = 0o755 }),
+            .directory => {
+                try root.add(.{ .name = name, .kind = .directory, .mode = 0o755 });
+                try walker.enter(io, entry);
+            },
             .sym_link => try root.add(.{ .name = name, .kind = .symlink, .mode = 0o777, .data = try gpa.dupe(u8, try seam.link(io, tree, entry.path, &link_buffer)) }),
             .file => {
                 const stat = try tree.statFile(io, entry.path, .{});
@@ -260,17 +266,17 @@ pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8,
     const console_path = try gpa.print("{s}/console", .{run_path});
     const status_path = try gpa.print("{s}/status", .{run_path});
     const argv = [_][]const u8{
-        qemu,                                     "-machine",                                  "pc,accel=kvm",                             "-cpu",                                                                    kvm_cpu,
-        "-smp",                                   try gpa.print("{d}", .{cpus}),               "-m",                                       memory,                                                                    "-nodefaults",
-        "-display",                               "none",                                      "-no-reboot",                               "-kernel",                                                                 kernel,
-        "-append",                                kernel_environment,                          "-drive",                                   try gpa.print("file={s},format=raw,if=none,id=root,readonly=on", .{root}), "-device",
-        "virtio-blk-pci,drive=root",              "-serial",                                   try gpa.print("file:{s}", .{console_path}), "-device",                                                                 "virtio-serial-pci",
+        qemu,                                     "-machine",                                  "pc,accel=kvm",                             "-cpu",                                                                                          kvm_cpu,
+        "-smp",                                   try gpa.print("{d}", .{cpus}),               "-m",                                       memory,                                                                                          "-nodefaults",
+        "-display",                               "none",                                      "-no-reboot",                               "-kernel",                                                                                       kernel,
+        "-append",                                kernel_environment,                          "-drive",                                   try gpa.print("file={s},format=raw,if=none,id=root,readonly=on", .{try optionValue(gpa, root)}), "-device",
+        "virtio-blk-pci,drive=root",              "-serial",                                   try gpa.print("file:{s}", .{console_path}), "-device",                                                                                       "virtio-serial-pci",
         "-chardev",                               "stdio,id=io,signal=off",                    "-device",                                  "virtserialport,chardev=io,name=io",
         // Appended, so that a log the host's stderr is redirected to is not truncated.
-                                              "-chardev",
-        "file,id=err,path=/dev/stderr,append=on", "-device",                                   "virtserialport,chardev=err,name=err",      "-chardev",                                                                try gpa.print("file,id=status,path={s}", .{status_path}),
-        "-device",                                "virtserialport,chardev=status,name=status", "-fsdev",                                   try gpa.print("local,id=run,path={s},security_model=none", .{run_path}),   "-device",
-        "virtio-9p-pci,fsdev=run,mount_tag=run",  "-fsdev",                                    "local,id=host,path=/,security_model=none", "-device",                                                                 "virtio-9p-pci,fsdev=host,mount_tag=host",
+                                                                    "-chardev",
+        "file,id=err,path=/dev/stderr,append=on", "-device",                                   "virtserialport,chardev=err,name=err",      "-chardev",                                                                                      try gpa.print("file,id=status,path={s}", .{try optionValue(gpa, status_path)}),
+        "-device",                                "virtserialport,chardev=status,name=status", "-fsdev",                                   try gpa.print("local,id=run,path={s},security_model=none", .{try optionValue(gpa, run_path)}),   "-device",
+        "virtio-9p-pci,fsdev=run,mount_tag=run",  "-fsdev",                                    "local,id=host,path=/,security_model=none", "-device",                                                                                       "virtio-9p-pci,fsdev=host,mount_tag=host",
     };
     const machine = try Machine.start(io, gpa, &argv);
     defer machine.end(io);

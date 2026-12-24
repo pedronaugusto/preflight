@@ -64,7 +64,8 @@ pub const Writer = struct {
     }
 
     /// Adds a member, its parents as directories (0755, root's) where none was added;
-    /// a later member at the same path replaces an earlier one's attributes and data.
+    /// a later member at the same path replaces an earlier one, a file a link and a link a
+    /// file too. Only a directory and what is none do not replace each other.
     pub fn add(w: *Writer, entry: Entry) Error!void {
         const path = try clean(entry.name);
         if (path.len == 0) {
@@ -75,6 +76,7 @@ pub const Writer = struct {
             return;
         }
         const index = try w.node(path, entry.kind);
+        w.part(index);
         const n = &w.nodes.items[index];
         n.mode = entry.mode & 0o7777;
         n.extent_of = index;
@@ -89,6 +91,8 @@ pub const Writer = struct {
         if (w.nodes.items[to].kind != .file) return error.LinkTarget;
         const shared = w.nodes.items[to].extent_of;
         const index = try w.node(try clean(name), .file);
+        if (index == shared) return;
+        w.part(index);
         // A file node (`node` made it one or found one), now sharing the target's extent and metadata.
         const n = &w.nodes.items[index];
         const t = w.nodes.items[shared];
@@ -99,11 +103,24 @@ pub const Writer = struct {
         n.extent_of = shared;
     }
 
-    /// The node at `path`, made with its parents when missing.
+    /// Leaves the file at `index` to the names linked to it, before it is replaced: they keep
+    /// what they were linked to.
+    fn part(w: *Writer, index: u32) void {
+        var heir: ?u32 = null;
+        for (w.nodes.items, 0..) |*n, i| {
+            if (i == index or n.extent_of != index) continue;
+            if (heir == null) heir = @intCast(i); // safe: a node's index is a u32
+            n.extent_of = heir.?;
+        }
+    }
+
+    /// The node at `path`, of `kind`, made with its parents when missing.
     fn node(w: *Writer, path: []const u8, kind: Kind) Error!u32 {
         const a = w.arena.allocator();
         if (w.paths.get(path)) |found| {
-            if (w.nodes.items[found].kind != kind) return error.NotDirectory;
+            const known = &w.nodes.items[found].kind;
+            if (known.* != kind and (known.* == .directory or kind == .directory)) return error.NotDirectory;
+            known.* = kind;
             return found;
         }
         const slash = std.mem.findScalarLast(u8, path, '/');
@@ -683,6 +700,36 @@ test "an image written is read back by its Rock Ridge names, modes, links and da
     try std.testing.expectEqualStrings("SP\x07\x01\xbe\xef", image[root_lba * block + 34 ..][0..6]);
     try std.testing.expect(std.mem.find(u8, image, "ERRRIP") == null);
     try std.testing.expect(std.mem.find(u8, image, er_id) != null);
+}
+
+test "a later member replaces an earlier one of its path, a link a file and a file a link, and the names linked to that file keep it" {
+    var w: Writer = try .init(std.testing.allocator);
+    defer w.deinit();
+    try w.add(.{ .name = "bin/git", .kind = .file, .mode = 0o755, .data = "the first program" });
+    try w.link("bin/git-add", "bin/git");
+    try w.link("bin/git-rm", "bin/git");
+    try w.add(.{ .name = "bin/sh", .kind = .symlink, .mode = 0o777, .data = "busybox" });
+    try w.add(.{ .name = "bin/git", .kind = .symlink, .mode = 0o777, .data = "../other/git" });
+    try w.add(.{ .name = "bin/sh", .kind = .file, .mode = 0o755, .data = "a shell" });
+    try std.testing.expectError(error.NotDirectory, w.add(.{ .name = "bin", .kind = .file, .mode = 0o755 }));
+    try std.testing.expectError(error.NotDirectory, w.add(.{ .name = "bin/sh", .kind = .directory, .mode = 0o755 }));
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try w.finish(&out.writer);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const all = try readImage(arena.allocator(), out.written());
+    const git = findRead(all, "bin/git").?;
+    try std.testing.expectEqual(Kind.symlink, git.kind);
+    try std.testing.expectEqualStrings("../other/git", git.data);
+    const sh = findRead(all, "bin/sh").?;
+    try std.testing.expectEqual(Kind.file, sh.kind);
+    try std.testing.expectEqualStrings("a shell", sh.data);
+    for ([_][]const u8{ "bin/git-add", "bin/git-rm" }) |name| {
+        const linked = findRead(all, name).?;
+        try std.testing.expectEqualStrings("the first program", linked.data);
+        try std.testing.expectEqual(@as(u32, 2), linked.links);
+    }
 }
 
 test "the same members give the same image, and bad names are refused" {

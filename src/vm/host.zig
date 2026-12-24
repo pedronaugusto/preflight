@@ -25,7 +25,9 @@ const gzip = @import("gzip.zig");
 const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
 const kindOf = @import("freebsd/tree.zig").kindOf;
+const known = @import("freebsd/tree.zig").known;
 const Machine = @import("qemu.zig").Machine;
+const optionValue = @import("qemu.zig").optionValue;
 const Ending = @import("ending.zig").Ending;
 
 /// What the build runs preflight-vm with: one command a run.
@@ -165,16 +167,15 @@ fn addTreeUnder(io: Io, gpa: std.mem.Allocator, archive: *cpio.Writer, root: Io.
             at += 1;
         }
     }
-    var walker = try root.walk(gpa);
+    var walker = try root.walkSelectively(gpa);
     defer walker.deinit();
     var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    while (try walker.next(io)) |entry| {
-        if (leftOut(entry.path, leave)) {
-            if (entry.kind == .directory) walker.leave(io);
-            continue;
-        }
+    while (try walker.next(io)) |listed| {
+        if (leftOut(listed.path, leave)) continue;
+        const entry = try known(io, listed);
         switch (entry.kind) {
             .directory => {
+                try walker.enter(io, entry);
                 if (over) |base| {
                     const stat: ?Io.File.Stat = base.statFile(io, entry.path, .{ .follow_symlinks = false }) catch |err| switch (err) {
                         error.FileNotFound, error.NotDir => null,
@@ -664,7 +665,7 @@ fn boot(io: Io, gpa: std.mem.Allocator, kernel: []const u8, initrd: []const u8, 
     const cpus = @min(std.Thread.getCpuCount() catch 1, max_cpus);
     const console = try gpa.print("file:{s}/console", .{run_path});
     const status_path = try gpa.print("{s}/status", .{run_path});
-    const share = try gpa.print("local,id=run,path={s},security_model=none", .{run_path});
+    const share = try gpa.print("local,id=run,path={s},security_model=none", .{try optionValue(gpa, run_path)});
     const machine_argv = [_][]const u8{
         qemu,                                       "-machine",                                  "virt",                                     "-cpu",                              "rv64",
         "-smp",                                     try gpa.print("{d}", .{cpus}),               "-m",                                       memory,                              "-nodefaults",
@@ -674,7 +675,7 @@ fn boot(io: Io, gpa: std.mem.Allocator, kernel: []const u8, initrd: []const u8, 
         "-chardev",                                 "stdio,id=io,signal=off",                    "-device",                                  "virtserialport,chardev=io,name=io",
         // Appended, so that a log the host's stderr is redirected to is not truncated.
         "-chardev",
-        "file,id=err,path=/dev/stderr,append=on",   "-device",                                   "virtserialport,chardev=err,name=err",      "-chardev",                          try gpa.print("file,id=status,path={s}", .{status_path}),
+        "file,id=err,path=/dev/stderr,append=on",   "-device",                                   "virtserialport,chardev=err,name=err",      "-chardev",                          try gpa.print("file,id=status,path={s}", .{try optionValue(gpa, status_path)}),
         "-device",                                  "virtserialport,chardev=status,name=status", "-fsdev",                                   share,                               "-device",
         "virtio-9p-device,fsdev=run,mount_tag=run", "-fsdev",                                    "local,id=host,path=/,security_model=none", "-device",                           "virtio-9p-device,fsdev=host,mount_tag=host",
     };

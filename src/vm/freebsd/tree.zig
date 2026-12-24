@@ -52,6 +52,15 @@ pub fn kindOf(io: Io, dir: Io.Dir, entry: Io.Dir.Entry) !Io.File.Kind {
     return (try dir.statFile(io, entry.name, .{ .follow_symlinks = false })).kind;
 }
 
+/// `entry` of a walk with its kind known (`kindOf`): std's walk goes into what its listing
+/// calls a directory alone, so one that may meet a listing that names no kinds asks this of
+/// each entry and goes into it itself (`walkSelectively`).
+pub fn known(io: Io, entry: Io.Dir.Walker.Entry) !Io.Dir.Walker.Entry {
+    var found = entry;
+    found.kind = try kindOf(io, entry.dir, .{ .name = entry.basename, .kind = entry.kind, .inode = 0 });
+    return found;
+}
+
 test "an entry whose listing names no kind is copied as what it is: a directory with what it holds, a file, a link" {
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
@@ -72,6 +81,8 @@ test "an entry whose listing names no kind is copied as what it is: a directory 
     // As FreeBSD's cd9660 lists them: no entry's kind.
     for ([_][]const u8{ "X11", "hosts", "os-release" }, [_]Io.File.Kind{ .directory, .file, .sym_link }) |name, kind| {
         try std.testing.expectEqual(kind, try kindOf(io, source, .{ .name = name, .kind = .unknown, .inode = 0 }));
+        const path = try a.dupeSentinel(u8, name, 0);
+        try std.testing.expectEqual(kind, (try known(io, .{ .dir = source, .basename = path, .path = path, .kind = .unknown })).kind);
     }
     var refused: ?Refused = null;
     try copy(io, a, source, target, &refused);

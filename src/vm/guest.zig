@@ -20,6 +20,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
 const account = @import("account");
+const Frames = @import("frames").Frames;
 const gzip = @import("gzip.zig");
 const linux = std.os.linux;
 const Io = std.Io;
@@ -449,14 +450,19 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     const ended = linux.pidfd_open(child, 0);
     if (linux.errno(ended) != .SUCCESS) return error.PidFd;
 
-    var input: Frames = .{ .to = stdin[1] };
+    // This end alone: the program's own reads wait as any pipe's do.
+    try check(linux.fcntl(stdin[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .ACCMODE = .WRONLY, .NONBLOCK = true }))), error.Pipe);
+    var input: Frames = .{};
+    var taking = true;
     var fds = [_]linux.pollfd{
         .{ .fd = ports.io, .events = linux.POLL.IN, .revents = 0 },
         .{ .fd = stdout[0], .events = linux.POLL.IN, .revents = 0 },
         .{ .fd = stderr[0], .events = linux.POLL.IN, .revents = 0 },
         .{ .fd = @intCast(ended), .events = linux.POLL.IN, .revents = 0 }, // safe: a successful pidfd_open returns a descriptor
         .{ .fd = @intCast(child_ended), .events = linux.POLL.IN, .revents = 0 }, // safe: a successful signalfd returns a descriptor
+        .{ .fd = -1, .events = linux.POLL.OUT, .revents = 0 },
     };
+    var sent: [64 * 1024]u8 = @splat(0);
     var buffer: [64 * 1024]u8 = @splat(0);
     var status: ?u32 = null;
     while (fds[3].revents == 0) {
@@ -467,9 +473,15 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
             else => return error.Poll,
         }
         if (fds[0].revents != 0) {
-            const n = try readSome(ports.io, &buffer);
-            if (n == 0) fds[0].fd = -1 else try input.feed(buffer[0..n]);
-            if (input.ended) fds[0].fd = -1;
+            const n = try readSome(ports.io, &sent);
+            if (n == 0) taking = false else input.arrived(sent[0..n]);
+        }
+        if (fds[0].revents != 0 or fds[5].revents != 0) {
+            // While the program's pipe is full its room is waited for, and the port is not read.
+            const given = try feed(&input, stdin[1]);
+            if (input.ended) taking = false;
+            fds[0].fd = if (given and taking) ports.io else -1;
+            fds[5].fd = if (given) -1 else stdin[1];
         }
         for ([_]usize{ 1, 2 }) |index| if (fds[index].revents != 0) {
             const n = try readSome(fds[index].fd, &buffer);
@@ -546,46 +558,22 @@ fn writeAccount(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, u
     try dir.writeFile(io, .{ .sub_path = "/etc/group", .data = group });
 }
 
-/// The host's input in frames, a little-endian u32 length and that many bytes,
-/// written on to the program's stdin; an empty frame ends it.
-const Frames = struct {
-    to: linux.fd_t,
-    /// The length bytes of a frame not wholly arrived.
-    header: [4]u8 = undefined,
-    header_len: usize = 0,
-    /// What is left of the frame being written.
-    left: usize = 0,
-    ended: bool = false,
-
-    fn feed(f: *Frames, bytes: []const u8) !void {
-        var rest = bytes;
-        while (rest.len > 0 and !f.ended) {
-            if (f.left == 0) {
-                const take = @min(4 - f.header_len, rest.len);
-                @memcpy(f.header[f.header_len..][0..take], rest[0..take]);
-                f.header_len += take;
-                rest = rest[take..];
-                if (f.header_len < 4) return;
-                f.header_len = 0;
-                f.left = std.mem.readInt(u32, &f.header, .little);
-                if (f.left == 0) {
-                    f.ended = true;
-                    closeFd(f.to);
-                }
-                continue;
-            }
-            const take = @min(f.left, rest.len);
-            // A program that stops reading its stdin keeps what it was sent unread,
-            // as with any pipe; one that has ended it takes nothing.
-            writeAll(f.to, rest[0..take]) catch |err| switch (err) {
-                error.BrokenPipe => {},
-                else => |e| return e,
-            };
-            f.left -= take;
-            rest = rest[take..];
-        }
+/// Gives the program what it takes now of what the host sent it; whether all of it was taken.
+/// The end of the host's input closes the program's.
+fn feed(input: *Frames, to: linux.fd_t) !bool {
+    while (input.next()) |bytes| {
+        // A program that stops reading its stdin keeps what it was sent unread, as with any
+        // pipe; one that has ended it takes nothing.
+        const taken = writeSome(to, bytes) catch |err| switch (err) {
+            error.BrokenPipe => bytes.len,
+            else => |e| return e,
+        };
+        if (taken == 0) return false;
+        input.given(taken);
     }
-};
+    if (input.ended) closeFd(to);
+    return true;
+}
 
 /// Reaps every process that has ended, keeping the program's status when it is one of them.
 fn reap(child: linux.pid_t, status: *?u32) void {
@@ -621,6 +609,23 @@ fn readSome(fd: linux.fd_t, buffer: []u8) !usize {
             else => |e| {
                 say("read: {t}", .{e});
                 return error.Read;
+            },
+        }
+    }
+}
+
+/// Writes what `fd`, a non-blocking pipe, has room for of `bytes`: 0 where it is full.
+fn writeSome(fd: linux.fd_t, bytes: []const u8) !usize {
+    while (true) {
+        const rc = linux.write(fd, bytes.ptr, bytes.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return rc,
+            .INTR => continue,
+            .AGAIN => return 0,
+            .PIPE => return error.BrokenPipe,
+            else => |e| {
+                say("write: {t}", .{e});
+                return error.Write;
             },
         }
     }

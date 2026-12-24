@@ -301,8 +301,9 @@ pub fn guestModule(b: *std.Build, pkg: *std.Build, kind: Kind) ?*std.Build.Modul
         .imports = &.{
             .{ .name = "aegis", .module = pkg.dependency("aegis", .{ .target = target, .optimize = .safe }).module("aegis") },
             .{ .name = "warp", .module = (pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null).module("warp") },
-            // Both machines' one writer of the run user's account.
+            // Both machines' one writer of the run user's account, and one reader of the host's input.
             .{ .name = "account", .module = b.createModule(.{ .root_source_file = pkg.path("src/vm/account.zig"), .target = target, .optimize = .safe }) },
+            .{ .name = "frames", .module = b.createModule(.{ .root_source_file = pkg.path("src/vm/frames.zig"), .target = target, .optimize = .safe }) },
         },
     });
 }

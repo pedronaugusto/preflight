@@ -27,6 +27,7 @@ const aegis = @import("aegis");
 const seam = @import("input.zig");
 const tree = @import("tree.zig");
 const account = @import("account");
+const Frames = @import("frames").Frames;
 const c = std.c;
 const Io = std.Io;
 
@@ -626,7 +627,10 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     var none: [0]c.Kevent = .{};
     if (c.kevent(kq, &watch, watch.len, &none, 0, null) < 0) return error.Kqueue;
 
-    var input: Frames = .{ .to = stdin[1] };
+    // This end alone: the program's own reads wait as any pipe's do.
+    if (c.fcntl(stdin[1], c.F.SETFL, @as(c_int, @bitCast(c.O{ .ACCMODE = .WRONLY, .NONBLOCK = true }))) < 0) return error.Pipe;
+    var input: Frames = .{};
+    var sent: [64 * 1024]u8 = @splat(0);
     var open = [_]bool{ true, true, true };
     var buffer: [64 * 1024]u8 = @splat(0);
     var status: ?c_int = null;
@@ -643,10 +647,24 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
                 const fd: c.fd_t = @intCast(ev.ident); // safe: a descriptor this loop registered
                 if (fd == ports.io) {
                     if (!open[0]) continue;
-                    const got = try readSome(fd, &buffer);
-                    if (got == 0) open[0] = false else try input.feed(buffer[0..got]);
-                    if (input.ended) open[0] = false;
-                    if (!open[0]) try unwatch(kq, fd);
+                    const got = try readSome(fd, &sent);
+                    if (got == 0) {
+                        open[0] = false;
+                        try unwatch(kq, fd);
+                        continue;
+                    }
+                    input.arrived(sent[0..got]);
+                    // While the program's pipe is full its room is waited for, and the port is
+                    // not read.
+                    if (!try feed(&input, stdin[1])) {
+                        try watchFor(kq, &.{
+                            .{ .ident = descriptor(fd), .filter = c.EVFILT.READ, .flags = c.EV.DISABLE, .fflags = 0, .data = 0, .udata = 0 },
+                            event(descriptor(stdin[1]), c.EVFILT.WRITE, 0),
+                        });
+                    } else if (input.ended) {
+                        open[0] = false;
+                        try unwatch(kq, fd);
+                    }
                 } else {
                     const index: usize = if (fd == stdout[0]) 1 else 2;
                     if (!open[index]) continue;
@@ -656,6 +674,16 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
                         try unwatch(kq, fd);
                     } else try writeAll(if (index == 1) ports.io else ports.err, buffer[0..got]);
                 }
+            },
+            c.EVFILT.WRITE => if (try feed(&input, stdin[1])) {
+                if (input.ended) {
+                    // The program's input is closed, and with it no longer watched.
+                    open[0] = false;
+                    try unwatch(kq, ports.io);
+                } else try watchFor(kq, &.{
+                    .{ .ident = descriptor(stdin[1]), .filter = c.EVFILT.WRITE, .flags = c.EV.DELETE, .fflags = 0, .data = 0, .udata = 0 },
+                    .{ .ident = descriptor(ports.io), .filter = c.EVFILT.READ, .flags = c.EV.ENABLE, .fflags = 0, .data = 0, .udata = 0 },
+                });
             },
             c.EVFILT.PROC => exited = true,
             else => {},
@@ -696,9 +724,13 @@ fn event(ident: usize, filter: i16, fflags: u32) c.Kevent {
 
 /// Stops watching a stream that has ended.
 fn unwatch(kq: c.fd_t, fd: c.fd_t) !void {
-    const change = [_]c.Kevent{.{ .ident = descriptor(fd), .filter = c.EVFILT.READ, .flags = c.EV.DELETE, .fflags = 0, .data = 0, .udata = 0 }};
+    return watchFor(kq, &.{.{ .ident = descriptor(fd), .filter = c.EVFILT.READ, .flags = c.EV.DELETE, .fflags = 0, .data = 0, .udata = 0 }});
+}
+
+/// Changes what the queue watches.
+fn watchFor(kq: c.fd_t, changes: []const c.Kevent) !void {
     var none: [0]c.Kevent = .{};
-    if (c.kevent(kq, &change, change.len, &none, 0, null) < 0) return error.Kqueue;
+    if (c.kevent(kq, changes.ptr, @intCast(changes.len), &none, 0, null) < 0) return error.Kqueue; // safe: at most two changes
 }
 
 const User = struct { uid: c.uid_t, gid: c.gid_t };
@@ -730,46 +762,22 @@ fn makeHome(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, user:
     return home;
 }
 
-/// The host's input in frames, a little-endian u32 length and that many bytes,
-/// written on to the program's stdin; an empty frame ends it.
-const Frames = struct {
-    to: c.fd_t,
-    /// The length bytes of a frame not wholly arrived.
-    header: [4]u8 = undefined,
-    header_len: usize = 0,
-    /// What is left of the frame being written.
-    left: usize = 0,
-    ended: bool = false,
-
-    fn feed(f: *Frames, bytes: []const u8) !void {
-        var rest = bytes;
-        while (rest.len > 0 and !f.ended) {
-            if (f.left == 0) {
-                const take = @min(4 - f.header_len, rest.len);
-                @memcpy(f.header[f.header_len..][0..take], rest[0..take]);
-                f.header_len += take;
-                rest = rest[take..];
-                if (f.header_len < 4) return;
-                f.header_len = 0;
-                f.left = std.mem.readInt(u32, &f.header, .little);
-                if (f.left == 0) {
-                    f.ended = true;
-                    closeFd(f.to);
-                }
-                continue;
-            }
-            const take = @min(f.left, rest.len);
-            // A program that stops reading its stdin keeps what it was sent unread,
-            // as with any pipe; one that has ended it takes nothing.
-            writeAll(f.to, rest[0..take]) catch |err| switch (err) {
-                error.BrokenPipe => {},
-                else => |e| return e,
-            };
-            f.left -= take;
-            rest = rest[take..];
-        }
+/// Gives the program what it takes now of what the host sent it; whether all of it was taken.
+/// The end of the host's input closes the program's.
+fn feed(input: *Frames, to: c.fd_t) !bool {
+    while (input.next()) |bytes| {
+        // A program that stops reading its stdin keeps what it was sent unread, as with any
+        // pipe; one that has ended it takes nothing.
+        const taken = writeSome(to, bytes) catch |err| switch (err) {
+            error.BrokenPipe => bytes.len,
+            else => |e| return e,
+        };
+        if (taken == 0) return false;
+        input.given(taken);
     }
-};
+    if (input.ended) closeFd(to);
+    return true;
+}
 
 /// Reaps every process that has ended, keeping the program's status when it is one of them.
 fn reap(child: c.pid_t, status: *?c_int) void {
@@ -801,6 +809,23 @@ fn readSome(fd: c.fd_t, buffer: []u8) !usize {
             else => |e| {
                 say("read: {t}", .{e});
                 return error.Read;
+            },
+        }
+    }
+}
+
+/// Writes what `fd`, a non-blocking pipe, has room for of `bytes`: 0 where it is full.
+fn writeSome(fd: c.fd_t, bytes: []const u8) !usize {
+    while (true) {
+        const rc = c.write(fd, bytes.ptr, bytes.len);
+        if (rc >= 0) return @intCast(rc); // safe: a nonnegative write count
+        switch (@as(c.E, @fromBackingInt(@intCast(c._errno().*)))) {
+            .INTR => continue,
+            .AGAIN => return 0,
+            .PIPE => return error.BrokenPipe,
+            else => |e| {
+                say("write: {t}", .{e});
+                return error.Write;
             },
         }
     }

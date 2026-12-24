@@ -45,6 +45,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A replayed run that fails its checks shows its output and its error output, where only a failed output check showed the output and nothing showed the error a program exited with; a recorded run that cannot be run is named and the runs after it still run; and a test binary that links a DLL its build made finds it in a replay on Windows, where it did not start.
 - A process a test leaves writing to the tests' output is named and ended two seconds after the tests' process ended, as one that holds it in silence is. Each line it wrote started the two seconds again, so after a crash or a watchdog's end the run waited for as long as it wrote.
 - On a test machine (`-Dci-vm`), what a run's arguments name by a path from the directory it runs in is there wherever it lies, as an absolute path was; a program that runs in `.zig-cache/tmp` (`run.setCwd(b.tmpPath())`) has its directory; and an argument such as `/dev/null` or `/bin/sh` names the machine's own, where it put the host's `/dev` or `/bin` over it and the machine failed.
+- A program on a test machine that writes much before it reads its input no longer hangs with it: the machine's first process carries what the program writes while the program's input waits for room.
+- A FreeBSD machine's image takes a later tree's link over an earlier one's file, and a file over a link, as the riscv64 machine's does; both images are made where the file system names no entry's kind; and a machine starts from a package whose path holds a comma.
 
 ## [0.24.0] - 2026-12-24
 

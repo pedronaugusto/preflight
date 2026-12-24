@@ -4639,7 +4639,7 @@ test "each failed test is reported with all it wrote and no other's words, in on
     }
 }
 
-test "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" {
+test "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -4662,19 +4662,24 @@ test "a hosted run records no stack trace per allocation, still fails a leak, an
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("PREFLIGHT_SHARD");
-    // A hosted job's deadline, far off.
-    try env.put("PREFLIGHT_DEADLINE", "4102444800");
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    const rerun = std.mem.find(u8, result.stderr, "leaks leaked; running it again to show where each block was allocated") != null;
-    if (command.succeeded(result) or !rerun) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expect(!command.succeeded(result));
-    try std.testing.expect(rerun);
-    // One trace names the function that allocated: the second run's. The first recorded none.
-    const traced = std.mem.count(u8, result.stderr, "in allocatesAndForgets");
-    if (traced != 1) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expectEqual(@as(usize, 1), traced);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "(empty stack trace)") != null);
-    try std.testing.expect(std.mem.find(u8, result.stderr, "frees leaked") == null);
+    // At the desk, where only the tests a filter names are traced as they run, then in a hosted
+    // job, whose deadline is far off.
+    const runs = [_]struct { hosted: bool, args: []const []const u8, rerun: bool }{
+        .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false" }, .rerun = true },
+        .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false", "-Dtest-filter=leaks" }, .rerun = false },
+        .{ .hosted = true, .args = &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }, .rerun = true },
+    };
+    for (runs) |case| {
+        if (case.hosted) try env.put("PREFLIGHT_DEADLINE", "4102444800") else _ = env.swapRemove("PREFLIGHT_DEADLINE");
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, case.args), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        errdefer std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(!command.succeeded(result));
+        try std.testing.expectEqual(case.rerun, std.mem.find(u8, result.stderr, "leaks leaked; running it again to show where each block was allocated") != null);
+        // One trace names the function that allocated: the second run's where the first recorded none.
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, result.stderr, "in allocatesAndForgets"));
+        try std.testing.expectEqual(case.rerun, std.mem.find(u8, result.stderr, "(empty stack trace)") != null);
+        try std.testing.expect(std.mem.find(u8, result.stderr, "frees leaked") == null);
+    }
 }
 
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {

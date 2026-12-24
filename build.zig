@@ -167,7 +167,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
     .{ .part = 3, .name = "a step other than the tests step that runs the tests' run runs every test in a hosted job" },
     .{ .part = 3, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },
-    .{ .part = 6, .name = "a hosted run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated" },
+    .{ .part = 6, .name = "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them" },
     .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
     .{ .part = 6, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 3, .name = "the watchdog fails a stalled test by name and phase" },

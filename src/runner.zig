@@ -33,16 +33,19 @@ var readings: ?Supervisor.Readings = null;
 /// As upstream's runner sets up `std.testing.allocator` for each test.
 const allocator_options: std.heap.SafeAllocator.Options = .{ .canary = 0xc3a701ba, .check_write_after_free = true };
 
-/// A hosted run's `std.testing.allocator`: the same checks, with no stack trace recorded per
-/// allocation. std records seven frames for each, and on macOS each is a DWARF unwind: in
+/// The `std.testing.allocator` of every run but one of named tests at the desk (`traced`): the
+/// same checks, with no stack trace recorded per allocation. std records seven frames for
+/// each, and on macOS each is a DWARF unwind whose working memory is never given back: in
 /// probe's proofs that was most of the run (5 min to 37 s with none, peak 2 GiB to 16 MiB).
 /// Leaks, double frees and a damaged footer are still found; a test that leaks runs again
 /// with the traces (`traceLeaks`).
 const untraced_options: std.heap.SafeAllocator.Options = .{ .canary = allocator_options.canary, .check_write_after_free = allocator_options.check_write_after_free, .stack_trace_frames = 0 };
 
-/// Whether this run is a hosted job's, whose runner sets the job's deadline.
-fn hosted() bool {
-    return job_deadline != null;
+/// Whether each allocation of a test records where it was made: in a run of the tests a filter
+/// names, at the desk. A double free then says where the block was allocated and first freed,
+/// which a run of them all, or a hosted job's (one with a deadline), pays for at every block.
+fn traced() bool {
+    return options.filtered and job_deadline == null;
 }
 
 /// What `std.testing.allocator` takes its memory from, one per test: the page
@@ -1652,7 +1655,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     defer watchdog.stop();
     testing.environ = testsEnviron(init.environ);
     testing.log_level = log_level;
-    testing.allocator_instance = .init(Backing.begin(), if (hosted()) untraced_options else allocator_options);
+    testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     errors.store(0, .monotonic);
     fuzz_called = false;
@@ -1679,7 +1682,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     const leaks = testing.allocator_instance.deinit();
     Backing.end();
     if (leaks != 0 or errors.load(.monotonic) != 0) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
-    if (leaks != 0 and hosted()) {
+    if (leaks != 0 and !traced()) {
         watchdog.phase.store(.body, .release);
         traceLeaks(test_fn, init);
     }
@@ -1766,7 +1769,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         defer watchdog.stop();
         testing.environ = testsEnviron(init.environ);
         testing.log_level = log_level;
-        testing.allocator_instance = .init(Backing.begin(), allocator_options);
+        testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
         errors.store(0, .monotonic);
         const status: []const u8 = if (test_fn.func()) |_| "pass" else |err| switch (err) {
@@ -1781,6 +1784,10 @@ fn terminal(init: std.process.Init.Minimal) !void {
         testing.io_instance.deinit();
         const leaks = testing.allocator_instance.deinit();
         Backing.end();
+        if (leaks != 0 and !traced()) {
+            watchdog.phase.store(.body, .release);
+            traceLeaks(test_fn, init);
+        }
         watchdog.phase.store(.reporting, .release);
         // A test that returned no error and leaked or logged one is named here, as `runTest` does.
         const spoiled = leaks != 0 or errors.load(.monotonic) != 0;

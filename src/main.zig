@@ -1144,8 +1144,7 @@ fn runGate(context: src.Context, env: *std.process.Environ.Map) !void {
     runJob(context, env) catch |err| {
         // The job's runs end at this deadline, each named (`watchdog.innerDeadline`).
         const deadline = watchdog.innerDeadline(watchdog.parseDeadline(env.get("PREFLIGHT_DEADLINE")) catch return err);
-        const left = watchdog.bound(context.io, null, deadline).job orelse return err;
-        if (left.nanoseconds == 0) if (try checks.machine.outOfTime(context.a, env, before_tests)) |line| try summarize(context, env.get("GITHUB_STEP_SUMMARY"), line);
+        if (watchdog.bound(context.io, null, deadline).outOfTime()) if (try checks.machine.outOfTime(context.a, env, before_tests)) |line| try summarize(context, env.get("GITHUB_STEP_SUMMARY"), line);
         return err;
     };
 }

@@ -69,6 +69,11 @@ pub const Bound = struct {
     /// The CPU time the tree must use within a limit to make progress: `progress_floor`, or a
     /// test's `testFloor`.
     floor: std.Io.Duration = progress_floor,
+
+    /// Whether the job's time had run out when the bound was taken.
+    pub fn outOfTime(b: Bound) bool {
+        return if (b.job) |left| left.nanoseconds == 0 else false;
+    }
 };
 
 /// The CPU time a test may use, its processes' together, by how long it may make no progress:
@@ -121,7 +126,7 @@ pub const Ending = union(enum) {
 /// `b.floor` a limit never reaches it within one, and is ended once the limit has passed. Only CPU
 /// time counts toward `b.work`.
 pub fn watch(io: std.Io, done: *std.Io.Event, b: Bound, reading: anytype) Ending {
-    if (b.job) |left| if (left.nanoseconds == 0) return .not_started;
+    if (b.outOfTime()) return .not_started;
     const start: std.Io.Clock.Timestamp = .now(io, .awake);
     const job_end: ?std.Io.Clock.Timestamp = if (b.job) |left| start.addDuration(.{ .raw = left, .clock = .awake }) else null;
     const limit = b.limit orelse {

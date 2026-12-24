@@ -146,10 +146,9 @@ const Linux = struct {
     /// The run delay of `pid`'s threads together: a process's own `schedstat` is its first
     /// thread's alone. What cannot be read (a thread that ended, a kernel that keeps none) counts
     /// as none: waiting only ever lengthens a watch's patience, and the CPU time stands without it.
-    fn waited(io: std.Io, proc: std.Io.Dir, pid: std.posix.pid_t) std.Io.Cancelable!u64 {
+    fn waited(io: std.Io, proc: std.Io.Dir, pid: std.posix.pid_t) (std.Io.Cancelable || std.mem.PrintError)!u64 {
         var path: [32]u8 = undefined;
-        const name = std.mem.print(&path, "{d}/task", .{pid}) catch unreachable; // a 32-bit number and five bytes
-        var threads = proc.openDir(io, name, .{ .iterate = true }) catch |err| switch (err) {
+        var threads = proc.openDir(io, try std.mem.print(&path, "{d}/task", .{pid}), .{ .iterate = true }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return 0,
         };

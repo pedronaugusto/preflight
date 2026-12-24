@@ -211,7 +211,7 @@ const net_stall_wait = Wait.literal("30s");
 
 /// How long the tries of a fetch may wait out a network that refuses them (`held.fetchSeconds`).
 pub fn refusalsWithin(c: src.Context) !std.Io.Duration {
-    return .fromSeconds(try held.fetchSeconds(if (c.environ_map) |environ| environ.get("PREFLIGHT_JOB_TIMEOUT") else null));
+    return Wait.fromRaw(try held.fetchSeconds(if (c.environ_map) |environ| environ.get("PREFLIGHT_JOB_TIMEOUT") else null)).toIoDuration();
 }
 
 /// Runs `argv` for a fetch the network may fail or stall, again after each failure until the

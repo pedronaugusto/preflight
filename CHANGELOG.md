@@ -79,10 +79,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The lint's check that an artifact links one revision of each package takes a package's name from its manifest where its hash holds none, one taken by path or fetched with no manifest: two of either whose paths began alike (`vendor/zig-foo`, `vendor/zig-bar`) were reported as revisions of one package, and a copy by path beside a fetched one of the same package was not.
 - A fuzzing build finds a test that calls `testing.fuzz` of std under any name its file imports std by (`const zig = @import("std");`), and the lint refuses a fuzz call made through another file's name for shakedown or std (`support.shake.check`): neither was run by the fuzzer, nor named.
 - A published Maker that cannot be taken whole (a download cut short, an archive that does not read) leaves the toolchain the job holds as it was: what the toolchain job takes from preflight's run is made beside its directory and moved in once whole. The download stayed in the toolchain's directory, which the job then kept in the cache and packed for every job of the run.
-### Fixed
-
 - The lint, `surface` and `gate` take an exported module's root spelled with `/` on Windows, as the package's `build.zig` and Git spell it. `b.path` keeps it there with `\`, so the lint of a package with a release tag failed with "build.zig exports pkg (rooted at src\pkg.zig) where no `addModule` in it says so", and the package's extra checks, which follow, never ran. Hosted runs lint on Linux and did not meet it.
 - The lint and `surface` on Windows list the surface of a package whose module imports one a build step makes, as a translated C header is. They looked for its name, `<external pkg_h>`, as a file, which Windows refuses, and ended with `error: Unexpected`.
+- A test that links libc keeps the variables a library's constructor set before `main` (`setenv`), on Linux and macOS: the runner built the tests' environment from the list `main` is given, which has none of them, and put it in place of libc's.
 
 ## [0.23.4] - 2026-12-22
 

@@ -655,7 +655,7 @@ const FuzzNames = struct {
 fn testsEnviron(environ: std.process.Environ) std.process.Environ {
     if (tests_environ) |made| return made;
     const gpa = std.heap.page_allocator;
-    var env = environ.createMap(gpa) catch |err| std.debug.panic("preflight test runner: the tests' environment: {t}", .{err});
+    var env = processEnviron(environ).createMap(gpa) catch |err| std.debug.panic("preflight test runner: the tests' environment: {t}", .{err});
     var controls: std.ArrayList([]const u8) = .empty;
     for (env.keys()) |name| if (std.mem.startsWith(u8, name, control_prefix)) controls.append(gpa, name) catch @panic("OOM");
     const given = givenPaths(gpa);
@@ -670,6 +670,13 @@ fn testsEnviron(environ: std.process.Environ) std.process.Environ {
         if (builtin.link_libc) std.c.environ = processVariables(gpa, &env) catch @panic("OOM");
     }
     return tests_environ.?;
+}
+
+/// The process's environment as it stands: libc's list where the tests link it, as a library's
+/// constructor changes that one before `main` (`setenv`), and never the list `main` was `given`.
+fn processEnviron(given: std.process.Environ) std.process.Environ {
+    if (!builtin.link_libc or builtin.target.os.tag == .windows) return given;
+    return .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
 }
 
 /// `env` as libc keeps a process's: a list of `NAME=VALUE`, which lives as long as the process.

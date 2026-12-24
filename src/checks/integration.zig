@@ -4542,6 +4542,16 @@ test "a test's environment holds none of preflight's controls, so a build it sta
     try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    module.link_libc = true;\n    const tests = b.addTest(.{ .root_module = module });\n");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
+        \\const builtin = @import("builtin");
+        \\// A library's constructor sets a variable before `main`, whose list does not hold it.
+        \\extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+        \\fn early() callconv(.c) void {
+        \\    _ = setenv("SET_BEFORE_MAIN", "1", 1);
+        \\}
+        \\const constructor: *const fn () callconv(.c) void = &early;
+        \\comptime {
+        \\    if (builtin.os.tag != .windows) @export(&constructor, .{ .name = "sample_constructor", .section = if (builtin.os.tag == .macos) "__DATA,__mod_init_func" else ".init_array" });
+        \\}
         \\test "sees no shard" {
         \\    var env = try std.testing.environ.createMap(std.testing.allocator);
         \\    defer env.deinit();
@@ -4549,6 +4559,7 @@ test "a test's environment holds none of preflight's controls, so a build it sta
         \\    if (std.c.getenv("PREFLIGHT_SHARD") != null) return error.ShardInheritedByLibc;
         \\    if (std.c.getenv("PREFLIGHT_ANY_CONTROL") != null) return error.ControlInheritedByLibc;
         \\    if (std.c.getenv("PATH") == null) return error.PathLost;
+        \\    if (builtin.os.tag != .windows and (std.c.getenv("SET_BEFORE_MAIN") == null or env.get("SET_BEFORE_MAIN") == null)) return error.SetBeforeMainLost;
         \\}
         \\
     });

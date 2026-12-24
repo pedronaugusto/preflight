@@ -4548,9 +4548,9 @@ test "a test's environment holds none of preflight's controls, so a build it sta
         \\fn early() callconv(.c) void {
         \\    _ = setenv("SET_BEFORE_MAIN", "1", 1);
         \\}
-        \\const constructor: *const fn () callconv(.c) void = &early;
+        \\const constructor: *const fn () callconv(.c) void linksection(if (builtin.os.tag == .macos) "__DATA,__mod_init_func" else ".init_array") = &early;
         \\comptime {
-        \\    if (builtin.os.tag != .windows) @export(&constructor, .{ .name = "sample_constructor", .section = if (builtin.os.tag == .macos) "__DATA,__mod_init_func" else ".init_array" });
+        \\    if (builtin.os.tag != .windows) _ = &constructor;
         \\}
         \\test "sees no shard" {
         \\    var env = try std.testing.environ.createMap(std.testing.allocator);

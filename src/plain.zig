@@ -92,7 +92,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, root: []const u8
 
 /// Where `path`, which a manifest in `directory` of its package takes a package by, leads in that
 /// package. Null for the package itself, and for a path outside it.
-fn inside(a: std.mem.Allocator, directory: []const u8, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
+pub fn inside(a: std.mem.Allocator, directory: []const u8, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
     // As Windows has it, which takes in what every other system does.
     if (std.Io.Dir.path.isAbsoluteWindows(path)) return null;
     const whole = try std.Io.Dir.path.resolveAllocPosix(a, &.{ directory, path });
@@ -123,7 +123,7 @@ pub fn stored(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []cons
 
 /// The manifest at `file`, `/`-separated, in the package `hash`, as `stored` reads the package's
 /// own; absent where the package holds none there.
-fn archived(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, file: []const u8) !Stored {
+pub fn archived(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, file: []const u8) !Stored {
     const path = try std.Io.Dir.path.join(a, &.{ "p", try archiveName(a, hash) });
     if (std.mem.startsWith(u8, hash, nameless)) {
         global.access(io, path, .{}) catch |err| switch (err) {
@@ -249,7 +249,7 @@ pub fn testArchive(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: [
 }
 
 /// `testArchive`, of the files named, each a path and its bytes.
-fn testArchiveOf(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, files: []const [2][]const u8) !void {
+pub fn testArchiveOf(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, files: []const [2][]const u8) !void {
     var tar: std.Io.Writer.Allocating = .init(a);
     var archive: std.tar.Writer = .{ .underlying_writer = &tar.writer };
     for (files) |file| try archive.writeFileBytes(try a.print("{s}/{s}", .{ hash, file[0] }), file[1], .{});

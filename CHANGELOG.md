@@ -56,6 +56,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `preflight cache --cap` takes bytes, as its help said: it read its value as KiB, so a cap of 1 GiB given in bytes was 1 TiB and pruned nothing. The default stays 1 GiB.
 - A build given `--release=fast` or `--release=small` passes the lint, as one given `-Doptimize` does: the lint said no mode was chosen.
 - A compile cache is saved with each output its manifests name: one older than 14 days went from under a manifest written since, and each later job that restored the cache failed on the missing file.
+- A hosted job's restored package store keeps what a package taken by path names, beside the package or in the archive of the one that takes it: it was pruned, and fetched again by every job.
 
 ## [0.24.0] - 2026-12-24
 

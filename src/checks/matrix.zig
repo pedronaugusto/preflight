@@ -1391,8 +1391,10 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
             if (!replaced) try args.writer.print("{s} ", .{word});
         }
         // An option the job gives of its own, a target's `args`, is the more specific, and stays.
+        // Asked of the job's own words alone: two of the tier's of one name are a list's values.
+        const own = try a.dupe(u8, args.written());
         var added = std.mem.tokenizeAny(u8, extra, " \t");
-        while (added.next()) |arg| if (!gives(args.written(), optionName(arg))) try args.writer.print("{s} ", .{arg});
+        while (added.next()) |arg| if (!gives(own, optionName(arg))) try args.writer.print("{s} ", .{arg});
         job.args = try a.dupe(u8, std.mem.trimEnd(u8, args.written(), " "));
     };
 }
@@ -5735,6 +5737,15 @@ test "a job's own value of an option takes the place of build_args', a configura
         const own = if (linux) "-Dci-lint=false -Dtag=a -Dtag=b -Dhttp=false -Dsuite=quick" else "-Dci-lint=false -Dhttp=true -Dtag=a -Dtag=b -Dsuite=quick";
         try std.testing.expect(std.mem.find(u8, job.args, own) != null);
     }
+    // A tier's own list is given whole, in the place of build_args'.
+    const listed = try parseJson(a, "{\"build_args\":[\"-Dtag=a\"],\"suite_args\":{\"ci\":[\"-Dtag=b\",\"-Dtag=c\"]}}");
+    var suites: usize = 0;
+    for (try plan(a, listed, .ci)) |job| if (std.mem.eql(u8, job.step, "ci-test")) {
+        suites += 1;
+        try std.testing.expect(std.mem.find(u8, job.args, "-Dtag=b -Dtag=c") != null);
+        try std.testing.expect(std.mem.find(u8, job.args, "-Dtag=a") == null);
+    };
+    try std.testing.expect(suites > 0);
     const target = (try src.items(src.get(inputs.config, "targets")))[0];
     try std.testing.expectEqualStrings("-Dci-lint=false -Dtarget=x86_64-linux-musl -Dsuite=whole -Dtag=a -Dtag=b -Dhttp=false", try std.mem.join(a, " ", try crossOptions(a, inputs.config, target)));
 }

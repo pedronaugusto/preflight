@@ -174,7 +174,7 @@ pub const Lint = struct {
             .build_scripts = .{ .value_name = "FILE", .hint = .file, .help = "The build scripts the package's build.zig reaches and the dependency scripts each imports by name, as JSON: the build passes it, so lint reads a build script's imports as Zig binds them" },
             .test_step = .{ .value_name = "STEP", .help = "A top-level step CI runs tests under, repeated: a test root is a root file a run under one of them runs; ci by default" },
             .fix = .{ .negatable = false, .help = "Apply glint's deterministic fixes to the sources first (zig build fix): the report is the run before them" },
-            .release = .{ .negatable = false, .help = "The full tier's bar: every shipped ban's finding fails (P007, P008, P009 and the rules the packages declare), those the package's profile reports included" },
+            .release = .{ .negatable = false, .help = "The release tier's bar: every shipped ban's finding fails (P007, P008, P009 and the rules the packages declare), those the package's profile reports included" },
             .half = .{ .value_name = "HALF", .help = "both; source, every check but the compiled roots and glint's lint (what a build with -Dci-lint=false runs); or types, the compiled roots and glint's lint alone (the lint-types step): the hosted plan runs the two halves in two jobs" },
             .compiled = .{ .value_name = "BINARY", .hint = .file, .help = "A compiled root the build made with Zig's self-hosted x86_64 backend (a test root, or the root of the exported modules' public declarations), repeated: glint decides a site by a type where one holds its function" },
         },

@@ -815,7 +815,7 @@ const Refusing = struct {
 
 /// The top-level steps CI runs tests under, whose runs make a file a test root: `ci`, which
 /// holds the tests step; those the build names (the steps the fuzzer and the hardened profile
-/// run); the steps of the package's own build that its full and nightly tiers' jobs run, their
+/// run); the steps of the package's own build that its release and nightly tiers' jobs run, their
 /// own and those run within them; and the steps `checks` names, which the lint runs.
 fn testSteps(c: *src.Context, config: src.Value, named: []const []const u8, workflow: checks.matrix.Inputs) ![]const []const u8 {
     var steps: std.array_hash_map.String(void) = .empty;

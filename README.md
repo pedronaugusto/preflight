@@ -296,7 +296,7 @@ both read. Under it:
 - the CHANGELOG is checked in bay's format (it is too for a package developed with bay);
 - benchmarks measure through shakedown.
 
-Without it, the full and nightly tiers run the hardened profile when `ci/workflow.json` says
+Without it, the release and nightly tiers run the hardened profile when `ci/workflow.json` says
 `"hardened": true`, on shakedown's quarantine when shakedown is declared and on std's allocator
 otherwise. A rule may be set below what its profile gives it, `off` included, and the lint shows
 each one so set. ReleaseFast installs are the project's choice. The CHANGELOG is the project's own, unless

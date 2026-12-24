@@ -477,8 +477,9 @@ pub const Revision = struct {
         if (at.files) |known| {
             if (known.* == null) {
                 var tree: std.StringHashMapUnmanaged(void) = .empty;
-                var lines = std.mem.splitScalar(u8, try must(at.c, &.{ "git", "ls-tree", "-r", "--name-only", at.name }), '\n');
-                while (lines.next()) |line| if (line.len != 0) try tree.put(at.c.a, line, {});
+                // `-z`: a name git would quote in a line (`café.zig`) is as it is.
+                var names = std.mem.splitScalar(u8, try must(at.c, &.{ "git", "ls-tree", "-r", "-z", "--name-only", at.name }), 0);
+                while (names.next()) |each| if (each.len != 0) try tree.put(at.c.a, each, {});
                 known.* = tree;
             }
             if (!known.*.?.contains(path)) return null;
@@ -715,6 +716,24 @@ test "a module moved or gone since the tag is compared where the tag's build roo
     try changelogUnbound(&unsaid, &package_modules);
     try std.testing.expectEqual(@as(usize, 1), unsaid.errors);
     try std.testing.expect(std.mem.find(u8, f.held.written(), "where no `addModule` in it says so") != null);
+}
+
+test "a file whose name git quotes is read at the tag as any other" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tagged(tmp.dir);
+    defer f.deinit();
+    try f.write("src/a.zig", "pub const drinks = @import(\"caf\u{e9}.zig\");\n");
+    try f.write("src/caf\u{e9}.zig", "pub fn kept() void {}\npub fn gone() void {}\n");
+    try f.commit("Named so");
+    try f.git(&.{ "tag", "v0.1.1" });
+    try f.write("src/caf\u{e9}.zig", "pub fn kept() void {}\n");
+    var c = f.context();
+    var builds: Builds = .{};
+    const change = try surfaceSince(&c, "v0.1.1", &package_modules, &builds);
+    try std.testing.expectEqual(@as(usize, 1), change.removed.len);
+    try std.testing.expect(std.mem.find(u8, change.removed[0], "gone") != null);
+    try std.testing.expectEqual(@as(usize, 0), change.added.len);
 }
 
 test "a release whose tag the clone lacks fails; a commit that releases is compared with the release before" {

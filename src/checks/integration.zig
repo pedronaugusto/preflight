@@ -4639,6 +4639,35 @@ test "each failed test is reported with all it wrote and no other's words, in on
     }
 }
 
+test "a task that logs with its cancel pending has its line written and its cancel kept, and its test passes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\fn logsLate(io: std.Io, never: *std.Io.Event) error{ Canceled, NotCanceled }!void {
+        \\    if (never.wait(io)) |_| return error.NotCanceled else |_| {}
+        \\    io.recancel();
+        \\    std.log.warn("said with a cancel pending", .{});
+        \\    try io.checkCancel();
+        \\}
+        \\test "logs late" {
+        \\    const io = std.testing.io;
+        \\    var never: std.Io.Event = .unset;
+        \\    var task = io.concurrent(logsLate, .{ io, &never }) catch return error.SkipZigTest;
+        \\    try std.testing.expectError(error.Canceled, task.cancel(io));
+        \\}
+        \\
+    });
+    const result = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
+    errdefer std.debug.print("{s}", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    try std.testing.expect(std.mem.find(u8, result.stderr, "said with a cancel pending") != null);
+}
+
 test "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

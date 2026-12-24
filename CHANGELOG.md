@@ -58,6 +58,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A line a test's task logs while its cancel is pending is written. It was lost, and counted as an error the test
+  logged, which failed a test that had passed.
 - `zig build fix` writes each source whole or not at all, and leaves one that changed since the run read it, naming it. A write that failed part way left a source cut short, and an edit saved while the run was on was lost.
 - A fetch the network refuses at once (a server's 429 or 5xx, a refused connection) is tried again for up to 300 s, or a quarter of the job's limit: after 10 to 20 s, then twice as long each time, at random within the range so jobs refused together do not come back together. A `Retry-After` is kept to where preflight reads the answer itself. Its three tries fell within 16 s, so one refusal by GitHub that lasted longer failed the job. A fetch that fails otherwise is tried as before.
 - The held git's tarball that is not there (404) is refused at once: it was asked for three times.

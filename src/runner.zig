@@ -380,12 +380,13 @@ fn takeDiagnostics() void {
 }
 
 /// The runner's own lines, to `diagnostics`, under the stderr lock `std.log` and a panic take,
-/// so a line is never cut into another's.
+/// so a line is never cut into another's. Written through std.debug's Io, as std's own log is: a
+/// test's task logs here, and one whose cancel is pending writes its line and keeps the cancel.
 fn report(comptime format: []const u8, args: anytype) void {
     _ = std.debug.lockStderr(&.{});
     defer std.debug.unlockStderr();
     var buffer: [64]u8 = undefined;
-    var writer = diagnosticsFile().writerStreaming(io, &buffer);
+    var writer = diagnosticsFile().writerStreaming(std_options_debug_io, &buffer);
     // The runner reports here: a line lost is counted as an error logged, so the test it was
     // about fails rather than passing with what it said lost.
     writer.interface.print(format, args) catch {

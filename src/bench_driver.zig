@@ -63,9 +63,7 @@ pub fn main(init: std.process.Init) !void {
     try Io.Dir.cwd().createDirPath(init.io, scratch);
     const absolute = try Io.Dir.cwd().realPathFileAlloc(init.io, scratch, a);
     defer Io.Dir.cwd().deleteTree(init.io, scratch) catch {};
-    const checkout = try Io.Dir.path.join(a, &.{ absolute, "base" });
-    _ = try command(a, init.io, candidate, &.{ "git", "clone", "--shared", "--no-checkout", "--", candidate, checkout });
-    _ = try command(a, init.io, checkout, &.{ "git", "checkout", "--detach", sha });
+    const checkout = try checkedOut(a, init.io, candidate, sha, try Io.Dir.path.join(a, &.{ absolute, "base" }));
     // Each revision configures itself. No guessed executable or graph reconstruction.
     // Under bay, `bay bench-build` finds the step in whichever build each revision has it.
     const build = try jobs_given.held(a, if (args.bay) |bay| &.{ bay, "bench-build" } else &.{ zig, "build", "bench-build" }, try jobs_given.from(init.environ_map));
@@ -104,6 +102,17 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     try output.interface.flush();
+}
+
+/// The package at `candidate` as it is at the commit `sha`, in a clone of its repository made at
+/// `clone`: its directory there, which is the clone's own top where the package is its repository's.
+fn checkedOut(a: std.mem.Allocator, io: Io, candidate: []const u8, sha: []const u8, clone: []const u8) ![]const u8 {
+    const top = try command(a, io, candidate, &.{ "git", "rev-parse", "--show-toplevel" });
+    const prefix = try command(a, io, candidate, &.{ "git", "rev-parse", "--show-prefix" });
+    _ = try command(a, io, candidate, &.{ "git", "clone", "--shared", "--no-checkout", "--", std.mem.trimEnd(u8, top.stdout, "\r\n"), clone });
+    _ = try command(a, io, clone, &.{ "git", "checkout", "--detach", sha });
+    const below = std.mem.trimEnd(u8, prefix.stdout, "\r\n/");
+    return if (below.len == 0) clone else Io.Dir.path.join(a, &.{ clone, below });
 }
 
 fn validate(gpa: std.mem.Allocator, text: []const u8, commit: ?[]const u8) !void {
@@ -168,4 +177,28 @@ fn successful(term: std.process.Child.Term) !void {
 fn emit(writer: *Io.Writer, bytes: []const u8) !void {
     try writer.writeAll(bytes);
     try writer.flush();
+}
+
+test "a package below its repository's top is checked out at the base in its own directory" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repository/sub");
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const repository = try Io.Dir.path.join(a, &.{ root, "repository" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repository/sub/build.zig", .data = "base" });
+    const identity: []const []const u8 = &.{ "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" };
+    for ([_][]const []const u8{ &.{"init"}, &.{ "add", "-A" }, &.{ "commit", "-m", "base" } }) |args| _ = try command(a, io, repository, try std.mem.concat(a, []const u8, &.{ identity, args }));
+    const sha = std.mem.trim(u8, (try command(a, io, repository, &.{ "git", "rev-parse", "HEAD" })).stdout, "\r\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "repository/sub/build.zig", .data = "candidate" });
+    for ([_][2][]const u8{ .{ "repository/sub", "below/sub" }, .{ "repository", "top" } }) |case| {
+        const clone = try Io.Dir.path.join(a, &.{ root, Io.Dir.path.dirname(case[1]) orelse case[1] });
+        const package = try checkedOut(a, io, try Io.Dir.path.join(a, &.{ root, case[0] }), sha, clone);
+        const relative = if (std.mem.eql(u8, case[1], "top")) "sub/build.zig" else "build.zig";
+        const held = try Io.Dir.cwd().readFileAlloc(io, try Io.Dir.path.join(a, &.{ package, relative }), a, .limited(64));
+        try std.testing.expectEqualStrings("base", held);
+    }
 }

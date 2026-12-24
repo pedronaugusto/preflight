@@ -246,7 +246,11 @@ fn testName(gpa: std.mem.Allocator, tree: Ast, node: Ast.Node.Index) !?Named {
     const name_token = tree.nodeData(node).opt_token_and_node[0].unwrap() orelse return null;
     return switch (tree.tokenTag(name_token)) {
         .string_literal => .{ .kind = "test", .name = try std.zig.string_literal.parseAlloc(gpa, tree.tokenSlice(name_token)) },
-        .identifier => .{ .kind = "decltest", .name = try gpa.dupe(u8, tree.tokenSlice(name_token)) },
+        // As Zig names it, the text of an `@"..."`.
+        .identifier => .{ .kind = "decltest", .name = if (std.mem.startsWith(u8, tree.tokenSlice(name_token), "@\""))
+            try std.zig.string_literal.parseAlloc(gpa, tree.tokenSlice(name_token)[1..])
+        else
+            try gpa.dupe(u8, tree.tokenSlice(name_token)) },
         else => null,
     };
 }
@@ -324,6 +328,7 @@ test "a test that calls the fuzzer or a shakedown property in its own body is fo
         \\test "property" { try shake.check(gpa, {}, any, .{}); }
         \\test "direct" { try @import("shakedown").check(gpa, {}, any, .{}); }
         \\test decl { try @import("std").testing.fuzz({}, one, .{}); }
+        \\test @"a b" { try shake.check(gpa, {}, any, .{}); }
         \\test "std by another name" { try zig.testing.fuzz({}, one, .{}); }
         \\test "a name for its testing" { try z.fuzz({}, one, .{}); }
         \\const z = zig.testing;
@@ -339,7 +344,7 @@ test "a test that calls the fuzzer or a shakedown property in its own body is fo
         for (found) |n| gpa.free(n.name);
         gpa.free(found);
     }
-    const want = [_][]const u8{ "fuzz: bytes", "aliased", "property", "direct", "decl", "std by another name", "a name for its testing", "one name in two tests", "for another" };
+    const want = [_][]const u8{ "fuzz: bytes", "aliased", "property", "direct", "decl", "a b", "std by another name", "a name for its testing", "one name in two tests", "for another" };
     try std.testing.expectEqual(want.len, found.len);
     for (want, found) |name, n| try std.testing.expectEqualStrings(name, n.name);
     try std.testing.expectEqualStrings("decltest", found[4].kind);

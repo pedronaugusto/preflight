@@ -110,12 +110,13 @@ other tools to read ([docs/plan.md](docs/plan.md)): commit both, and edit neithe
 project, and preflight's own gate runs it on every host.
 
 `addCi` adds the steps its gate runs by name (`lint`, `lint-types`, `snippets`, `ci`, `ci-test`,
-`ci-check`, `ci-link`, `ci-coverage`, `ci-api-docs`, `ci-held-git`, `generate`, `plan`, `measured`,
+`ci-check`, `ci-link`, `ci-options`, `ci-coverage`, `ci-api-docs`, `ci-held-git`, `generate`, `plan`, `measured`,
 `facts`, `cache`, `docs`, `fix`, `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`, `ci-fuzz`, `ci-properties`,
 `hardened`, `hardened-fuzz`, `hardened-tsan`, and `addConsumerCheck`'s `check-consumer` and
 `fetch-consumer`). A package that already has a step by one of those names keeps it, and that step
-and the package's tests fail with a message naming the step to rename, since the gate would
-otherwise run the package's step in place of its own.
+fails with a message naming the step to rename, since the gate would otherwise run it in place of
+its own; so do the package's tests for each of `addCi`'s, which with bay is how a step of the
+package's own build, one that knows nothing of preflight, is told.
 
 `addCi` also makes `check` compile, without linking or running anything, all `ci-check` does
 on the machine at hand: the tests, the programs they run (an example among them), the

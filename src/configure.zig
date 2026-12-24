@@ -124,9 +124,11 @@ pub fn rerun(b: *std.Build, package: *std.Build) []const []const u8 {
     return b.allocator.dupe([]const u8, &.{ b.graph.zig_exe, "build" }) catch @panic("OOM");
 }
 
-/// The names of preflight's steps the build already had, for `refuseTaken`: the configuring
-/// thread's own, as the build graph it configures is.
-threadlocal var taken: std.ArrayList([]const u8) = .empty;
+/// A step of preflight's the build already had: its name, and the failure that says so.
+const Taken = struct { name: []const u8, refusal: *std.Build.Step };
+/// The steps of preflight's the build already had, for `refuseTaken`: the configuring thread's
+/// own, as the build graph it configures is.
+threadlocal var taken: std.ArrayList(Taken) = .empty;
 /// Every name preflight claimed, which the package's own build must not have
 /// either: bay runs a step of the package's build before one of its development build.
 threadlocal var claimed: std.ArrayList([]const u8) = .empty;
@@ -145,15 +147,24 @@ pub fn hostRefusal(b: *std.Build, message: []const u8) *std.Build.Step {
 
 /// A top-level step of preflight's, `name`, or, when the package already has a step
 /// by that name, one under no name: the package's own step keeps the name, nothing
-/// is overwritten and the build does not crash, and `refuseTaken` fails it and says what to do.
+/// is overwritten and the build does not crash. That step fails, naming itself, as the tests do
+/// (`refuseTaken`): who asks for it by name means preflight's, and it would run in its place and
+/// pass (a package's `generate` wrote its own tables where its caller was to be made again).
 pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Build.Step {
     claimed.append(b.allocator, name) catch @panic("OOM");
-    if (b.top_level_steps.get(name) == null) return b.step(name, description);
-    taken.append(b.allocator, name) catch @panic("OOM");
+    const own = b.top_level_steps.get(name) orelse return b.step(name, description);
+    const refusal = refused(b, name);
+    own.step.dependOn(refusal);
+    taken.append(b.allocator, .{ .name = name, .refusal = refusal }) catch @panic("OOM");
     // A step of the top-level kind that no name reaches; others of preflight's may still depend on it.
     const detached = b.allocator.create(std.Build.Step.TopLevel) catch @panic("OOM");
     detached.* = .{ .step = .init(.{ .tag = .top_level, .name = name, .owner = b }), .description = b.graph.dupeString(description) };
     return &detached.step;
+}
+
+/// The failure that names the package's own step `name`, which is preflight's to have.
+fn refused(b: *std.Build, name: []const u8) *std.Build.Step {
+    return &b.addFail(b.fmt("preflight: this package declares a step `{s}`, which preflight's gate runs by name as its own; give the package's step another name", .{name})).step;
 }
 
 /// As `claim`, for a step whose work another helper of the same build may add to: the one the
@@ -210,7 +221,7 @@ pub fn claimedSteps(b: *std.Build) []const *std.Build.Step {
     var steps: std.ArrayList(*std.Build.Step) = .empty;
     for (claimed.items) |name| {
         if (for (taken.items) |other| {
-            if (std.mem.eql(u8, other, name)) break true;
+            if (std.mem.eql(u8, other.name, name)) break true;
         } else false) continue;
         const top = b.top_level_steps.get(name) orelse continue;
         steps.append(b.allocator, &top.step) catch @panic("OOM");
@@ -218,19 +229,15 @@ pub fn claimedSteps(b: *std.Build) []const *std.Build.Step {
     return steps.items;
 }
 
-/// Fails `tests`, and the step of that name, naming each step of preflight's that the build, or
-/// the package's own build, already had: the gate and a person run preflight's steps by name, so
-/// a package step of the same name would run in their place and pass (a package's `generate`
-/// wrote its own tables where its caller was to be made again).
+/// Fails `tests` naming each step of preflight's that the build, or the package's own build,
+/// already had: the gate runs preflight's steps by name, so a package step of the same name
+/// would run in their place. One of the package's own build, which knows nothing of preflight,
+/// fails the tests alone: preflight's step of that name is `b`'s own and stays as it is.
 pub fn refuseTaken(b: *std.Build, package: *std.Build, tests: *std.Build.Step) void {
     if (package != b) for (claimed.items) |name| {
-        if (package.top_level_steps.contains(name)) taken.append(b.allocator, name) catch @panic("OOM");
+        if (package.top_level_steps.contains(name)) tests.dependOn(refused(b, name));
     };
-    for (taken.items) |name| {
-        const refusal = &b.addFail(b.fmt("preflight: this package declares a step `{s}`, which preflight's gate runs by name as its own; give the package's step another name", .{name})).step;
-        tests.dependOn(refusal);
-        if (b.top_level_steps.get(name)) |step| step.step.dependOn(refusal);
-    }
+    for (taken.items) |held| tests.dependOn(held.refusal);
     taken.clearRetainingCapacity();
     claimed.clearRetainingCapacity();
 }

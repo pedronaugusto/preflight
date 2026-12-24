@@ -5722,12 +5722,14 @@ test "a package's step of a name preflight's gate runs fails, by that name, whoe
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    preflight.addCi(b, b, .{");
-    for ([_][]const u8{ "generate", "ci-test" }) |step| {
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    _ = b.step(\"check-consumer\", \"The package's own\");\n    preflight.addCi(b, b, .{");
+    // The fixture adds the consumer check after `addCi`, whose tests know nothing of that one.
+    for ([_][2][]const u8{ .{ "generate", "generate" }, .{ "ci-test", "generate" }, .{ "check-consumer", "check-consumer" } }) |case| {
+        const step, const named = case;
         const ran = try buildFixture(a, tmp.dir, &.{ step, "-Dci-lint=false", "-Dci-bench-smoke=false" });
         errdefer std.debug.print("{s}: {s}", .{ step, ran.stderr });
         try std.testing.expect(!command.succeeded(ran));
-        try std.testing.expect(std.mem.find(u8, ran.stderr, "this package declares a step `generate`, which preflight's gate runs by name as its own") != null);
+        try std.testing.expect(std.mem.find(u8, ran.stderr, try a.print("this package declares a step `{s}`, which preflight's gate runs by name as its own", .{named})) != null);
     }
 }
 

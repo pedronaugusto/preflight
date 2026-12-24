@@ -52,7 +52,7 @@ Every package runs it (aegis's design §7); `Config.hardened` chooses its steps,
 
 ## Canonical orchestration and costs
 
-One Zig planner owns every workflow tier and matrix; callers regenerate through `bay generate` (`zig build generate`), and `plan` prints a tier's matrices for the hosted workflow. A macOS target's link runs on a Mac only when the build configured for that target links a framework, which only Apple's SDK holds; `plan`, `generate` and `gate` read that from the build (a fact of the plan, `matrix.Facts`, never a key of the configuration), and Zig links any other macOS program on Linux with the libSystem it ships. CI controls have one declaration owner, including early root lazy-discovery returns. A run's tests record their timings where its environment asks (`PREFLIGHT_TIMINGS`), as every hosted job's does; no build option switches it. Declarative repository facts stay with the caller. The hardened profile adds a native safety-on run to every package's release tier and two, ThreadSanitizer and a fuzz campaign, to its nightly tier; ordinary planning adds one option lookup. The hosted runner queries compiler-derived available options before injecting benchmark smoke control, preserving older custom steps that never declare it. That costs one configure-only request per execution. Serialized validation scales with configured storage and references, outside package runtime hot paths. Matched measurements belong in private trials beside their driver; correctness and required safety checks are retained regardless of their cost.
+One Zig planner owns every workflow tier and matrix; callers regenerate through `bay generate` (`zig build generate`), and `plan` prints a tier's matrices for the hosted workflow. A macOS target's link runs on a Mac only when the build configured for that target links a framework, which only Apple's SDK holds; `plan`, `generate` and `gate` read that from the build (a fact of the plan, `matrix.Facts`, never a key of the configuration), and Zig links any other macOS program on Linux with the libSystem it ships. CI controls have one declaration owner, including early root lazy-discovery returns. A run's tests record their timings where its environment asks (`PREFLIGHT_TIMINGS`), as every hosted job's does; no build option switches it. Declarative repository facts stay with the caller. The hardened profile adds a native safety-on run to every package's release and nightly tiers, and two runs, ThreadSanitizer's and a fuzz campaign, to the nightly tier alone; ordinary planning adds one option lookup. The hosted runner queries compiler-derived available options before injecting benchmark smoke control, preserving older custom steps that never declare it. That costs one configure-only request per execution. Serialized validation scales with configured storage and references, outside package runtime hot paths. Matched measurements belong in private trials beside their driver; correctness and required safety checks are retained regardless of their cost.
 
 Runner protocol, timeout, test ordering, allocation ownership and shard records remain separate from benchmark measurement. A package's own runtime dependencies take nothing from it; shakedown is lazy test/benchmark support. Configuration and driver fault tests use deterministic child/input/output failures, rather than timing thresholds.
 
@@ -241,12 +241,12 @@ watchdog remains zero; nonpositive custom durations retain their one-nanosecond
 floor. Missing reasons and oversized custom durations fail configuration.
 
 The watchdog is a thread that waits for the test's end, a `std.Io.Event`, on the awake
-clock, and reads the CPU time of the tests' process tree at each eighth of the limit. It ends
-the process where the tree made no progress for the limit, used five times the limit in CPU
-time, or ran into the job's deadline, and never for the time on the wall: a test on a busy
-machine is slow and not hung. The test thread sets the event and joins the watchdog before it
-reclaims the storage the two share, so there is no lock beside borrowed data. Std's
-clock-tagged timestamps and timeouts keep clock and scale together.
+clock, and reads the CPU time of the tests' process tree at each eighth of the limit, once a
+second where that is longer. It ends the process where the tree made no progress for the
+limit, used five times the limit in CPU time, or ran into the job's deadline, and never for
+the time on the wall: a test on a busy machine is slow and not hung. The test thread sets the
+event and joins the watchdog before it reclaims the storage the two share, so there is no lock
+beside borrowed data. Std's clock-tagged timestamps and timeouts keep clock and scale together.
 
 A run `bounded.zig` bounds is a process group of its own, which the terminal's signals to its
 foreground group do not reach, so its bounding process holds it to its own life as the

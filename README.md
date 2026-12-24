@@ -343,7 +343,7 @@ under `src`. A layer
 pattern with no wildcard, bracket or escape names one file. The structure check compiles each
 pattern once.
 
-`ci/preflight.json` names test roots, README regions and the package's own checks. What the
+`ci/preflight.json` holds what no other file says of the package: its policy, the structure's exceptions, what the fuzz report asks, README regions and the package's own checks. Its test roots are the configured build's. What the
 package's sources are is `glint.json`'s: `sources`, the directories they are in (`src` by
 default), `test_support`, and `vendored`, each entry an upstream's file kept unchanged, with
 its path, the upstream, how the upstream's copy is verified and that copy's SHA-256
@@ -544,10 +544,12 @@ alone, for `fuzz-minutes` when given: fuzz a package there, not on the machine a
 What is not fuzzed is visible. `zig build lint` reports, without failing, the parsers of
 untrusted input the package exports with no fuzz target: public functions named as
 parsers (`parse…`, `decode…`, `deserialize…`, `unpack…`, `unmarshal…`, `fromBytes…`)
-that take bytes or a reader, and any named under `fuzz.parsers` in `ci/preflight.json`. A
+that take bytes, a reader or `aegis.input.Untrusted`, and any named under `fuzz.parsers` in `ci/preflight.json`. A
 parser is fuzzed when a test whose own body runs a shakedown `check` property or `std.testing.fuzz` reaches it
 by name, a few calls deep. `fuzz.trusted` names a parser whose input is the package's own,
 with the reason: `"fuzz": { "trusted": { "parseCache": "the package's own cache file" } }`.
+A name under either that no function has fails the lint, as a renamed parser's would otherwise
+leave the report unseen.
 
 ### Coverage
 
@@ -647,7 +649,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 ### Configured build facts
 
-`zig build facts -D<name>=<value>` reports the actual configured build as JSON, naming the Zig that produced it: compiler module identities and scoped import tables, artifact steps and dependencies, configured options, package owners/hashes, discovered lazy dependencies, test-root descriptors, source/generated path identities, target flags and native framework requests. Additional configuration flags can follow `--`. Lint takes its test roots from those facts; `ci/preflight.json` still selects sources and policies. Embedded WriteFile test sources are read from the compiler configuration, without executing or guessing generator paths. Dynamic producer content is unavailable at configure time and is reported as generated; if lint requires that content it fails `GeneratedTestRootUnavailable` rather than substituting handwritten roots.
+`zig build facts -D<name>=<value>` reports the actual configured build as JSON, naming the Zig that produced it: compiler module identities and scoped import tables, artifact steps and dependencies, configured options, package owners/hashes, discovered lazy dependencies, test-root descriptors, source/generated path identities, target flags and native framework requests. Additional configuration flags can follow `--`. Lint takes its test roots from those facts; the sources are `glint.json`'s. Embedded WriteFile test sources are read from the compiler configuration, without executing or guessing generator paths. Dynamic producer content is unavailable at configure time and is reported as generated; if lint requires that content it fails `GeneratedTestRootUnavailable` rather than substituting handwritten roots.
 
 This adapter reads the installed `lib/compiler/Maker.zig`, `configurer.zig`, `std/zig/{Server,Client}.zig` and `std/Build/Configuration.zig` contracts: `zig build --listen=-` sends build-system handshake version 1 and a serialized configuration-file path. Compiler `zig_version` messages are a different protocol. The file is read while the child lives, because poisoned configurations are deleted on clean exit; the adapter then sends the supported exit message. It requests no artifact execution. Zig configuration is a native serialized internal format, **not a stable external API**, and does not provide the compiler's analyzed source-level dependency graph. Gantry still owns source boundaries and their declarations. `ci-check` already projects the configured `std.Build` graph directly; that compiler-owned graph remains its source, and `ci-link` retains native SDK linking.
 

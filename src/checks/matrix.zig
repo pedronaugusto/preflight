@@ -6425,9 +6425,9 @@ test "a fact the planner reads, and what preflight records, are refused in ci/wo
     const a = arena.allocator();
     const facts: Facts = .{ .policy = .adapt, .zig = zig_version.releases[0], .fuzzed = true, .sdk_targets = &.{} };
     for ([_]struct { config: []const u8, said: []const u8 }{
-        .{ .config = "{\"sdk_targets\":[]}", .said = "`sdk_targets` is not a key of this file: the planner reads it from the package's build" },
-        .{ .config = "{\"fuzzed\":true}", .said = "`fuzzed` is not a key of this file: the planner reads it from build.zig.zon, which declares shakedown or not" },
-        .{ .config = "{\"zig\":\"0.17.1\"}", .said = "`zig` is not a key of this file: the planner reads it from build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
+        .{ .config = "{\"sdk_targets\":[]}", .said = "`sdk_targets` is not a key of this file: preflight reads it from the package's build" },
+        .{ .config = "{\"fuzzed\":true}", .said = "`fuzzed` is not a key of this file: preflight reads it from build.zig.zon, which declares shakedown or not" },
+        .{ .config = "{\"zig\":\"0.17.1\"}", .said = "`zig` is not a key of this file: preflight reads it from build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
         .{ .config = "{\"policy\":\"family\"}", .said = "`policy` is not a key of this file: `policy` belongs in ci/preflight.json" },
         .{ .config = "{\"toolchain\":{}}", .said = "`toolchain` is not a key of this file: preflight writes it in ci/preflight.lock.json" },
         .{ .config = "{\"legs_seconds\":{}}", .said = "`legs_seconds` is not a key of this file: preflight writes it in ci/preflight.lock.json" },

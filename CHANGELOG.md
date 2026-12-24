@@ -22,6 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A test machine's emulator (`qemu-system-*`) is installed from what an earlier run on the same runner image downloaded, with no index and no package read from Ubuntu's servers; a run on `main` that finds none for its image downloads them and keeps them before its tests. While an install runs on, the job's log says so with its seconds, and the job's summary says how long the machine took to get ready.
 - A hosted job that fails with its time run out says last how much of its limit went before its tests, and how much of that to make its test machine ready.
 - A `binary` pattern that ends in `/` is refused by name: it matches no file, and `/**` is all a directory holds.
+- A name under `fuzz.parsers` or `fuzz.trusted` in `ci/preflight.json` that no function of the package's own code has fails the lint, as does a `fuzz` of another shape or with another key: a renamed parser, or a misspelt `parsers`, left the report and nothing said so.
 
 ### Fixed
 
@@ -47,6 +48,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On a test machine (`-Dci-vm`), what a run's arguments name by a path from the directory it runs in is there wherever it lies, as an absolute path was; a program that runs in `.zig-cache/tmp` (`run.setCwd(b.tmpPath())`) has its directory; and an argument such as `/dev/null` or `/bin/sh` names the machine's own, where it put the host's `/dev` or `/bin` over it and the machine failed.
 - A program on a test machine that writes much before it reads its input no longer hangs with it: the machine's first process carries what the program writes while the program's input waits for room.
 - A FreeBSD machine's image takes a later tree's link over an earlier one's file, and a file over a link, as the riscv64 machine's does; both images are made where the file system names no entry's kind; and a machine starts from a package whose path holds a comma.
+- The fuzz report counts a parser whose input is marked untrusted (`aegis.input.Untrusted`), whatever it is a view of.
 
 ## [0.24.0] - 2026-12-24
 

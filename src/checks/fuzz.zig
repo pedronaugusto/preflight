@@ -30,7 +30,13 @@ pub const Parser = struct { path: []const u8, name: []const u8, line: usize, dec
 pub const Report = struct {
     parsers: []const Parser,
     unfuzzed: []const Parser,
+    /// The entries of `fuzz.parsers` and `fuzz.trusted` that name no function: what one held,
+    /// or left out, nothing holds or leaves out any more.
+    stale: []const Stale,
 };
+
+/// An entry of the list `list` (`fuzz.parsers`, `fuzz.trusted`) that names no function.
+pub const Stale = struct { list: []const u8, entry: []const u8 };
 
 const verbs = [_][]const u8{ "parse", "decode", "deserialize", "unpack", "unmarshal", "fromBytes" };
 
@@ -42,11 +48,16 @@ const reach_depth = 8;
 pub fn report(a: std.mem.Allocator, sources: []const src.Source, tests: []const src.Source, config: src.Value, lint: *const Policy) !Report {
     const fuzz = src.get(config, "fuzz");
     const named = try src.strings(a, src.get(fuzz, "parsers"));
-    const trusted = src.get(fuzz, "trusted");
+    const trusted_value = src.get(fuzz, "trusted");
+    const trusted = try a.alloc([]const u8, if (trusted_value == .object) trusted_value.object.len else 0);
+    if (trusted_value == .object) for (trusted, trusted_value.object) |*entry, member| {
+        entry.* = member.key;
+    };
+    var asked: Asked = .{ .parsers = try .of(a, named), .trusted = try .of(a, trusted) };
     var parsers: std.ArrayList(Parser) = .empty;
     var functions: Functions = .empty;
     for (sources) |*s| {
-        if (lint.kind(s.path) == .production) try collectParsers(a, s, named, trusted, &parsers);
+        if (lint.kind(s.path) == .production) try collectParsers(a, s, &asked, &parsers);
         try collectFunctions(a, s, &functions);
     }
     for (tests) |*s| try collectFunctions(a, s, &functions);
@@ -54,7 +65,11 @@ pub fn report(a: std.mem.Allocator, sources: []const src.Source, tests: []const 
     for ([_][]const src.Source{ sources, tests }) |set| for (set) |*s| try collectReached(a, s, &functions, &reached);
     var unfuzzed: std.ArrayList(Parser) = .empty;
     for (parsers.items) |p| if (!reached.contains(p.decl)) try unfuzzed.append(a, p);
-    return .{ .parsers = parsers.items, .unfuzzed = unfuzzed.items };
+    var stale: std.ArrayList(Stale) = .empty;
+    for ([_][]const u8{ "fuzz.parsers", "fuzz.trusted" }, [_]Entries{ asked.parsers, asked.trusted }) |list, entries| {
+        for (entries.names, entries.found) |entry, found| if (!found) try stale.append(a, .{ .list = list, .entry = entry });
+    }
+    return .{ .parsers = parsers.items, .unfuzzed = unfuzzed.items, .stale = stale.items };
 }
 
 /// Whether the report fails the check: under the family's policy, any parser with no fuzz target.
@@ -70,13 +85,31 @@ fn names(entry: []const u8, container: []const u8, name: []const u8) bool {
         entry[container.len] == '.' and std.mem.endsWith(u8, entry, name);
 }
 
-fn isTrusted(trusted: src.Value, container: []const u8, name: []const u8) bool {
-    if (trusted != .object) return false;
-    for (trusted.object) |member| if (names(member.key, container, name)) return true;
-    return false;
-}
+/// The functions the package's configuration names, and which of them its code has.
+const Asked = struct { parsers: Entries, trusted: Entries };
 
-fn collectParsers(a: std.mem.Allocator, s: *const src.Source, named: []const []const u8, trusted: src.Value, out: *std.ArrayList(Parser)) !void {
+const Entries = struct {
+    names: []const []const u8,
+    found: []bool,
+
+    fn of(a: std.mem.Allocator, entries: []const []const u8) !Entries {
+        const found = try a.alloc(bool, entries.len);
+        @memset(found, false);
+        return .{ .names = entries, .found = found };
+    }
+
+    /// Whether an entry names the function `name` declared in `container`; each that does is found.
+    fn holds(entries: Entries, container: []const u8, name: []const u8) bool {
+        var any = false;
+        for (entries.names, entries.found) |entry, *found| if (names(entry, container, name)) {
+            found.* = true;
+            any = true;
+        };
+        return any;
+    }
+};
+
+fn collectParsers(a: std.mem.Allocator, s: *const src.Source, asked: *Asked, out: *std.ArrayList(Parser)) !void {
     const tree = s.tree;
     const containers = try containersOf(a, s);
     for (tree.nodes.items(.tag), 0..) |tag, i| {
@@ -87,10 +120,8 @@ fn collectParsers(a: std.mem.Allocator, s: *const src.Source, named: []const []c
         const name_token = proto.name_token orelse continue;
         const name = tree.tokenSlice(name_token);
         const container = containerAt(s, containers, name_token);
-        if (isTrusted(trusted, container, name)) continue;
-        const listed = for (named) |n| {
-            if (names(n, container, name)) break true;
-        } else false;
+        const listed = asked.parsers.holds(container, name);
+        if (asked.trusted.holds(container, name)) continue;
         if (!listed) {
             const visible = proto.visib_token != null;
             if (!visible or !verbNamed(name) or !takesInput(tree, proto)) continue;
@@ -138,13 +169,14 @@ fn verbNamed(name: []const u8) bool {
     return false;
 }
 
-/// Whether a parameter is bytes or a reader.
+/// Whether a parameter is bytes, a reader, or input marked as such (aegis's `Untrusted`, by
+/// that name or an alias that holds it), whatever it is a view of.
 fn takesInput(tree: Ast, proto: Ast.full.FnProto) bool {
     var it = proto.iterate(&tree);
     while (it.next()) |param| {
         const type_node = param.type_expr orelse continue;
         const text = tree.getNodeSource(type_node);
-        for ([_][]const u8{ "[]const u8", "[:0]const u8", "Reader" }) |shape| {
+        for ([_][]const u8{ "[]const u8", "[:0]const u8", "Reader", "Untrusted" }) |shape| {
             if (std.mem.find(u8, text, shape) != null) return true;
         }
     }
@@ -247,10 +279,12 @@ pub fn misplaced(a: std.mem.Allocator, sources: []const src.Source, tests: []con
 }
 
 /// Prints the report, and adds it to the job summary when there is one; fails on each misplaced
-/// fuzz call (`misplaced`).
+/// fuzz call (`misplaced`) and on each name in the configuration's `fuzz` that is no function's
+/// (`Report.stale`), under any policy.
 pub fn summary(c: *src.Context, sources: []const src.Source, tests: []const src.Source, config: src.Value, lint: *const Policy, output: ?[]const u8) !void {
     for (try misplaced(c.a, sources, tests, lint)) |m| c.fail("fuzz: {s}:{d}: {s} {s}", .{ m.path, m.line, m.call, m.reason.text() });
     const r = try report(c.a, sources, tests, config, lint);
+    for (r.stale) |each| c.fail("fuzz: `{s}` names `{s}`, and no function of the package's own code has that name: remove it, or name the function it became", .{ each.list, each.entry });
     const failing = fails(src.policy(config), r);
     c.report("preflight: fuzz: {d} parsers of untrusted input, {d} with no fuzz target\n", .{ r.parsers.len, r.unfuzzed.len });
     for (r.unfuzzed) |p| {
@@ -298,6 +332,46 @@ test "a parser of bytes is reported until a check property reaches it, a trusted
     try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
     try std.testing.expectEqualStrings("decodeFrame", r.unfuzzed[0].name);
     try std.testing.expectEqualStrings("read", r.unfuzzed[1].name);
+}
+
+test "a name in fuzz.parsers or fuzz.trusted that no function has fails the check, under any policy" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sources = [_]src.Source{
+        try .parse(a, "src/header.zig",
+            \\pub fn load(bytes: []const u8) void { _ = bytes; }
+            \\pub fn parseCache(bytes: []const u8) void { _ = bytes; }
+        ),
+        // Test code is no parser of the package's: a name only it has is as gone.
+        try .parse(a, "src/header_test.zig", "fn helper(bytes: []const u8) void { _ = bytes; }"),
+    };
+    const lint = try Policy.read(a, null, null, .{});
+    const whole = try report(a, &sources, &.{}, try src.parseValue(a,
+        \\{"fuzz":{"parsers":["header.load"],"trusted":{"parseCache":"the package's own cache"}}}
+    ), &lint);
+    try std.testing.expectEqual(@as(usize, 0), whole.stale.len);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = std.testing.io, .held = &held };
+    try summary(&c, &sources, &.{}, try src.parseValue(a,
+        \\{"fuzz":{"parsers":["laod","load","helper"],"trusted":{"Header.parseCache":"the package's own cache"}}}
+    ), &lint, null);
+    try std.testing.expectEqual(@as(usize, 3), c.errors);
+    for ([_][]const u8{ "`fuzz.parsers` names `laod`", "`fuzz.parsers` names `helper`", "`fuzz.trusted` names `Header.parseCache`" }) |said| {
+        try std.testing.expect(std.mem.find(u8, held.written(), said) != null);
+    }
+}
+
+test "a parser of input marked untrusted is reported, whatever the input is a view of" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sources = [_]src.Source{try .parse(a, "src/scene.zig",
+        \\pub fn parse(input: aegis.input.Untrusted(View)) void { _ = input; }
+        \\pub fn decodeMesh(input: UntrustedMesh) void { _ = input; }
+    )};
+    const r = try report(a, &sources, &.{}, .null_value, &try Policy.read(a, null, null, .{}));
+    try std.testing.expectEqual(@as(usize, 2), r.unfuzzed.len);
 }
 
 test "a test that calls a function of its own named check, or another's fuzz, is no fuzz target" {

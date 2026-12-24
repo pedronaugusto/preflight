@@ -5,7 +5,8 @@ runs format, gantry structure rules, [glint](https://github.com/pedronaugusto/gl
 code rules, namespace layout and documented snippets, then the package's tests.
 It is a build dependency; a consumer's module never imports it.
 
-preflight supports Zig 0.17.0 and 0.17.1, the releases its hosted jobs prove. A 0.18.0-dev
+preflight supports Zig 0.17.0 and 0.17.1: its suite runs on 0.17.1, the Zig it is built with, and
+each release of it carries its checks and bay built with either. A 0.18.0-dev
 master build is accepted by the configured-build adapter and run by the hosted Zig master leg,
 which never blocks a run: it is not a supported Zig. Neither test campaigns nor sanitizer runs
 prove raw-pointer lifetimes.
@@ -108,9 +109,9 @@ record beside them ([The lock](#the-lock)), and `ci/plan.json` what the hosted j
 other tools to read ([docs/plan.md](docs/plan.md)): commit both, and edit neither. [sample/zero](sample/zero) is such a
 project, and preflight's own gate runs it on every host.
 
-`addCi` adds the steps its gate runs by name (`lint`, `snippets`, `ci`, `ci-test`, `ci-check`,
-`ci-link`, `plan`, `facts`, `cache`, `docs`, `fix`,
-`check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`,
+`addCi` adds the steps its gate runs by name (`lint`, `lint-types`, `snippets`, `ci`, `ci-test`,
+`ci-check`, `ci-link`, `ci-coverage`, `ci-api-docs`, `ci-held-git`, `generate`, `plan`, `measured`,
+`facts`, `cache`, `docs`, `fix`, `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`, `ci-fuzz`, `ci-properties`,
 `hardened`, `hardened-fuzz`, `hardened-tsan`, and `addConsumerCheck`'s `check-consumer` and
 `fetch-consumer`). A package that already has a step by one of those names keeps it, and its
 tests fail with a message naming the step to rename, since the gate would otherwise run the
@@ -617,8 +618,7 @@ not the schema fails the pages job, naming it.
 The repository's Pages source is GitHub Actions (Settings, Pages, Build and deployment), and
 the `github-pages` environment deploys the default branch, as GitHub sets it; the generated caller grants
 `pages: write` and `id-token: write` to the pages job alone, and a caller with none grants
-neither. The pages job counts
-among a run's jobs: a release asks for at most 13 more, a nightly 18.
+neither. The pages job starts once every job of the gate has ended, so `at_most` does not count it.
 
 ### A release's data
 
@@ -642,7 +642,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 **What ships is ReleaseSafe.** `bay install` builds a package's programs ReleaseSafe. Under the family's policy, an installed artifact the build itself makes ReleaseFast or ReleaseSmall, when the caller chose no mode, fails the lint unless `Config.release_fast` names it with the measurement that says why (`.{ .artifact = "decoder", .reason = "..." }`). A name that matches no such artifact fails too.
 
-`zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the family's policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements; this batch adds no such exceptions. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
+`zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the family's policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
 
 `zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded, on the hardened profile's `fuzz_step`, and where that is the tests, on the package's own property tests alone (`ci-properties`, as the fuzz job's): Zig's `--fuzz` runs each test of each binary it reaches once before it fuzzes, so a campaign on the tests ran the whole suite first, which the `hardened` run runs, and relic's left its deadline no time for an input. On a hosted job its campaign ends 30 s before the job's deadline, whatever runs `--fuzz` still counts, and passes on what it fuzzed ("ended at the job's deadline after N runs") where every compile and every test's one run before the fuzzers passed; the gate's bound, at the deadline itself, is the hard stop for a hang. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
 
@@ -654,7 +654,7 @@ Under the family's policy every package runs the hardened profile (aegis's desig
 
 This adapter reads the installed `lib/compiler/Maker.zig`, `configurer.zig`, `std/zig/{Server,Client}.zig` and `std/Build/Configuration.zig` contracts: `zig build --listen=-` sends build-system handshake version 1 and a serialized configuration-file path. Compiler `zig_version` messages are a different protocol. The file is read while the child lives, because poisoned configurations are deleted on clean exit; the adapter then sends the supported exit message. It requests no artifact execution. Zig configuration is a native serialized internal format, **not a stable external API**, and does not provide the compiler's analyzed source-level dependency graph. Gantry still owns source boundaries and their declarations. `ci-check` already projects the configured `std.Build` graph directly; that compiler-owned graph remains its source, and `ci-link` retains native SDK linking.
 
-Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` names the builds the adapter accepts: the 0.17.0 and 0.17.1 releases, which the hosted jobs prove, and master builds leading to 0.18.0 (`0.18.0-dev.<n>`), whose configuration format and protocol are the same today and which only the non-blocking master leg runs; any other Zig is refused with a message naming them. The protocol version must be 1. Unknown/version-mismatched messages, configuration failures, malformed lengths/indices/tags/reserved fields, truncation, child signals/nonzero exits, cancellation, capture/write failures and budget exhaustion are explicit failures. Limits are 64 frames, 8 MiB per frame, 32 KiB paths/strings, 64 MiB each for protocol accumulation, each capture stream and the configuration file, one million validation words/references and 64 nested decoding levels. No failure falls back to the previous guessed root list. Unsupported non-CLI build inputs are refused because their configuration cannot be faithfully replayed.
+Compiling and invoked Zig must be the same build, and one `src/zig_version.zig` names the builds the adapter accepts: the 0.17.0 and 0.17.1 releases, and master builds leading to 0.18.0 (`0.18.0-dev.<n>`), whose configuration format and protocol are the same today and which only the non-blocking master leg runs; any other Zig is refused with a message naming them. The protocol version must be 1. Unknown/version-mismatched messages, configuration failures, malformed lengths/indices/tags/reserved fields, truncation, child signals/nonzero exits, cancellation, capture/write failures and budget exhaustion are explicit failures. Limits are 64 frames, 8 MiB per frame, 32 KiB paths/strings, 64 MiB each for protocol accumulation, each capture stream and the configuration file, one million validation words/references and 64 nested decoding levels. No failure falls back to the previous guessed root list. Unsupported non-CLI build inputs are refused because their configuration cannot be faithfully replayed.
 
 ### Test runs
 
@@ -678,8 +678,7 @@ nothing, each failure line names the seed, and a crash shows it as the failed
 command's `--seed`. Set `PREFLIGHT_TEST_SEED` to reproduce an order. Direct
 test binaries also accept `--seed=<number>`.
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
-shard's tests (by a hash of each test's fully qualified name) and orders them, and
-`preflight_timings` to count a binary's tests.
+shard's tests (by a hash of each test's fully qualified name) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in
 its cached configuration, so the runner reads the shard and seed when it runs.
 Test artifacts that share a root module share its runner options and count record.
@@ -808,7 +807,7 @@ the command's name.
 
 A package that pins preflight by a release tag (`?ref=vX.Y.Z#<commit>`) runs the checks and
 bay that release carries, the ones its release tier ran, and builds none of them. preflight's
-own release run packs each runner's toolchain for each Zig release CI proves as
+own release run packs each runner's toolchain for each Zig release it supports as
 `toolchain-<runner>-zig-<version>.tar.gz`, names the package hash of each in `toolchains.json`,
 and `bay release` attaches them to the GitHub Release. When the pin moves to another tag,
 `bay generate` reads that file, no toolchain, and records in `ci/preflight.lock.json` the
@@ -1258,7 +1257,7 @@ writes nothing; a run never tunes itself.
 
 `ci/workflow.json` and the lock are the declarative input, and the caller is wholly generated
 from them:
-both reusable-workflow references, the checkout pin, triggers, concurrency policy, the
+both reusable-workflow references, the checkout pin, triggers, concurrency policy and
 each tier's matrix, with the declared jobs. Make it, and make it again after a pin moves,
 with:
 
@@ -1626,26 +1625,23 @@ but a one-element array literal is named, line by line, for a person.
 
 | Declaration | What it does |
 |---|---|
-| `addCi(b, Config)` | Adds `lint`, `ci`, object `ci-check`, native `ci-link`, `plan`, `facts`, `check-imports`, `docs`, `cache` and `fix`; optional bench and hardened steps |
+| `addCi(b, package, Config)` | Gives the tests preflight's runner, adds to `check`, and adds the gate's steps ([Usage](#usage) names them), the benchmarks', the fuzzing and the hardened ones among them where the package has them |
 | `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
 | `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, which the lint runs after itself, over the modules `.modules` names and those `.functions` make, which refuses a package whose `build` asks for a lazy dependency, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
 | `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
 | `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |
 
-A test runner of a package's own can import `preflight_order` and
-`preflight_timings`. `preflight_order.init(io, init, args, tests, announce, unsharded)`
+A test runner of a package's own can import `preflight_order`. `preflight_order.init(io, process, args, tests, announce, unsharded)`
 seeds, selects the shard's tests and orders them, returning `InitError` for a seed that is
 no `u32` or a shard that is not `i/n`. Its `assign(gpa, names, shard)` is the shard split
 by itself: the tests whose fully qualified names hash to the shard. `Shard` holds a zero-based `index` below a
 nonzero `count`; construct one with `Shard.init(index, count)` or parse hosted `i/n` text.
-These modules link std alone, as everything preflight adds to a test binary does.
+The module links std alone, as everything preflight adds to a test binary does.
 `assign` rejects invalid shards in every build mode. `TestTimeout.duration()` returns a checked `std.Io.Duration`; a custom bound
 above `u64` nanoseconds fails configuration. Public waits keep std's Io vocabulary.
-`preflight_timings.count(io, environ, stem, record)` writes the count of a binary's
-tests the tests step reads after its runs (`stem` under the build's `--cache-dir`,
-`preflight_runner_options.counts`); a runner of its own that writes none is not
-counted.
+The tests step counts the binaries on preflight's own runner; one on a runner of its package's own
+is not counted.
 
 ## Scope
 

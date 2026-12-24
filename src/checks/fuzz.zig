@@ -498,10 +498,10 @@ test "a parser in what glint.json names as test support is none of the package's
 
 test "a parser with no fuzz target fails the check under the family's policy, and is a report without it" {
     const unfuzzed = [_]Parser{.{ .path = "src/x.zig", .name = "parseX", .line = 1, .decl = undefined }};
-    const r: Report = .{ .parsers = &unfuzzed, .unfuzzed = &unfuzzed };
+    const r: Report = .{ .parsers = &unfuzzed, .unfuzzed = &unfuzzed, .stale = &.{} };
     try std.testing.expect(fails(.family, r));
     try std.testing.expect(!fails(.adapt, r));
-    try std.testing.expect(!fails(.family, .{ .parsers = &unfuzzed, .unfuzzed = &.{} }));
+    try std.testing.expect(!fails(.family, .{ .parsers = &unfuzzed, .unfuzzed = &.{}, .stale = &.{} }));
 }
 
 test "a fuzz target in a test root the source checks do not walk reaches the package's parser, and a parser there is none of the package's" {

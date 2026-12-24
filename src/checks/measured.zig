@@ -777,7 +777,7 @@ test "what passed of a leg or an option value not measured cold raises a committ
     var entries: std.ArrayList(Entry) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
     try most(a, &entries, "coverage", 250);
-    try raise(a, &entries, &.{.{ .name = "coverage", .seconds = 280 }}, .null_value, &left);
+    try raise(a, &entries, &.{.{ .name = "coverage", .seconds = 280 }}, .null_value, .left, &left);
     try std.testing.expectEqual(@as(u64, 280), entries.items[0].seconds);
 }
 

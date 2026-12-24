@@ -1447,6 +1447,8 @@ release tier checks it there, in Debug and in ReleaseSmall, within that system's
 or in a job of its own where the tier has none there; it links there too a target whose suite no
 runner runs.
 Elsewhere the cross job leaves it out, and the lint and `zig build check` pass over it by name.
+An MSVC target that names no `built_on` builds anywhere while the package compiles no C for it; a build
+of one that fails without the SDK is told of the key.
 Any other key of an entry than `target`, `cpu`, `args` and `built_on` is refused. `build_args` supplies flags to every
 host and target, but for an option the job's own flags give (a target's `args`, a configuration's
 `options`, `suite_args`), whose value takes its place; target/CPU configuration belongs in its explicit fields.

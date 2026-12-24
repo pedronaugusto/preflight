@@ -2834,6 +2834,32 @@ pub fn builtOn(target: src.Value) ?System {
     } else null;
 }
 
+/// What a build of `target` that failed on `host` is told of it, where its ABI is MSVC's, `host`
+/// is no Windows and the entry names no system that builds it: the C it compiles, if any, finds
+/// no header of the Windows SDK there, which the compiler's error names no way out of. Null for
+/// every other target.
+pub fn sdkElsewhere(a: std.mem.Allocator, target: src.Value, host: std.Target.Os.Tag) !?[]const u8 {
+    if (host == .windows or builtOn(target) != null) return null;
+    const name = try targetName(target);
+    const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return null;
+    if ((query.os_tag orelse return null) != .windows or (query.abi orelse return null) != .msvc) return null;
+    const system = if (query.cpu_arch == .aarch64) "aarch64-windows" else "x86_64-windows";
+    return try a.print("{s}: C for it needs the Windows SDK, which a Windows machine alone holds; where the package compiles C, name that system in ci/workflow.json's targets: {{\"target\": \"{s}\", \"{s}\": \"{s}\"}}", .{ name, name, built_on_key, system });
+}
+
+test "a failed build of an MSVC target is told of built_on where the Windows SDK is not, and no other is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try src.parseValue(a, "[\"x86_64-windows-msvc\",{\"target\":\"aarch64-windows-msvc\",\"args\":[\"-Dx=true\"]},{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\"},\"x86_64-windows-gnu\",\"x86_64-linux-musl\"]");
+    const targets = try src.items(config);
+    for ([_][]const u8{ "{\"target\": \"x86_64-windows-msvc\", \"built_on\": \"x86_64-windows\"}", "{\"target\": \"aarch64-windows-msvc\", \"built_on\": \"aarch64-windows\"}" }, targets[0..2]) |wanted, target| {
+        try std.testing.expect(std.mem.endsWith(u8, (try sdkElsewhere(a, target, .linux)).?, wanted));
+        try std.testing.expectEqual(@as(?[]const u8, null), try sdkElsewhere(a, target, .windows));
+    }
+    for (targets[2..]) |target| try std.testing.expectEqual(@as(?[]const u8, null), try sdkElsewhere(a, target, .linux));
+}
+
 /// The entry of `targets` a step given `args` builds for, where one system alone builds it
 /// (`builtOn`), or null. Of several entries of its triple, the step's is the one whose options
 /// (`crossOptions`) it lacks the fewest of and, of those, has the most of.

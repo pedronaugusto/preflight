@@ -1705,8 +1705,16 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
         if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
         try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = argv.items });
     }
-    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs };
-    try side.run(shares.at_once);
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
+    @memset(side.ended, .{});
+    side.run(shares.at_once) catch |err| {
+        for (checked) |target| for (kinds.items, side.ended) |each, ended| {
+            if (ended.passed or !std.mem.eql(u8, each.target.label, target.label)) continue;
+            if (try checks.matrix.sdkElsewhere(c.a, target.target, builtin.target.os.tag)) |line| c.report("preflight: {s}\n", .{line});
+            break;
+        };
+        return err;
+    };
 }
 
 /// A target a planned job names, by its label (`matrix.targetLabel`).
@@ -1854,7 +1862,10 @@ fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, targ
     measured.peak = &peak;
     const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{target.label}));
     defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, jobs orelse checks.phases.cpus()) else null);
-    try checks.command.execute(measured, try c.a.print("compile {s}", .{target.label}), argv);
+    checks.command.execute(measured, try c.a.print("compile {s}", .{target.label}), argv) catch |err| {
+        if (try checks.matrix.sdkElsewhere(c.a, target.target, builtin.target.os.tag)) |line| c.report("preflight: {s}\n", .{line});
+        return err;
+    };
 }
 
 /// `held-git`: the held git the configuration names, installed (Windows) or built into the

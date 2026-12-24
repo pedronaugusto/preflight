@@ -12,6 +12,8 @@ pub const proc_stat = @import("proc_stat.zig");
 /// One process's `/proc/<pid>/stat` line read from a `/proc` the caller opened, null for a process
 /// that ended since the listing: Linux's, which `cputime_test.zig` tests against a `/proc` of its own.
 pub const proc_stat_line = Linux.statLine;
+/// Every process of a `/proc` the caller opened, Linux's, which `cputime_test.zig` tests as the line.
+pub const proc_processes = Linux.processes;
 
 const os = builtin.target.os.tag;
 
@@ -158,29 +160,42 @@ const Linux = struct {
         if (hz == 0) return error.ClockTicksUnknown;
         var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
         defer proc.close(io);
+        const table = try processes(io, gpa, proc, root, hz);
+        defer gpa.free(table);
+        const taken = try under(gpa, table, root);
+        defer gpa.free(taken);
+        var reading: Reading = .{ .cpu = 0 };
+        for (table, taken) |process, is| if (is) {
+            reading.cpu +|= process.ns;
+            reading.waited +|= try waited(io, proc, process.pid);
+        };
+        return reading;
+    }
+
+    /// Every process `proc` lists, its CPU time from ticks of which a second has `hz`. One that
+    /// ended since the listing is left out: what it used is its parent's once waited for. So is
+    /// one that is not this user's to read, as on macOS: a `/proc` mounted `hidepid=1`, or a
+    /// security policy, lists every user's processes and refuses their files, and which of them
+    /// are the tree's is known only once all are read. `root` itself refused is a reading that
+    /// failed.
+    fn processes(io: std.Io, gpa: std.mem.Allocator, proc: std.Io.Dir, root: std.posix.pid_t, hz: usize) ![]Process {
         var table: std.ArrayList(Process) = .empty;
-        defer table.deinit(gpa);
+        errdefer table.deinit(gpa);
         var entries = proc.iterate();
         var buffer: [1024]u8 = undefined;
         while (try entries.next(io)) |entry| {
             // A process's directory is its number; the others (self, net) are the kernel's.
             if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
             const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
-            // Null for one that ended since the listing: what it used is its parent's once
-            // waited for.
-            const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
+            const line = statLine(io, proc, entry.name, &buffer) catch |err| switch (err) {
+                error.AccessDenied, error.PermissionDenied => if (pid == root) return err else continue,
+                else => return err,
+            } orelse continue;
             const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
             const parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread;
             try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = stat.ticks *| (std.time.ns_per_s / hz) });
         }
-        const taken = try under(gpa, table.items, root);
-        defer gpa.free(taken);
-        var reading: Reading = .{ .cpu = 0 };
-        for (table.items, taken) |process, is| if (is) {
-            reading.cpu +|= process.ns;
-            reading.waited +|= try waited(io, proc, process.pid);
-        };
-        return reading;
+        return table.toOwnedSlice(gpa);
     }
 
     /// The run delay of `pid`'s threads together: a process's own `schedstat` is its first
@@ -220,26 +235,16 @@ const Linux = struct {
     fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
         var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
         defer proc.close(io);
-        const Entry = struct { pid: std.posix.pid_t, parent: std.posix.pid_t };
-        var table: std.ArrayList(Entry) = .empty;
-        defer table.deinit(gpa);
-        var entries = proc.iterate();
-        var buffer: [1024]u8 = undefined;
-        while (try entries.next(io)) |entry| {
-            // A process's directory is its number; the others (self, net) are the kernel's.
-            if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
-            const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
-            const line = try statLine(io, proc, entry.name, &buffer) orelse continue;
-            const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
-            try table.append(gpa, .{ .pid = pid, .parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread });
-        }
+        // A tick's length is of no matter here: no time is read of them.
+        const table = try processes(io, gpa, proc, root, std.time.ns_per_s);
+        defer gpa.free(table);
         // The root first, then each generation as its parent is taken.
         var members: std.ArrayList(std.posix.pid_t) = .empty;
         defer members.deinit(gpa);
         try members.append(gpa, root);
         var next: usize = 0;
         while (next < members.items.len) : (next += 1) {
-            for (table.items) |entry| if (entry.parent == members.items[next] and entry.pid != root) try members.append(gpa, entry.pid);
+            for (table) |process| if (process.parent == members.items[next] and process.pid != root) try members.append(gpa, process.pid);
         }
         var lines: std.ArrayList([]const u8) = .empty;
         var text: [4096]u8 = undefined;
@@ -293,6 +298,8 @@ const Linux = struct {
                     if (try ended(io, proc, name)) return null;
                     return switch (e) {
                         .ISDIR => error.IsDir,
+                        .ACCES => error.AccessDenied,
+                        .PERM => error.PermissionDenied,
                         else => std.posix.unexpectedErrno(e),
                     };
                 },

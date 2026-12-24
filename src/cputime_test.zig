@@ -218,6 +218,39 @@ test "a process whose /proc entry is gone, or no directory, when its stat is rea
     if (cpu_time.proc_stat_line(io, proc.dir, "400", &buffer)) |_| return error.TestUnexpectedResult else |_| {}
 }
 
+test "a /proc that refuses another user's stat is read without that process, and refused where it is the tree's first" {
+    // As under a /proc mounted hidepid=1: 500 is listed, and its stat is not this user's to read.
+    if (os == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var proc = std.testing.tmpDir(.{ .iterate = true });
+    defer proc.cleanup();
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "300", "300 (sh) S 1 300 300 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 1 0 777 1234567 2048\n" },
+        .{ "310", "310 (zig) S 300 300 300 0 -1 4194560 100 0 0 0 7 2 0 0 20 0 1 0 778 1234567 2048\n" },
+    }) |process| {
+        try proc.dir.createDirPath(io, process[0]);
+        var dir = try proc.dir.openDir(io, process[0], .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = "stat", .data = process[1] });
+    }
+    try proc.dir.createDirPath(io, "500");
+    try proc.dir.writeFile(io, .{ .sub_path = "500/stat", .data = "500 (init) S 1 500\n", .flags = .{ .permissions = .fromMode(0) } });
+    // Every file is root's to read.
+    if (proc.dir.openFile(io, "500/stat", .{})) |file| {
+        file.close(io);
+        return error.SkipZigTest;
+    } else |_| {}
+    const read = try cpu_time.proc_processes(io, gpa, proc.dir, 300, 100);
+    defer gpa.free(read);
+    try std.testing.expectEqual(@as(usize, 2), read.len);
+    for (read) |process| {
+        try std.testing.expect(process.pid == 300 or process.pid == 310);
+        try std.testing.expectEqual(@as(u64, if (process.pid == 300) 6 else 9) * tick_ns, process.ns);
+    }
+    try std.testing.expectError(error.AccessDenied, cpu_time.proc_processes(io, gpa, proc.dir, 500, 100));
+}
+
 test "a tree that holds a setuid program it started is read, that one process's time left out" {
     // macOS refuses one user a setuid program's rusage (EPERM): /usr/bin/top is setuid there. The
     // reading failed whole, and the watchdog ended the test as TreeUnread; the program is alive, so

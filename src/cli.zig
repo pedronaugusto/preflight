@@ -502,12 +502,12 @@ pub const Counts = struct {
 
 pub const Cache = struct {
     path: []const u8 = ".zig-cache",
-    cap: usize = 1 << 20,
+    cap: u64 = 1 << 30,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Prune compiled products, keeping packages and tools",
         .options = .{
             .path = .{ .value_name = "DIR", .hint = .directory, .help = "The cache pruned" },
-            .cap = .{ .value_name = "BYTES", .help = "The size the compiled products are pruned to" },
+            .cap = .{ .value_name = "BYTES", .help = "The most the cache may hold, 1 GiB where none is given: past it, every compiled product goes" },
         },
     };
 };
@@ -667,7 +667,7 @@ test "the build's helper commands" {
     const counts = (try parsed(a, &.{ "counts", "--records=.zig-cache/preflight-counts", "--expect", "test-macos-Debug", "--expect", "test-macos-Debug-2" })).command.counts;
     try std.testing.expectEqualStrings(".zig-cache/preflight-counts", counts.records);
     try std.testing.expectEqualStrings("test-macos-Debug-2", counts.expect[1]);
-    try std.testing.expectEqual(1 << 20, (try parsed(a, &.{ "cache", "--path", ".zig-cache" })).command.cache.cap);
+    try std.testing.expectEqual(1 << 30, (try parsed(a, &.{ "cache", "--path", ".zig-cache" })).command.cache.cap);
     try std.testing.expectEqualStrings("api", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig", "api" })).command.docs.region);
     try std.testing.expectEqualStrings("usage", (try parsed(a, &.{ "docs", "--config", "ci/preflight.json", "--zig-exe", "/z/zig" })).command.docs.region);
     const poisoned = (try parsed(a, &.{ "poisoned", "--out=/o/poisoned.zig", "--depfile=/o/poisoned.d", "--import=0:1:lib.tty", "src/root.zig", "/d/lib.zig" })).command.poisoned;

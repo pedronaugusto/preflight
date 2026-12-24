@@ -53,6 +53,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A coverage build leaves the build's own cache out of its sources wherever it is: one in a directory of the package under another name than `.zig-cache` was copied into itself until the disk was full.
 - A build of the release tier's cross job whose compiler Linux ended for memory runs again alone, as one ended itself did: Zig's build then exits with a failed step, which was taken for the build's own failure.
 - The gate and the lint read the action at the repository's top, which a workflow uses as `./`: a `uses:` in it that names no commit passed unseen, and so did a `./` where no action is.
+- `preflight cache --cap` takes bytes, as its help said: it read its value as KiB, so a cap of 1 GiB given in bytes was 1 TiB and pruned nothing. The default stays 1 GiB.
 
 ## [0.24.0] - 2026-12-24
 

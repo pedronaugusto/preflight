@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
         .gate => |args| try gateCommand(&c, args),
         .targets => |args| try targetsCommand(c, init.environ_map, args),
         .options => |args| try optionsCommand(c, init.environ_map, args),
-        .cache => |args| try checks.cache.trim(c, args.path, args.cap),
+        .cache => |args| try checks.cache.trim(c, args.path, .fromRaw(args.cap)),
         .maker => |args| try makerCommand(c, init.environ_map, args),
         .machine => |args| try machineCommand(c, init.environ_map, args.kind),
         .compiled => |args| try compiledCommand(c, args),

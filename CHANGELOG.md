@@ -6,8 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- What preflight records is in `ci/preflight.lock.json`, which `generate` and `measured` write and no person does. `toolchain`, `setup_seconds`, `legs_seconds` and `options_seconds` of `ci/workflow.json` are refused by name: move them there, the first at the top level beside `"schema_version": 1`, the sizes under `measured`, or take them out and run `generate` and `measured`. `shards` stays in `ci/workflow.json` where it is the package's choice, and wins over a measured one.
+- `ci/workflow.json`: `sdk_targets` and `fuzzed` are refused, as `zig` and `policy` are, each with where the planner reads it. Under `"policy": "family"` `hardened` is refused too, `true` or `false`: every package of the family is.
+- `preflight attest` and the build step `attest` are gone: `bay audit releases` says which of a package's releases their runs prove, and `ci/plan.json` names the runs and their artifacts for any other reader.
+- `generate` writes `ci/plan.json`, and the lint and the gate refuse a package without it, or with one that is not its caller's plan: run `generate` and commit it.
+- A plan is refused for its size only by `at_most` in `ci/workflow.json`. The account's 20 jobs, 5 on macOS, and each tier's share of them were preflight's own numbers: a package that relied on them says `"at_most": {"ci": {"jobs": 8, "macos": 2}, "release": {"jobs": 14, "macos": 3}, "nightly": {"jobs": 19, "macos": 3}}`.
+- What the package's sources are and how a finding weighs is in `glint.json` alone, which glint, an editor and the lint read alike (glint 0.11). `sources`, `test_support`, `vendored`, `function_exceptions`, `function_limit`, `function_limits`, `glint_paths` and `glint` of `ci/preflight.json` are refused by name. In `glint.json`: `sources` as it was, and `test_support` with each pattern the whole path from the package's directory (`fake.zig` at any depth is `**/fake.zig`); `glint_paths` is `paths`; `function_limit` is `max_function_lines`; `glint.rules` is `rules`; `vendored` is a list, each entry with its `path`; `function_exceptions` is a list of `{"path", "function", "lines", "reason"}`. A lower function limit by path (`function_limits`) has no successor: `max_function_lines` holds every file.
+- Under `"policy": "family"` no rule may stand below glint's profile `strict`: write `"profile": "strict"` in `glint.json`.
+- `lintPolicy` and the module `lint_policy` are gone: a tool that runs glint as the gate does reads `glint.Policy`, glint's own.
+- `checks` in `ci/preflight.json` is a list of the build's steps (`["check-assets"]`), in place of `extra_checks` and its `zig build` commands. A check that had options or arguments is a step that gives them. `check-consumer` is not named: the lint runs it wherever the build calls `addConsumerCheck`.
+- The build step `preflight-compiled-roots` is `compiled-roots`, glint's name for it.
+- A pattern without `/` in `ci/layers.zig` names a file of the package's own directory, as gantry 0.6 reads it: it matched a file's name at any depth, for which write `**/fake.zig`.
+- `test_roots` in `ci/preflight.json` is refused: the lint reads the test roots from the build.
+- The nightly fails on a test block of the package's sources that none of its jobs ran, naming its file and line, and the lint no longer looks for one. The lint followed imports from the test roots to the files they reach, as Zig does while it compiles: it refused a file whose tests ran where it could not follow, and passed one whose tests did not.
+
 ### Added
 
+- `preflight ran DIR` judges a nightly by its jobs' timings: a test block no job ran and a job whose timings are missing fail it, and a test that skipped itself in every job is named.
+- A run of all the tests at the desk ends with a note of the test blocks that did not run on this machine.
+- `preflight sources` writes the package's source directories and the patterns of its test code as JSON, which the structure check reads.
+- The lint refuses each of `checks` that is no step of the build, or that the lint sits under, wherever the build adds the step.
+- A build that gives glint its own roots (`addCompiledRoots`) and calls `addCi` has them in one step, each root its own file.
+- `ci/plan.json`: what the hosted workflow runs, in a versioned format described in docs/plan.md. Each tier's jobs with their runners, `work`, which is equal for two jobs that do the same thing in any tier, the runners a run holds at once, and the artifact a green run leaves. bay reads it at a commit in place of the workflow's text.
+- `at_most` in `ci/workflow.json`: the most jobs a run of each tier may hold at once, and the most on macOS. `plan` and `generate` print what a tier asks for beside it.
+- `generate` lists the values of the build's options in the lock, each unmeasured until `measured` has its seconds, and drops one the build no longer declares. A person listed them in `ci/workflow.json`, as the lint asked.
 - preflight is pinned as a tool: `bay add --tool` (bay 0.4.2) puts it in `.tools`, whose packages are a graph of their own, so a package builds with it whatever versions the two pin of a package both use. The pin checks, a release's among them, the preflight a caller runs, `bay dev` for each step, a nested build's shared pins and `site.json` read `.tools` as they read `.dev_dependencies`, which still works. The lint reads a tool's package that a file of the package imports (gantry, from `ci/layers.zig`) and none that the tool is built on.
 - `addConsumerCheck` takes `functions`: public functions of the package's `build.zig` that make a module, `fn (*std.Build.Dependency) ?*std.Build.Module`. The consumer's build calls each by name and imports what it returns; a null while a lazy dependency is still to be fetched is waited out, and one with nothing left to fetch fails, naming the function, as does one that makes another module when it is called again.
 - The consumer check builds a second project where the package's manifest has a lazy dependency: it calls none of the package's functions, and its store holds none of the lazy packages. A package whose `build` asks for one is refused, naming the lazy package and the package's `build.zig`; asked for in the public function that makes the module, only the projects that call it fetch it. A package that asked in `build` passed, as this build had fetched the package already.
@@ -15,6 +39,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The release tier links every configured target its own suites do not link, those the ci tier or the nightly runs the suite of among them (`aarch64-linux-gnu`, `x86_64-linux-musl`, `x86_64-freebsd`, a target one system alone builds). They were left to those tiers, which a release does not wait for, so a release could be tagged with no link of them made on its commit. The links on Linux are steps of the documented snippets' and the source checks' jobs, in turn, and the job `link (targets with no job of their own)` is gone: run `generate`.
+- A manifest's `.overrides` is read as bay means it, the root's word on which copy of a package is built. A git revision one names is held to a branch or tag of its remote, and at a release to a tag, as every pin is. A nested build's override is no pin it must share with the package, one that takes the package by path makes the nested build one built on the package, and `site.json` lists none as a dependency. A package that declares only `.overrides` is developed with bay.
+- The package store a hosted job saves keeps what each list of a root manifest names, and of a package in the store what its `.dependencies` name alone: what a dependency is developed with is no longer kept for it.
+- What a file imports is read by gantry's `imports`, from the tokens alone, where glint is not yet asked: the files the lint assembles for glint, the public surface and the coverage build's tree.
 - Pins gantry 0.5.3 and bay 0.4.2. preflight reads Zig and the configured build through gantry's one module, `gantry`, and imports `gantry.zig` nowhere.
 - `generate`, and `bay tidy` through it, reads the hashes of a preflight release's toolchains from the release's `toolchains.json`. It downloaded each toolchain the package's jobs take to compute them, minutes a package at every new tag. A release without the file is refused by name: v0.24.0 has none, so a package moves from an older preflight to v0.24.1 or newer.
 - preflight's release run alone offers the toolchains its release carries, and names their hashes in `toolchains.json`. Its nightly offered some too, and v0.23.4's came from both runs.
@@ -29,6 +57,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `zig build fix` writes each source whole or not at all, and leaves one that changed since the run read it, naming it. A write that failed part way left a source cut short, and an edit saved while the run was on was lost.
 - A fetch the network refuses at once (a server's 429 or 5xx, a refused connection) is tried again for up to 300 s, or a quarter of the job's limit: after 10 to 20 s, then twice as long each time, at random within the range so jobs refused together do not come back together. A `Retry-After` is kept to where preflight reads the answer itself. Its three tries fell within 16 s, so one refusal by GitHub that lasted longer failed the job. A fetch that fails otherwise is tried as before.
 - The held git's tarball that is not there (404) is refused at once: it was asked for three times.
 - The generated API root leaves unnamed a declaration named through a conditional between files (`const impl = if (windows) @import("win.zig") else @import("posix.zig"); pub const pipe = impl.pipe`) where one branch's refuses. It named it, so the API compile failed with the branch's own `@compileError` on the targets that take it.

@@ -64,12 +64,12 @@
         {
           "name": "source checks",
           "os": "ubuntu-latest",
-          "work": "6ed2eca8176224862a1cc46be6e0a011905616d9e552348d45ac05cb4124938c"
+          "work": "536f60a4e00d06d2fa7bc07d1418ad24a80aedcc6fc99b0fa22022d6391c089c"
         },
         {
           "name": "documented snippets",
           "os": "ubuntu-latest",
-          "work": "de0062a1399e9e4925fac6adc39510db4d4e4f912a4f41f1760e6ff88e4d0085"
+          "work": "4f3a2d96790bb9e5281d1e645de71ad6508bb8dd39258f197e8c5759030fe2c3"
         },
         {
           "name": "test (ubuntu-latest, Debug)",

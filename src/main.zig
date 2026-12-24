@@ -251,7 +251,7 @@ const build_reads: checks.caller.Build = .{ .facts = buildFacts, .options = buil
 
 /// `c` at work in `directory`, where the gate runs, whose build is developed with bay or not on
 /// its own account (preflight's sample is not).
-fn gateContext(c: src.Context, directory: src.Dir) src.Context {
+fn gateContext(c: src.Context, directory: aegis.own.Unowned(std.Io.Dir)) src.Context {
     var gate = c;
     gate.dir = directory;
     gate.bay = if (gate.developedWithBay()) c.bay orelse "bay" else null;

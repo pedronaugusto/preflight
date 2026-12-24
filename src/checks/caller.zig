@@ -232,15 +232,16 @@ fn pinnedActions(c: *src.Context, top: []const u8) !void {
             if (own) try local.put(c.a, action[preflight_checkout.len..], {});
             continue;
         }
-        if (action.len == 0 or std.mem.eql(u8, action, ".github") or std.mem.startsWith(u8, action, ".github/")) continue;
+        if (std.mem.eql(u8, action, ".github") or std.mem.startsWith(u8, action, ".github/")) continue;
         const file = for ([_][]const u8{ "action.yml", "action.yaml" }) |name| {
-            const candidate = try c.a.print("{s}/{s}", .{ action, name });
+            // `uses: ./` is the action at the repository's top.
+            const candidate = if (action.len == 0) name else try c.a.print("{s}/{s}", .{ action, name });
             if (root.access(c.io, candidate, .{})) |_| break candidate else |err| switch (err) {
                 error.FileNotFound => {},
                 else => return err,
             }
         } else {
-            c.fail("gate: `uses: ./{s}` names no action: {s} holds no action.yml", .{ action, action });
+            c.fail("gate: `uses: ./{s}` names no action: {s} holds no action.yml", .{ action, if (action.len == 0) "the repository's top" else action });
             continue;
         };
         try checkUses(c, root, file, &local, &own);

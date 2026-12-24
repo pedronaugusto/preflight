@@ -364,6 +364,19 @@ test "a local action the workflows use is checked wherever it lives, its own use
     try std.testing.expect(result.term == .exited and result.term.exited == 1);
 }
 
+test "the action at the repository's top, used as `./`, is checked as any other local action is" {
+    const p = try Package.init();
+    defer p.deinit();
+    try p.write(".github/workflows/other.yml", "name: Other\non: push\njobs:\n  one:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./\n");
+    try p.git(&.{ "add", "-A" });
+    try p.git(&.{ "commit", "-q", "-m", "A use of no action" });
+    try refused(try p.gate(), "gate: `uses: ./` names no action: the repository's top holds no action.yml");
+    try p.write("action.yml", "name: Top\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n");
+    try p.git(&.{ "add", "-A" });
+    try p.git(&.{ "commit", "-q", "-m", "The action, taking another by tag" });
+    try refused(try p.gate(), "gate: action.yml:5: `uses: actions/checkout@v4` names no commit");
+}
+
 test "the source lint refuses a workflow or action GitHub cannot load: a key given twice in one mapping" {
     const p = try Package.init();
     defer p.deinit();

@@ -5678,6 +5678,40 @@ test "the test log level is a preflight option" {
     try std.testing.expect(std.mem.find(u8, loud.stderr, "preflight-log-marker") != null);
 }
 
+test "a test binary run by hand names each test that failed, by an error it logged as by one it returned" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, made ++ "    b.step(\"by-hand\", \"Install the tests\").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = \"by-hand.exe\" }).step);\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "logs an error" {
+        \\    std.log.err("the error's own words", .{});
+        \\}
+        \\test "returns an error" {
+        \\    return error.Returned;
+        \\}
+        \\test "passes" {}
+        \\
+    });
+    const installed = try buildFixture(a, tmp.dir, &.{ "by-hand", "-Dci-lint=false" });
+    if (!command.succeeded(installed)) std.debug.print("{s}", .{installed.stderr});
+    try std.testing.expect(command.succeeded(installed));
+    const program = try tmp.dir.realPathFileAlloc(io, "zig-out/bin/by-hand.exe", a);
+    const ran = try seam.build(a, io, .{ .argv = &.{program}, .cwd = .{ .dir = tmp.dir } });
+    errdefer std.debug.print("{s}", .{ran.stderr});
+    try std.testing.expect(!command.succeeded(ran));
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight: failed test sample.test.logs an error; seed ") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "sample.test.returns an error: Returned; seed ") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "sample.test.passes") == null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight: 2 failed tests; seed ") != null);
+}
+
 test "an error one test logs fails that test alone, and a fuzz test after it runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

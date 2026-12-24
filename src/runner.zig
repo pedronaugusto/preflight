@@ -1768,7 +1768,10 @@ fn terminal(init: std.process.Init.Minimal) !void {
         const leaks = testing.allocator_instance.deinit();
         Backing.end();
         watchdog.phase.store(.reporting, .release);
-        if (std.mem.eql(u8, status, "fail") or leaks != 0 or errors.load(.monotonic) != 0) failures += 1;
+        // A test that returned no error and leaked or logged one is named here, as `runTest` does.
+        const spoiled = leaks != 0 or errors.load(.monotonic) != 0;
+        if (spoiled) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
+        if (spoiled or std.mem.eql(u8, status, "fail")) failures += 1;
     }
     Coverage.write();
     if (failures != 0) {

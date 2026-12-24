@@ -135,6 +135,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
     .{ .part = 2, .name = "a package with a release behind it passes the lint: the module its build exports is the one its build.zig names, on every host" },
     .{ .part = 4, .name = "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" },
+    .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned" },
     .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },
     .{ .part = 7, .name = "hosted output appends to existing records" },

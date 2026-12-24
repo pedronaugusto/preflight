@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-24
+
 ### Breaking
 
 - `ci/workflow.json`: a key of a `targets` entry that is none of `target`, `cpu`, `args` and `built_on` is refused by name. It was read past.

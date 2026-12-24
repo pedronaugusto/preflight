@@ -448,7 +448,8 @@ pub fn write(c: src.Context, path: []const u8, text: []const u8) !void {
         part = next;
     }
     const file = dir.borrow().openFile(c.io, part, .{ .mode = .read_write, .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => try dir.borrow().createFile(c.io, part, .{ .exclusive = true }),
+        // Open for reading too: Windows says what a file is only to a handle that may read it.
+        error.FileNotFound => try dir.borrow().createFile(c.io, part, .{ .exclusive = true, .read = true }),
         else => return err,
     };
     defer file.close(c.io);
@@ -554,6 +555,19 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     const unknown = try matrix.parseJson(a, "{\"zig\":\"0.17.0\",\"test_job_timeout\":30}");
     try std.testing.expectError(error.UnknownWorkflowOption, render(a, unknown, .{ .commit = first_pin }, ".", false, "ci.yml", 0));
     try std.testing.expect(std.mem.find(u8, matrix.problem, "test_job_timeout") != null);
+}
+
+test "a caller is written whole where there is none, and over a longer one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .dir = .of(tmp.dir) };
+    try tmp.dir.createDirPath(c.io, ".github/workflows");
+    for ([_][]const u8{ "name: CI\non: push\n", "name: CI\n" }) |text| {
+        try write(c, ".github/workflows/ci.yml", text);
+        try std.testing.expectEqualStrings(text, try c.read(".github/workflows/ci.yml"));
+    }
 }
 
 test "caller output refuses symlink files and directories and propagates write failures" {

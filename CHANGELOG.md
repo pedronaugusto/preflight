@@ -76,6 +76,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On macOS, the line of a run that has printed nothing for a while names the commands its processes were started with, however large their environment. From 16 KiB of the two together it showed the environment's end, its values among it.
 - On a Linux host that lists other users' processes and refuses to have them read (`/proc` mounted `hidepid=1`, a security policy), a test's CPU time is read without them. Each test was ended by the watchdog, its processes' time unread.
 - A hosted run's toolchain job builds the toolchain, or leaves each job its own Maker, where GitHub stops sending the published one: each answer is given up after 60 s. A connection that stalled held the job until its own limit.
+- `generate` makes a package's first caller on Windows, and says it wrote one. It failed there with `AccessDenied` and left an empty workflow, which the next run then wrote.
 
 ## [0.24.0] - 2026-12-24
 

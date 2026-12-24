@@ -581,6 +581,7 @@ pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
     if (existing) |old| if (std.mem.eql(u8, old, made.text)) return path;
     try top.createDirPath(c.io, ".github/workflows");
     try workflow.write(at_top, path, made.text);
+    c.report("generate: wrote {s}\n", .{path});
     return path;
 }
 

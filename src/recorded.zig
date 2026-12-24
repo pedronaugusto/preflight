@@ -58,6 +58,9 @@ pub const Role = struct {
     pub const cwd = "cwd=";
     pub const stdin = "stdin=";
     pub const cache = "cache=";
+    /// A directory of the build's DLLs the run's program links, once for each: the Maker puts
+    /// each on `PATH`, where Windows looks for them.
+    pub const libraries = "libraries=";
 };
 
 /// A recorded run's file: the run's spec and what the Maker resolved for it.
@@ -72,4 +75,6 @@ pub const Recorded = struct {
     stdin_file: ?[]const u8 = null,
     /// Zig's cache directory, which a test binary is given (`--cache-dir`).
     cache_dir: ?[]const u8 = null,
+    /// The directories of the build's DLLs its program links, which Windows looks for on `PATH`.
+    libraries: []const []const u8 = &.{},
 };

@@ -3116,7 +3116,6 @@ fn recordedArgv(a: std.mem.Allocator, carried: std.Io.Dir, sub_path: []const u8)
     return argv;
 }
 
-/// `environ`'s `PATH` without each directory that holds a Zig: a job that installed none.
 /// The files under `sub` of `dir`, by path, sorted: what a cache holds, to see that a job wrote none.
 fn filesUnder(a: std.mem.Allocator, dir: std.Io.Dir, sub: []const u8) ![]const []const u8 {
     const io = std.testing.io;
@@ -3134,6 +3133,7 @@ fn filesUnder(a: std.mem.Allocator, dir: std.Io.Dir, sub: []const u8) ![]const [
     return files.items;
 }
 
+/// `environ`'s `PATH` without each directory that holds a Zig: a job that installed none.
 fn pathWithoutZig(a: std.mem.Allocator, environ: *std.process.Environ.Map) !void {
     const io = std.testing.io;
     for (environ.keys()) |name| if (std.ascii.eqlIgnoreCase(name, "PATH")) {
@@ -3870,6 +3870,54 @@ test "a run the tests' run waits for and reads nothing of, though it names an ou
     if (command.succeeded(failed) or std.mem.find(u8, failed.stderr, "TheCheckFailed") == null) std.debug.print("{s}", .{failed.stderr});
     try std.testing.expect(!command.succeeded(failed));
     try std.testing.expect(std.mem.find(u8, failed.stderr, "TheCheckFailed") != null);
+}
+
+test "a replayed Windows test finds the DLL its build made, in the caches" {
+    // Elsewhere a program names its libraries by their paths, and needs no `PATH`.
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/linked.zig", .data = "export fn answered() u32 {\n    return 42;\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/links.zig", .data =
+        \\extern fn answered() u32;
+        \\test "the library answers" {
+        \\    try @import("std").testing.expectEqual(42, answered());
+        \\}
+        \\
+    });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const linked = b.addLibrary(.{ .name = "sample-linked", .linkage = .dynamic, .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/linked.zig"), .target = target, .optimize = optimize }) });
+        \\    const links = b.addTest(.{ .name = "sample-links", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/links.zig"), .target = target, .optimize = optimize }) });
+        \\    links.root_module.linkLibrary(linked);
+        \\    step.dependOn(&b.addRunArtifact(links).step);
+        \\
+    );
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    var env = try std.testing.environ.createMap(a);
+    for ([_][]const u8{ "PREFLIGHT_SHARD", "PREFLIGHT_REPLAY", "PREFLIGHT_RECORD", "PREFLIGHT_THEN", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_OUTPUT" }) |name| _ = env.swapRemove(name);
+    try env.put("STEP", "ci-test");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_CACHE_ROOT", try carried.dir.realPathFileAlloc(io, ".", a));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try warmCarried(a, carried.dir));
+    var compile = try env.clone(a);
+    try compile.put("PREFLIGHT_RECORD", "true");
+    try compile.put("BUILD_ARGS", "-Dci-lint=false -Dci-compile-only=true");
+    const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
+    if (!command.succeeded(compiled)) std.debug.print("{s}\n{s}\n", .{ compiled.stdout, compiled.stderr });
+    try std.testing.expect(command.succeeded(compiled));
+    try env.put("PREFLIGHT_REPLAY", "true");
+    try env.put("BUILD_ARGS", "-Dci-lint=false");
+    const replayed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(replayed)) std.debug.print("{s}\n{s}\n", .{ replayed.stdout, replayed.stderr });
+    try std.testing.expect(command.succeeded(replayed));
 }
 
 test "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" {

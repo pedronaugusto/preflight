@@ -40,6 +40,7 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
     places.packages = packages.items;
     var namer: Namer = .{ .c = c, .places = places, .run = recorded.spec.name };
     var argv: std.ArrayList([]const u8) = .empty;
+    var libraries: std.ArrayList([]const u8) = .empty;
     for (given) |token| {
         if (valueOf(token, format.Role.arg)) |text| {
             try argv.append(c.a, try namer.text(text));
@@ -53,6 +54,8 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
             recorded.stdin_file = try namer.path(file, 0);
         } else if (valueOf(token, format.Role.cache)) |directory| {
             recorded.cache_dir = try namer.path(directory, 0);
+        } else if (valueOf(token, format.Role.libraries)) |directory| {
+            try libraries.append(c.a, try namer.path(directory, 0));
         } else for ([_][]const u8{ format.Role.package, format.Role.other_package, format.Role.zig, format.Role.zig_lib }) |role| {
             if (valueOf(token, role) != null) break;
         } else {
@@ -61,6 +64,7 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
         }
     }
     recorded.argv = argv.items;
+    recorded.libraries = libraries.items;
     const variables = try c.a.alloc([2][]const u8, recorded.spec.env.len);
     for (variables, recorded.spec.env) |*variable, pair| variable.* = .{ pair[0], try namer.text(pair[1]) };
     recorded.spec.env = variables;
@@ -116,6 +120,9 @@ fn placedHere(c: src.Context, places: roots.Roots, recorded: format.Recorded) !f
     if (recorded.cwd) |named| filled.cwd = try places.fill(c.a, named);
     if (recorded.stdin_file) |named| filled.stdin_file = try places.fill(c.a, named);
     if (recorded.cache_dir) |named| filled.cache_dir = try places.fill(c.a, named);
+    const libraries = try c.a.alloc([]const u8, recorded.libraries.len);
+    for (libraries, recorded.libraries) |*directory, named| directory.* = try places.fill(c.a, named);
+    filled.libraries = libraries;
     return filled;
 }
 
@@ -165,12 +172,14 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
             continue;
         };
         tally.runs += 1;
-        try ensureCwd(c, recorded);
-        const env = try environment(c.a, environ, recorded.spec);
-        const passed = switch (recorded.spec.stdio) {
-            .zig_test => try tests(c, &env, recorded, &tally),
-            .check => try checked(c, &env, recorded),
-            .inherit => try plain(c, &env, recorded),
+        const passed = one(c, environ, recorded, &tally) catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => return err,
+            // This run's own: a program that does not start, or that writes past what a check
+            // reads. The others run all the same, as a build's do.
+            else => failed: {
+                c.report("preflight: {s}: could not be run ({t})\n", .{ recorded.spec.name, err });
+                break :failed false;
+            },
         };
         if (!passed) {
             tally.failed += 1;
@@ -186,11 +195,26 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.order(u8, left, right) == .lt;
 }
 
-/// The job's environment with what the run sets and takes out.
-fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map, spec: format.Spec) !std.process.Environ.Map {
+/// Runs `recorded` in the job's environment; whether it passed.
+fn one(c: src.Context, environ: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally) !bool {
+    try ensureCwd(c, recorded);
+    const env = try environment(c.a, environ, recorded);
+    return switch (recorded.spec.stdio) {
+        .zig_test => tests(c, &env, recorded, tally),
+        .check => checked(c, &env, recorded),
+        .inherit => plain(c, &env, recorded),
+    };
+}
+
+/// The job's environment with what the run sets and takes out, and the directories of the DLLs
+/// its program links on `PATH`, after what the job has there, as the build puts them.
+fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map, recorded: format.Recorded) !std.process.Environ.Map {
     var env = try environ.clone(a);
-    for (spec.unset) |key| _ = env.swapRemove(key);
-    for (spec.env) |pair| try env.put(pair[0], pair[1]);
+    for (recorded.spec.unset) |key| _ = env.swapRemove(key);
+    for (recorded.spec.env) |pair| try env.put(pair[0], pair[1]);
+    for (recorded.libraries) |directory| {
+        try env.put("PATH", if (env.get("PATH")) |known| try a.print("{s}{c}{s}", .{ known, std.Io.Dir.path.delimiter, directory }) else directory);
+    }
     return env;
 }
 
@@ -200,7 +224,9 @@ fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
     return c.runChild(.{ .name = recorded.spec.name, .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env });
 }
 
-/// A run held to its checks: its exit, and its output exactly or holding each piece.
+/// A run held to its checks: its exit, and its output exactly or holding each piece. What it
+/// wrote is held for them, so where one fails all of it is shown: the error it failed with, a
+/// panic's message and trace, is nowhere else.
 fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded) !bool {
     if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
     const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env }, .checked);
@@ -211,11 +237,11 @@ fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format
         passed = false;
     };
     for (spec.stdout_exact) |text| if (!std.mem.eql(u8, ran.stdout, text)) {
-        c.report("preflight: {s}: its output is not the one expected:\n{s}\n", .{ spec.name, ran.stdout });
+        c.report("preflight: {s}: its output is not the one expected:\n{s}\n", .{ spec.name, text });
         passed = false;
     };
     for (spec.stderr_exact) |text| if (!std.mem.eql(u8, ran.stderr, text)) {
-        c.report("preflight: {s}: its error output is not the one expected:\n{s}\n", .{ spec.name, ran.stderr });
+        c.report("preflight: {s}: its error output is not the one expected:\n{s}\n", .{ spec.name, text });
         passed = false;
     };
     for (spec.stdout_match) |text| if (std.mem.find(u8, ran.stdout, text) == null) {
@@ -225,6 +251,9 @@ fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format
     for (spec.stderr_match) |text| if (std.mem.find(u8, ran.stderr, text) == null) {
         c.report("preflight: {s}: its error output lacks {s}\n", .{ spec.name, text });
         passed = false;
+    };
+    if (!passed) for ([_][2][]const u8{ .{ "output", ran.stdout }, .{ "error output", ran.stderr } }) |wrote| {
+        c.report("preflight: {s}: its {s}{s}\n{s}{s}", .{ spec.name, wrote[0], if (wrote[1].len == 0) " is empty" else ":", wrote[1], if (wrote[1].len == 0 or wrote[1][wrote[1].len - 1] == '\n') "" else "\n" });
     };
     return passed;
 }
@@ -462,4 +491,74 @@ test "a test process that ends between two tests, exiting 0, fails the run by th
     try std.testing.expect(!try tests(c, &env, recorded, &tally));
     try std.testing.expectEqual(1, tally.tests);
     try std.testing.expect(std.mem.startsWith(u8, said.written(), "preflight: run tests: 'second' ended the test process"));
+}
+
+/// Replays `runs`, recorded in a directory of their own; what the replay reported, and its tally
+/// or its error.
+fn replayOf(a: std.mem.Allocator, dir: std.Io.Dir, runs: []const format.Recorded) !struct { said: []const u8, tally: ?Tally } {
+    const io = std.testing.io;
+    try dir.createDirPath(io, format.directory ++ "/0/tests");
+    for (runs, 0..) |run, order| {
+        var text: std.Io.Writer.Allocating = .init(a);
+        try strand.json.write(&text.writer, run, .{});
+        try dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ format.directory, "0", "tests", try format.fileName(a, order) }), .data = text.written() });
+    }
+    var environ = try std.testing.environ.createMap(a);
+    _ = environ.swapRemove("PREFLIGHT_SHARD");
+    var said: std.Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = io, .held = &said, .environ_map = &environ };
+    const tally: ?Tally = replay(c, &environ, try std.Io.Dir.path.join(a, &.{ try dir.realPathFileAlloc(io, ".", a), format.directory, "0", "tests" })) catch |err| switch (err) {
+        error.ReplayFailed => null,
+        else => return err,
+    };
+    return .{ .said = said.written(), .tally = tally };
+}
+
+test "a replayed run that fails its checks shows what it wrote, its error output too" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const failed = try replayOf(a, tmp.dir, &.{.{
+        .spec = .{ .name = "run example", .stdio = .check, .once = false, .exit = 0, .stdout_exact = &.{"done\n"} },
+        .argv = &.{ "/bin/sh", "-c", "echo half; echo 'panic: index out of bounds' >&2; exit 3" },
+    }});
+    try std.testing.expect(failed.tally == null);
+    for ([_][]const u8{ "preflight: run example: expected exit 0, got ", "its output is not the one expected:\ndone\n", "its output:\nhalf\n", "its error output:\npanic: index out of bounds\n", "preflight: run example failed\n" }) |piece| {
+        errdefer std.debug.print("lacks {s}: {s}\n", .{ piece, failed.said });
+        try std.testing.expect(std.mem.find(u8, failed.said, piece) != null);
+    }
+}
+
+test "a recorded run that cannot be run is named and fails the replay, once the runs after it ran" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const failed = try replayOf(a, tmp.dir, &.{
+        .{ .spec = .{ .name = "run missing", .stdio = .check, .once = false, .exit = 0 }, .argv = &.{try std.Io.Dir.path.join(a, &.{ root, "no-such-program" })} },
+        .{ .spec = .{ .name = "run second", .stdio = .check, .once = false, .exit = 0 }, .argv = &.{ "/bin/sh", "-c", ": > \"$1\"", "sh", try std.Io.Dir.path.join(a, &.{ root, "second" }) } },
+    });
+    try std.testing.expect(failed.tally == null);
+    errdefer std.debug.print("{s}\n", .{failed.said});
+    try std.testing.expect(std.mem.find(u8, failed.said, "preflight: run missing: could not be run (") != null);
+    try std.testing.expect(std.mem.find(u8, failed.said, "preflight: 2 runs replayed (0 dealt to other shards), 0 tests, 0 skipped, 1 runs failed\n") != null);
+    try tmp.dir.access(io, "second", .{});
+}
+
+test "a replayed run has the directories of the DLLs its program links on PATH, after the job's own" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    const recorded: format.Recorded = .{ .spec = .{ .name = "run tests", .stdio = .zig_test, .once = false }, .argv = &.{"tests"}, .libraries = &.{ "one", "two" } };
+    try std.testing.expectEqualStrings(try a.print("one{c}two", .{std.Io.Dir.path.delimiter}), (try environment(a, &environ, recorded)).get("PATH").?);
+    try environ.put("PATH", "bin");
+    try std.testing.expectEqualStrings(try a.print("bin{c}one{c}two", .{ std.Io.Dir.path.delimiter, std.Io.Dir.path.delimiter }), (try environment(a, &environ, recorded)).get("PATH").?);
 }

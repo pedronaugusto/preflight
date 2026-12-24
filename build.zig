@@ -263,6 +263,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 7, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own" },
     .{ .part = 1, .name = "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it" },
     .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it" },
+    .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

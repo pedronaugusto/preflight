@@ -215,6 +215,10 @@ const Walk = struct {
         // A test binary is given Zig's cache directory as its build gives it (`--cache-dir`).
         if (spec.stdio == .zig_test) recorder.addDirectoryArg2(std.Build.LazyPath.cache_root, .{ .prefix = Role.cache, .make_absolute = true });
         for (run.argv.items) |arg| if (!walk.copy(recorder, run, arg)) return;
+        if (run.producer) |producer| for ((walk.forMachine(producer) orelse return).getCompileDependencies(true)) |library| {
+            if (library.isDynamicLibrary() and library.rootModuleTarget().os.tag == .windows)
+                recorder.addDirectoryArg2(library.getEmittedBinDirectory(), .{ .prefix = Role.libraries, .make_absolute = true });
+        };
         walk.inputs(recorder, &run.step);
         walk.step.dependOn(&recorder.step);
     }

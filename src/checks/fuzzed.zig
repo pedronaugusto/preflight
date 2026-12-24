@@ -51,6 +51,74 @@ pub fn judge(before: State, after: State) Verdict {
     return if (after.runs > before.runs) .ran else .idle;
 }
 
+/// Whether what a fuzzing build runs before its fuzzers passed: each test once, unfuzzed. Under
+/// `--fuzz` Zig's build runner starts the fuzzers whatever failed there, a test or a compile, and
+/// exits with the failure only once they end: a session ended at its deadline has no exit to say
+/// so. The build says it instead, by a run that waits for all of that (`fuzz.sayBegan`) and
+/// writes the file this names (`say`).
+pub const Began = struct {
+    path: []const u8,
+
+    const path_variable = "PREFLIGHT_FUZZ_BEGAN";
+    const step_variable = "PREFLIGHT_FUZZ_STEP";
+
+    /// Asks the build about to run `step` with `environ` to write `path`, absolute, taking away
+    /// what an earlier one wrote there.
+    pub fn ask(io: std.Io, environ: *std.process.Environ.Map, step: []const u8, path: []const u8) !Began {
+        const began: Began = .{ .path = path };
+        try began.forget(io);
+        try environ.put(path_variable, path);
+        try environ.put(step_variable, step);
+        return began;
+    }
+
+    /// Whether the build got to its fuzzers with nothing failed.
+    pub fn passed(began: Began, io: std.Io) !bool {
+        std.Io.Dir.cwd().access(io, began.path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        return true;
+    }
+
+    /// Takes the file away.
+    pub fn forget(began: Began, io: std.Io) !void {
+        std.Io.Dir.cwd().deleteFile(io, began.path) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+    }
+
+    /// The build's word for `step`, where it was asked for (`ask`): a step that holds another
+    /// runs the other's too, which is not the one asked about.
+    pub fn say(io: std.Io, environ: *const std.process.Environ.Map, step: []const u8) !void {
+        const path = environ.get(path_variable) orelse return;
+        if (!std.mem.eql(u8, step, environ.get(step_variable) orelse return)) return;
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "" });
+    }
+};
+
+test "a fuzzing build says its unfuzzed run passed for the step it was asked for alone, and anew each time" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environ: std.process.Environ.Map = .init(a);
+    // Asked by none, a build says nothing.
+    try Began.say(io, &environ, "fuzz-tests");
+    const path = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "began" });
+    const began: Began = try .ask(io, &environ, "fuzz-tests", path);
+    try std.testing.expect(!try began.passed(io));
+    try Began.say(io, &environ, "ci-test");
+    try std.testing.expect(!try began.passed(io));
+    try Began.say(io, &environ, "fuzz-tests");
+    try std.testing.expect(try began.passed(io));
+    const next: Began = try .ask(io, &environ, "fuzz-tests", path);
+    try std.testing.expect(!try next.passed(io));
+}
+
 test "a crash saved during the campaign fails it, one from before does not" {
     const old: std.Io.Timestamp = .{ .nanoseconds = 1 };
     const new: std.Io.Timestamp = .{ .nanoseconds = 2 };

@@ -94,20 +94,21 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     // Zig exits 0 from a campaign whose fuzzer crashed or never started; preflight
     // judges it on what the fuzzer leaves in the cache the campaign runs on.
     const fuzz = tool.run(b);
-    fuzz.addArgs(&.{ "fuzz-campaign", "--cache" });
+    // What the fuzz job fuzzes (`campaign`, `fuzz.properties`): where the step is the package's
+    // tests, the runs of its own test binaries that import shakedown, and no other Run step of
+    // the tests' graph. The hardened leg runs the suite.
+    const fuzzed = if (given.fuzz_step != null) testsAlone(b, tests, campaign.?) else "ci-test";
+    fuzz.addArgs(&.{ "fuzz-campaign", "--step", fuzzed, "--cache" });
     fuzz.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
     fuzz.addArg("--cwd");
     fuzz.addDirectoryArg2(package.path("."), .{});
     fuzz.addArg("--");
     fuzz.addArgs(configure.rerun(b, package));
-    // What the fuzz job fuzzes (`campaign`, `fuzz.properties`): where the step is the package's
-    // tests, the runs of its own test binaries that import shakedown, and no other Run step of
-    // the tests' graph. The hardened leg runs the suite.
-    const fuzzed = if (given.fuzz_step != null) testsAlone(b, tests, campaign.?) else "ci-test";
     // A fuzzing session's build, as the fuzz job's is: each test binary one run of one process,
     // whatever `-Dci-parts` this build forwards (`oneRunEach`).
     fuzz.addArgs(&.{ fuzzed, "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
     forward(b, fuzz);
+    tool.hand(fuzz, &.{});
     fuzz.has_side_effects = true;
     const fuzz_step = configure.claim(b, "hardened-fuzz", "Execute a bounded native Zig fuzzer campaign; Zig retains cache corpus and coverage");
     if (given.fuzz_step == null) {

@@ -6142,6 +6142,30 @@ test "a campaign longer than its budget ends before the job's deadline and passe
     // Ended before the job's deadline, where the gate's bound would have killed it.
     if (ended >= deadline) std.debug.print("the campaign ended {d} s past the job's deadline\n", .{ended - deadline});
     try std.testing.expect(ended < deadline);
+    // A test that fails before it fuzzes: Zig fuzzes the other all the same, and the deadline
+    // comes before its build has failed.
+    const fuzzes = try seam.packageFile(io, tmp.dir, "src/testing/hardened.zig", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/hardened.zig", .data = try std.mem.concat(a, u8, &.{
+        fuzzes,
+        \\var ready = false;
+        \\test "fails before it fuzzes" {
+        \\    if (!ready) return error.SetupFailed;
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, _: *std.testing.Smith) !void {}
+        \\    }.one, .{});
+        \\}
+        \\
+    }) });
+    const compiled = try buildFixture(a, tmp.dir, &.{ "hardened-fuzz", "-Dci-compile-only=true" });
+    if (!command.succeeded(compiled)) std.debug.print("{s}", .{compiled.stderr});
+    try std.testing.expect(command.succeeded(compiled));
+    const again = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s);
+    try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{again + @as(i64, @intCast(campaign.ending_margin.raw() / std.time.ms_per_s)) + fuzzing}));
+    const failed = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"hardened-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const why = "fuzz campaign: the build of profile-tests failed before it fuzzed";
+    if (command.succeeded(failed) or std.mem.find(u8, failed.stderr, why) == null) std.debug.print("{s}", .{failed.stderr});
+    try std.testing.expect(!command.succeeded(failed));
+    try std.testing.expect(std.mem.find(u8, failed.stderr, why) != null);
 }
 
 test "the fuzz job fails on an input the fuzzer finds failing, and keeps it" {

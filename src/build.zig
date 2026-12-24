@@ -209,7 +209,7 @@ pub fn addCheck(b: *std.Build, package: *std.Build, name: []const u8, source: []
 pub const options_step = "ci-options";
 
 /// The option naming the preflight the hosted runner holds, built from this commit (`-Dci-checks`).
-pub const prebuilt_checks = "ci-checks";
+pub const prebuilt_checks = @import("tool.zig").option;
 /// The option naming the bay the hosted runner holds beside it (`-Dci-bay`).
 pub const prebuilt_bay = "ci-bay";
 
@@ -441,6 +441,8 @@ const Steps = struct {
         const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         if (policy == .family) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
+        // After every run of the tests is a step's: the fuzzing sessions' build says which passed.
+        if (steps.profile_options.fuzzing and !steps.compile_only) fuzz.sayBegan(b, config.tests, &.{ fuzzed, fuzz.properties_step, campaign orelse fuzzed }, executable);
         // Last, so that every run the gate added is in front of the machine too.
         // preflight-vm and the machines' first processes beside the prebuilt checks, which the
         // toolchain builds for each Linux runner, the hosts that boot the machines.

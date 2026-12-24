@@ -15,6 +15,7 @@ pub const lint_policy = @import("checks/lint_policy.zig");
 pub const fuzz = @import("checks/fuzz.zig");
 pub const campaign = @import("checks/campaign.zig");
 pub const budget = @import("checks/budget.zig");
+pub const fuzzed = @import("checks/fuzzed.zig");
 pub const heldgit = @import("checks/heldgit.zig");
 pub const heldpins = @import("checks/heldpins.zig");
 pub const heldtoolchain = @import("checks/heldtoolchain.zig");
@@ -96,7 +97,7 @@ test {
     _ = source;
     _ = campaign;
     _ = budget;
-    _ = @import("checks/fuzzed.zig");
+    _ = fuzzed;
     _ = @import("checks/transfer.zig");
     _ = heldgit;
     _ = heldpins;

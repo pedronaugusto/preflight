@@ -64,8 +64,9 @@ pub fn main(init: std.process.Init) !void {
         .fetch => |args| try fetchCommand(c, init.environ_map, args),
         .fuzz_campaign => |args| {
             c.environ_map = init.environ_map;
-            try checks.campaign.run(&c, args.cache, args.cwd, args.build);
+            try checks.campaign.run(&c, args.cache, args.cwd, args.step, args.build);
         },
+        .fuzz_began => |args| try checks.fuzzed.Began.say(c.io, init.environ_map, args.step),
         .fuzz_budget => |args| {
             c.environ_map = init.environ_map;
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");

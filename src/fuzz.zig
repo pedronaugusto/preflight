@@ -7,6 +7,7 @@ const std = @import("std");
 const configure = @import("configure.zig");
 const hardened = @import("hardened.zig");
 const Tool = @import("tool.zig").Tool;
+const tool_option = @import("tool.zig").option;
 const fuzz_calls = @import("fuzz/calls.zig");
 
 /// `named`: the package named the step, and so must declare shakedown; else a package that
@@ -32,6 +33,10 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
     run.addArgs(&.{ "--step", fuzzed });
     // A fuzzing build, asked for by name: its tests are built as the fuzzer reads them.
     run.addArgs(&.{ "--build-arg", "-Dci-fuzzing=true" });
+    switch (tool) {
+        .compiled => tool.hand(run, &.{"--build-arg"}),
+        .prebuilt => |path| run.addArgs(&.{ "--build-arg", b.fmt("-D{s}={s}", .{ tool_option, path }) }),
+    }
     run.addPassthruArgs();
     run.has_side_effects = true;
     configure.claim(b, "fuzz", "Fuzz the check properties off the landing path, corpora and findings outside the package: -- --limit 10M --sessions 1 --store ~/shakedown-fuzz --filter <test>").dependOn(&run.step);
@@ -51,6 +56,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
     if (hardened.forwarded(b)) |given| {
         for (given) |arg| job.addArgs(&.{ "--build-arg", arg });
     } else job.step.dependOn(&b.addFail("ci-fuzz: unsupported non-CLI configuration option").step);
+    if (!compile_only) tool.hand(job, &.{"--build-arg"});
     job.setCwd(package.path("."));
     job.has_side_effects = true;
     configure.claim(b, "ci-fuzz", "The fuzz job: the check properties fuzzed for ci/workflow.json's fuzz_minutes (PREFLIGHT_FUZZ_MINUTES), failing on the first finding with its shrunk tape; corpora and findings in .zig-cache/preflight-fuzz").dependOn(&job.step);
@@ -86,6 +92,30 @@ pub fn campaign(b: *std.Build, package: *std.Build, tests: *std.Build.Step, fuzz
 /// The build whose property tests' step `properties` made: the configuring thread's own, as
 /// the build graph it configures is.
 threadlocal var properties_of: ?*std.Build = null;
+
+/// Adds to each step a fuzzing session's build may be asked for, the tests (`ci-test`) and those
+/// of `names`, a run of `tool` once all else it holds passed, which says so to whoever judges
+/// the session (`checks/fuzzed.zig`'s `Began`). Under `--fuzz` Zig starts the fuzzers whatever
+/// failed before them, a test or a compile, and fails the build only once they end, which a
+/// session ended at its deadline never reaches.
+pub fn sayBegan(b: *std.Build, tests: *std.Build.Step, names: []const []const u8, tool: Tool) void {
+    var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    done.put(b.allocator, tests, {}) catch @panic("OOM");
+    sayPassed(b, tests, "ci-test", tool);
+    for (names) |name| {
+        const top = b.top_level_steps.get(name) orelse continue;
+        if ((done.getOrPut(b.allocator, &top.step) catch @panic("OOM")).found_existing) continue;
+        sayPassed(b, &top.step, name, tool);
+    }
+}
+
+fn sayPassed(b: *std.Build, step: *std.Build.Step, name: []const u8, tool: Tool) void {
+    const said = tool.run(b);
+    said.addArgs(&.{ "fuzz-began", name });
+    said.has_side_effects = true;
+    for (step.dependencies.items) |dependency| said.step.dependOn(dependency);
+    step.dependOn(&said.step);
+}
 
 /// The step of the package's own property tests (`properties`).
 pub const properties_step = "ci-properties";

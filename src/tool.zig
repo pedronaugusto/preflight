@@ -3,6 +3,11 @@
 //! binary spares itself the compile, which a cold cache makes minutes long.
 const std = @import("std");
 
+/// The option naming a preflight built from the same commit, which a build takes in place of
+/// compiling the program (`-Dci-checks`): the one the hosted runner holds, or a build's own
+/// handed to a build it runs again (`Tool.hand`).
+pub const option = "ci-checks";
+
 pub const Tool = union(enum) {
     compiled: *std.Build.Step.Compile,
     /// The path of a binary built from the same commit.
@@ -35,6 +40,20 @@ pub const Tool = union(enum) {
                 command.addFileInput(b.graph.cwdRelativePath(path));
                 return command;
             },
+        }
+    }
+
+    /// Hands the program this build compiled to the build `command` runs, as its prebuilt one
+    /// (`option`), each argument of `lead` ahead of it: a build run again, on a cache of its own
+    /// too, then compiles none. A prebuilt one is an option of this build's, which each build
+    /// run again is given (`hardened.forwarded`).
+    pub fn hand(tool: Tool, command: *std.Build.Step.Run, lead: []const []const u8) void {
+        switch (tool) {
+            .compiled => |compile| {
+                command.addArgs(lead);
+                command.addArtifactArg2(compile, .{ .prefix = command.step.owner.fmt("-D{s}=", .{option}), .make_absolute = true });
+            },
+            .prebuilt => {},
         }
     }
 };

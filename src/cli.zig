@@ -24,6 +24,7 @@ pub const Cli = struct {
         runners,
         toolchains: Toolchains,
         fuzz_campaign: Campaign,
+        fuzz_began: FuzzBegan,
         fuzz_budget: Budget,
         coverage: Coverage,
         instrument: Instrument,
@@ -306,14 +307,24 @@ pub const Snippets = struct {
     };
 };
 
+pub const FuzzBegan = struct {
+    step: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "A fuzzing build's word that all STEP runs before its fuzzers start passed, to the campaign or session that asked for it; the build's own, whose end Zig waits for the fuzzers to say",
+        .options = .{ .step = .{ .positional = true, .value_name = "STEP", .help = "The step whose runs passed" } },
+    };
+};
+
 pub const Campaign = struct {
     cache: []const u8,
+    step: []const u8,
     cwd: []const u8 = ".",
     build: []const []const u8,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "A fuzzing campaign run and judged on what the fuzzer leaves in the cache",
         .options = .{
             .cache = .{ .value_name = "DIR", .hint = .directory, .help = "The build cache the campaign runs on" },
+            .step = .{ .value_name = "STEP", .help = "The step the build fuzzes, which says that what it runs before its fuzzers passed" },
             .cwd = .{ .value_name = "DIR", .hint = .directory, .help = "Where the campaign's build runs" },
             .build = .{ .positional = true, .raw = true, .value_name = "BUILD", .help = "The campaign's build command, after --: the build, its step and --fuzz=<limit>" },
         },
@@ -640,8 +651,10 @@ test "the build's helper commands" {
     try std.testing.expectEqual(@as(?u32, null), budget.minutes);
     try std.testing.expectEqualStrings(".zig-cache/preflight-fuzz", budget.store);
     try std.testing.expectEqualStrings("wire", budget.fuzzer[4]);
-    const campaign = (try parsed(a, &.{ "fuzz-campaign", "--cache", "/c", "--cwd", "/p", "--", "/z/zig", "build", "unit", "-Dci-hardened=true", "--fuzz=1000" })).command.fuzz_campaign;
+    const campaign = (try parsed(a, &.{ "fuzz-campaign", "--step", "unit", "--cache", "/c", "--cwd", "/p", "--", "/z/zig", "build", "unit", "-Dci-hardened=true", "--fuzz=1000" })).command.fuzz_campaign;
     try std.testing.expectEqualStrings("/c", campaign.cache);
+    try std.testing.expectEqualStrings("unit", campaign.step);
+    try std.testing.expectEqualStrings("ci-properties", (try parsed(a, &.{ "fuzz-began", "ci-properties" })).command.fuzz_began.step);
     try std.testing.expectEqual(5, campaign.build.len);
     try std.testing.expectEqualStrings("--fuzz=1000", campaign.build[4]);
     try std.testing.expectEqualStrings("tests", (try parsed(a, &.{ "unsharded", "tests" })).command.unsharded.name);

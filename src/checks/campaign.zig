@@ -27,8 +27,9 @@ pub const ending_margin: budget.Span = .literal("30s");
 
 /// Runs `argv`, a build of a step with `--fuzz=<limit>`, in `cwd` on the local
 /// cache `cache`, and fails `c` unless the build passed, the fuzzer ran inputs
-/// and saved no crash.
-pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, argv: []const []const u8) !void {
+/// and saved no crash. One the job's deadline ends has no exit: the build `step` was asked
+/// of says it passed up to its fuzzers (`fuzzed.Began`).
+pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, step: []const u8, argv: []const []const u8) !void {
     const absolute = try std.Io.Dir.cwd().realPathFileAlloc(c.io, cache_path, c.a);
     var cache = try std.Io.Dir.cwd().openDir(c.io, absolute, .{});
     defer cache.close(c.io);
@@ -45,6 +46,8 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, argv: []con
     defer cache.deleteTree(c.io, names) catch |err| c.report("fuzz campaign: {s}/{s} is left in the cache ({s})\n", .{ absolute, names, @errorName(err) });
     var env = try (c.environ_map orelse return error.EnvironmentUnknown).clone(c.a);
     try env.put("PREFLIGHT_FUZZ_NAMES", try std.Io.Dir.path.join(c.a, &.{ absolute, names }));
+    const began: fuzzed.Began = try .ask(c.io, &env, step, try c.a.print("{s}{c}{s}-began", .{ absolute, std.Io.Dir.path.sep, names }));
+    defer began.forget(c.io) catch |err| c.report("fuzz campaign: {s} is left in the cache ({t})\n", .{ began.path, err });
     const build = try jobs_given.held(c.a, try std.mem.concat(c.a, []const u8, &.{ argv, &.{ "--cache-dir", absolute } }), c.jobs);
     // `--fuzz` counts runs, never time: a hosted job's campaign ends `ending_margin` before the
     // job's deadline (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs
@@ -64,10 +67,12 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, argv: []con
     }
     const after = try fuzzed.state(c.io, cache);
     switch (fuzzed.judge(before, after)) {
-        .ran => if (expired) c.report("fuzz campaign: ended at the job's deadline after {d} runs with no crash saved: it passes on what it fuzzed\n", .{after.runs - before.runs}),
+        .ran => if (expired and !try began.passed(c.io)) {
+            c.fail("fuzz campaign: the build of {s} failed before it fuzzed, on a test run once unfuzzed or on a compile, each named above; the fuzzers it started all the same ran until the job's deadline", .{step});
+        } else if (expired) c.report("fuzz campaign: ended at the job's deadline after {d} runs with no crash saved: it passes on what it fuzzed\n", .{after.runs - before.runs}),
         .crashed => c.fail("fuzz campaign: the fuzzer found a failing input, saved to {s}/f/crash", .{absolute}),
         .idle => if (expired)
-            c.fail("fuzz campaign: the job's deadline came before the fuzzer ran an input, its build having taken the job's time: the record of this run refuses the next plan by name until the build fits its tier's minutes", .{})
+            c.fail("fuzz campaign: the job's deadline came before the fuzzer ran an input, its build having taken the job's time: compile it in a job of its own (`compile_timeout_minutes` in ci/workflow.json), or make it quicker", .{})
         else
             c.fail("fuzz campaign: the fuzzer ran no input; a fuzz test that never starts fails as one that crashes", .{}),
     }

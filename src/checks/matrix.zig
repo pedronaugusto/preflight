@@ -4423,7 +4423,7 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     const past = "\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":856}";
     try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{" ++ past ++ ",\"shards\":{\"linux\":{\"ReleaseFast\":2}}}"), .release));
     const parted = try plan(a, try parseJson(a, "{" ++ past ++ ",\"shards\":{\"linux\":{\"ReleaseSafe\":2}}}"), .release);
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(parted, "test (ubuntu-latest, ReleaseSafe) shard 1/2"));
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(parted, "test (ubuntu-latest, ReleaseSafe)"));
     for ([_][]const u8{ "{\"ReleaseSmall\":60}", "{\"hardened\":0}", "{\"hardened\":\"60\"}", "[60]", "\"pairs\"" }) |value| {
         try std.testing.expectError(error.InvalidLegsSeconds, plan(a, try parseJson(a, try a.print("{{\"legs_seconds\":{s}}}", .{value})), .nightly));
     }
@@ -5955,7 +5955,7 @@ test "each declared target is linked in the release tier exactly once, by a suit
         ",\"systems\":[\"aarch64-macos\",\"x86_64-windows\"]",
         ",\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\",\"tiers\":[\"release\"],\"within\":\"source checks\"}]",
         ",\"options_seconds\":{\"x=true\":60,\"x=false\":40},\"steps_seconds\":{\"source checks\":200,\"link x86_64-freebsd\":90}",
-        ",\"options_seconds\":{\"x=true\":600,\"x=false\":null},\"steps_seconds\":{\"link x86-linux-musl\":300,\"test x86-linux-musl\":100}",
+        ",\"options_seconds\":{\"x=true\":400,\"x=false\":null},\"steps_seconds\":{\"link x86-linux-musl\":300,\"test x86-linux-musl\":100}",
     }) |shape| {
         errdefer std.debug.print("{s}\n", .{shape});
         const inputs = try parseJson(a, try a.print("{{{s}{s}}}", .{ every, shape }));

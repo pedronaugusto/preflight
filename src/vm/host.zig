@@ -536,6 +536,7 @@ test "a program that runs in a scratch directory has it on the machine, its own 
     const here = try Io.Dir.path.join(a, &.{ cache, "tmp", "0a" });
     const mounts = try mountsOf(io, a, here, try Io.Dir.path.join(a, &.{ cache, "o", "1b", "test" }), &.{"--cache-dir=./../.."});
     try expectMounts(&.{
+        .{ .path = cache, .memory = false },
         .{ .path = try Io.Dir.path.join(a, &.{ cache, "o", "1b" }), .memory = false },
         .{ .path = try Io.Dir.path.join(a, &.{ cache, "tmp" }), .memory = true },
         .{ .path = here, .memory = false },

@@ -1084,6 +1084,40 @@ test "lint names once a selected file no module of the build compiles, where it 
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, linted.stderr, said));
 }
 
+test "the lint reads each target's build with the options its entry gives: a module only those add is read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, made ++
+        \\    if (b.option(bool, "extra", "Build the extra module") orelse false) {
+        \\        const extra = b.createModule(.{ .root_source_file = b.path("src/extra.zig"), .target = target, .optimize = optimize });
+        \\        extra.addImport("preflight_sample", module);
+        \\        b.getInstallStep().dependOn(&b.addObject(.{ .name = "extra", .root_module = extra }).step);
+        \\    }
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/extra.zig", .data = "const sample = @import(\"preflight_sample\");\n\npub fn twice(n: u32) u32 {\n    return sample.sum(n, n);\n}\n" });
+    try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/extra.zig\" } }");
+    try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"preflight_sample\" }");
+    // With no target that asks for it, the file is no build's; with one, it is that build's.
+    for ([_]struct { []const u8, usize }{
+        .{ "{\"targets\": [\"x86_64-linux-musl\"]}\n", 1 },
+        .{ "{\"targets\": [{\"target\": \"x86_64-linux-musl\", \"args\": [\"-Dextra=true\"]}]}\n", 0 },
+    }) |case| {
+        const workflow, const refused = case;
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = workflow });
+        const linted = try lintFixture(a, tmp.dir);
+        errdefer std.debug.print("{s}{s}", .{ workflow, linted.stderr });
+        try std.testing.expect(std.mem.find(u8, linted.stderr, "could not be configured") == null);
+        try std.testing.expectEqual(refused, std.mem.count(u8, linted.stderr, "src/extra.zig: no module of this build compiles it"));
+    }
+}
+
 test "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

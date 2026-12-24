@@ -140,6 +140,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },
     .{ .part = 7, .name = "hosted output appends to existing records" },
+    .{ .part = 4, .name = "the lint reads each target's build with the options its entry gives: a module only those add is read" },
     .{ .part = 1, .name = "compiled caches never skip a second CI execution" },
     .{ .part = 1, .name = "the lint holds the build to the jobs generate plans: a macOS job of the package's own in ci fits beside its macOS suite, its links on Linux where its build links no framework" },
     .{ .part = 3, .name = "compile-only test graph builds foreign binaries without executing failing tests" },

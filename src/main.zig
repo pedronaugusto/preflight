@@ -577,7 +577,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             c.progress("lint: {s} is built on {s} alone, so its build is not configured on this host, nor its modules read\n", .{ name, system.name });
             continue;
         };
-        const options = try std.mem.concat(a, []const u8, &.{ args.build_option, &.{try a.print("-Dtarget={s}", .{name})} });
+        // As the target's own jobs build it, its `cpu`, its `args` and `build_args` among the
+        // options: a module only those add is the package's too.
+        const options = try replaced(a, args.build_option, try checks.matrix.crossOptions(a, workflow.config, target));
         const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| {
             c.fail("lint: the build for {s} could not be configured ({t}), so its modules are not mapped", .{ name, err });
             continue;
@@ -767,6 +769,19 @@ fn merged(a: std.mem.Allocator, options: []const []const u8, later: []const []co
             }
         } else try all.append(a, token);
     };
+    return all.toOwnedSlice(a);
+}
+
+/// `later`, whole, after the `options` it does not name: an option it gives twice is a list's
+/// values, each kept.
+fn replaced(a: std.mem.Allocator, options: []const []const u8, later: []const []const u8) ![]const []const u8 {
+    var all: std.ArrayList([]const u8) = .empty;
+    for (options) |token| {
+        for (later) |given| {
+            if (std.mem.eql(u8, optionName(given), optionName(token))) break;
+        } else try all.append(a, token);
+    }
+    try all.appendSlice(a, later);
     return all.toOwnedSlice(a);
 }
 

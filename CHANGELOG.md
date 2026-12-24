@@ -82,6 +82,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The lint and the gate name every public declaration the CHANGELOG leaves out, one a line. They named the first 20 and counted the rest, so a release with hundreds to name took a run for each 20.
 - A generated block in a page under `docs` is held to its generator, as one in the Markdown at the package's top is. It was never read, so a stale one passed the lint.
 - On Windows, C's `stdout` in a test that links libc is the test's output, as on every other system. It was the build's protocol: C that printed wrote into it, and a test that redirected it could end the run with `WriteFailed`.
+- The lint reads the build for each entry of `targets` with the entry's `cpu` and `args` and the `build_args`, as its cross job builds it. It gave the target alone, so a file only those options compile was refused as no build's.
 
 ## [0.24.0] - 2026-12-24
 

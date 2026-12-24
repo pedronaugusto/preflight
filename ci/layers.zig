@@ -7,7 +7,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
     .{ .name = "toolchain names", .patterns = &.{"src/toolchain_name.zig"} },
     .{ .name = "tar files", .patterns = &.{ "src/tar_files/input.zig", "src/tar_files.zig" } },
-    .{ .name = "held toolchain", .patterns = &.{ "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig" } },
+    .{ .name = "held toolchain", .patterns = &.{ "src/held/tries.zig", "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig" } },
     .{ .name = "toolchain carriage", .patterns = &.{ "src/carry.zig", "src/published_fetch.zig" } },
     .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },

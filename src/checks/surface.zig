@@ -1665,13 +1665,13 @@ test "a private type no caller meets any more is no removed line of its own, and
     const run = "pub fn run() void {}\n";
     const before = run ++ types ++ "pub fn read(unit: Unit) void { _ = unit; }\n";
     const gone = try compared(a, before, run ++ types);
-    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void", try std.mem.join(a, "\n", gone.removed));
+    try std.testing.expectEqualStrings("pkg.read fn ( src/root.zig:Unit ) void", try std.mem.join(a, "\n", gone.removed));
     // Still given to a caller by another function, it is asked for no field, and those read are kept.
     const next = "pub fn next() Unit { return undefined; }\n";
     const given = try compared(a, before ++ next, run ++ types ++ next);
-    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void", try std.mem.join(a, "\n", given.removed));
+    try std.testing.expectEqualStrings("pkg.read fn ( src/root.zig:Unit ) void", try std.mem.join(a, "\n", given.removed));
     const less = try compared(a, before ++ next, run ++ "const Unit = struct { sector: ?u64 };\n" ++ next);
-    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void\nprivate.Unit.at field: At\nprivate.Unit.record field: usize", try std.mem.join(a, "\n", less.removed));
+    try std.testing.expectEqualStrings("pkg.read fn ( src/root.zig:Unit ) void\nprivate.Unit.at field: At\nprivate.Unit.record field: usize", try std.mem.join(a, "\n", less.removed));
     // A result that lost its every field has no line left, and who read one breaks.
     const empty = try compared(a, run ++ types ++ next, run ++ "const Unit = struct {};\n" ++ next);
     try std.testing.expectEqualStrings("private.Unit.at field: At\nprivate.Unit.record field: usize\nprivate.Unit.sector field: ? u64", try std.mem.join(a, "\n", empty.removed));

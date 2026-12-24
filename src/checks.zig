@@ -19,7 +19,6 @@ pub const fuzzed = @import("checks/fuzzed.zig");
 pub const heldgit = @import("checks/heldgit.zig");
 pub const heldpins = @import("checks/heldpins.zig");
 pub const heldtoolchain = @import("checks/heldtoolchain.zig");
-pub const integration = @import("checks/integration.zig");
 pub const runners = @import("checks/runners.zig");
 pub const paths = @import("checks/paths.zig");
 pub const manifest = @import("checks/manifest.zig");
@@ -124,7 +123,7 @@ test {
     _ = graph;
     // The fixture packages' tests, the nightly tier's heavy leg; a run without them leaves
     // them out (`-Dfixtures=false`).
-    if (@import("suite_options").fixture_tests) _ = integration;
+    if (@import("suite_options").fixture_tests) _ = @import("checks/integration.zig");
     _ = runners;
     _ = replay;
     _ = manifest;

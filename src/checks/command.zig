@@ -21,9 +21,10 @@ pub fn execute(c: src.Context, name: []const u8, argv: []const []const u8) !void
 /// until none is left, each with an allocator of its own, the caller's arena being one task's.
 /// Each build runs in the context's directory under preflight's bound, timed as a phase; its
 /// output reaches stderr whole once it ends (`Child.whole`), where the builds' lines would
-/// interleave, and a build's failure is named once it ends. A build the system ended by KILL,
-/// as Linux's out-of-memory killer ends the largest process, runs again alone once the others
-/// have ended, with the machine's memory to itself. The workers report at once, so the context
+/// interleave, and a build's failure is named once it ends. A build the system killed for memory
+/// runs again alone once the others have ended, with the machine's memory to itself: one ended
+/// by KILL, or one that failed while Linux's out-of-memory killer ended a process. It ends the
+/// largest, which is a compiler the build started, and Zig's build says a step failed and exits. The workers report at once, so the context
 /// holds no `held` writer, which is one task's.
 pub const SideBySide = struct {
     /// A build: what its phase line names it, and its command.
@@ -43,6 +44,8 @@ pub const SideBySide = struct {
     /// Each build's seconds and whether it passed, by index, where the caller asks for them (as
     /// many as `builds`): a build the system killed, its run alone.
     ended: []Ended = &.{},
+    /// Where Linux says how many processes its out-of-memory killer has ended.
+    kernel_counts: []const u8 = "/proc/vmstat",
 
     pub const Ended = struct { seconds: f64 = 0, passed: bool = false };
 
@@ -89,7 +92,7 @@ pub const SideBySide = struct {
             if (index >= side.builds.len) return;
             if (try side.one(c, index) == .killed) {
                 side.again[taken(&side.killed)] = index;
-                c.report("preflight: {s}: the system killed it beside other builds (out of memory); it runs again alone once they end\n", .{side.builds[index].label});
+                c.report("preflight: {s}: the system killed it, or a process of the builds at once, for memory; it runs again alone once they end\n", .{side.builds[index].label});
             }
         }
     }
@@ -110,6 +113,7 @@ pub const SideBySide = struct {
         var measured = c;
         measured.peak = &peak;
         measured.ended = &ended;
+        const killed_before = side.outOfMemory(c);
         const timer = phases.Timer.begin(c, build.label);
         defer timer.endWith(c, side.log, if (peak) |p| phases.Memory.sampled(p.tree, p.single, side.jobs) else null);
         const passed = measured.runChild(.{ .name = build.label, .argv = build.argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .whole = true }) catch |err| switch (err) {
@@ -124,9 +128,19 @@ pub const SideBySide = struct {
         if (passed) return .done;
         // Windows' runs end by status, never by a signal.
         if (builtin.target.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;
+        if (killed_before) |before| if (side.outOfMemory(c)) |now| if (now > before) return .killed;
         _ = taken(&side.failed);
         c.report("preflight: {s}: failed\n", .{build.label});
         return .done;
+    }
+
+    /// How many processes the kernel has ended for want of memory since it started (`oom_kill`);
+    /// null where it does not say: no Linux, or one that hides it.
+    fn outOfMemory(side: *const SideBySide, c: src.Context) ?u64 {
+        const text = seam.file(c.io, c.directory(), side.kernel_counts, c.a, .settings) catch return null;
+        var lines = std.mem.tokenizeScalar(u8, text, '\n');
+        while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "oom_kill ")) |count| return std.fmt.parseInt(u64, count, 10) catch null;
+        return null;
     }
 };
 
@@ -259,6 +273,19 @@ test "builds side by side each run, never more at once than the workers; a failu
     var again: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1 };
     try std.testing.expectError(error.CommandFailed, again.run(2));
     try std.testing.expectEqual(@as(usize, 1), again.failed.load(.monotonic).raw());
+    // A compiler it started killed for memory: the build itself exits, as Zig's does, and the
+    // kernel's count alone says why. It too runs again alone.
+    try tmp.dir.deleteFile(io, "killed");
+    try tmp.dir.writeFile(io, .{ .sub_path = "vmstat", .data = "nr_free_pages 9\noom_kill 3\noom_kill_x 1\n" });
+    builds[1].argv = &.{ "/bin/sh", "-c", "if [ -e killed ]; then exit 0; fi; touch killed; printf 'nr_free_pages 1\\noom_kill 4\\n' > vmstat.next; mv vmstat.next vmstat; exit 1" };
+    var starved: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1, .kernel_counts = "vmstat" };
+    try starved.run(2);
+    try std.testing.expect(starved.killed.load(.monotonic).raw() >= 1);
+    // One that fails with no such kill is a failure, and runs once.
+    builds[1].argv = &.{ "/bin/sh", "-c", "exit 1" };
+    var plain: SideBySide = .{ .c = .{ .a = a, .io = io, .dir = .of(tmp.dir) }, .log = .{}, .builds = &builds, .jobs = 1, .kernel_counts = "vmstat" };
+    try std.testing.expectError(error.CommandFailed, plain.run(2));
+    try std.testing.expectEqual(@as(usize, 0), plain.killed.load(.monotonic).raw());
 }
 
 test "a fetch is retried twice, after 5 s and then 10 s, on the context's clock" {

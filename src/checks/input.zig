@@ -47,7 +47,8 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) R
 pub const Limit = enum {
     /// A record a tool of the family wrote (a fuzz finding, a lint list): small text.
     record,
-    /// A file of the system's own settings (apt's repositories, `machine.zig`): small text.
+    /// A file of the system's own settings (apt's repositories, `machine.zig`) or of what its
+    /// kernel counts (`/proc/vmstat`, `command.zig`): small text.
     settings,
     /// A program the held git's build made, read for what it links, or a portable build the
     /// held git's store keeps: git's largest program is tens of MB, a portable build under 100.

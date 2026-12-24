@@ -71,6 +71,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A property in `test @"name" {}` is fuzzed: its name was read with its quotes, which no compiled test has.
 - `check-consumer` run with another global cache than the last time compiles into that one: its links led to the earlier cache, and it failed once that was gone.
 - `check-consumer`'s project that gives the package no option imports the modules it exports so: it asked for one an option adds, where the development build turns that option on, and failed.
+- An archive entry whose name holds a `:` is refused as one that climbs out is: Windows reads `C:name` as a file of that drive, outside the directory it is unpacked into.
 
 ## [0.24.0] - 2026-12-24
 

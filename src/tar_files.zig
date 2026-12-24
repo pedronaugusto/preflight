@@ -75,12 +75,13 @@ fn under(name: []const u8, top: ?[]const u8) ?[]const u8 {
     return name[prefix.len + 1 ..];
 }
 
-/// Whether each `/`-separated part of `name` names a file or directory within the one it is in.
+/// Whether each `/`-separated part of `name` names a file or directory within the one it is in, on
+/// every system: Windows reads `C:name` as drive C's, and `a:b` as a stream of the file `a`.
 fn plainPath(name: []const u8) bool {
     var parts = std.mem.splitScalar(u8, name, '/');
     while (parts.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
-        if (std.mem.findAny(u8, part, "\\\x00") != null) return false;
+        if (std.mem.findAny(u8, part, "\\:\x00") != null) return false;
     }
     return true;
 }
@@ -124,7 +125,7 @@ test "a link a tar names is refused before anything is written, so no later entr
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "work/into/first", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "work/into/out", .{}));
     // A name that climbs out, starts at the root or holds a part that is no name, likewise.
-    for ([_][]const u8{ "../climbed", "/rooted", "a//b", "a/./b", "a\\b" }) |name| {
+    for ([_][]const u8{ "../climbed", "/rooted", "a//b", "a/./b", "a\\b", "C:evil", "in/a:b" }) |name| {
         try tarOf(io, tmp.dir, "work/named.tar", &.{.{ name, .{ .file = .{ "x", 0o644 } } }});
         try std.testing.expectEqualStrings(name, (try files(io, a, tmp.dir, "work/named.tar", into, .{})).refused);
     }

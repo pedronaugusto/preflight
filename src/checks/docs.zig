@@ -84,15 +84,39 @@ pub fn zigCommand(a: std.mem.Allocator, build: []const []const u8, command: src.
     return argv;
 }
 
+/// The package's documentation, by its path from the package's directory: the Markdown at its
+/// top and every one under `docs`.
+fn documents(c: src.Context) ![]const []const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    var top = try c.directory().openDir(c.io, ".", .{ .iterate = true });
+    defer top.close(c.io);
+    var iterator = top.iterate();
+    while (try iterator.next(c.io)) |entry| {
+        if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".md")) try found.append(c.a, try c.a.dupe(u8, entry.name));
+    }
+    var under = top.openDir(c.io, "docs", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return found.items,
+        else => return err,
+    };
+    defer under.close(c.io);
+    var walker = try under.walk(c.a);
+    defer walker.deinit();
+    while (try walker.next(c.io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".md")) continue;
+        const document = try c.a.print("docs/{s}", .{entry.path});
+        if (std.Io.Dir.path.sep != '/') std.mem.replaceScalar(u8, document, std.Io.Dir.path.sep, '/');
+        try found.append(c.a, document);
+    }
+    return found.items;
+}
+
+/// Holds each generated block of the package's documentation (`documents`) to what its
+/// generator writes, and each generator configured to a block.
 pub fn check(c: *src.Context, config: src.Value) !void {
     const generators = src.get(config, "docs");
     var seen = std.StringHashMap(void).init(c.a);
-    var dir = try c.directory().openDir(c.io, ".", .{ .iterate = true });
-    defer dir.close(c.io);
-    var iterator = dir.iterate();
-    while (try iterator.next(c.io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".md")) continue;
-        const text = try c.read(entry.name);
+    for (try documents(c.*)) |document| {
+        const text = try c.read(document);
         var offset: usize = 0;
         const begin = "<!-- BEGIN GENERATED ";
         while (std.mem.findPos(u8, text, offset, begin)) |start| {
@@ -103,15 +127,15 @@ pub fn check(c: *src.Context, config: src.Value) !void {
             offset = end + "<!-- END GENERATED".len;
             const generator = src.get(generators, label);
             if (generator == .null_value) {
-                c.fail("{s}: generated block '{s}' has no ci/ configuration", .{ entry.name, label });
+                c.fail("{s}: generated block '{s}' has no ci/ configuration", .{ document, label });
                 continue;
             }
             try seen.put(label, {});
             const wanted = generate(c.*, generator) catch |err| {
-                c.fail("{s}: {s}: {t}", .{ entry.name, label, err });
+                c.fail("{s}: {s}: {t}", .{ document, label, err });
                 continue;
             };
-            if (!std.mem.eql(u8, wanted, text[body_start..end])) c.fail("{s}: generated block '{s}' differs from its example", .{ entry.name, label });
+            if (!std.mem.eql(u8, wanted, text[body_start..end])) c.fail("{s}: generated block '{s}' differs from its example", .{ document, label });
         }
     }
     if (generators == .object) {
@@ -152,6 +176,15 @@ test "documentation matches examples and refuses drift and missing markers" {
     try tmp.dir.writeFile(c.io, .{ .sub_path = "README.md", .data = "<!-- BEGIN GENERATED usage -->\nstale\n<!-- END GENERATED -->\n" });
     try check(&c, config);
     try std.testing.expectEqual(@as(usize, 1), c.errors);
+    // A block in a page under `docs` is held as one at the top is: it was read by nothing.
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "README.md", .data = readme });
+    try tmp.dir.createDirPath(c.io, "docs/guide");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "docs/guide/start.md", .data = "<!-- BEGIN GENERATED usage -->\nstale\n<!-- END GENERATED -->\n" });
+    try check(&c, config);
+    try std.testing.expectEqual(@as(usize, 2), c.errors);
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "docs/guide/start.md", .data = readme });
+    try check(&c, config);
+    try std.testing.expectEqual(@as(usize, 2), c.errors);
     try tmp.dir.writeFile(c.io, .{ .sub_path = "usage.zig", .data = "// marker missing\n" });
     try std.testing.expectError(error.MissingReadmeMarker, snippet(c, src.get(src.get(config, "docs"), "usage")));
 }

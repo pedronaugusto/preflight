@@ -3305,8 +3305,8 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
     return args.toOwnedSlice(a);
 }
 
-/// The inputs of a plan as one JSON object, for the tests: its `policy`, `zig`, `fuzzed` and
-/// `sdk_targets` are the facts (`Facts`), its `setup_seconds`, `legs_seconds` and
+/// The inputs of a plan as one JSON object, for the tests and the benchmark: its `policy`, `zig`,
+/// `fuzzed` and `sdk_targets` are the facts (`Facts`), its `setup_seconds`, `legs_seconds` and
 /// `options_seconds` the lock's sizes, and the rest is `ci/workflow.json`. A test that names no
 /// Zig has the oldest verified release, and one that names no `sdk_targets` a build that links a
 /// framework for every macOS target.
@@ -5777,10 +5777,11 @@ test "every job builds with the package's own Zig, as bay builds it on the machi
     const every = try toolchainRunnerNames(a, &.{}, "0.17.1", .every);
     try std.testing.expectEqual(toolchain_names.len * zig_version.releases.len, every.len);
     // A manifest that names no Zig, or one preflight does not verify, plans nothing.
-    for ([_][]const u8{ "{}", "{\"zig\":\"0.16.0\"}" }) |text| {
+    for ([_]?[]const u8{ null, "0.16.0" }) |named| {
         problem = "";
-        const value = try src.parseValue(a, text);
-        try std.testing.expectError(error.InvalidWorkflowConfig, plan(a, value, .ci));
+        var refused = inputs;
+        refused.facts.zig = named;
+        try std.testing.expectError(error.InvalidWorkflowConfig, plan(a, refused, .ci));
         try std.testing.expect(std.mem.startsWith(u8, problem, "build.zig.zon names"));
     }
 }

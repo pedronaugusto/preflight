@@ -372,8 +372,9 @@ pub const Job = struct {
     /// where it names one and its directory's `setup_step` where that is null; or a Linux release
     /// leg folded into another's job, named by its label (`leg`, the plan's alone); or a target's
     /// link. `name` is what the job says of it: the package's own job's, or a link's with its
-    /// target; its step where that is null.
-    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, name: ?[]const u8 = null, leg: ?[]const u8 = null };
+    /// target; its step where that is null. `sharded` is a leg's `shards` entry, as a job's own
+    /// (`Job.sharded`), the plan's alone too.
+    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, name: ?[]const u8 = null, leg: ?[]const u8 = null, sharded: ?Sharded = null };
 
     /// A `shards` entry: the host's key (`shards.<host>`) and the mode its count is given for.
     pub const Sharded = struct { host: []const u8, mode: Mode };
@@ -387,7 +388,10 @@ fn planless(a: std.mem.Allocator, job: Job) !Job {
     plain.sharded = null;
     if (job.then) |then| {
         const folded = try a.dupe(Job.Folded, then);
-        for (folded) |*each| each.leg = null;
+        for (folded) |*each| {
+            each.leg = null;
+            each.sharded = null;
+        }
         plain.then = folded;
     }
     return plain;
@@ -1351,7 +1355,7 @@ fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, jobs: *std.ArrayLis
         if (held.items.len < 2) continue;
         var legs: std.ArrayList(Job.Folded) = .empty;
         for (held.items[1..]) |i| {
-            try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false, .leg = jobs.items[i].leg });
+            try legs.append(a, .{ .directory = "", .step = jobs.items[i].step, .args = jobs.items[i].args, .setup = false, .leg = jobs.items[i].leg, .sharded = jobs.items[i].sharded });
             // What runs within the leg's job (`within`) runs within the job that holds the leg,
             // after it: folded in a pair, aegis's contracts-choices (`within` hardened) went
             // with hardened's job and ran in no tier (67c59be).

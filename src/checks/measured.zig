@@ -424,8 +424,10 @@ pub fn apply(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, s
     for (sizes_.shards) |measured| {
         // Every mode the plans run this host's suites in, each its count.
         var modes: std.ArrayList(matrix.Mode) = .empty;
-        for (plans) |each| for (each.jobs) |job| if (job.sharded) |sharded| if (std.mem.eql(u8, sharded.host, measured.sharded.host)) {
-            if (std.mem.findScalar(matrix.Mode, modes.items, sharded.mode) == null) try modes.append(a, sharded.mode);
+        for (plans) |each| for (each.jobs) |job| {
+            try modeOf(a, &modes, job.sharded, measured.sharded.host);
+            // A leg folded into another's job runs its suite there.
+            for (job.then orelse &.{}) |folded| try modeOf(a, &modes, folded.sharded, measured.sharded.host);
         };
         var counts: std.ArrayList(usize) = .empty;
         for (modes.items) |mode| {
@@ -443,6 +445,14 @@ pub fn apply(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, s
         shards = if (entry) |value| try src.with(a, shards, measured.sharded.host, value) else try src.without(a, shards, measured.sharded.host);
     }
     return out.with(a, "shards", if (shards.object.len == 0) .null_value else shards);
+}
+
+/// Adds the mode of `sharded`, a suite's `shards` entry, to `modes` where it is `host`'s and not
+/// there yet.
+fn modeOf(a: std.mem.Allocator, modes: *std.ArrayList(matrix.Mode), sharded: ?matrix.Job.Sharded, host: []const u8) !void {
+    const entry = sharded orelse return;
+    if (!std.mem.eql(u8, entry.host, host)) return;
+    if (std.mem.findScalar(matrix.Mode, modes.items, entry.mode) == null) try modes.append(a, entry.mode);
 }
 
 /// Refuses `sizes` whose plan is refused in any tier of `plans`, the lock with them in it
@@ -882,4 +892,20 @@ test "a cold setup beside a warm one, or one not measured, lowers nothing, and s
     try accepted(a, given, &.{tight}, .{ .setup = 155, .legs = &.{}, .options = &.{}, .shards = &.{}, .left = &.{} });
     try std.testing.expectError(error.LegPastEveryJob, accepted(a, given, &.{tight}, .{ .setup = 200, .legs = &.{}, .options = &.{}, .shards = &.{}, .left = &.{} }));
     try std.testing.expect(std.mem.find(u8, matrix.problem, "coverage takes 850 s, past the 805 s a job gives its legs") != null);
+}
+
+test "a count measured for some modes is not written for one whose suite runs in another leg's job" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"shards\":{\"linux\":{\"Debug\":2}},\"legs_seconds\":{\"ReleaseSafe\":600,\"ReleaseFast\":100,\"coverage\":100}}");
+    const plans = [_]Plan{
+        .{ .tier = .ci, .jobs = try matrix.plan(a, inputs, .ci) },
+        .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) },
+        .{ .tier = .nightly, .jobs = try matrix.plan(a, inputs, .nightly) },
+    };
+    // The release tier's ReleaseFast suite is a job of no plan's: it runs after ReleaseSafe's.
+    for (plans) |each| for (each.jobs) |job| if (job.sharded) |own| if (std.mem.eql(u8, own.host, "linux")) try std.testing.expect(own.mode != .fast);
+    const written = try apply(a, inputs, &plans, .{ .setup = null, .legs = &.{}, .options = &.{}, .shards = &.{.{ .sharded = .{ .host = "linux", .mode = .safe }, .count = 2 }}, .left = &.{} });
+    try std.testing.expectEqualStrings("{\"linux\":{\"Debug\":2,\"ReleaseSafe\":2}}", try src.writeJson(a, written.size("shards"), .{}));
 }

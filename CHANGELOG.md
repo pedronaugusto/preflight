@@ -62,6 +62,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A nightly's pages job passes where the package runs no coverage (no x86_64 Linux in `systems`) and no release carries docs: it has no site yet, which it says. It failed every night.
 - The pages job asks again whether the repository has a Pages site, as it does its other questions: one 502 failed a run whose site was made.
 - A nightly's site names the version of the release its API docs are, from that release's `site.json`: it named the manifest's, which no release has yet.
+- `preflight measured` writes a shard count measured for some modes under those modes, where another mode's suite runs in a job with them: it wrote one number, which split that suite too.
 
 ## [0.24.0] - 2026-12-24
 

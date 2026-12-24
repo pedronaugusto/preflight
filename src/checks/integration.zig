@@ -7041,6 +7041,51 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
     }
 }
 
+test "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The suite's build says the shard it is given; the folded job's fails when given one, as an
+    // option or in the environment its test runners read.
+    const build_of =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {{
+        \\    const shard = b.option([]const u8, "ci-shard", "the shard this build runs");
+        \\    const inherited = b.graph.environ_map.get("PREFLIGHT_SHARD");
+        \\    const step = b.step("{s}", "the tests");
+        \\    if ((shard == null) != {}) step.dependOn(&b.addFail("the build's shard is not the job's").step);
+        \\    if ((inherited == null) != {}) step.dependOn(&b.addFail("the environment's shard is not the job's").step);
+        \\}}
+        \\
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try a.print(build_of, .{ "test", false, false }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
+    try tmp.dir.createDirPath(io, "folded");
+    try tmp.dir.writeFile(io, .{ .sub_path = "folded/build.zig", .data = try a.print(build_of, .{ "own", true, true }) });
+    const fixture_root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const owner = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
+    const build = try std.Io.Dir.path.join(a, &.{ owner, "build.zig" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("STEP", "test");
+    try env.put("BUILD_ARGS", "");
+    try env.put("PREFLIGHT_SETUP", "false");
+    try env.put("PREFLIGHT_THEN", "[{\"directory\":\"folded\",\"step\":\"own\",\"setup\":false}]");
+    try env.put("GITHUB_WORKSPACE", fixture_root);
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    for ([_][]const u8{ "1/2", "2/2" }) |shard| {
+        try env.put("PREFLIGHT_SHARD", shard);
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        errdefer std.debug.print("{s}", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+        try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase own in folded: ") != null);
+    }
+}
+
 test "toolchain hosted runner refuses a test that joined the tests after addCi read them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

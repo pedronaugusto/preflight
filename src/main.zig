@@ -1332,7 +1332,9 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
         c.report("preflight: {s} {s} failed ({t})\n", .{ env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", err });
         failed += 1;
     };
-    for (legs, 1..) |leg, suite| replaySuite(c, env, log, suite, leg.step, leg.args, true) catch |err| {
+    // A leg has no shards of its own, so it replays whole on whichever shard holds it.
+    var whole = try unshardedEnvironment(c.a, env);
+    for (legs, 1..) |leg, suite| replaySuite(c, &whole, log, suite, leg.step, leg.args, true) catch |err| {
         c.report("preflight: {s} {s} failed ({t})\n", .{ leg.step, leg.args, err });
         failed += 1;
     };
@@ -1417,7 +1419,9 @@ fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
 }
 
 /// One step folded into the job (`foldedSteps`), its `suite`th, its time added to the job's
-/// steps (`times.ran`): its fetch and setup with its build, as the job spends them.
+/// steps (`times.ran`): its fetch and setup with its build, as the job spends them. It runs whole
+/// in a sharded job too: a step run `within` another has no shards of its own, so no other job
+/// runs the tests this one's shard (`PREFLIGHT_SHARD`) would leave out.
 fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded, suite: usize) !void {
     var dir: ?src.OwnedDir = if (each.directory.len == 0) null else .init(try c.directory().openDir(c.io, try std.Io.Dir.path.join(c.a, &.{ env.get("GITHUB_WORKSPACE") orelse ".", each.directory }), .{}));
     defer if (dir) |*held| held.deinit(c.io);
@@ -1431,9 +1435,19 @@ fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.
     // Its tests' times name it (`times.suite_variable`).
     try env.put(checks.times.suite_variable, try c.a.print("{d}", .{suite}));
     defer _ = env.swapRemove(checks.times.suite_variable);
-    const done = foldedBuild(c, at, env, log, each);
+    var whole = try unshardedEnvironment(c.a, env);
+    at.environ_map = &whole;
+    const done = foldedBuild(c, at, &whole, log, each);
     checks.times.ran(at, env, .{ .suite = suite, .step = each.step, .args = each.args, .seconds = began.seconds(c), .passed = if (done) |_| true else |_| false });
     return done;
+}
+
+/// `env` with no shard: what a step folded into a job runs in, whichever shard of its own suite
+/// the job runs.
+fn unshardedEnvironment(a: std.mem.Allocator, env: *const std.process.Environ.Map) !std.process.Environ.Map {
+    var whole = try env.clone(a);
+    _ = whole.swapRemove("PREFLIGHT_SHARD");
+    return whole;
 }
 
 /// A folded step's fetch, setup and build, in its directory (`at`).

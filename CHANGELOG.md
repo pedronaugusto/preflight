@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `generate` in a package that holds another makes a caller of its own where the inner one's gate runs in a directory inside it: it took the inner package's caller for its own and wrote over it.
 - A build whose steps share others, layer over layer, configures without walking each shared one again for every step that holds it.
 - The README, the design, `attest`'s help and the gate's last line say what bay asks of a release: every job of its release tier green on the head it is cut from, in any run. They said a tag needs a green nightly on its commit, which bay does not ask.
+- A job declared `within` one shard of a sharded suite runs whole. It ran that shard's share of its own tests, a half or a third of them, and no job ran the rest.
 
 ## [0.24.0] - 2026-12-24
 

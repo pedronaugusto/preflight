@@ -1095,7 +1095,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   it as a step, after that job's own step, in its directory, with its packages fetched and its
   `setup` run first:
   a small job takes no runner of its own (preflight's sample builds run so, inside its own suite
-  jobs and the macOS ReleaseSafe job). Such a job has no `shards`, `timeout`, `zig` or
+  jobs and the macOS ReleaseSafe job). It runs whole, whichever shard of a sharded suite holds
+  it. Such a job has no `shards`, `timeout`, `zig` or
   `advisory` of its own, and one that names no job of the tier on its runner is refused by name.
   It runs in the tiers it names alone (a release job of the package's own also runs nightly; one
   run within another does not), and inside whichever job holds the job it names once the Linux

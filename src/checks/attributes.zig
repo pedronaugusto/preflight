@@ -21,14 +21,17 @@ pub const Held = struct {
     }
 };
 
+/// How a file `render` made begins.
+const made_by = "# Made by preflight's `generate`";
+
 /// The file for `packages`, each package of the repository with a caller, in the order given: a
 /// repository has one, whichever of its packages makes it. A pattern the file could not hold as
 /// one is refused (`error.InvalidBinary`, `problem` set to where it is and why).
 pub fn render(a: std.mem.Allocator, packages: []const Held, problem: *[]const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
-    try w.writeAll(
-        \\# Made by preflight's `generate`, which the lint and the gate hold this file to: the files
+    try w.writeAll(made_by ++
+        \\, which the lint and the gate hold this file to: the files
         \\# held as bytes are `binary` in ci/preflight.json.
         \\
         \\# Everything this repository holds is LF on every system, so no diff and no gate reads
@@ -62,6 +65,32 @@ pub fn render(a: std.mem.Allocator, packages: []const Held, problem: *[]const u8
         try w.print("{s}{s}/{s}{s}{s} binary\n", .{ quote, directory, if (anchored) "" else "**/", relative, quote });
     };
     return ended(&out);
+}
+
+/// The rules `old` holds and `wanted`, the file made in its place, does not, joined by commas:
+/// what a package wrote before it had preflight. Null where there are none, or `old` is one
+/// `render` made, whose rules are its own to take back.
+pub fn dropped(a: std.mem.Allocator, old: []const u8, wanted: []const u8) !?[]const u8 {
+    if (std.mem.startsWith(u8, old, made_by)) return null;
+    var kept: std.array_hash_map.String(void) = .empty;
+    var made = std.mem.tokenizeAny(u8, wanted, "\r\n");
+    while (made.next()) |line| try kept.put(a, try spaced(a, line), {});
+    var rules: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeAny(u8, old, "\r\n");
+    while (lines.next()) |line| {
+        const rule = try spaced(a, line);
+        if (rule.len == 0 or rule[0] == '#' or kept.contains(rule)) continue;
+        try rules.append(a, try a.print("`{s}`", .{rule}));
+    }
+    return if (rules.items.len == 0) null else try std.mem.join(a, ", ", rules.items);
+}
+
+/// `line` with one space where it holds any whitespace, and none at its ends.
+fn spaced(a: std.mem.Allocator, line: []const u8) ![]const u8 {
+    var words: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.tokenizeAny(u8, line, " \t");
+    while (parts.next()) |part| try words.append(a, part);
+    return std.mem.join(a, " ", words.items);
 }
 
 /// `out`, the file up to its patterns, ended by CHANGELOG.md's merge.
@@ -108,6 +137,17 @@ test "the file holds LF for everything, the package's bytes and CHANGELOG.md's u
     // None declared: no section for them; a package below the top has its patterns from there.
     try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = ".", .binary = &.{} }}, &problem), "binary\n") == null);
     try std.testing.expect(std.mem.find(u8, try render(a, &.{.{ .directory = "sample", .binary = &.{"data/*.bin"} }}, &problem), "\nsample/data/*.bin binary\n") != null);
+}
+
+test "the rules of a file the package wrote are named where the one made lacks them, and none of one made before" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var problem: []const u8 = "";
+    const wanted = try render(a, &.{.{ .directory = ".", .binary = &.{"*.png"} }}, &problem);
+    try std.testing.expectEqualStrings("`*.psd filter=lfs -text`, `*.sh eol=lf`", (try dropped(a, "# ours\n*  text=auto\teol=lf\r\n*.psd filter=lfs -text\n\n*.png binary\n*.sh eol=lf\n", wanted)).?);
+    try std.testing.expectEqual(null, try dropped(a, "# ours\n*.png binary\n", wanted));
+    try std.testing.expectEqual(null, try dropped(a, try render(a, &.{.{ .directory = ".", .binary = &.{"old/**"} }}, &problem), wanted));
 }
 
 test "the file holds the patterns of every package of the repository, each from its own directory, in the order given" {

@@ -1279,7 +1279,9 @@ byte; the files the package holds as bytes, named as patterns from its directory
 `ci/preflight.json`'s `binary` (`"binary": ["testdata/**", "src/zone/tzdb.bin"]`), those of
 every package of the repository that has a caller; and
 `CHANGELOG.md merge=union`, so two changes that add entries under one group both keep them.
-The lint and the gate hold the file to what `generate` makes, as they hold the caller.
+The lint and the gate hold the file to what `generate` makes, as they hold the caller. A file the
+package wrote before it had preflight is replaced once it holds no rule the new one lacks;
+`generate` names each. Such a rule may stand in the `.gitattributes` of a directory below the top.
 
 It writes the plan file too, `ci/plan.json` in the package's directory: each tier's jobs, what each
 does as a hash equal in two tiers where the work is, the runners a run holds at once, and the

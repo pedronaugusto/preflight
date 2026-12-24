@@ -313,6 +313,20 @@ test "two packages of a repository hold one .gitattributes, with the files each 
     }
 }
 
+test "generate leaves a .gitattributes it did not make as it was while it holds a rule the one made would drop" {
+    const p = try Package.init();
+    defer p.deinit();
+    const written = "*.psd filter=lfs diff=lfs merge=lfs -text\n";
+    try p.write(attributes.path, written);
+    try refused(try p.preflight(&.{"generate"}), attributes.path ++ " is not preflight's, and it holds what generate would drop: `*.psd filter=lfs diff=lfs merge=lfs -text`");
+    try std.testing.expectEqualStrings(written, try p.text(attributes.path));
+    try p.write(attributes.path, "* text=auto eol=lf\n");
+    const made = try p.preflight(&.{"generate"});
+    if (made.term != .exited or made.term.exited != 0) std.debug.print("{s}\n", .{made.stderr});
+    try std.testing.expect(made.term == .exited and made.term.exited == 0);
+    try std.testing.expect(std.mem.startsWith(u8, try p.text(attributes.path), "# Made by preflight's"));
+}
+
 test "generate leaves a workflow it did not make as it was until each of its jobs is let go" {
     const p = try Package.init();
     defer p.deinit();

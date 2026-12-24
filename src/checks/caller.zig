@@ -559,6 +559,14 @@ pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
     const path = try c.a.print(".github/workflows/{s}", .{found.name});
     const existing = if (try at_top.exists(path)) try at_top.read(path) else null;
     const own = request.own or (if (existing) |text| std.mem.find(u8, text, own_ref) != null else false);
+    // The repository's .gitattributes beside it, made again where it is not what it should be:
+    // one the package wrote itself is replaced only once it holds no rule this one lacks.
+    const wanted = try attributesFor(c, at_top, found);
+    const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
+    if (held) |old| if (try attributes.dropped(c.a, old, wanted)) |rules| {
+        c.fail("generate: {s} is not preflight's, and it holds what generate would drop: {s}; name a pattern of files held as bytes in `binary` in ci/preflight.json, move any other rule to the .gitattributes of a directory below the top, which git reads too, and take each out of this file", .{ attributes.path, rules });
+        return error.CallerRefused;
+    };
     const made = try generateCaller(c, found, build, path, existing, own, request.manifest, request.drops, request.releases, true);
     if (try lock_file.write(c.*, found.config, made.lock)) c.report("generate: wrote {s}\n", .{try lock_file.path(c.a, found.config)});
     if (if (try c.exists(plan_file.path)) !std.mem.eql(u8, try c.read(plan_file.path), made.plan) else true) {
@@ -566,9 +574,6 @@ pub fn generate(c: *src.Context, request: Request, build: ?Build) ![]const u8 {
         try c.directory().writeFile(c.io, .{ .sub_path = plan_file.path, .data = made.plan });
         c.report("generate: wrote {s}\n", .{plan_file.path});
     }
-    // The repository's .gitattributes beside it, made again where it is not what it should be.
-    const wanted = try attributesFor(c, at_top, found);
-    const held: ?[]const u8 = if (try at_top.exists(attributes.path)) try at_top.read(attributes.path) else null;
     if (if (held) |old| !std.mem.eql(u8, old, wanted) else true) {
         try top.writeFile(c.io, .{ .sub_path = attributes.path, .data = wanted });
         c.report("generate: wrote {s}\n", .{attributes.path});

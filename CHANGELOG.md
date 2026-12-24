@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A hosted job that fails with its time run out says last how much of its limit went before its tests, and how much of that to make its test machine ready.
 - A `binary` pattern that ends in `/` is refused by name: it matches no file, and `/**` is all a directory holds.
 - A name under `fuzz.parsers` or `fuzz.trusted` in `ci/preflight.json` that no function of the package's own code has fails the lint, as does a `fuzz` of another shape or with another key: a renamed parser, or a misspelt `parsers`, left the report and nothing said so.
+- `generate` leaves a `.gitattributes` the package wrote itself while it holds a rule the one made would drop, and names each: it replaced the file, an LFS filter with it.
 
 ### Fixed
 

@@ -65,6 +65,7 @@ const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named depen
     "preflight_bench_options",
     "facts",
     "account",
+    "frames",
 } }};
 pub const references: []const gantry.rules.ReferenceRule = &package_references;
 

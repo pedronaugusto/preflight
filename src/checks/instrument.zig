@@ -586,8 +586,9 @@ const skipped = [_][]const u8{ ".zig-cache", "zig-out", "zig-pkg", ".git" };
 /// `preflight instrument`: the package at `package`, its module roots `roots` (paths under it),
 /// copied into `out` with each Zig file the roots reach by a relative import instrumented, and the
 /// counters module and its map under `out/.preflight-coverage`. A file only embedded keeps its
-/// bytes.
-pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: []const []const u8) !void {
+/// bytes. `cache`, the build's, which `out` is in, is no source of the package's, whatever
+/// directory of it a build names for it.
+pub fn writeTree(c: *src.Context, package: []const u8, cache: []const u8, out: []const u8, roots: []const []const u8) !void {
     const a = c.a;
     const cwd = std.Io.Dir.cwd();
     var from = try cwd.openDir(c.io, package, .{ .iterate = true });
@@ -597,6 +598,7 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
     defer into.close(c.io);
     // A link to a directory that holds the copy leads back into what it writes.
     const written = try into.realPathFileAlloc(c.io, ".", a);
+    const cached = try cwd.realPathFileAlloc(c.io, cache, a);
     // The roots' directories, each copied once: one under another is in it.
     var directories: std.ArrayList([]const u8) = .empty;
     for (roots) |root| try directories.append(a, std.Io.Dir.path.dirname(try surface.normalize(a, "", root)) orelse "");
@@ -608,7 +610,7 @@ pub fn writeTree(c: *src.Context, package: []const u8, out: []const u8, roots: [
         } else false;
         if (inside) continue;
         try copied.append(a, directory);
-        try copyTree(c, from, into, directory, &.{written});
+        try copyTree(c, from, into, directory, cached, &.{written});
     }
     // The files the roots reach, by relative imports.
     var paths: std.ArrayList([]const u8) = .empty;
@@ -675,12 +677,12 @@ fn shorterFirst(_: void, x: []const u8, y: []const u8) bool {
 }
 
 /// `under` (a directory under the package, "" for its own) copied from `from` into `to`, the
-/// caches and fetched packages at any depth left out. A link is copied as what it leads to, a file
+/// caches and fetched packages at any depth left out, and the build's own `cache` (its real path). A link is copied as what it leads to, a file
 /// or a directory, since a link that leads out of the tree would lead nowhere from its copy.
 /// `through`: the copy itself, and the directories holding the links that led to `under`, by their
 /// real paths. A link to a directory that holds it, or one of those, has no end to copy, and is left
 /// out by name.
-fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8, through: []const []const u8) !void {
+fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8, cache: []const u8, through: []const []const u8) !void {
     var source = try from.openDir(c.io, if (under.len == 0) "." else under, .{ .iterate = true });
     defer source.close(c.io);
     if (under.len != 0) try to.createDirPath(c.io, under);
@@ -705,12 +707,13 @@ fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8
                     if (std.mem.eql(u8, entry.basename, name)) break true;
                 } else false;
                 if (skip) continue;
+                const target = try entry.dir.realPathFileAlloc(c.io, entry.basename, c.a);
                 if (entry.kind == .directory) {
+                    if (std.mem.eql(u8, target, cache)) continue;
                     try to.createDirPath(c.io, path);
                     try walker.enter(c.io, entry);
                     continue;
                 }
-                const target = try entry.dir.realPathFileAlloc(c.io, entry.basename, c.a);
                 const place = try entry.dir.realPathFileAlloc(c.io, ".", c.a);
                 const places = try std.mem.concat(c.a, []const u8, &.{ through, &.{place} });
                 const endless = for (places) |held| {
@@ -720,7 +723,7 @@ fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8
                     c.report("instrument: {s} is left out: it is a link to a directory that holds it, or holds this copy\n", .{path});
                     continue;
                 }
-                try copyTree(c, from, to, path, places);
+                try copyTree(c, from, to, path, cache, places);
             },
             .file => try entry.dir.copyFile(entry.basename, to, path, c.io, .{}),
             else => {},
@@ -749,10 +752,30 @@ test "a link to the cache the copy is made in is left out by name, and the copy 
     const package = try tmp.dir.realPathFileAlloc(io, ".", a);
     var held: std.Io.Writer.Allocating = .init(a);
     var c: src.Context = .{ .a = a, .io = io, .held = &held };
-    try writeTree(&c, package, try a.print("{s}/.zig-cache/tmp/tree", .{package}), &.{"src/root.zig"});
+    try writeTree(&c, package, try a.print("{s}/.zig-cache", .{package}), try a.print("{s}/.zig-cache/tmp/tree", .{package}), &.{"src/root.zig"});
     try std.testing.expect(std.mem.find(u8, held.written(), "instrument: src/cache is left out: ") != null);
     try tmp.dir.access(io, ".zig-cache/tmp/tree/src/root.zig", .{});
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/tmp/tree/src/cache", .{}));
+}
+
+test "the build's cache is no source of the package, in a directory of it by any name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A root at the package's top, whose whole directory is copied, and the cache another build
+    // names in it (`--cache-dir`).
+    for ([_][]const u8{ "parts", "cache-linux/tmp" }) |sub| try tmp.dir.createDirPath(io, sub);
+    try tmp.dir.writeFile(io, .{ .sub_path = "root.zig", .data = "pub const part = @import(\"parts/one.zig\");\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "parts/one.zig", .data = "pub fn one() u8 {\n    return 1;\n}\n" });
+    const package = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    try writeTree(&c, package, try std.Io.Dir.path.join(a, &.{ package, "cache-linux" }), try std.Io.Dir.path.join(a, &.{ package, "cache-linux", "tmp", "tree" }), &.{"root.zig"});
+    try tmp.dir.access(io, "cache-linux/tmp/tree/parts/one.zig", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "cache-linux/tmp/tree/cache-linux", .{}));
 }
 
 /// `source` instrumented as the one file of a project, its counters from 0.
@@ -826,7 +849,7 @@ test "a link under a root's directory is copied as what it leads to, a file or a
     var said: std.Io.Writer.Allocating = .init(a);
     var c: src.Context = .{ .a = a, .io = io, .held = &said };
     const out = try std.Io.Dir.path.join(a, &.{ root, "out" });
-    try writeTree(&c, try std.Io.Dir.path.join(a, &.{ root, "package" }), out, &.{"src/root.zig"});
+    try writeTree(&c, try std.Io.Dir.path.join(a, &.{ root, "package" }), root, out, &.{"src/root.zig"});
     try std.testing.expectEqualStrings("table", try tmp.dir.readFileAlloc(io, "out/src/data/table.bin", a, .unlimited));
     try std.testing.expectEqualStrings("word", try tmp.dir.readFileAlloc(io, "out/src/data/assets/more/word.txt", a, .unlimited));
     for ([_][]const u8{ "src/data/up", "src/data/assets/back", "src/data/nothing" }) |left| {

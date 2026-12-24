@@ -363,12 +363,14 @@ pub const Coverage = struct {
 
 pub const Instrument = struct {
     package: []const u8,
+    cache: []const u8,
     out: []const u8,
     root: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "The coverage build's sources: the package's module roots' directories copied, each file they import instrumented, with the counters module and its map",
         .options = .{
             .package = .{ .value_name = "DIR", .hint = .directory, .help = "The package's directory" },
+            .cache = .{ .value_name = "DIR", .hint = .directory, .help = "The build's cache, which holds no source of the package, wherever it is" },
             .out = .{ .value_name = "DIR", .hint = .directory, .help = "Where the instrumented tree is written, emptied first" },
             .root = .{ .value_name = "PATH", .help = "A module's root, under the package, repeated" },
         },

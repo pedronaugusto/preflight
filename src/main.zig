@@ -76,7 +76,7 @@ pub fn main(init: std.process.Init) !void {
             try checks.budget.run(&c, checks.budget.Span.literal("1m").saturatingMul(minutes), store, args.fuzzer);
         },
         .coverage => |args| try coverageCommand(&c, init, args),
-        .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.out, args.root),
+        .instrument => |args| try checks.instrument.writeTree(&c, args.package, args.cache, args.out, args.root),
         .api_docs => |args| try apiDocsCommand(&c, init.environ_map, args),
         .pages => |args| try pagesCommand(&c, init, args),
         .held_git => |args| try heldGitCommand(&c, init.environ_map, args),

@@ -55,6 +55,8 @@ fn instrument(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step
     const run = tool.run(b);
     run.addArgs(&.{ "instrument", "--package" });
     run.addDirectoryArg2(package.path("."), .{});
+    run.addArg("--cache");
+    run.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
     run.addArg("--out");
     const tree = run.addOutputDirectoryArg2("tree", .{});
     for (found.modules.values()) |root| run.addArgs(&.{ "--root", root });

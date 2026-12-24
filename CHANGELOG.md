@@ -50,6 +50,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A FreeBSD machine's image takes a later tree's link over an earlier one's file, and a file over a link, as the riscv64 machine's does; both images are made where the file system names no entry's kind; and a machine starts from a package whose path holds a comma.
 - The fuzz report counts a parser whose input is marked untrusted (`aegis.input.Untrusted`), whatever it is a view of.
 - `preflight pin` reads what holds a pin with any git: one before 2.45 refused an option of it, and every pin was said to be held by no branch or tag. A git that fails is now said to, in its own words.
+- A coverage build leaves the build's own cache out of its sources wherever it is: one in a directory of the package under another name than `.zig-cache` was copied into itself until the disk was full.
 
 ## [0.24.0] - 2026-12-24
 

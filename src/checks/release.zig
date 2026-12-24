@@ -300,13 +300,23 @@ test "a breaking entry names a declaration in code form, with its container" {
     for ([_][]const u8{ "b", "d" }) |name| try std.testing.expect(!namesCode(said, name, &modules));
 }
 
-/// Up to 20 of `lines`, each on a line of its own, and how many more.
+/// Each of `lines` on a line of its own, every one: what the CHANGELOG must name is read from
+/// the refusal, and one that kept some back took a run for every few of them.
 fn listed(a: std.mem.Allocator, lines: []const []const u8) ![]const u8 {
-    const shown = @min(lines.len, 20);
     var out: std.Io.Writer.Allocating = .init(a);
-    for (lines[0..shown]) |line| try out.writer.print("\n  {s}", .{line});
-    if (lines.len > shown) try out.writer.print("\n  and {d} more", .{lines.len - shown});
+    for (lines) |line| try out.writer.print("\n  {s}", .{line});
     return out.written();
+}
+
+test "a refusal names every declaration the CHANGELOG leaves out, however many" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lines: [360][]const u8 = undefined;
+    for (&lines, 0..) |*line, i| line.* = try a.print("pkg.f{d} fn () void", .{i});
+    const text = try listed(a, &lines);
+    try std.testing.expectEqual(lines.len, std.mem.count(u8, text, "\n  pkg.f"));
+    try std.testing.expect(std.mem.endsWith(u8, text, "\n  pkg.f359 fn () void"));
 }
 
 fn git(c: src.Context, argv: []const []const u8) !seam.Ran {

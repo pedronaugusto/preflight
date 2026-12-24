@@ -77,6 +77,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On a Linux host that lists other users' processes and refuses to have them read (`/proc` mounted `hidepid=1`, a security policy), a test's CPU time is read without them. Each test was ended by the watchdog, its processes' time unread.
 - A hosted run's toolchain job builds the toolchain, or leaves each job its own Maker, where GitHub stops sending the published one: each answer is given up after 60 s. A connection that stalled held the job until its own limit.
 - `generate` makes a package's first caller on Windows, and says it wrote one. It failed there with `AccessDenied` and left an empty workflow, which the next run then wrote.
+- The lint and the gate name every public declaration the CHANGELOG leaves out, one a line. They named the first 20 and counted the rest, so a release with hundreds to name took a run for each 20.
 
 ## [0.24.0] - 2026-12-24
 

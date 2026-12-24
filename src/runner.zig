@@ -708,11 +708,31 @@ fn setProcessVariable(gpa: std.mem.Allocator, name: []const u8, value: ?[]const 
     }
 }
 
-/// The C runtime's copy of the environment on Windows, for tests that link libc.
+/// What the C runtime keeps of its own on Windows, for tests that link libc: its copy of the
+/// environment, and its descriptors, bound to the process's standard handles before `main`.
 const crt = struct {
     extern "c" fn _wputenv_s(name: [*:0]const u16, value: [*:0]const u16) c_int;
+    extern "c" fn _open(path: [*:0]const u8, flags: c_int, ...) c_int;
+    extern "c" fn _dup2(from: c_int, to: c_int) c_int;
+    extern "c" fn _close(descriptor: c_int) c_int;
+    extern "c" fn _get_osfhandle(descriptor: c_int) isize;
+
     fn setVariable(name: [*:0]const u16, value: [*:0]const u16) c_int {
         return _wputenv_s(name, value);
+    }
+
+    /// Points descriptor 0 at the null device and 1 at what 2 is, which closes the handles they
+    /// held: the caller has copies of its own. Where the process has no standard error, 1 is the
+    /// null device too.
+    fn leaveProtocol() !void {
+        const read_write = 0x2;
+        const empty = _open("NUL", read_write);
+        if (empty < 0) return error.ProtocolStream;
+        defer if (empty > 2) {
+            _ = _close(empty);
+        };
+        if (_dup2(empty, 0) != 0) return error.ProtocolStream;
+        if (_dup2(if (_get_osfhandle(2) >= 0) 2 else empty, 1) != 0) return error.ProtocolStream;
     }
 };
 
@@ -1435,14 +1455,25 @@ const Protocol = struct {
     /// On Windows a process starts with what its parent names as its standard
     /// handles and every inheritable handle: the protocol's handles stop being
     /// inheritable, the process's standard input becomes the null device and
-    /// its standard output its standard error.
+    /// its standard output its standard error. The C runtime took both handles as its
+    /// descriptors 0 and 1 before `main`, and closes one it is told to replace: where the tests
+    /// link it, the protocol goes to copies, and the descriptors go where the handles do, so C's
+    /// `stdout` is no part of the protocol and a test that redirects it closes nothing of it.
     fn claimWindows() !Protocol {
         const windows = std.os.windows;
         const parameters = windows.peb().ProcessParameters;
-        const in = parameters.hStdInput;
-        const out = parameters.hStdOutput;
+        var in = parameters.hStdInput;
+        var out = parameters.hStdOutput;
         for ([_]windows.HANDLE{ in, out }) |handle| {
             if (SetHandleInformation(handle, handle_flag_inherit, 0) == .FALSE) return error.ProtocolStream;
+        }
+        if (builtin.link_libc) {
+            for ([_]*windows.HANDLE{ &in, &out }) |handle| {
+                const here = windows.GetCurrentProcess();
+                if (DuplicateHandle(here, handle.*, here, handle, 0, .FALSE, duplicate_same_access) == .FALSE) return error.ProtocolStream;
+            }
+            // Before the process's own handles below: the runtime sets those as it replaces 0 and 1.
+            try crt.leaveProtocol();
         }
         var inherited: windows.SECURITY_ATTRIBUTES = .{ .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES), .lpSecurityDescriptor = null, .bInheritHandle = .TRUE };
         const empty = CreateFileW(std.unicode.utf8ToUtf16LeStringLiteral("NUL"), generic_read, file_share_read | file_share_write, &inherited, open_existing, 0, null);
@@ -1453,11 +1484,21 @@ const Protocol = struct {
     }
 
     const handle_flag_inherit = 0x1;
+    const duplicate_same_access = 0x2;
     const generic_read = 0x80000000;
     const file_share_read = 0x1;
     const file_share_write = 0x2;
     const open_existing = 3;
     extern "kernel32" fn SetHandleInformation(handle: std.os.windows.HANDLE, mask: std.os.windows.DWORD, flags: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL;
+    extern "kernel32" fn DuplicateHandle(
+        from: std.os.windows.HANDLE,
+        source: std.os.windows.HANDLE,
+        to: std.os.windows.HANDLE,
+        target: *std.os.windows.HANDLE,
+        access: std.os.windows.DWORD,
+        inherit: std.os.windows.BOOL,
+        options: std.os.windows.DWORD,
+    ) callconv(.winapi) std.os.windows.BOOL;
     extern "kernel32" fn CreateFileW(
         name: [*:0]const u16,
         access: std.os.windows.DWORD,

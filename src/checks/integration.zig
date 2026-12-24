@@ -5680,6 +5680,41 @@ test "the test log level is a preflight option" {
     try std.testing.expect(std.mem.find(u8, loud.stderr, "preflight-log-marker") != null);
 }
 
+test "on Windows C's stdout is no part of the build's protocol, and a test that redirects it leaves the run whole" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, "module.link_libc = true;\n    " ++ made);
+    // The handle made between the two redirects takes the value the first closed, which Windows
+    // otherwise gives back to the second: the protocol's own, before.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\extern "c" fn _open(path: [*:0]const u8, flags: c_int, ...) c_int;
+        \\extern "c" fn _dup(descriptor: c_int) c_int;
+        \\extern "c" fn _dup2(from: c_int, to: c_int) c_int;
+        \\extern "c" fn _write(descriptor: c_int, bytes: [*]const u8, len: c_uint) c_int;
+        \\extern "kernel32" fn CreateEventW(security: ?*anyopaque, manual: c_int, set: c_int, name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
+        \\test "redirects stdout and puts it back" {
+        \\    try std.testing.expectEqual(@as(c_int, 3), _write(1, "no\n", 3));
+        \\    const kept = _dup(1);
+        \\    try std.testing.expectEqual(@as(c_int, 0), _dup2(_open("NUL", 2), 1));
+        \\    try std.testing.expect(CreateEventW(null, 0, 0, null) != null);
+        \\    try std.testing.expectEqual(@as(c_int, 0), _dup2(kept, 1));
+        \\}
+        \\test "runs after it" {}
+        \\
+    });
+    const ran = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false" });
+    errdefer std.debug.print("{s}", .{ran.stderr});
+    try std.testing.expect(command.succeeded(ran));
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "WriteFailed") == null);
+}
+
 test "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

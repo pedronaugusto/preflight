@@ -81,6 +81,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `generate` makes a package's first caller on Windows, and says it wrote one. It failed there with `AccessDenied` and left an empty workflow, which the next run then wrote.
 - The lint and the gate name every public declaration the CHANGELOG leaves out, one a line. They named the first 20 and counted the rest, so a release with hundreds to name took a run for each 20.
 - A generated block in a page under `docs` is held to its generator, as one in the Markdown at the package's top is. It was never read, so a stale one passed the lint.
+- On Windows, C's `stdout` in a test that links libc is the test's output, as on every other system. It was the build's protocol: C that printed wrote into it, and a test that redirected it could end the run with `WriteFailed`.
 
 ## [0.24.0] - 2026-12-24
 

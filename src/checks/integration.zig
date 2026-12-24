@@ -3831,6 +3831,47 @@ test "a compile for a machine's target records its run on the runner that boots 
     try std.testing.expectEqual(std.elf.EM.RISCV, elf.machine);
 }
 
+test "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A check that names a stamp so that Zig caches it: the tests' run waits for it by its step.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/stamp.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    if (std.mem.eql(u8, args[1], "fails")) return error.TheCheckFailed;
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = "checked" });
+        \\}
+        \\
+    });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    const checker = b.addRunArtifact(b.addExecutable(.{ .name = "sample-stamp", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/stamp.zig"), .target = b.graph.host }) }));
+        \\    checker.addArg("passes");
+        \\    _ = checker.addOutputFileArg("stamp");
+        \\    const checked = b.addRunArtifact(tests);
+        \\    checked.step.dependOn(&checker.step);
+        \\    step.dependOn(&checked.step);
+        \\
+    );
+    var carried = std.testing.tmpDir(.{});
+    defer carried.cleanup();
+    const recorded = try std.Io.Dir.path.join(a, &.{ try carried.dir.realPathFileAlloc(io, ".", a), "preflight-runs", "0" });
+    const argv: []const []const u8 = &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", try a.print("-Dci-recorded={s}", .{recorded}) };
+    const passed = try buildFixture(a, tmp.dir, argv);
+    if (!command.succeeded(passed)) std.debug.print("{s}", .{passed.stderr});
+    try std.testing.expect(command.succeeded(passed));
+    try edit(a, tmp.dir, "build.zig", "checker.addArg(\"passes\");", "checker.addArg(\"fails\");");
+    const failed = try buildFixture(a, tmp.dir, argv);
+    if (command.succeeded(failed) or std.mem.find(u8, failed.stderr, "TheCheckFailed") == null) std.debug.print("{s}", .{failed.stderr});
+    try std.testing.expect(!command.succeeded(failed));
+    try std.testing.expect(std.mem.find(u8, failed.stderr, "TheCheckFailed") != null);
+}
+
 test "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

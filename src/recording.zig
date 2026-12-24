@@ -32,6 +32,7 @@
 //! the tests' run reads, which the compile job runs, as a generator a compile waits for, so a
 //! shard boots what the compile made and makes nothing.
 //!
+//! A run another run waits for that names an output runs in the compile job too, read or not.
 //! Any other run that names an output, captures one or reads a snapshot makes what another step
 //! takes: no job but one running the whole graph can run it, so the compile refuses it by name,
 //! as it does a run that waits on a step that writes outside the caches (an install).
@@ -127,8 +128,9 @@ const Walk = struct {
         if (entry.found_existing) return;
         const run = step.cast(Run);
         for (step.dependencies.items) |child| {
-            // A run that makes a file a run of the tests reads (a machine's kernel and image) is
-            // made in the compile job, as a generator a compile waits for is, and carried.
+            // A run that names an output (a machine's kernel and image, a check that writes a
+            // stamp) runs in the compile job, as a generator a compile waits for does, whether
+            // the run that waits for it reads the output or not (`inputs`).
             if (run != null) if (child.cast(Run)) |waited| if (makes(waited)) continue;
             if (run != null) if (child.cast(Run)) |waited| walk.needed.put(walk.b.allocator, waited, {}) catch @panic("OOM");
             switch (child.tag) {
@@ -217,12 +219,14 @@ const Walk = struct {
         walk.step.dependOn(&recorder.step);
     }
 
-    /// `recorder` waits for what `step` waits for but runs (each recorded, replayed before it) and
-    /// the steps that group others (what they group): the compiles and generated files the
-    /// run takes, which the compile job makes. A step that writes outside the caches is refused.
+    /// `recorder` waits for what `step` waits for, but for the steps that group others (what they
+    /// group) and the runs recorded and replayed before it: the compiles, the generated files
+    /// and the runs that name an output, which the compile job makes. One the run waits for and
+    /// reads nothing of fails that job when it fails, as it fails the build that runs the tests.
+    /// A step that writes outside the caches is refused.
     fn inputs(walk: *Walk, recorder: *Run, step: *std.Build.Step) void {
         for (step.dependencies.items) |child| switch (child.tag) {
-            .run => {},
+            .run => if (makes(child.cast(Run).?)) recorder.step.dependOn(child),
             .top_level => walk.inputs(recorder, child),
             // A program made again for the machine is waited for in its place (`copy`).
             .compile => if (!walk.remade.contains(child.cast(Compile).?)) recorder.step.dependOn(child),

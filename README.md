@@ -920,6 +920,8 @@ and a copy of each other package it names a file of. The compile job refuses, by
 that needs more: one that names a path in none of these, that waits on a step which writes
 outside the caches (an install, so give an example `b.tmpPath()` to run in and not `zig-out`),
 that makes or captures what another step reads, that checks a snapshot or that expects a signal.
+A run the tests' run waits for that names an output (a generator, `addNestedBuild`'s step, a check
+that writes a stamp) runs in the compile job, on its runner, and fails it when it fails.
 A path compiled into a test binary (`addOptionPath`) is the compile job's, which no replay can
 change: hand it to the run instead, as `--preflight-env=NAME=` does. A path that must be baked is
 baked resolved: bay's development build names the package's root `.zig-cache/bay/../..`, which

@@ -39,6 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A job declared `within` one shard of a sharded suite runs whole. It ran that shard's share of its own tests, a half or a third of them, and no job ran the rest.
 - `suite_args` gives a tier's suite jobs every value of a list option (`"ci": ["-Dformats=files", "-Dformats=reftable"]`). They got the first alone, so the tests the other values select ran in no job of the tier.
 - A `targets` entry on musl or msvc whose `cpu` some hosted runners lack (`znver4`, `x86_64_v4`: a part of GitHub's x86_64 machines have no AVX-512) runs no suite: it is checked and linked by the release tier. Its nightly ended in an illegal instruction on the nights it drew an older machine. An entry within `x86_64_v3`, or `baseline`, runs as before.
+- In a package that compiles its suites apart, a run the tests' run waits for that names an output and that nothing reads (a check that writes a stamp, `addNestedBuild`'s step) runs in the compile job. No job ran it, recorded it or refused it, so one that failed passed there.
 
 ## [0.24.0] - 2026-12-24
 

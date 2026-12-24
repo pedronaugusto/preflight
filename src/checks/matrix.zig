@@ -1131,11 +1131,12 @@ pub fn compileMinutes(a: std.mem.Allocator, config: src.Value) !?usize {
 }
 
 /// The release tier's Linux legs, which the nightly runs too: its ReleaseSafe and ReleaseFast
-/// suites and the hardened run, each by its job's name and what the legs' job names it.
-const release_legs = [_]struct { job: []const u8, label: []const u8 }{
-    .{ .job = "test (ubuntu-latest, ReleaseSafe)", .label = "ReleaseSafe" },
-    .{ .job = "test (ubuntu-latest, ReleaseFast)", .label = "ReleaseFast" },
-    .{ .job = "hardened", .label = "hardened" },
+/// suites and the hardened run, each by its job's name, what the legs' job names it, and the
+/// mode of its `shards.linux` entry; null for one no entry splits.
+const release_legs = [_]struct { job: []const u8, label: []const u8, mode: ?Mode = null }{
+    .{ .job = "test (ubuntu-latest, ReleaseSafe)", .label = "ReleaseSafe", .mode = .safe },
+    .{ .job = "test (ubuntu-latest, ReleaseFast)", .label = "ReleaseFast", .mode = .fast },
+    .{ .job = "hardened", .label = "hardened", .mode = .debug },
     // The nightly's alone.
     .{ .job = coverage_leg, .label = "coverage" },
 };
@@ -1203,8 +1204,7 @@ fn legNamed(label: []const u8) ?usize {
 }
 
 /// Refuses a `legs_seconds` that is not an object of the legs' measured seconds, by label
-/// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`), each a whole number from 1, or that
-/// names a leg past a job's budget alone, which no job holds.
+/// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`), each a whole number from 1.
 fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
     const measured = lock.size("legs_seconds");
     if (measured == .null_value) return;
@@ -1213,17 +1213,25 @@ fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
         for (measured.object) |member| {
             const seconds = src.integer(member.value) orelse break;
             if (seconds < 1 or legNamed(member.key) == null) break;
-        } else {
-            const most = legsBudget(lock, .release);
-            for (measured.object) |member| if (@as(u64, @intCast(src.integer(member.value).?)) > most) { // safe: the loop above holds each a whole number from 1
-                problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ member.key, src.integer(member.value).?, most, jobMinutes(.release), jobOwnSeconds(lock) });
-                return error.LegPastEveryJob;
-            };
-            return;
-        }
+        } else return;
     }
     problem = try a.print("legs_seconds: an object of each Linux leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened` and `coverage`, each a whole number from 1", .{});
     return error.InvalidLegsSeconds;
+}
+
+/// Refuses a `legs_seconds` that names a leg past a job's budget alone, which no job holds, but for
+/// one `shards` splits: its shards are its jobs, and what it took whole sizes none of them.
+fn checkLegsFit(a: std.mem.Allocator, inputs: Inputs) !void {
+    const measured = inputs.lock.size("legs_seconds");
+    if (measured != .object) return;
+    const most = legsBudget(inputs.lock, .release);
+    for (measured.object) |member| {
+        const seconds: u64 = @intCast(src.integer(member.value).?); // safe: checkLegsSeconds holds each a whole number from 1
+        if (seconds <= most) continue;
+        if (release_legs[legNamed(member.key).?].mode) |mode| if (try shardsOf(a, inputs, host_names[0], mode) > 1) continue; // safe: checkLegsSeconds holds each a leg's label
+        problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ member.key, seconds, most, jobMinutes(.release), jobOwnSeconds(inputs.lock) });
+        return error.LegPastEveryJob;
+    }
 }
 
 /// The jobs `tier`'s Linux legs fold into, each a list of indices of `release_legs`, in its
@@ -1241,7 +1249,7 @@ fn legGroups(a: std.mem.Allocator, lock: Lock, tier: Tier, present: []const usiz
     for (labels, present) |*label, leg| label.* = release_legs[leg].label;
     const weights = try legWeights(a, labels, measured);
     const budget = legsBudget(lock, tier);
-    // Each leg alone fits (`checkLegsSeconds`), so as many jobs as legs always do.
+    // Each leg alone fits (`checkLegsFit`), so as many jobs as legs always do.
     for (1..@max(1, present.len) + 1) |count| {
         const dealt = try dealLongestFirst(a, labels, weights, count);
         const loads = try a.alloc(u64, count);
@@ -3066,6 +3074,7 @@ pub fn fastTargets(a: std.mem.Allocator, config: src.Value) ![]src.Value {
 fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
     try validateConfig(a, inputs.config);
     try checkLock(a, inputs.lock);
+    try checkLegsFit(a, inputs);
     const hardened = src.get(inputs.config, "hardened");
     if (hardened != .null_value and inputs.facts.policy == .family) {
         problem = "hardened: every package's under `\"policy\": \"family\"` (ci/preflight.json), so it is not set here; drop it";
@@ -3083,7 +3092,7 @@ fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
 
 /// Refuses a lock whose sizes no plan can be made by: `setup_seconds`, `legs_seconds`,
 /// `steps_seconds`, `options_seconds` or `shards` of another form than `preflight measured` writes,
-/// or a leg or option value past every job alone.
+/// or an option value past every job alone.
 pub fn checkLock(a: std.mem.Allocator, lock: Lock) !void {
     try checkSetupSeconds(a, lock);
     try checkLegsSeconds(a, lock);
@@ -4379,6 +4388,11 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":856}}"), .nightly));
     try std.testing.expect(std.mem.find(u8, problem, "legs_seconds: hardened takes 856 s, past the 855 s") != null);
     try std.testing.expectStringEndsWith(problem, "split it with `shards` in ci/workflow.json, and measure a run of its shards");
+    // Split so, it is no leg of the plan, whatever it once took whole; another mode's count splits it not.
+    const past = "\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":856}";
+    try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{" ++ past ++ ",\"shards\":{\"linux\":{\"ReleaseFast\":2}}}"), .release));
+    const parted = try plan(a, try parseJson(a, "{" ++ past ++ ",\"shards\":{\"linux\":{\"ReleaseSafe\":2}}}"), .release);
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(parted, "test (ubuntu-latest, ReleaseSafe) shard 1/2"));
     for ([_][]const u8{ "{\"ReleaseSmall\":60}", "{\"hardened\":0}", "{\"hardened\":\"60\"}", "[60]", "\"pairs\"" }) |value| {
         try std.testing.expectError(error.InvalidLegsSeconds, plan(a, try parseJson(a, try a.print("{{\"legs_seconds\":{s}}}", .{value})), .nightly));
     }

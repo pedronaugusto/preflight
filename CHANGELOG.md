@@ -63,6 +63,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The pages job asks again whether the repository has a Pages site, as it does its other questions: one 502 failed a run whose site was made.
 - A nightly's site names the version of the release its API docs are, from that release's `site.json`: it named the manifest's, which no release has yet.
 - `preflight measured` writes a shard count measured for some modes under those modes, where another mode's suite runs in a job with them: it wrote one number, which split that suite too.
+- A Linux leg split with `shards` is no longer refused for the seconds it once took whole in `legs_seconds`: following the refusal's own advice did not lift it.
 
 ## [0.24.0] - 2026-12-24
 

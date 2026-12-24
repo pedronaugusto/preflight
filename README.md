@@ -939,7 +939,8 @@ name.
 
 The ci options compile (each value of the package's boolean and enum options that no
 configuration gives) runs in jobs of its own, `options`, in the ci and release tiers, never
-beside a job's own work, whose minutes count only that work: glint's four values, 285 to 300 s
+beside a job's own work, whose minutes count only that work (a release's links may join them once
+both are measured, `steps_seconds` below): glint's four values, 285 to 300 s
 each, took its Debug suite's job past its ten minutes beside it. The lock's `options_seconds` lists each
 value by `name=value`, with its measured seconds or `null` until it is measured
 (`{"ref-formats=files": 433, "large-objects=false": 436, "mode=small": null}`, each value's
@@ -1147,7 +1148,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
   takes minutes (relic's two Windows links ran 12 each, and out of time in one job).
 - The plan folds nothing to fit the runners: the legs are laid out as their seconds fit
-  (the lock's `legs_seconds`) and each link is the job the release tier runs and measures, unless
+  (the lock's `legs_seconds`), the Linux links by theirs (`steps_seconds`), and each macOS or
+  Windows link is the job the release tier runs and measures, unless
   `links_in_one_job` says otherwise, and a tier past what `at_most` gives it is refused by
   name, naming both.
 - `compile_step` (default `check`): the step the ci tier's configurations compile.
@@ -1178,6 +1180,7 @@ package with nothing to record has none, and one that is taken away is written a
   "measured": {
     "setup_seconds": 96,
     "legs_seconds": {"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250},
+    "steps_seconds": {"source checks": 212, "documented snippets": 4, "lint-types": 155, "link x86_64-linux-musl": 180},
     "options_seconds": {"http=true": 41, "http=false": null},
     "shards": {"windows": {"Debug": 2}}
   }
@@ -1203,11 +1206,20 @@ package with nothing to record has none, and one that is taken away is written a
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
   ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
   measure a run of its shards. A leg split into shards keeps its jobs.
+- `steps_seconds`: the measured seconds of each step of the release tier's Linux jobs that take
+  links, by its name: a job's own step by the job, a step of the package's own run `within` it by
+  its name, and a link as `link x86_64-linux-musl`. The release links every target its own suites do
+  not, and those Linux links are steps of jobs it has already, `documented snippets` and `source
+  checks`, each run whatever the others did. They are dealt the longest first, each to the job
+  whose steps take the least, the package's own among them; once links are measured, the options
+  job takes them too, where its values are. A step with no seconds weighs the mean of those given;
+  with none, the links are dealt in turn. A job whose measured steps are past what a release job
+  gives its work (`setup_seconds`) is refused, with each step's seconds.
 - `options_seconds`: each value of the build's options that compiles in the options job (above).
 - `shards`: the jobs each host's suites need, by host and mode, for the hosts `ci/workflow.json`
   gives no count.
 
-`setup_seconds`, `legs_seconds`, `options_seconds` and `shards` are measured, not guessed:
+`setup_seconds`, `legs_seconds`, `steps_seconds`, `options_seconds` and `shards` are measured, not guessed:
 `bay measured -- DIR` (`zig build measured -- DIR` without bay) writes them into the lock from a hosted run's
 timings, which every job uploads (`timings-<tier>-<job>`;
 `gh run download RUN -p 'timings-*' -D DIR`). Each job records each step it runs, its seconds
@@ -1220,7 +1232,9 @@ for each suite it sizes, its compile, what runs within it and an even share of t
 tests ran in, side by side, in what its tier's job leaves beside its own setup. A step whose
 cache came back, one that failed, and a suite with a job not measured cold are named and left
 out, but for those that passed: whatever their caches gave them, what a leg's or an option value's
-took together raises a size here it is past. What a run measured in part raises a size and never lowers it: a setup or an entry one of
+took together raises a size here it is past. A step of `steps_seconds` nothing cold measured is
+written at what it took, and named: the source checks restore the default branch's cache in a
+release's run too. What a run measured in part raises a size and never lowers it: a setup or an entry one of
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
 holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
 and runs beside the tests throughout is counted as theirs. A host whose `shards` are given in `ci/workflow.json` is named where its suites need more, and

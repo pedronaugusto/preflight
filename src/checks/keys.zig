@@ -21,7 +21,7 @@ pub const workflow = [_][]const u8{
 };
 
 /// What `ci/preflight.lock.json` holds, of which only `shards` is a choice of the package's too.
-const recorded = [_][]const u8{ "toolchain", "setup_seconds", "legs_seconds", "options_seconds" };
+const recorded = [_][]const u8{ "toolchain", "setup_seconds", "legs_seconds", "steps_seconds", "options_seconds" };
 
 /// What a package writes in glint.json that `ci/preflight.json`'s checks ask too: what the
 /// package's sources and its test code are, and how a finding of the lint weighs.

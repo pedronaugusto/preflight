@@ -1404,7 +1404,7 @@ fn foldedSteps(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     const folded = try strand.json.parseLeaky([]const checks.matrix.Job.Folded, c.a, text, .{});
     var failed: usize = 0;
     for (folded, 1..) |each, suite| foldedStep(c, env, log, each, suite) catch |err| {
-        c.report("preflight: {s}{s}{s} failed ({t})\n", .{ each.step, if (each.directory.len == 0) "" else " in ", each.directory, err });
+        c.report("preflight: {s}{s}{s} failed ({t})\n", .{ each.name orelse each.step, if (each.directory.len == 0) "" else " in ", each.directory, err });
         failed += 1;
     };
     if (failed != 0) return error.FoldedStepFailed;
@@ -1432,7 +1432,8 @@ fn foldedStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.
 
 /// A folded step's fetch, setup and build, in its directory (`at`).
 fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, each: checks.matrix.Job.Folded) !void {
-    const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else try c.a.print("{s} in {s}", .{ each.step, each.directory }));
+    const label = each.name orelse if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else each.step;
+    const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) label else try c.a.print("{s} in {s}", .{ label, each.directory }));
     defer timer.end(c, log);
     const passes = try checks.command.fetches(c.a, at.buildCommand(), each.args);
     for (passes) |argv| try checks.command.retry(at, "fetch", argv);
@@ -1447,13 +1448,23 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
 
 /// Links the targets this job covers, `PREFLIGHT_TARGETS` by label, on the runner whose SDK or
 /// linker they need, or on Linux for macOS's that need none: `ci-link` once per target, configured
-/// for it. The other targets' links are steps folded into the release's Linux jobs
-/// (`matrix.linkJobs`). A name the configuration
+/// for it, each named by its target and run whatever the others did, the job failing once all have
+/// run if any failed. The other targets' links are steps folded into the release's Linux jobs
+/// (`matrix.dealLinks`). A name the configuration
 /// lacks fails the job, since the generated workflow no longer matches `ci/workflow.json`.
 fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, config: src.Value) !void {
     const covered = try namedTargets(c, try src.items(src.get(config, "targets")), env.get("PREFLIGHT_TARGETS") orelse "");
     if (covered.len == 0) return error.MissingCrossTargets;
-    for (covered) |each| try buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target)));
+    var failed: usize = 0;
+    for (covered) |each| {
+        const timer = checks.phases.Timer.begin(c, try c.a.print("link {s}", .{each.label}));
+        defer timer.end(c, log);
+        buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target))) catch |err| {
+            c.report("preflight: link {s} failed ({t})\n", .{ each.label, err });
+            failed += 1;
+        };
+    }
+    if (failed != 0) return error.LinkFailed;
 }
 
 /// Runs `child` under preflight's bound (`bounded.zig`), whose bound here is the hosted job's

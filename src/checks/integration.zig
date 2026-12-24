@@ -7017,7 +7017,7 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
     for ([_]struct { step: []const u8, own: []const u8 }{
         .{ .step = "test", .own = "preflight: phase zig build test: " },
         .{ .step = "preflight-cross-release", .own = "check ReleaseSmall x86_64-linux-gnu" },
-        .{ .step = "preflight-link", .own = "preflight: phase zig build ci-link" },
+        .{ .step = "preflight-link", .own = "preflight: phase link x86_64-linux-gnu: " },
     }) |kind| {
         errdefer std.debug.print("in the job of {s}\n", .{kind.step});
         try env.put("STEP", kind.step);
@@ -7026,6 +7026,9 @@ test "toolchain hosted runner runs a job folded into the job after its step, in 
         for ([_]struct { then: []const u8, passes: bool, said: ?[]const u8 }{
             .{ .then = "[{\"directory\":\"folded\",\"step\":\"mark\",\"args\":\"\",\"setup\":false}]", .passes = false, .said = "the folded step ran in folded" },
             .{ .then = "[{\"directory\":\"folded\",\"step\":\"pass\",\"args\":\"\",\"setup\":false}]", .passes = true, .said = "preflight: phase pass in folded: " },
+            // One with a name is told by it, and the step after it runs whatever it did.
+            .{ .then = "[{\"directory\":\"folded\",\"step\":\"mark\",\"setup\":false,\"name\":\"link x86_64-linux-musl\"}]", .passes = false, .said = "preflight: link x86_64-linux-musl in folded failed (" },
+            .{ .then = "[{\"directory\":\"folded\",\"step\":\"mark\",\"setup\":false,\"name\":\"link x86_64-linux-musl\"},{\"directory\":\"folded\",\"step\":\"pass\",\"setup\":false}]", .passes = false, .said = "preflight: phase pass in folded: " },
             .{ .then = "", .passes = true, .said = null },
         }) |case| {
             try env.put("PREFLIGHT_THEN", case.then);

@@ -370,8 +370,10 @@ pub const Job = struct {
     /// A job of the package's own run inside another (`within`): its build's step and options,
     /// where it builds, and whether it installs its external tools first, by the step `prepare`
     /// where it names one and its directory's `setup_step` where that is null; or a Linux release
-    /// leg folded into another's job, named by its label (`leg`, the plan's alone).
-    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, leg: ?[]const u8 = null };
+    /// leg folded into another's job, named by its label (`leg`, the plan's alone); or a target's
+    /// link. `name` is what the job says of it: the package's own job's, or a link's with its
+    /// target; its step where that is null.
+    pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, name: ?[]const u8 = null, leg: ?[]const u8 = null };
 
     /// A `shards` entry: the host's key (`shards.<host>`) and the mode its count is given for.
     pub const Sharded = struct { host: []const u8, mode: Mode };
@@ -1025,15 +1027,25 @@ fn compiledSet(a: std.mem.Allocator, parts: []const Job.Folded, zig: ?[]const u8
 /// Refuses, by name, a job of a package that compiles apart that would still compile its suite
 /// in its own minutes: one that builds a suite's step, or holds one (`then`), and takes no
 /// compile's caches. The package's own jobs are its to size.
+///
+/// A suite run beside its link (`dealLinks`) is none: that link compiled it.
 fn noneCompilesInJob(a: std.mem.Allocator, jobs: []const Job) !void {
     for (jobs) |job| {
         if (job.declared or job.operation != .execute or job.compiled != null) continue;
-        const step = if (compiledStep(job.step)) job.step else for (job.then orelse &.{}) |leg| {
-            if (compiledStep(leg.step)) break leg.step;
+        const legs = job.then orelse &.{};
+        const step = if (compiledStep(job.step)) job.step else for (legs, 0..) |leg, at| {
+            if (compiledStep(leg.step) and !linkedBefore(legs[0..at], leg)) break leg.step;
         } else continue;
         problem = try a.print("{s}: the job would compile its suite ({s}) in its own minutes, where the package compiles apart (`compile_timeout_minutes`): each job that runs the suite takes its build from a compile job", .{ job.name, step });
         return error.CompiledInJob;
     }
+}
+
+/// Whether a step of `before`, earlier in the job, links the build `suite` runs.
+fn linkedBefore(before: []const Job.Folded, suite: Job.Folded) bool {
+    return for (before) |step| {
+        if (std.mem.eql(u8, step.step, "ci-link") and std.mem.endsWith(u8, suite.args, step.args)) break true;
+    } else false;
 }
 
 /// The CPU every hosted runner of `os`'s kind has: AVX2's x86_64_v3 on the x86_64 runners (the
@@ -1553,6 +1565,8 @@ fn tierJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayLis
         .fuzz => unreachable,
     }
     try declaredJobs(a, inputs, tier, out);
+    // Once the package's own jobs run within the others, whose seconds the links are dealt by.
+    if (tier == .release) try dealLinks(a, inputs, out);
 }
 
 /// The source checks, each host's suite in its mode for `tier` (`suiteMode`: Debug on every
@@ -2246,7 +2260,7 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
             } else return error.InvalidDeclaredJob;
             if (!wanted) continue;
             if (within) |into| {
-                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null };
+                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null, .name = name };
                 try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
                 continue;
             }
@@ -2611,7 +2625,7 @@ fn ownTargetJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job),
             };
             const first = out.items.len;
             try suiteJobs(a, inputs, out, tier, base, suite, runner.name, mode);
-            if (sole and mode == .debug) out.items[first].then = try std.mem.concat(a, Job.Folded, &.{ out.items[first].then orelse &.{}, &.{.{ .directory = "", .step = "ci-link", .args = base.args, .setup = false }} });
+            if (sole and mode == .debug) out.items[first].then = try std.mem.concat(a, Job.Folded, &.{ out.items[first].then orelse &.{}, &.{.{ .directory = "", .step = "ci-link", .args = base.args, .setup = false, .name = try a.print(link_prefix ++ "{s}", .{try targetLabel(a, targets, index)}) }} });
         }
     }
 }
@@ -2643,10 +2657,11 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
     for (targets, 0..) |target, index| {
         const system = builtOn(target) orelse continue;
         const options = try std.mem.join(a, " ", try crossOptions(a, config, target));
+        const label = try targetLabel(a, targets, index);
         const all = [_]Job.Folded{
-            .{ .directory = "", .step = "ci-link", .args = options, .setup = false },
-            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=debug", .{options}), .setup = false },
-            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=small", .{options}), .setup = false },
+            .{ .directory = "", .step = "ci-link", .args = options, .setup = false, .name = try a.print(link_prefix ++ "{s}", .{label}) },
+            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=debug", .{options}), .setup = false, .name = try a.print("check {s}", .{label}) },
+            .{ .directory = "", .step = "ci-check", .args = try a.print("{s} -Dci-semantic=true -Dci-sources=false -Doptimize=small", .{options}), .setup = false, .name = try a.print("check ReleaseSmall {s}", .{label}) },
         };
         for (jobs.items) |*job| {
             if (!std.mem.eql(u8, job.os, system.runner) or !std.mem.eql(u8, job.step, "ci-test") or job.operation != .execute) continue;
@@ -2654,7 +2669,7 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
             break;
         } else try jobs.append(a, single(.release, .{
             .os = system.runner,
-            .name = try a.print("check and link {s}", .{try targetLabel(a, targets, index)}),
+            .name = try a.print("check and link {s}", .{label}),
             .step = all[0].step,
             .args = all[0].args,
             .setup = true,
@@ -2980,11 +2995,12 @@ fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
 }
 
 /// Refuses a lock whose sizes no plan can be made by: `setup_seconds`, `legs_seconds`,
-/// `options_seconds` or `shards` of another form than `preflight measured` writes, or a leg or
-/// option value past every job alone.
+/// `steps_seconds`, `options_seconds` or `shards` of another form than `preflight measured` writes,
+/// or a leg or option value past every job alone.
 pub fn checkLock(a: std.mem.Allocator, lock: Lock) !void {
     try checkSetupSeconds(a, lock);
     try checkLegsSeconds(a, lock);
+    try checkStepsSeconds(a, lock);
     try checkOptionsSeconds(a, lock);
     try checkShards(a, lock.measured);
 }
@@ -3122,7 +3138,8 @@ fn knownSystems(a: std.mem.Allocator) ![]const u8 {
     return a.print("{s} or {s}", .{ try std.mem.join(a, ", ", names[0 .. names.len - 1]), names[names.len - 1] });
 }
 
-/// The release tier's links: of every configured target no suite of that tier links
+/// The release tier's links that take jobs of their own, macOS's and Windows'. The tier links
+/// every configured target no suite of it links
 /// (`releaseSuiteLinks`), as a release waits for no other tier. One the ci tier or the nightly
 /// runs the suite of is linked here too: aarch64-linux-gnu and x86_64-linux-musl were left to the
 /// nightly, and so tagged with no link on the tagged commit. Those that need a system's SDK or
@@ -3130,14 +3147,13 @@ fn knownSystems(a: std.mem.Allocator) ![]const u8 {
 /// of them links a framework, else on Linux (Zig links any other macOS program there with the
 /// libSystem it ships). One job held a system's links one after another, and relic's two Windows
 /// links outran it (release run 49440296505: 9m03 for the first, the second cut 6m30 in). Every
-/// other target Zig ships a libc for (`shipsLibc`) is linked on Linux within the jobs there that
-/// end first (`linking_steps`), so that no plan holds a job for them: relic's and aegis's release
+/// other target Zig ships a libc for (`shipsLibc`) is linked on Linux within jobs the tier has
+/// there (`dealLinks`), so that no plan holds a job for them: relic's and aegis's release
 /// runs hold the fourteen jobs a release may. The cross job names those Zig ships no libc for
 /// (`unlinked`).
 fn linkJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     var windows: std.ArrayList([]const u8) = .empty;
     var macos: std.ArrayList([]const u8) = .empty;
-    var others: std.ArrayList(src.Value) = .empty;
     var framework = false;
     const targets = try src.items(src.get(inputs.config, "targets"));
     for (targets, 0..) |target, index| {
@@ -3152,40 +3168,277 @@ fn linkJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !voi
                 try macos.append(a, try targetLabel(a, targets, index));
             },
             .windows => try windows.append(a, try targetLabel(a, targets, index)),
-            else => if (!try releaseSuiteLinks(inputs.config, target) and try shipsLibc(target)) try others.append(a, target),
+            else => {},
         }
     }
     try linkEach(a, out, hosts[2], "SDK link (Windows)", windows.items);
     try linkEach(a, out, if (framework) hosts[1] else hosts[0], if (framework) "SDK link (macOS)" else "link (macOS)", macos.items);
-    try foldLinksOnLinux(a, inputs.config, others.items, out.items);
 }
 
-/// The steps of the release's Linux jobs the links there are dealt over, in turn: the documented
-/// snippets and the source checks, which end first of a release's jobs. Of 16 packages' release
-/// runs of 2026-12 none spent more than 4.0 minutes in either, where the Linux legs took up to
-/// 14.9 and the cross job up to 11.8. A link of relic's, the longest of them all, takes 7.8.
+/// The steps of the release's Linux jobs that take links whatever is measured (`linkHolders`): the
+/// documented snippets and the source checks, which end first of a release's jobs. Of 16
+/// packages' release runs of 2026-12 none spent more than 4.0 minutes in either on warm caches,
+/// where the Linux legs took up to 14.9 and the cross job up to 15.
 const linking_steps = [_][]const u8{ "snippets", "lint" };
 
-/// Links `targets` within the Linux jobs of `linking_steps`, each target's `ci-link` a step of its
-/// own after the job's, and the suite of each one that job executes and no other job runs
-/// (`runsWhereLinked`) after every link there, so no test's failure hides one. Each runs whatever
-/// the job's own step and the others did.
-fn foldLinksOnLinux(a: std.mem.Allocator, config: src.Value, targets: []const src.Value, jobs: []Job) !void {
-    for (linking_steps, 0..) |step, turn| {
-        var steps: std.ArrayList(Job.Folded) = .empty;
-        var suites: std.ArrayList(Job.Folded) = .empty;
-        var next = turn;
-        while (next < targets.len) : (next += linking_steps.len) {
-            const options = try std.mem.join(a, " ", try crossOptions(a, config, targets[next]));
-            try steps.append(a, .{ .directory = "", .step = "ci-link", .args = options, .setup = steps.items.len == 0 });
-            if (try runsWhereLinked(targets[next])) try suites.append(a, .{ .directory = "", .step = "ci-test", .args = try a.print("-Doptimize=debug {s}", .{options}), .setup = false });
+/// The lock's seconds of each step of the release's Linux jobs that hold links, by its name
+/// (`stepName`).
+pub const steps_key = "steps_seconds";
+
+/// What a link's step is named by, before its target's label: a red one reads
+/// `link x86_64-linux-musl`.
+const link_prefix = "link ";
+
+/// A target linked on Linux, by its place in `targets`: its link's step, and its suite's where that
+/// job runs it too (`runsWhereLinked`).
+const LinkedHere = struct { link: Job.Folded, suite: ?Job.Folded };
+
+/// The targets the release tier links on Linux in steps of its jobs there (`linkJobs`), in the
+/// order of `targets`.
+fn linkedHere(a: std.mem.Allocator, config: src.Value) ![]const LinkedHere {
+    var here: std.ArrayList(LinkedHere) = .empty;
+    const targets = try src.items(src.get(config, "targets"));
+    for (targets, 0..) |target, index| {
+        if (builtOn(target) != null) continue;
+        const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
+        switch (query.os_tag orelse return error.InvalidCrossTarget) {
+            .macos, .windows => continue,
+            else => if (try releaseSuiteLinks(config, target) or !try shipsLibc(target)) continue,
         }
-        if (steps.items.len == 0) continue;
-        const job = for (jobs) |*job| {
-            if (!job.declared and std.mem.eql(u8, job.step, step) and std.mem.eql(u8, job.os, hosts[0])) break job;
-        } else unreachable; // every release plans both (`ciJobs`)
-        job.then = try std.mem.concat(a, Job.Folded, &.{ job.then orelse &.{}, steps.items, suites.items });
+        const label = try targetLabel(a, targets, index);
+        const options = try std.mem.join(a, " ", try crossOptions(a, config, target));
+        try here.append(a, .{
+            .link = .{ .directory = "", .step = "ci-link", .args = options, .setup = false, .name = try a.print(link_prefix ++ "{s}", .{label}) },
+            .suite = if (try runsWhereLinked(target)) .{ .directory = "", .step = "ci-test", .args = try a.print("-Doptimize=debug {s}", .{options}), .setup = false, .name = try a.print("test {s}", .{label}) } else null,
+        });
     }
+    return here.items;
+}
+
+/// A job of the release that takes links: its place among the tier's, the seconds its steps take,
+/// a step not measured as `StepWeights` weighs it, and those of them that were measured.
+const LinkHolder = struct { job: usize, load: u64, known: u64, takes: std.ArrayList(usize) = .empty };
+
+/// What the steps of the jobs that hold links weigh: each its measured seconds (`steps_key`), one
+/// with none the mean of those measured. With none measured, a link and a step of the package's
+/// own (`within`) weigh one each and what every plan puts in a job nothing: the links are dealt
+/// in turn, the first to the job the package gave the least.
+const StepWeights = struct {
+    measured: src.Value,
+    mean: ?u64,
+
+    fn init(measured: src.Value, names: []const []const u8) StepWeights {
+        var known: u64 = 0;
+        var total: u64 = 0;
+        for (names) |name| if (seconds(measured, name)) |took| {
+            known += 1;
+            total += took;
+        };
+        return .{ .measured = measured, .mean = if (known == 0) null else @max(1, total / known) };
+    }
+
+    fn seconds(measured: src.Value, name: []const u8) ?u64 {
+        return @intCast(src.integer(src.get(measured, name)) orelse return null); // safe: checkStepsSeconds holds each a whole number from 1
+    }
+
+    fn add(weights: StepWeights, holder: *LinkHolder, name: []const u8, standard: bool) void {
+        if (seconds(weights.measured, name)) |took| {
+            holder.known += took;
+            holder.load += took;
+        } else holder.load += weights.mean orelse @intFromBool(!standard);
+    }
+};
+
+/// What the step at `place` of `job` is named by: the job's own, 0, by the job, and each folded
+/// into it, from 1, by its own name or else its step.
+fn stepName(job: Job, place: usize) []const u8 {
+    if (place == 0) return job.name;
+    const folded = job.then.?[place - 1]; // safe: `place` is one of the job's steps
+    return folded.name orelse folded.step;
+}
+
+/// The name the lock gives the seconds of the step at `place` of `job` by (`steps_key`), in a
+/// release that deals links; null for a step they are not dealt by. An options job's own step is
+/// sized by its values (`options_seconds`).
+pub fn measuredStep(job: Job, place: usize) ?[]const u8 {
+    if (job.declared or !std.mem.eql(u8, job.os, hosts[0])) return null;
+    for (linking_steps) |step| {
+        if (std.mem.eql(u8, job.step, step)) return stepName(job, place);
+    }
+    return if (std.mem.eql(u8, job.step, "ci-options") and place != 0) stepName(job, place) else null;
+}
+
+/// Whether a job of `jobs`, a release's, holds a link dealt to it (`dealLinks`).
+pub fn dealsLinks(jobs: []const Job) bool {
+    for (jobs) |job| for (job.then orelse &.{}, 1..) |folded, place| {
+        if (std.mem.eql(u8, folded.step, "ci-link") and measuredStep(job, place) != null) return true;
+    };
+    return false;
+}
+
+/// The jobs of `jobs`, a release's, that take links, in the order the links are dealt in turn: the
+/// two of `linking_steps`, and, once a link is measured, each options job, where its values are too
+/// (`options_seconds`): it compiles on Linux with the package's tools, and what it holds is known.
+/// The Debug suite's job is none: where the suite compiles apart, it replays it and builds nothing.
+fn linkHolders(a: std.mem.Allocator, lock: Lock, jobs: []const Job, weights: StepWeights, timed: bool) ![]LinkHolder {
+    var holders: std.ArrayList(LinkHolder) = .empty;
+    for (linking_steps) |step| for (jobs, 0..) |job, at| {
+        if (job.declared or !std.mem.eql(u8, job.step, step) or !std.mem.eql(u8, job.os, hosts[0])) continue;
+        var holder: LinkHolder = .{ .job = at, .load = 0, .known = 0 };
+        weights.add(&holder, stepName(job, 0), true);
+        for (job.then orelse &.{}, 1..) |folded, place| weights.add(&holder, stepName(job, place), folded.name == null);
+        try holders.append(a, holder);
+        break;
+    };
+    if (!timed) return holders.items;
+    const parts = try optionsParts(a, lock, .release) orelse return holders.items;
+    var part: usize = 0;
+    for (jobs, 0..) |job, at| {
+        if (job.declared or !std.mem.eql(u8, job.step, "ci-options") or part == parts.len) continue;
+        var holder: LinkHolder = .{ .job = at, .load = parts[part].load, .known = parts[part].known };
+        for (job.then orelse &.{}, 1..) |_, place| weights.add(&holder, stepName(job, place), false);
+        try holders.append(a, holder);
+        part += 1;
+    }
+    return holders.items;
+}
+
+/// The seconds an options job compiles its values in, a value not measured weighing the mean
+/// (`optionWeights`), and those its measured values alone take.
+const OptionsPartSeconds = struct { load: u64, known: u64 };
+
+/// Each options job's of `tier`, in the jobs' order; null where no value is measured.
+fn optionsParts(a: std.mem.Allocator, lock: Lock, tier: Tier) !?[]const OptionsPartSeconds {
+    const measured = lock.size("options_seconds");
+    if (measured != .object) return null;
+    const deal = try optionsTier(a, lock, tier);
+    var values: std.ArrayList([]const u8) = .empty;
+    var any = false;
+    for (measured.object) |member| {
+        for (deal.left) |left| {
+            if (std.mem.eql(u8, left, member.key)) break;
+        } else {
+            any = any or member.value != .null_value;
+            try values.append(a, member.key);
+        }
+    }
+    if (!any) return null;
+    const weights = try optionWeights(a, values.items, lock);
+    const dealt = try dealLongestFirst(a, values.items, weights, deal.parts);
+    const known = try a.dupe(u64, weights);
+    for (known, values.items) |*took, value| if (src.get(measured, value) == .null_value) {
+        took.* = 0;
+    };
+    const parts = try a.alloc(OptionsPartSeconds, deal.parts);
+    for (parts, 0..) |*part, index| part.* = .{ .load = try sideBySide(a, values.items, weights, dealt, index), .known = try sideBySide(a, values.items, known, dealt, index) };
+    return parts;
+}
+
+/// Links each target of `linkedHere` in a step of its own of the release's Linux jobs that take
+/// them (`linkHolders`), so that a red one reads by its target and hides no other: each step of a
+/// job runs whatever those before it did (`foldedSteps`, src/main.zig). Dealt once every job of
+/// the tier is planned and the package's own run `within` others are folded: the longest first,
+/// each to the job whose steps so far take the least, what the job already holds counted, the
+/// first of those on a tie (`StepWeights`). A target's suite runs in the job that links it, after
+/// that job's links, so no test's failure hides one. A plan with no such job links them in one of
+/// their own. Refused where the measured seconds of a job's steps are past what a release job
+/// gives its work (`legsBudget`). Fixed by the file, never tuned by a run.
+fn dealLinks(a: std.mem.Allocator, inputs: Inputs, jobs: *std.ArrayList(Job)) !void {
+    const links = try linkedHere(a, inputs.config);
+    if (links.len == 0) return;
+    const measured = inputs.lock.size(steps_key);
+    var names: std.ArrayList([]const u8) = .empty;
+    var timed = false;
+    for (links) |each| {
+        timed = timed or StepWeights.seconds(measured, each.link.name.?) != null;
+        try names.append(a, each.link.name.?);
+        if (each.suite) |suite| try names.append(a, suite.name.?);
+    }
+    for (jobs.items) |job| for (0..1 + (job.then orelse &.{}).len) |place| {
+        if (measuredStep(job, place)) |name| try names.append(a, name);
+    };
+    const weights: StepWeights = .init(measured, names.items);
+    const holders = try linkHolders(a, inputs.lock, jobs.items, weights, timed);
+    if (holders.len == 0) return linkAlone(a, links, jobs);
+
+    const own = try a.alloc(LinkHolder, links.len);
+    const order = try a.alloc(usize, links.len);
+    for (own, order, links, 0..) |*weight, *each, link, at| {
+        weight.* = .{ .job = at, .load = 0, .known = 0 };
+        weights.add(weight, link.link.name.?, false);
+        if (link.suite) |suite| weights.add(weight, suite.name.?, false);
+        each.* = at;
+    }
+    std.mem.sort(usize, order, own, struct {
+        fn before(of: []const LinkHolder, left: usize, right: usize) bool {
+            return of[left].load > of[right].load;
+        }
+    }.before);
+    for (order) |at| {
+        var lightest = &holders[0];
+        for (holders[1..]) |*holder| if (holder.load < lightest.load) {
+            lightest = holder;
+        };
+        lightest.load += own[at].load;
+        lightest.known += own[at].known;
+        try lightest.takes.append(a, at);
+    }
+    for (holders) |*holder| {
+        const job = &jobs.items[holder.job];
+        std.mem.sort(usize, holder.takes.items, {}, std.sort.asc(usize));
+        var steps: std.ArrayList(Job.Folded) = .empty;
+        try steps.appendSlice(a, job.then orelse &.{});
+        for (holder.takes.items, 0..) |at, turn| {
+            var link = links[at].link;
+            // The package's external tools are installed once, before the job's first link.
+            link.setup = turn == 0 and !job.setup;
+            try steps.append(a, link);
+        }
+        for (holder.takes.items) |at| if (links[at].suite) |suite| try steps.append(a, suite);
+        if (holder.takes.items.len != 0) job.then = steps.items;
+        try fitsItsSteps(a, inputs.lock, job.*, holder.known);
+    }
+}
+
+/// Refuses `job`, one that takes links, where the measured seconds of its steps, `known`, are past
+/// what a release job gives its work, naming each.
+fn fitsItsSteps(a: std.mem.Allocator, lock: Lock, job: Job, known: u64) !void {
+    const budget = legsBudget(lock, .release);
+    if (known <= budget) return;
+    var steps: std.ArrayList([]const u8) = .empty;
+    for (0..1 + (job.then orelse &.{}).len) |place| {
+        const name = measuredStep(job, place) orelse {
+            try steps.append(a, "its option values");
+            continue;
+        };
+        if (StepWeights.seconds(lock.size(steps_key), name)) |took| try steps.append(a, try a.print("{s} {d} s", .{ name, took }));
+    }
+    problem = try a.print("{s}: {s}: {s}: {d} s measured in all, past the {d} s a release job gives its steps (its {d} minutes less the {d} s it spends outside them), with the links dealt to the jobs that hold the least: run a job of the package's own `within` another, or make the longest step shorter, and measure a run of it", .{ steps_key, job.name, try std.mem.join(a, ", ", steps.items), known, budget, jobMinutes(.release), jobOwnSeconds(lock) });
+    return error.LinksPastTheirJob;
+}
+
+/// The links of a plan with no job that takes them: one of their own on Linux, each target's still
+/// a run of its own there (`linkTargets`, src/main.zig), and the suites after them.
+fn linkAlone(a: std.mem.Allocator, links: []const LinkedHere, jobs: *std.ArrayList(Job)) !void {
+    var labels: std.ArrayList([]const u8) = .empty;
+    var suites: std.ArrayList(Job.Folded) = .empty;
+    for (links) |each| {
+        try labels.append(a, each.link.name.?[link_prefix.len..]);
+        if (each.suite) |suite| try suites.append(a, suite);
+    }
+    try linkEach(a, jobs, hosts[0], "link (Linux)", &.{try std.mem.join(a, " ", labels.items)});
+    if (suites.items.len != 0) jobs.items[jobs.items.len - 1].then = suites.items;
+}
+
+/// Refuses a `steps_seconds` that is not an object of measured seconds, each a whole number from 1.
+fn checkStepsSeconds(a: std.mem.Allocator, lock: Lock) !void {
+    const measured = lock.size(steps_key);
+    if (measured == .null_value) return;
+    if (measured == .object) for (measured.object) |member| {
+        if ((src.integer(member.value) orelse 0) < 1) break;
+    } else return;
+    problem = try a.print("{s}: an object of the measured seconds of each step of the release's Linux jobs that hold links, by its name, each a whole number from 1", .{steps_key});
+    return error.InvalidStepsSeconds;
 }
 
 /// Whether a suite of the release tier links `target`, neither a Mac's nor Windows', as the entry
@@ -3306,8 +3559,8 @@ pub fn crossOptions(a: std.mem.Allocator, config: src.Value, target: src.Value) 
 }
 
 /// The inputs of a plan as one JSON object, for the tests and the benchmark: its `policy`, `zig`,
-/// `fuzzed` and `sdk_targets` are the facts (`Facts`), its `setup_seconds`, `legs_seconds` and
-/// `options_seconds` the lock's sizes, and the rest is `ci/workflow.json`. A test that names no
+/// `fuzzed` and `sdk_targets` are the facts (`Facts`), its `setup_seconds`, `legs_seconds`,
+/// `steps_seconds` and `options_seconds` the lock's sizes, and the rest is `ci/workflow.json`. A test that names no
 /// Zig has the oldest verified release, and one that names no `sdk_targets` a build that links a
 /// framework for every macOS target.
 pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
@@ -3326,7 +3579,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
         if (targets == .array) for (targets.array) |target| try linking.append(a, targetName(target) catch continue);
         inputs.facts.sdk_targets = linking.items;
     }
-    for ([_][]const u8{ setup_key, "legs_seconds", "options_seconds" }) |size| {
+    for ([_][]const u8{ setup_key, "legs_seconds", steps_key, "options_seconds" }) |size| {
         inputs.lock = try inputs.lock.with(a, size, src.get(given, size));
         inputs.config = try src.without(a, inputs.config, size);
     }
@@ -5415,8 +5668,8 @@ test "every target the release tier's own suites do not link is linked within it
         .{ .targets = "\"x86_64-linux-gnu\"" },
         .{ .targets = "\"x86_64-linux\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd" },
         .{ .targets = "\"x86_64-openbsd\",\"x86_64-macos\",\"x86_64-netbsd\",\"x86_64-windows-gnu\"", .snippets = "x86_64-openbsd", .lint = "x86_64-netbsd" },
-        // The suite of the one the runner executes runs after the links.
-        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .snippets = "x86-linux-musl riscv64-linux-gnu test:x86-linux-musl", .lint = "powerpc64-linux-musl" },
+        // The suite of the one the runner executes runs after the job's links, and weighs as one.
+        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .snippets = "x86-linux-musl test:x86-linux-musl", .lint = "powerpc64-linux-musl riscv64-linux-gnu" },
         // Zig ships no libc for DragonFly, and a target with no system has no program.
         .{ .targets = "\"x86_64-dragonfly\",\"wasm32-freestanding\"", .unlinked = "x86_64-dragonfly wasm32-freestanding" },
         .{ .targets = "\"x86_64-dragonfly\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd", .unlinked = "x86_64-dragonfly" },
@@ -5450,6 +5703,129 @@ test "every target the release tier's own suites do not link is linked within it
         var named: std.ArrayList([]const u8) = .empty;
         for (try src.items(src.get(inputs.config, "targets"))) |target| if (try unlinked(inputs.config, target)) try named.append(a, try targetName(target));
         try std.testing.expectEqualStrings(case.unlinked, try std.mem.join(a, " ", named.items));
+    }
+}
+
+/// How many steps and jobs of `jobs` link `label`, an entry of `config`'s targets: its own link, on
+/// any runner, or a suite of the runner's own build of it.
+fn timesLinked(a: std.mem.Allocator, config: src.Value, jobs: []const Job, label: []const u8) !usize {
+    const target = (try labelledTarget(a, try src.items(src.get(config, "targets")), label)).?;
+    const options = try std.mem.join(a, " ", try crossOptions(a, config, target));
+    var count: usize = 0;
+    var suited = false;
+    for (jobs) |job| {
+        if (job.operation == .link) {
+            var labels = std.mem.tokenizeScalar(u8, job.targets, ' ');
+            while (labels.next()) |each| count += @intFromBool(std.mem.eql(u8, each, label));
+        }
+        if (std.mem.eql(u8, job.step, "ci-link") and std.mem.eql(u8, job.args, options)) count += 1;
+        for (job.then orelse &.{}) |folded| if (std.mem.eql(u8, folded.step, "ci-link") and std.mem.eql(u8, folded.args, options)) {
+            // A red one is told by its target.
+            try std.testing.expectEqualStrings(try a.print("link {s}", .{label}), folded.name.?);
+            count += 1;
+        };
+        suited = suited or (std.mem.eql(u8, job.os, hosts[0]) and std.mem.eql(u8, job.step, "ci-test") and job.target == null and job.machine == .none and std.mem.find(u8, job.args, "-Dtarget=") == null);
+    }
+    return count + @intFromBool(suited and builtOn(target) == null and try releaseSuiteLinks(config, target));
+}
+
+test "each declared target is linked in the release tier exactly once, by a suite or a step named for it, in every shape of plan" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const every = "\"targets\":[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86-linux-musl\",{\"target\":\"x86_64-linux-musl\",\"cpu\":\"znver4\"},\"riscv64-linux-musl\",\"x86_64-freebsd\",\"x86_64-dragonfly\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",{\"target\":\"x86_64-windows-msvc\",\"built_on\":\"x86_64-windows\"},\"x86_64-macos\",\"aarch64-macos\"]";
+    for ([_][]const u8{
+        "",
+        ",\"hardened\":true,\"compile_timeout_minutes\":19",
+        ",\"links_in_one_job\":[\"macos\",\"windows\"],\"sdk_targets\":[]",
+        ",\"shards\":{\"linux\":2,\"windows\":3,\"cross\":2}",
+        ",\"nightly_suites\":[\"windows\"]",
+        ",\"systems\":[\"aarch64-macos\",\"x86_64-windows\"]",
+        ",\"jobs\":[{\"name\":\"sizes\",\"step\":\"check-sizes\",\"tiers\":[\"release\"],\"within\":\"source checks\"}]",
+        ",\"options_seconds\":{\"x=true\":60,\"x=false\":40},\"steps_seconds\":{\"source checks\":200,\"link x86_64-freebsd\":90}",
+        ",\"options_seconds\":{\"x=true\":600,\"x=false\":null},\"steps_seconds\":{\"link x86-linux-musl\":300,\"test x86-linux-musl\":100}",
+    }) |shape| {
+        errdefer std.debug.print("{s}\n", .{shape});
+        const inputs = try parseJson(a, try a.print("{{{s}{s}}}", .{ every, shape }));
+        const targets = try src.items(src.get(inputs.config, "targets"));
+        const release = try plan(a, inputs, .release);
+        for (targets, 0..) |target, index| {
+            const label = try targetLabel(a, targets, index);
+            errdefer std.debug.print("{s}\n", .{label});
+            try std.testing.expectEqual(@as(usize, @intFromBool(!try unlinked(inputs.config, target))), try timesLinked(a, inputs.config, release, label));
+        }
+        // With one of the jobs that take links, and with none, no target is left out or linked twice.
+        for ([_][]const []const u8{ &.{"snippets"}, &.{"lint"}, &.{ "snippets", "lint" }, &.{ "snippets", "lint", "ci-options" } }) |gone| {
+            errdefer for (gone) |step| std.debug.print("without {s}\n", .{step});
+            const here = try linkedHere(a, inputs.config);
+            var jobs: std.ArrayList(Job) = .empty;
+            for ([_]Job{ try lintJob(a, inputs.config, .release, .release), try snippetsJob(a, inputs.config, .release), single(.release, .{ .os = hosts[0], .name = "options", .step = "ci-options", .args = "", .setup = true }) }) |job| {
+                for (gone) |step| {
+                    if (std.mem.eql(u8, step, job.step)) break;
+                } else try jobs.append(a, job);
+            }
+            const left = jobs.items.len;
+            try dealLinks(a, inputs, &jobs);
+            for (here) |each| try std.testing.expectEqual(@as(usize, 1), try timesLinked(a, inputs.config, jobs.items, each.link.name.?[link_prefix.len..]));
+            if (gone.len == 3) try std.testing.expectEqual(left + 1, jobs.items.len);
+            // The suite of the one a runner executes runs once, wherever its link is.
+            var suites: usize = 0;
+            for (jobs.items) |job| for (job.then orelse &.{}) |folded| {
+                suites += @intFromBool(std.mem.eql(u8, folded.name orelse "", "test x86-linux-musl"));
+            };
+            try std.testing.expectEqual(@as(usize, 1), suites);
+        }
+    }
+}
+
+/// The names of the steps of the release's job `name`, its own first, by `measuredStep`.
+fn stepsOf(a: std.mem.Allocator, jobs: []const Job, name: []const u8) ![]const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (jobs) |job| if (std.mem.eql(u8, job.name, name)) for (0..1 + (job.then orelse &.{}).len) |place| try names.append(a, measuredStep(job, place) orelse "options");
+    return std.mem.join(a, ", ", names.items);
+}
+
+test "the release's links go to the Linux jobs whose steps take the least, the package's own among them, and a job past its minutes is refused by its steps" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // With nothing measured, a job that runs a step of the package's own takes its link last.
+    const own = "\"jobs\":[{\"name\":\"past 4 GiB\",\"step\":\"test-suite\",\"tiers\":[\"release\"],\"within\":\"documented snippets\"}]";
+    const in_turn = try plan(a, try parseJson(a, "{\"targets\":[\"x86_64-netbsd\"]," ++ own ++ "}"), .release);
+    try std.testing.expectEqualStrings("documented snippets, lint-types, past 4 GiB", try stepsOf(a, in_turn, "documented snippets"));
+    try std.testing.expectEqualStrings("source checks, link x86_64-netbsd", try stepsOf(a, in_turn, "source checks"));
+    // Measured and heavy, it leaves both links to the other job; light, the job takes one.
+    const Case = struct { took: u64, snippets: []const u8, lint: []const u8 };
+    for ([_]Case{
+        .{ .took = 500, .snippets = "documented snippets, lint-types, past 4 GiB", .lint = "source checks, link x86_64-netbsd, link x86_64-openbsd" },
+        .{ .took = 10, .snippets = "documented snippets, lint-types, past 4 GiB, link x86_64-openbsd", .lint = "source checks, link x86_64-netbsd" },
+    }) |case| {
+        const measured = try plan(a, try parseJson(a, try a.print("{{\"targets\":[\"x86_64-netbsd\",\"x86_64-openbsd\"],\"steps_seconds\":{{\"source checks\":100,\"documented snippets\":5,\"lint-types\":100,\"past 4 GiB\":{d},\"link x86_64-netbsd\":200,\"link x86_64-openbsd\":180}},{s}}}", .{ case.took, own })), .release);
+        try std.testing.expectEqualStrings(case.snippets, try stepsOf(a, measured, "documented snippets"));
+        try std.testing.expectEqualStrings(case.lint, try stepsOf(a, measured, "source checks"));
+    }
+    // relic's shape: its two links do not fit beside its source checks, which hold its test of
+    // objects past 4 GiB, and its snippets. The options job, its values measured, takes one.
+    const relic = "{\"targets\":[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"compile_timeout_minutes\":19,\"jobs\":[{\"name\":\"past 4 GiB\",\"step\":\"test-suite\",\"tiers\":[\"release\"],\"within\":\"source checks\"}]," ++
+        "\"steps_seconds\":{\"source checks\":280,\"documented snippets\":5,\"lint-types\":300,\"past 4 GiB\":330,\"link aarch64-linux-gnu\":396,\"link x86_64-linux-musl\":468}";
+    const inputs = try parseJson(a, relic ++ ",\"options_seconds\":{\"objects=true\":389,\"objects=false\":436,\"quick=true\":11}}");
+    const release = try plan(a, inputs, .release);
+    try std.testing.expectEqualStrings("source checks, past 4 GiB", try stepsOf(a, release, "source checks"));
+    try std.testing.expectEqualStrings("documented snippets, lint-types, link x86_64-linux-musl", try stepsOf(a, release, "documented snippets"));
+    try std.testing.expectEqualStrings("options, link aarch64-linux-gnu", try stepsOf(a, release, "options"));
+    // The options job installed the package's tools for its own step.
+    for (release) |job| if (std.mem.eql(u8, job.name, "options")) try std.testing.expect(!job.then.?[0].setup);
+    // Without that job, one of the other two is past its minutes, and says so by its steps.
+    problem = "";
+    try std.testing.expectError(error.LinksPastTheirJob, plan(a, try parseJson(a, relic ++ "}"), .release));
+    try std.testing.expect(std.mem.startsWith(u8, problem, "steps_seconds: source checks: source checks 280 s, past 4 GiB 330 s, link aarch64-linux-gnu 396 s: 1006 s measured in all, past the 855 s a release job gives its steps"));
+    // The other tiers link nothing, so nothing there is refused.
+    for ([_]Tier{ .ci, .nightly }) |tier| _ = try plan(a, try parseJson(a, relic ++ "}"), tier);
+    // Sizes of another form are refused by name.
+    for ([_][]const u8{ "3", "{\"lint-types\":0}", "{\"lint-types\":\"5\"}", "{\"lint-types\":null}" }) |sizes| {
+        problem = "";
+        try std.testing.expectError(error.InvalidStepsSeconds, plan(a, try parseJson(a, try a.print("{{\"steps_seconds\":{s}}}", .{sizes})), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "steps_seconds: an object of the measured seconds"));
     }
 }
 
@@ -5607,7 +5983,7 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expect(!macos.then.?[0].setup);
     // The matrix carries them, and a job with none carries no field.
     const written = try include(a, nightly);
-    try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true}]") != null);
+    try std.testing.expect(std.mem.find(u8, written, "\"then\":[{\"directory\":\"sample/bay\",\"step\":\"ci\",\"args\":\"-Dx=1\",\"setup\":true,\"name\":\"sample\"}]") != null);
     // The suite's, the macOS job's, and the release legs' two jobs', in pairs.
     try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, written, "\"then\""));
     // One that names its setup step takes it there.

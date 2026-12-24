@@ -72,12 +72,19 @@ pub fn render(a: std.mem.Allocator, inputs: matrix.Inputs, workflow: []const u8)
 const unworked = [_][]const u8{ "name", "job_timeout", "cache_key" };
 
 /// The SHA-256, in hex, of what `job` of the matrix `kind` (`matrix.Split`'s) does: the kind, a
-/// space, and its entry in the caller's matrix less `unworked`, as canonical JSON (RFC 8785).
+/// space, and its entry in the caller's matrix less `unworked` and the name of each step folded
+/// into it, as canonical JSON (RFC 8785).
 /// Two jobs of one `work` run the same step with the same arguments on the same machine, in
 /// whichever tier, so one green is the other's.
 fn work(a: std.mem.Allocator, kind: []const u8, job: matrix.Job) ![]const u8 {
     var entry = try src.parseValue(a, try src.writeJson(a, try matrix.matrixEntry(a, job), matrix.job_json));
     for (unworked) |name| entry = try src.without(a, entry, name);
+    const folded = src.get(entry, "then");
+    if (folded == .array) {
+        const steps = try a.alloc(src.Value, folded.array.len);
+        for (steps, folded.array) |*step, given| step.* = try src.without(a, given, "name");
+        entry = try src.with(a, entry, "then", .{ .array = steps });
+    }
     var text: std.Io.Writer.Allocating = .init(a);
     try text.writer.print("{s} ", .{kind});
     try strand.json.jcs.write(a, &text.writer, entry, .{});
@@ -101,6 +108,13 @@ test "a job's work is what it does: its name, its minutes and its cache's key ch
     // The leg it is sized by is the plan's, and no part of the entry.
     shown.leg = "ReleaseSafe";
     try std.testing.expectEqualStrings(same, try work(a, "gate", shown));
+    // A folded step's name is how it is shown, too, and the step what it does.
+    var links = job;
+    links.then = &.{.{ .directory = "", .step = "ci-link", .name = "link x86_64-linux-musl" }};
+    var unnamed = job;
+    unnamed.then = &.{.{ .directory = "", .step = "ci-link" }};
+    try std.testing.expectEqualStrings(try work(a, "gate", unnamed), try work(a, "gate", links));
+    try std.testing.expect(!std.mem.eql(u8, same, try work(a, "gate", links)));
     var released = job;
     released.args = "-Doptimize=safe";
     try std.testing.expect(!std.mem.eql(u8, same, try work(a, "gate", released)));

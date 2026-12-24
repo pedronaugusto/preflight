@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- preflight is pinned as a tool: `bay add --tool` (bay 0.4.2) puts it in `.tools`, whose packages are a graph of their own, so a package builds with it whatever versions the two pin of a package both use. The pin checks, a release's among them, the preflight a caller runs, `bay dev` for each step, a nested build's shared pins and `site.json` read `.tools` as they read `.dev_dependencies`, which still works. The lint reads a tool's package that a file of the package imports (gantry, from `ci/layers.zig`) and none that the tool is built on.
+- `addConsumerCheck` takes `functions`: public functions of the package's `build.zig` that make a module, `fn (*std.Build.Dependency) ?*std.Build.Module`. The consumer's build calls each by name and imports what it returns; a null while a lazy dependency is still to be fetched is waited out, and one with nothing left to fetch fails, naming the function, as does one that makes another module when it is called again.
+- The consumer check builds a second project where the package's manifest has a lazy dependency: it calls none of the package's functions, and its store holds none of the lazy packages. A package whose `build` asks for one is refused, naming the lazy package and the package's `build.zig`; asked for in the public function that makes the module, only the projects that call it fetch it. A package that asked in `build` passed, as this build had fetched the package already.
+- The release tier links every configured target that no suite links and that needs no system's SDK (`x86_64-netbsd`, `x86-linux-musl`), all in one job on Linux, `link (targets with no job of their own)`. That job then runs the Debug suite for `x86-linux-musl`, which no job ran: a package that declares the target can see tests fail there that never ran. The cross job names a target Zig ships no libc for, which no job links. A package with such a target regenerates its workflow.
+
+### Changed
+
+- Pins gantry 0.5.3 and bay 0.4.2. preflight reads Zig and the configured build through gantry's one module, `gantry`, and imports `gantry.zig` nowhere.
+- `generate`, and `bay tidy` through it, reads the hashes of a preflight release's toolchains from the release's `toolchains.json`. It downloaded each toolchain the package's jobs take to compute them, minutes a package at every new tag. A release without the file is refused by name: v0.24.0 has none, so a package moves from an older preflight to v0.24.1 or newer.
+- preflight's release run alone offers the toolchains its release carries, and names their hashes in `toolchains.json`. Its nightly offered some too, and v0.23.4's came from both runs.
+- The public surface lists what it passed over: the fields and members of a private type a public signature names, as `private.<name>` (a new required field there is a break); the value of a constant with a type or computed (`1 << 20`, `limits.max`), and the number of an `enum(u8)`'s tag, each needing an entry when it changes; the members each prong of a `switch` between files names; and the order of an extern or a packed struct's fields, a break when it changes.
+- A test machine's emulator (`qemu-system-*`) is installed from what an earlier run on the same runner image downloaded, with no index and no package read from Ubuntu's servers; a run on `main` that finds none for its image downloads them and keeps them before its tests. While an install runs on, the job's log says so with its seconds, and the job's summary says how long the machine took to get ready.
+- A hosted job that fails with its time run out says last how much of its limit went before its tests, and how much of that to make its test machine ready.
+- A `binary` pattern that ends in `/` is refused by name: it matches no file, and `/**` is all a directory holds.
+
+### Fixed
+
+- A fetch the network refuses at once (a server's 429 or 5xx, a refused connection) is tried again for up to 300 s, or a quarter of the job's limit: after 10 to 20 s, then twice as long each time, at random within the range so jobs refused together do not come back together. A `Retry-After` is kept to where preflight reads the answer itself. Its three tries fell within 16 s, so one refusal by GitHub that lasted longer failed the job. A fetch that fails otherwise is tried as before.
+- The held git's tarball that is not there (404) is refused at once: it was asked for three times.
+- The generated API root leaves unnamed a declaration named through a conditional between files (`const impl = if (windows) @import("win.zig") else @import("posix.zig"); pub const pipe = impl.pipe`) where one branch's refuses. It named it, so the API compile failed with the branch's own `@compileError` on the targets that take it.
+- The watchdog ends no test, and no bounded run, whose processes are ready to run and wait for a processor, on Linux and macOS: running or waiting for one through half the limit is progress, as a tenth of the limit in CPU time is. A test whose niced children needed 9.9 s of CPU time on a machine at a load average of 55 to 85 was ended twice as making no progress. A hung test is ended as before.
+- A second, shorter public name given to a type, or a private type made public, is an addition to the public surface and nothing more. A signature named a type by its shortest public path, so each function that took or returned the type read as changed, and the lint and the gate asked for a `### Breaking` entry naming every one; a shorter name taken away did the same. A comparison now writes a type by its shortest path both sides have, or by where the source declares it when they share none.
+- A signature reflowed by `zig fmt` over several lines, and an error set written in another order, are no change of the public surface.
+- An option that a target's `args` and a tier's `suite_args` both give is passed to the target's suite once, the target's value: the job was passed both, which Zig refuses of any option but a list.
+- The `.gitattributes` `generate` makes quotes the patterns of a package whose directory's name holds a space: Git ended each at the space, so the files were not held as bytes.
+- `generate` in a package that holds another makes a caller of its own where the inner one's gate runs in a directory inside it: it took the inner package's caller for its own and wrote over it.
+- A build whose steps share others, layer over layer, configures without walking each shared one again for every step that holds it.
+- The README, the design, `attest`'s help and the gate's last line say what bay asks of a release: every job of its release tier green on the head it is cut from, in any run. They said a tag needs a green nightly on its commit, which bay does not ask.
+
 ## [0.24.0] - 2026-12-24
 
 ### Breaking

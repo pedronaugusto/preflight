@@ -712,6 +712,7 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
         if (try fuzzJob(a, inputs, tier)) |job| try base.append(a, job);
     } else try tierJobs(a, inputs, tier, &base);
     try addSuiteArgs(a, inputs.config, tier, base.items);
+    if (tier != .fuzz) try addNamedSuiteArgs(a, inputs, base.items);
     // The Linux legs fold into the fewest jobs their measured seconds fit in the tier's
     // (`legs_seconds`, in pairs where none are measured), and each link is a job of its own, as
     // the release tier runs and measures them, unless the package declares otherwise
@@ -1380,7 +1381,7 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
     const extra = try buildArgs(a, src.get(declared, @tagName(tier)));
     if (extra.len == 0) return;
     const general = try validatedArgs(a, src.get(config, "build_args"));
-    for (jobs) |*job| if (!job.declared and std.mem.eql(u8, job.step, "ci-test")) {
+    for (jobs) |*job| if (standardSuite(job.*)) {
         var args: std.Io.Writer.Allocating = .init(a);
         var words = std.mem.tokenizeAny(u8, job.args, " \t");
         while (words.next()) |word| {
@@ -1394,6 +1395,69 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
         while (added.next()) |arg| if (!gives(args.written(), optionName(arg))) try args.writer.print("{s} ", .{arg});
         job.args = try a.dupe(u8, std.mem.trimEnd(u8, args.written(), " "));
     };
+}
+
+/// `suite_args`' arguments for one suite, by its job's name (`test (ubuntu-latest, ReleaseSafe)`),
+/// given to each of its jobs, its shards, in every tier it runs in. They are the most specific, so
+/// an option they give takes the place of one `build_args`, the tier or the leg gives. The suite's
+/// compile and what replays it are made of these jobs (`compiledApart`), so both take them, folded
+/// with other legs or not. relic's test past 4 GiB runs in its ReleaseSafe suite so, where a job of
+/// its own compiled the suite again for it (312 s of 443, nightly job 158527374208). A name no tier
+/// has a suite for is refused: a suite renamed or dropped would lose its flags unsaid.
+fn addNamedSuiteArgs(a: std.mem.Allocator, inputs: Inputs, jobs: []Job) !void {
+    const declared = src.get(inputs.config, "suite_args");
+    if (declared != .object) return;
+    for (declared.object) |member| {
+        if (!namesSuite(member.key)) continue;
+        const given = try buildArgs(a, member.value);
+        var found = false;
+        for (jobs) |*job| if (runsSuite(job.*, member.key)) {
+            found = true;
+            var args: std.Io.Writer.Allocating = .init(a);
+            var words = std.mem.tokenizeAny(u8, job.args, " \t");
+            while (words.next()) |word| if (!std.mem.startsWith(u8, word, "-D") or !gives(given, optionName(word))) try args.writer.print("{s} ", .{word});
+            job.args = try a.print("{s}{s}", .{ std.mem.trimEnd(u8, args.written(), " "), given });
+        };
+        if (found) continue;
+        var names: std.ArrayList([]const u8) = .empty;
+        for (suite_tiers) |other| {
+            var planned: std.ArrayList(Job) = .empty;
+            try tierJobs(a, inputs, other, &planned);
+            for (planned.items) |job| {
+                found = found or runsSuite(job, member.key);
+                if (!standardSuite(job)) continue;
+                const suite = suiteName(job);
+                for (names.items) |known| {
+                    if (std.mem.eql(u8, known, suite)) break;
+                } else try names.append(a, suite);
+            }
+        }
+        if (found) continue;
+        problem = try a.print("suite_args: `{s}` is no suite of the plan: {s}", .{ member.key, try std.mem.join(a, ", ", names.items) });
+        return error.InvalidSuiteArgs;
+    }
+}
+
+/// Whether a key of `suite_args` is a suite's name, and no tier or leg.
+fn namesSuite(given: []const u8) bool {
+    return std.mem.startsWith(u8, given, "test (");
+}
+
+/// Whether `job` is one of the standard suite's (`ci-test`), and none of the package's own.
+fn standardSuite(job: Job) bool {
+    return !job.declared and std.mem.eql(u8, job.step, "ci-test");
+}
+
+/// Whether `job` runs the suite named `suite`, or a shard of it.
+fn runsSuite(job: Job, suite: []const u8) bool {
+    return standardSuite(job) and std.mem.eql(u8, suiteName(job), suite);
+}
+
+/// The suite `job` runs, by its name: the job's, without the shard `suiteJobs` ends it with.
+fn suiteName(job: Job) []const u8 {
+    if (job.shard.len == 0) return job.name;
+    const named = job.name[0 .. job.name.len - job.shard.len];
+    return if (std.mem.endsWith(u8, named, " shard ")) named[0 .. named.len - " shard ".len] else job.name;
 }
 
 /// `suite_args`' arguments for one leg (`suite_legs`, by its `shards` key), which its suite
@@ -1412,15 +1476,15 @@ fn legInTier(leg: []const u8, tier: Tier) bool {
     return tier == .nightly;
 }
 
-/// `suite_args`, checked: an object of the tiers that run suites and of legs (`suite_legs`),
-/// each an array of `-D` flags, checked as `build_args` is, no option given by both a leg and a
+/// `suite_args`, checked: an object of the tiers that run suites, of legs (`suite_legs`) and of
+/// suites by name (`addNamedSuiteArgs`, which holds each to the plan's), each an array of `-D` flags, checked as `build_args` is, no option given by both a leg and a
 /// tier it runs in, which the leg's jobs there would take twice. relic gives `-Dsuite` both
 /// to the ci tier and to riscv64, which runs in the nightly tier alone.
 fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
     const declared = src.get(config, "suite_args");
     if (declared == .null_value) return;
     if (declared != .object) {
-        problem = "suite_args: an object of tiers and legs, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"], \"riscv64\": [\"-Dquick=true\"]}`)";
+        problem = "suite_args: an object of tiers, legs and suites, each an array of -D flags its suite jobs take (`{\"ci\": [\"-Dquick=true\"], \"riscv64\": [\"-Dquick=true\"]}`)";
         return error.InvalidSuiteArgs;
     }
     for (declared.object) |member| {
@@ -1431,8 +1495,8 @@ fn validSuiteArgs(a: std.mem.Allocator, config: src.Value) !void {
         const leg = for (suite_legs) |each| {
             if (std.mem.eql(u8, name, each)) break true;
         } else false;
-        if (!tier and !leg) {
-            problem = try a.print("suite_args: `{s}` is no tier that runs the suites (ci, release, nightly) and no leg ({s})", .{ name, try std.mem.join(a, ", ", &suite_legs) });
+        if (!tier and !leg and !namesSuite(name)) {
+            problem = try a.print("suite_args: `{s}` is no tier that runs the suites (ci, release, nightly), no leg ({s}) and no suite by its name (`test (ubuntu-latest, ReleaseSafe)`)", .{ name, try std.mem.join(a, ", ", &suite_legs) });
             return error.InvalidSuiteArgs;
         }
         const args = validatedArgs(a, member.value) catch |err| {
@@ -5595,8 +5659,53 @@ test "a leg's suite_args reach its suite jobs in every tier it runs in, after bu
     try std.testing.expect(std.mem.find(u8, problem, "`linux` gives -Dsuite and so does `ci`") != null);
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"nightly\":[\"-Dsuite=quick\"],\"freebsd\":[\"-Dsuite=whole\"]}}"), .nightly));
     try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"tsan\":[\"-Dx=1\"]}}"), .nightly));
-    try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly) and no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd, macos_intel)") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "`tsan` is no tier that runs the suites (ci, release, nightly), no leg (linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd, macos_intel) and no suite by its name") != null);
     try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"riscv64\":[\"-Dtarget=riscv64-linux-gnu\"]}}"), .nightly));
+}
+
+test "a suite's suite_args reach that suite alone, its compile and what replays it, over a tier's and a leg's, and a name the plan has no suite for is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // relic's shape: the suite compiles apart, in legs folded into one job, two of which run it.
+    const base = "\"hardened\":true,\"compile_timeout_minutes\":19,\"build_args\":[\"-Dhttp=true\"],\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"jobs\":[{\"name\":\"own\",\"step\":\"ci-test\",\"tiers\":[\"release\"]}]";
+    const suite = "test (ubuntu-latest, ReleaseSafe)";
+    const named = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{\"nightly\":[\"-Dsuite=whole\"],\"linux\":[\"-Dslow=true\"],\"" ++ suite ++ "\":[\"-Dlarge-objects=true\",\"-Dhttp=false\",\"-Dslow=false\"]}}");
+    for ([_]Tier{ .release, .nightly }) |tier| {
+        var compiled: usize = 0;
+        var replayed: usize = 0;
+        for (try plan(a, named, tier)) |job| {
+            for (0..1 + (job.then orelse &.{}).len) |place| {
+                const args = if (place == 0) job.args else job.then.?[place - 1].args;
+                if (std.mem.find(u8, args, "-Dlarge-objects=true") == null) continue;
+                // One suite's, ReleaseSafe's on Linux, its values in the place of the others'.
+                try std.testing.expectEqualStrings(hosts[0], job.os);
+                try std.testing.expect(std.mem.find(u8, args, "-Doptimize=safe") != null);
+                try std.testing.expect(std.mem.find(u8, args, "-Dhttp=false") != null and std.mem.find(u8, args, "-Dhttp=true") == null);
+                try std.testing.expect(std.mem.find(u8, args, "-Dslow=false") != null and std.mem.find(u8, args, "-Dslow=true") == null);
+                try std.testing.expectEqual(tier == .nightly, std.mem.find(u8, args, "-Dsuite=whole") != null);
+                if (job.operation == .compile) compiled += 1 else replayed += 1;
+            }
+        }
+        // Compiled in one job, whatever its parts, and run in one.
+        try std.testing.expect(compiled >= 1);
+        try std.testing.expectEqual(@as(usize, 1), replayed);
+    }
+    // Every other job is the one it was, and so is every job of a tier the suite does not run in.
+    const without = try parseJson(a, "{" ++ base ++ ",\"suite_args\":{\"nightly\":[\"-Dsuite=whole\"],\"linux\":[\"-Dslow=true\"]}}");
+    try std.testing.expectEqualStrings(try include(a, try plan(a, without, .ci)), try include(a, try plan(a, named, .ci)));
+    // Each shard of a suite is the suite's.
+    const sharded = try parseJson(a, "{\"shards\":{\"windows\":{\"ReleaseSafe\":2}},\"suite_args\":{\"test (windows-latest, ReleaseSafe)\":[\"-Dx=1\"]}}");
+    var shards: usize = 0;
+    for (try plan(a, sharded, .release)) |job| shards += @intFromBool(std.mem.find(u8, job.args, "-Dx=1") != null);
+    try std.testing.expectEqual(@as(usize, 2), shards);
+    // In every tier, a name no tier has a suite for: a mode no tier runs, a shard, a job of another kind.
+    for ([_][]const u8{ "test (ubuntu-latest, ReleaseSmall)", "test (windows-latest, ReleaseSafe) shard 1/2", "test (x)" }) |name| for (suite_tiers) |tier| {
+        problem = "";
+        try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, try a.print("{{{s},\"suite_args\":{{\"{s}\":[\"-Dx=1\"]}}}}", .{ base, name })), tier));
+        try std.testing.expect(std.mem.startsWith(u8, problem, try a.print("suite_args: `{s}` is no suite of the plan: test (ubuntu-latest, Debug), ", .{name})));
+    };
+    try std.testing.expectError(error.InvalidSuiteArgs, plan(a, try parseJson(a, "{\"suite_args\":{\"hardened\":[\"-Dx=1\"]}}"), .release));
 }
 
 test "a job's own value of an option takes the place of build_args', a configuration's, a tier's, a leg's or a target's, and no job is given one twice" {

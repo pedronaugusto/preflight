@@ -1130,17 +1130,22 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
 - `shards`: the jobs a host's suites run in, by host, where the package chooses them (below).
   A host it does not name takes the count measured (the lock's), or one job.
 - `suite_args`: flags the standard suite jobs take over `build_args`, keyed by tier (`ci`,
-  `release` or `nightly`) or by leg, the `shards` keys of the suites (`linux`, `macos`,
-  `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`, `macos_intel`), as
-  `{"ci": ["-Dref-formats=files"], "riscv64": ["-Dsuite=quick"]}`: a quick form of the suite
+  `release` or `nightly`), by one suite's name (below) or by leg, the `shards` keys of the suites
+  (`linux`, `macos`, `windows`, `linux_arm`, `windows_arm`, `riscv64`, `freebsd`, `macos_intel`),
+  as `{"ci": ["-Dref-formats=files"], "riscv64": ["-Dsuite=quick"]}`: a quick form of the suite
   on every landing, the whole one everywhere else, and a leg whose whole suite outruns its jobs
-  where a smaller one proves what the leg is for (relic's riscv64 suite under QEMU ran its
-  whole suite out of two jobs' twenty minutes, its quick one in 9 to 10 in one). A leg's flags
-  reach its suite jobs in every tier it runs in, a tier's its suite jobs of that tier; only
-  suite jobs take them (not the source checks, snippets, compiles, links, hardened runs, the
-  fuzz job or the package's own jobs). Another key is refused, so is an option a leg and a
-  tier it runs in both give, and the flags are checked as `build_args`' are. A suite job given
-  them is a record of its own, its arguments being in its key.
+  where a smaller one proves what the leg is for (relic's riscv64 suite under QEMU ran its whole
+  suite out of two jobs' twenty minutes, its quick one in 9 to 10 in one). A leg's flags reach
+  its suite jobs in every tier it runs in, a tier's its suite jobs of that tier; only suite jobs
+  take them. A suite's name, as `within` takes it (`{"test (ubuntu-latest, ReleaseSafe)":
+  ["-Dlarge-objects=true"]}`), gives its flags to that suite in every tier it runs in, to its
+  compile and its replay alike, in place of a tier's or a leg's value of the same option: a test
+  too heavy for every suite runs in one, and compiles it once. A name the plan has no suite for
+  is refused, with the names it has. None of these reach another job (not the source checks,
+  snippets, compiles, links, hardened runs, the fuzz job or the package's own jobs). Another key
+  is refused, so is an option a leg and a tier it runs in both give, and the flags are checked as
+  `build_args`' are. A suite job given them is a record of its own, its arguments being in its
+  key.
 - `nightly_suites`: the hosts, `macos` or `windows`, whose ci suite runs in the nightly tier
   instead, as `["windows"]`: for a suite that cannot finish in a ci job's 10 minutes from cold
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a

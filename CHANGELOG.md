@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Pins gantry 0.5.3 and bay 0.4.2. preflight reads Zig and the configured build through gantry's one module, `gantry`, and imports `gantry.zig` nowhere.
+- Pins gantry 0.5.3 and bay 0.4.3. preflight reads Zig and the configured build through gantry's one module, `gantry`, and imports `gantry.zig` nowhere.
 - `generate`, and `bay tidy` through it, reads the hashes of a preflight release's toolchains from the release's `toolchains.json`. It downloaded each toolchain the package's jobs take to compute them, minutes a package at every new tag. A release without the file is refused by name: v0.24.0 has none, so a package moves from an older preflight to v0.24.1 or newer.
 - preflight's release run alone offers the toolchains its release carries, and names their hashes in `toolchains.json`. Its nightly offered some too, and v0.23.4's came from both runs.
 - The public surface lists what it passed over: the fields and members of a private type a public function takes or returns or a public constant has, as `private.<name>` (a new required field is a break where a caller writes the type, as an argument); a private type only a public type's field names stays unlisted, as the type's own state; one that no caller meets any more is no removed line of its own, as the declaration that took or returned it is one; the value of a constant with a type or computed (`1 << 20`, `limits.max`), and the number of an `enum(u8)`'s tag, each needing an entry when it changes; the members each prong of a `switch` between files names; and the order of an extern or a packed struct's fields, a break when it changes.

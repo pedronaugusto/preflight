@@ -1,4 +1,4 @@
-//! `<name> <commit> <into> [--api BASE] [--keep]`: the toolchain job takes the toolchain preflight's own
+//! `<name> <commit> <into> [--api BASE] [--keep] [--limit SECONDS]`: the toolchain job takes the toolchain preflight's own
 //! run built for the pinned commit and runner, kept ninety days as the artifact `name`; with
 //! `--keep`, what is published to join a toolchain already in `into` (the Maker preflight's run
 //! compiled on the runner's own kind, `zig-maker-<commit>-<runner>`), which a miss leaves as it was. It asks
@@ -7,16 +7,22 @@
 //! and unpacks the toolchain's tar it holds (`carry.zig`) into `into`, each program
 //! executable. What it takes is made beside `into` and moved there once whole, so a try that
 //! stops on the way leaves nothing of itself in what the job keeps and packs. It writes `found=true` to the step's outputs (GITHUB_OUTPUT) when it took one,
-//! else `found=false`: none published, or none readable, which the job then builds. Std
+//! else `found=false`: none published, or none readable, which the job then builds. Zig's client
+//! bounds no connection and no read, so each answer has a bound here (`answer_limit`): a server
+//! that takes the connection and stops costs that, and not the job. Std
 //! alone: run with `zig run` before any of preflight's programs exists.
 const std = @import("std");
 const carry = @import("carry.zig");
 
-const usage = "published-fetch: usage: <name> <commit> <into> [--api BASE] [--keep]";
+const usage = "published-fetch: usage: <name> <commit> <into> [--api BASE] [--keep] [--limit SECONDS]";
 const repository = "pedronaugusto/preflight";
 /// The archive an artifact of preflight's run holds: the toolchain's, or a Maker's laid out under
 /// the runner's directory as the toolchain is.
 pub const archive = "toolchain.tar";
+/// The longest an answer may take, its connection and its whole body (`--limit`'s, else). A
+/// toolchain is some tens of megabytes, seconds of a hosted runner's network; what a slower one
+/// brings is no quicker than what a miss costs, a build of it, or a job's own Maker.
+const answer_limit: std.Io.Duration = .fromSeconds(60);
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
@@ -28,6 +34,7 @@ pub fn main(init: std.process.Init) !void {
     const into = args[3];
     var api: []const u8 = "https://api.github.com";
     var keep = false;
+    var limit = answer_limit;
     var index: usize = 4;
     while (index < args.len) : (index += 1) {
         if (std.mem.eql(u8, args[index], "--keep")) {
@@ -35,12 +42,15 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[index], "--api") and index + 1 < args.len) {
             index += 1;
             api = args[index];
+        } else if (std.mem.eql(u8, args[index], "--limit") and index + 1 < args.len) {
+            index += 1;
+            limit = .fromSeconds(std.fmt.parseInt(u31, args[index], 10) catch fail("{s}\n", .{usage}));
         } else fail("{s}\n", .{usage});
     }
     const output = init.environ_map.get("GITHUB_OUTPUT") orelse fail("published-fetch: the step has no GITHUB_OUTPUT\n", .{});
     const token = init.environ_map.get("GH_TOKEN") orelse fail("published-fetch: GH_TOKEN names no token\n", .{});
     const otherwise = if (keep) "; the jobs compile their own" else "; building it";
-    const found = take(io, a, api, token, name, commit, into, otherwise) catch |err| blk: {
+    const found = take(io, a, .{ .base = api, .token = token, .limit = limit }, name, commit, into, otherwise) catch |err| blk: {
         std.debug.print("published-fetch: {s} could not be taken ({t}){s}\n", .{ name, err, otherwise });
         break :blk false;
     };
@@ -64,14 +74,22 @@ const Artifact = struct {
     }
 };
 
+/// GitHub's API as this run asks it.
+const Api = struct {
+    base: []const u8,
+    token: []const u8,
+    /// The longest one answer may take.
+    limit: std.Io.Duration,
+};
+
 /// Whether the newest unexpired artifact `name` of preflight's own run at `commit` was taken into
 /// `into`.
-fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, name: []const u8, commit: []const u8, into: []const u8, otherwise: []const u8) !bool {
+fn take(io: std.Io, a: std.mem.Allocator, api: Api, name: []const u8, commit: []const u8, into: []const u8, otherwise: []const u8) !bool {
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
-    const authorization = try a.print("Bearer {s}", .{token});
-    const listing_url = try a.print("{s}/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ api, repository, name });
-    const body = try get(&client, a, listing_url, authorization);
+    const authorization = try a.print("Bearer {s}", .{api.token});
+    const listing_url = try a.print("{s}/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ api.base, repository, name });
+    const body = try get(&client, a, listing_url, authorization, api.limit);
     const listing = try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true });
     const id = for (listing.artifacts) |artifact| {
         if (!artifact.expired and artifact.own(commit)) break artifact.id;
@@ -79,7 +97,7 @@ fn take(io: std.Io, a: std.mem.Allocator, api: []const u8, token: []const u8, na
         std.debug.print("published-fetch: no published {s}{s}\n", .{ name, otherwise });
         return false;
     };
-    const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api, repository, id }), authorization);
+    const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id }), authorization, api.limit);
     const cwd = std.Io.Dir.cwd();
     // Beside `into`, on its file system: what is in it moves there, and the rest goes.
     const partial = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(into) orelse ".", try a.print("{s}.partial", .{std.Io.Dir.path.basename(into)}) });
@@ -161,11 +179,30 @@ fn join(io: std.Io, a: std.mem.Allocator, whole: []const u8, into: []const u8) !
     }
 }
 
+/// What `read` makes of `url`, or `error.Timeout` where it is not whole within `limit`.
+fn get(client: *std.http.Client, a: std.mem.Allocator, url: []const u8, authorization: []const u8, limit: std.Io.Duration) anyerror![]const u8 {
+    const Raced = union(enum) { read: anyerror![]const u8, late: std.Io.Cancelable!void };
+    var results: [2]Raced = undefined;
+    var race: std.Io.Select(Raced) = .init(client.io, &results);
+    defer race.cancelDiscard();
+    race.concurrent(.late, std.Io.sleep, .{ client.io, limit, .awake }) catch |err| switch (err) {
+        // A run with no unit of concurrency to spare reads unwatched.
+        error.ConcurrencyUnavailable => return read(client, a, url, authorization),
+    };
+    race.concurrent(.read, read, .{ client, a, url, authorization }) catch |err| switch (err) {
+        error.ConcurrencyUnavailable => return read(client, a, url, authorization),
+    };
+    return switch (try race.await()) {
+        .read => |body| body,
+        .late => error.Timeout,
+    };
+}
+
 /// The body of a GET of `url`, the token sent to GitHub's API alone. An artifact's zip is a
 /// redirect to its storage, another host, followed here with no token: std's own redirect
 /// keeps `headers.authorization` on every host, and Zig 0.17.0 writes no `privileged_headers`
 /// at all (`Request.sendHead`).
-fn get(client: *std.http.Client, a: std.mem.Allocator, url: []const u8, authorization: []const u8) ![]const u8 {
+fn read(client: *std.http.Client, a: std.mem.Allocator, url: []const u8, authorization: []const u8) anyerror![]const u8 {
     return switch (try send(client, a, try std.Uri.parse(url), authorization)) {
         .body => |body| body,
         .moved => |storage| switch (try send(client, a, storage, null)) {

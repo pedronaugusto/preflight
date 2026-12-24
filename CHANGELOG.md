@@ -75,6 +75,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A test binary run by hand names a test that failed by a leak or by an error it logged. It counted the test and named none.
 - On macOS, the line of a run that has printed nothing for a while names the commands its processes were started with, however large their environment. From 16 KiB of the two together it showed the environment's end, its values among it.
 - On a Linux host that lists other users' processes and refuses to have them read (`/proc` mounted `hidepid=1`, a security policy), a test's CPU time is read without them. Each test was ended by the watchdog, its processes' time unread.
+- A hosted run's toolchain job builds the toolchain, or leaves each job its own Maker, where GitHub stops sending the published one: each answer is given up after 60 s. A connection that stalled held the job until its own limit.
 
 ## [0.24.0] - 2026-12-24
 

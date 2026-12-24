@@ -79,9 +79,10 @@ test "the toolchain travels as one tar: each program executable where a job unpa
 
 /// The fake Actions API, test code: one connection per answer, in order; each request's line
 /// and whether it carried the token kept for the test to read. It answers JSON in gzip where the
-/// request takes it, as GitHub's does.
+/// request takes it, as GitHub's does. One with bytes `unsent` states them after its body and
+/// holds the connection until the client leaves it.
 pub const Fake = struct {
-    pub const Answer = struct { status: []const u8, body: []const u8, location: []const u8 = "", content_type: []const u8 = "" };
+    pub const Answer = struct { status: []const u8, body: []const u8, location: []const u8 = "", content_type: []const u8 = "", unsent: usize = 0 };
 
     pub fn serve(server: *std.Io.net.Server, answers: []const Answer, seen: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {
         const io = std.testing.io;
@@ -104,13 +105,20 @@ pub const Fake = struct {
             var writer = stream.writer(io, &out);
             gzip = gzip and std.mem.startsWith(u8, answer.body, "{");
             const body = if (gzip) try gzipped(gpa, answer.body) else answer.body;
-            try writer.interface.print("HTTP/1.1 {s}\r\ncontent-length: {d}\r\nconnection: close\r\n", .{ answer.status, body.len });
+            try writer.interface.print("HTTP/1.1 {s}\r\ncontent-length: {d}\r\nconnection: close\r\n", .{ answer.status, body.len + answer.unsent });
             if (gzip) try writer.interface.writeAll("content-encoding: gzip\r\n");
             if (answer.content_type.len > 0) try writer.interface.print("content-type: {s}\r\n", .{answer.content_type});
             if (answer.location.len > 0) try writer.interface.print("location: {s}\r\n", .{answer.location});
             try writer.interface.print("\r\n{s}", .{body});
             try writer.interface.flush();
-            try stream.shutdown(io, .send);
+            if (answer.unsent == 0) {
+                try stream.shutdown(io, .send);
+                continue;
+            }
+            // A client that leaves mid-body may reset the connection: either way it left.
+            if (reader.interface.discardRemaining()) |_| {} else |err| switch (err) {
+                error.ReadFailed => {},
+            }
         }
     }
 
@@ -295,6 +303,27 @@ test "a published Maker that cannot be taken whole leaves the toolchain exactly 
         try std.testing.expectEqualStrings("checks", try seam.file(io, tmp.dir, ".preflight-bin/" ++ runner ++ "/preflight", a, .record));
         try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".preflight-bin.partial", .{}));
     }
+}
+
+test "a published toolchain whose download stops moving is given up at its bound, and the job builds its own" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // The zip's first bytes arrive, the rest of what the answer states never does.
+    const ran, const output, const seen = try Fake.takeNamed(a, root, &.{
+        .{ .status = "200 OK", .body = "{\"total_count\":1,\"artifacts\":[{\"id\":9,\"expired\":false,\"workflow_run\":{\"id\":1,\"repository_id\":3,\"head_repository_id\":3,\"head_sha\":\"abc\"}}]}" },
+        .{ .status = "302 Found", .body = "", .location = "/blob/9" },
+        .{ .status = "200 OK", .body = "PK", .unsent = 1024 },
+    }, "toolchain-abc-linux", &.{ "--limit", "3" });
+    errdefer std.debug.print("{s}", .{ran.stderr});
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+    try std.testing.expectEqualStrings("found=false\n", output);
+    try std.testing.expectEqualStrings("published-fetch: toolchain-abc-linux could not be taken (Timeout); building it\n", ran.stderr);
+    try std.testing.expectEqual(@as(usize, 3), seen.len);
 }
 
 /// `tar` in a zip, as GitHub serves the artifact that holds it.

@@ -45,10 +45,10 @@ const max_depth = 32;
 pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) ![]const []const u8 {
     var surface: Reading = try .init(a, gpa, io, modules, reader, builds);
     defer surface.deinit();
-    return surface.lines(null);
+    return (try surface.written(null)).lines;
 }
 
-/// A surface read and not yet written: two of them are written for each other (`lines`), so
+/// A surface read and not yet written: two of them are written for each other (`written`), so
 /// that a comparison of the two sees what changed and not what a declaration came to be called.
 pub const Reading = struct {
     a: std.mem.Allocator,
@@ -111,7 +111,7 @@ pub const Reading = struct {
     /// `other` has as well, and where it has none, by where the source declares it if `other`
     /// has a container declared there: a shorter alias added or taken away, or a private type
     /// made public, changes no line of a declaration that names the type.
-    pub fn lines(surface: *const Reading, other: ?*const Reading) ![]const []const u8 {
+    fn written(surface: *const Reading, other: ?*const Reading) !Written {
         const a = surface.a;
         var shared: std.StringHashMapUnmanaged(void) = .empty;
         if (other) |against| {
@@ -135,17 +135,38 @@ pub const Reading = struct {
         // what those it names in turn hold; what a caller reads of one it is given. One met both
         // ways is listed as written, which holds the other's lines.
         var listed: std.AutoHashMapUnmanaged(Place, Walk.Met) = .empty;
+        var private: Written.Private = .empty;
         while (walk.private.pop()) |each| {
             const known = try listed.getOrPutValue(a, each.place, .not);
             if (@backingInt(known.value_ptr.*) >= @backingInt(each.met)) continue;
             known.value_ptr.* = each.met;
             walk.listing = each.met;
-            try walk.container(try a.print("private.{s}", .{each.name}), each.place.file, each.place.node, 0);
+            const path = try a.print("private.{s}", .{each.name});
+            const met = try private.getOrPutValue(a, path, each.met);
+            if (@backingInt(met.value_ptr.*) < @backingInt(each.met)) met.value_ptr.* = each.met;
+            try walk.container(path, each.place.file, each.place.node, 0);
         }
         std.mem.sort([]const u8, walk.lines.items, {}, lessThan);
         var unique: std.ArrayList([]const u8) = .empty;
         for (walk.lines.items) |line| if (unique.items.len == 0 or !std.mem.eql(u8, unique.items[unique.items.len - 1], line)) try unique.append(a, line);
-        return unique.items;
+        return .{ .lines = unique.items, .private = private };
+    }
+};
+
+/// A surface's lines, and the private types among them.
+const Written = struct {
+    lines: []const []const u8,
+    private: Private,
+
+    /// How a caller meets each private type listed, by its path (`private.Options`): one that
+    /// lost its every field has no line and is here still.
+    const Private = std.StringHashMapUnmanaged(Walk.Met);
+
+    /// The private type listed whose line `line` is; null for a public declaration's.
+    fn owner(surface: *const Written, line: []const u8) ?[]const u8 {
+        var path = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len];
+        while (!surface.private.contains(path)) path = path[0 .. std.mem.findScalarLast(u8, path, '.') orelse return null];
+        return path;
     }
 };
 
@@ -431,11 +452,23 @@ fn stringLiteral(a: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !
     };
 }
 
-/// What changed from the surface `before` to `after`, each written for the other.
+/// What changed from the surface `before` to `after`, each written for the other. A private type
+/// that no caller meets any more has no line among the removed: a caller met it through a
+/// declaration, whose own line is there and says what broke, and has no name for the type. One
+/// a caller is still given and no longer writes is asked for no field, so what it required is
+/// not there either.
 pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading) !Change {
-    const then = try before.lines(after);
-    const now = try after.lines(before);
-    return .{ .removed = try removed(a, then, now), .added = try added(a, then, now) };
+    const then = try before.written(after);
+    const now = try after.written(before);
+    var met: std.ArrayList([]const u8) = .empty;
+    for (then.lines) |line| {
+        if (then.owner(line)) |path| {
+            const still = now.private.get(path) orelse continue;
+            if (still != .written and split(line, " requires: ") != null) continue;
+        }
+        try met.append(a, line);
+    }
+    return .{ .removed = try removed(a, met.items, now.lines), .added = try added(a, then.lines, now.lines) };
 }
 
 /// A comparison's outcome.
@@ -1620,7 +1653,28 @@ test "a shorter alias added or taken away, and a private type made public, chang
     for (published.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.Hidden"));
     // The name kept over another type is a change still, its old type private or public.
     const swapped = try compared(a, plain, nested ++ "const Hidden = Other;\npub const Other = struct { b: u8 };\n");
-    try std.testing.expectEqualStrings("pkg.hold fn ( Hidden ) void\nprivate.Hidden requires: a\nprivate.Hidden.a field: u8", try std.mem.join(a, "\n", swapped.removed));
+    try std.testing.expectEqualStrings("pkg.hold fn ( Hidden ) void", try std.mem.join(a, "\n", swapped.removed));
+}
+
+test "a private type no caller meets any more is no removed line of its own, and one that lost its fields is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // shakedown 0.9.0 took away the functions that took a type no caller could name, and its CHANGELOG names them.
+    const types = "const Unit = struct { sector: ?u64, record: usize, at: At };\nconst At = struct { n: u8 };\n";
+    const run = "pub fn run() void {}\n";
+    const before = run ++ types ++ "pub fn read(unit: Unit) void { _ = unit; }\n";
+    const gone = try compared(a, before, run ++ types);
+    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void", try std.mem.join(a, "\n", gone.removed));
+    // Still given to a caller by another function, it is asked for no field, and those read are kept.
+    const next = "pub fn next() Unit { return undefined; }\n";
+    const given = try compared(a, before ++ next, run ++ types ++ next);
+    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void", try std.mem.join(a, "\n", given.removed));
+    const less = try compared(a, before ++ next, run ++ "const Unit = struct { sector: ?u64 };\n" ++ next);
+    try std.testing.expectEqualStrings("pkg.read fn ( Unit ) void\nprivate.Unit.at field: At\nprivate.Unit.record field: usize", try std.mem.join(a, "\n", less.removed));
+    // A result that lost its every field has no line left, and who read one breaks.
+    const empty = try compared(a, run ++ types ++ next, run ++ "const Unit = struct {};\n" ++ next);
+    try std.testing.expectEqualStrings("private.Unit.at field: At\nprivate.Unit.record field: usize\nprivate.Unit.sector field: ? u64", try std.mem.join(a, "\n", empty.removed));
 }
 
 test "a private type a public signature names is listed by its fields, so a new required one is a break and a default is not" {

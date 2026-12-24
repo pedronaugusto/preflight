@@ -11,6 +11,7 @@
 const std = @import("std");
 const src = @import("source.zig");
 const command = @import("command.zig");
+const seam = @import("input.zig");
 const transfer = @import("transfer.zig");
 const held = @import("../held/toolchain.zig");
 const tries = @import("../held/tries.zig");
@@ -158,10 +159,10 @@ fn released(c: *src.Context, releases: []const u8, tag: []const u8) !src.Value {
     var waits: tries.Tries = .init(c.io, &command.backoff, try command.refusalsWithin(c.*));
     const got: transfer.Body = if (std.mem.find(u8, at, "://") != null)
         try transfer.fetchBody(c, "generate", at, hashes_most, &waits)
-    else if (std.Io.Dir.cwd().readFileAlloc(c.io, at, c.a, .limited(hashes_most))) |text|
+    else if (seam.file(c.io, std.Io.Dir.cwd(), at, c.a, .record)) |text|
         .{ .body = text }
     else |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+        error.OutOfMemory, error.Canceled => return err,
         error.FileNotFound => .missing,
         else => .{ .failed = @errorName(err) },
     };

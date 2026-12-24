@@ -91,16 +91,20 @@ pub fn read(output: []const u8) Failure {
         var rest = output;
         while (std.mem.find(u8, rest, words)) |at| {
             rest = rest[at + words.len ..];
-            const status = std.fmt.parseInt(u10, rest[0..@min(rest.len, 3)], 10) catch continue;
-            if (refuses(status)) return .{ .refused = null };
+            if (statusRefuses(rest)) return .{ .refused = null };
         }
     }
     return .other;
 }
 
+/// Whether `text` starts with a status that says to come back later (`refuses`).
+fn statusRefuses(text: []const u8) bool {
+    return refuses(std.fmt.parseInt(u10, text[0..@min(text.len, 3)], 10) catch return false);
+}
+
 /// Whether an HTTP status says to come back later: too many requests, or the server's own failure.
 pub fn refuses(status: u10) bool {
-    return status == 429 or status >= 500 and status < 600;
+    return status == 429 or (status >= 500 and status < 600);
 }
 
 /// What a `Retry-After` header asks for, given in seconds; null for a date, which the waits here

@@ -9,8 +9,8 @@
 //! field, and an exhaustive enum's tags and a tagged union's fields as one set,
 //! which every exhaustive switch names. A type is written as what it names: a container by the
 //! public path it is listed under, one with none by its name, its members listed under
-//! `private.<name>`, an alias by what it comes to, a function's parameter by its
-//! place (`#1`, `Walk.parameter`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
+//! `private.<name>` where a caller meets it (`Walk.Met`), an alias by what it comes to, a
+//! function's parameter by its place (`#1`, `Walk.parameter`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
 //! changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
 //!
@@ -20,8 +20,10 @@
 //! lint reads it (`assembly.ModuleMap`), so the declaration is listed with its shape.
 //!
 //! What the lines cannot see: the body of a function that returns a type, an inferred error
-//! set (`!T`), which only the compiler's analysis knows, and the members of what another
-//! package's module declares (`@import("std")` is a line, not std's surface).
+//! set (`!T`), which only the compiler's analysis knows, the members of what another
+//! package's module declares (`@import("std")` is a line, not std's surface), and those of a
+//! private type that only a public type's field names: a compressor's state is one, which no
+//! caller writes, and the source does not say which field is an option's.
 const std = @import("std");
 const glint = @import("glint");
 const assembly = @import("glint/assembly.zig");
@@ -130,10 +132,14 @@ pub const Reading = struct {
         var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = &names, .public = &surface.paths };
         for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
         // What a caller writes for a private type a signature names (`open(.{ .path = p })`), and
-        // what those it names in turn hold.
-        var listed: std.AutoHashMapUnmanaged(Place, void) = .empty;
+        // what those it names in turn hold; what a caller reads of one it is given. One met both
+        // ways is listed as written, which holds the other's lines.
+        var listed: std.AutoHashMapUnmanaged(Place, Walk.Met) = .empty;
         while (walk.private.pop()) |each| {
-            if ((try listed.getOrPut(a, each.place)).found_existing) continue;
+            const known = try listed.getOrPutValue(a, each.place, .not);
+            if (@backingInt(known.value_ptr.*) >= @backingInt(each.met)) continue;
+            known.value_ptr.* = each.met;
+            walk.listing = each.met;
             try walk.container(try a.print("private.{s}", .{each.name}), each.place.file, each.place.node, 0);
         }
         std.mem.sort([]const u8, walk.lines.items, {}, lessThan);
@@ -639,9 +645,29 @@ const Walk = struct {
     /// The public paths of each container, where the walk collects the others a signature names.
     public: ?*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// The containers a signature names by no public path, each by the name written there.
-    private: std.ArrayList(struct { place: Place, name: []const u8 }) = .empty,
+    private: std.ArrayList(struct { place: Place, name: []const u8, met: Met }) = .empty,
+    /// How a caller meets the types being written, and so which private ones are kept (`private`).
+    met: Met = .not,
+    /// How a caller meets the private container being listed; null while the public ones are.
+    listing: ?Met = null,
+    /// How a caller meets each part of the signature being written.
+    parts: []const Part = &.{},
     /// Each file's identifiers and field accesses by their last token (`chainNode`).
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
+
+    /// How a caller meets a type.
+    const Met = enum(u2) {
+        /// By no value it surely has: a public type's field is as often the type's own state.
+        not,
+        /// It is given one, a function's result or a public constant, and reads it.
+        read,
+        /// It writes one, a function's argument (`open(.{ .path = p })`): every field without a
+        /// default is asked of it, and what the fields' own types ask in turn.
+        written,
+    };
+
+    /// The tokens of one type of a signature, and how a caller meets it.
+    const Part = struct { first: Ast.TokenIndex, last: Ast.TokenIndex, met: Met };
 
     fn handle(w: *Walk, file: glint.Project.FileId) glint.Project.Handle {
         return w.project.handle(file);
@@ -716,7 +742,7 @@ const Walk = struct {
             }
             // A union's `a,` is a field of type void; a tuple's field is its type alone.
             const bare = field.ast.tuple_like and !positional;
-            const type_text = if (bare) "void" else if (field.ast.type_expr.unwrap()) |expr| try w.tokens(file, t, expr) else "void";
+            const type_text = if (bare) "void" else if (field.ast.type_expr.unwrap()) |expr| try w.typeText(file, t, expr, if (w.listing == .written) .written else .not) else "void";
             try w.add("{s}.{s} field: {s}", .{ prefix, name, type_text });
             // The order of its fields is the layout an extern or a packed struct is written for.
             if (placed) try w.add("{s}.{s} place: {d}", .{ prefix, name, fields });
@@ -729,14 +755,15 @@ const Walk = struct {
                     var buffer: [1]Ast.Node.Index = undefined;
                     const proto = t.fullFnProto(&buffer, declaration.node) orelse continue;
                     const name = t.tokenSlice(proto.name_token.?);
-                    try w.add("{s}.{s} {s}", .{ prefix, name, try w.signature(file, t, proto) });
+                    try w.add("{s}.{s} {s}", .{ prefix, name, try w.signature(.{ .file = file, .node = node }, t, proto) });
                     try w.made(try w.a.print("{s}.{s}()", .{ prefix, name }), file, declaration.node, depth);
                 },
                 .variable => if (declaration.public) try w.variable(prefix, file, declaration.node, depth),
                 else => {},
             }
         }
-        if (!is_enum and ((node == .root and fields != 0) or (node != .root and isStruct(t, node)))) {
+        // A private struct a caller is only given is one it writes no literal of.
+        if (w.listing != .read and !is_enum and ((node == .root and fields != 0) or (node != .root and isStruct(t, node)))) {
             std.mem.sort([]const u8, required.items, {}, lessThan);
             try w.add("{s} requires: {s}", .{ prefix, try std.mem.join(w.a, ", ", required.items) });
         }
@@ -782,13 +809,22 @@ const Walk = struct {
         const name = t.tokenSlice(decl.ast.mut_token + 1);
         const path = try w.a.print("{s}.{s}", .{ prefix, name });
         const mutability = t.tokenSlice(decl.ast.mut_token);
-        if (decl.ast.type_node.unwrap()) |type_node| try w.add("{s} {s}: {s}", .{ path, mutability, try w.tokens(file, t, type_node) });
+        if (decl.ast.type_node.unwrap()) |type_node| try w.add("{s} {s}: {s}", .{ path, mutability, try w.typeText(file, t, type_node, .read) });
         const init = decl.ast.init_node.unwrap() orelse return;
         if (w.isValue(file, init, depth)) {
             if (decl.ast.type_node == .none) try w.add("{s} {s}", .{ path, mutability });
             // What a consumer computes with: a value changed needs an entry, though no build breaks.
             if (std.mem.eql(u8, mutability, "const")) try w.add("{s} value = {s}", .{ path, try w.tokens(file, t, init) });
             return;
+        }
+        // A function given another name is the function: `pub const open = impl.open;`.
+        if (w.function(file, init, depth)) |given| {
+            const target = try w.tree(given.inside.file);
+            var buffer: [1]Ast.Node.Index = undefined;
+            if (target.fullFnProto(&buffer, given.node)) |proto| {
+                try w.add("{s} {s}", .{ path, try w.signature(given.inside, target, proto) });
+                return w.made(try w.a.print("{s}()", .{path}), given.inside.file, given.node, depth + 1);
+            }
         }
         const described = try w.describe(path, file, init, depth + 1);
         if (decl.ast.type_node == .none) try w.add("{s} {s} {s}", .{ path, mutability, described });
@@ -874,29 +910,57 @@ const Walk = struct {
                 const target = w.project.imported(file, spelling) orelse return here;
                 return .{ .container = .{ .file = target, .node = .root } };
             },
+            .identifier, .field_access => {
+                const found = w.binding(file, node, depth) orelse return here;
+                return w.declared(found.file, found.index, depth) orelse here;
+            },
+            else => return here,
+        }
+    }
+
+    /// The declaration that a name or a member of `file` binds, `a` or `a.b.C`; null where the
+    /// project shows none.
+    fn binding(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { file: glint.Project.FileId, index: glint.Declaration.Id, inside: ?Place } {
+        const t = w.tree(file) catch return null;
+        switch (t.nodeTag(node)) {
             .identifier => {
                 const name = t.tokenSlice(t.nodeMainToken(node));
-                const scopes = w.project.scopes(w.handle(file)) catch return here;
+                const scopes = w.project.scopes(w.handle(file)) catch return null;
                 var scope = w.scopeAt(file, t.nodeMainToken(node));
                 while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
                     const index = scopes[@backingInt(s)].names.get(name) orelse continue;
-                    return w.declared(file, index, depth) orelse here;
+                    const inside: ?Place = if (s == scopes[0].id) .{ .file = file, .node = .root } else if (scopes[@backingInt(s)].kind == .container) .{ .file = file, .node = scopes[@backingInt(s)].node } else null;
+                    return .{ .file = file, .index = index, .inside = inside };
                 }
-                return here;
+                return null;
             },
             .field_access => {
                 const left, const member = t.nodeData(node).node_and_token;
                 const outer = switch (w.resolve(file, left, depth + 1)) {
                     .container => |place| place,
-                    .expression => return here,
+                    .expression => return null,
                 };
-                const scope = (w.scopeOf(outer.file, outer.node) catch return here) orelse return here;
-                const scopes = w.project.scopes(w.handle(outer.file)) catch return here;
-                const index = scopes[@backingInt(scope)].names.get(t.tokenSlice(member)) orelse return here;
-                return w.declared(outer.file, index, depth) orelse here;
+                const scope = (w.scopeOf(outer.file, outer.node) catch return null) orelse return null;
+                const scopes = w.project.scopes(w.handle(outer.file)) catch return null;
+                const index = scopes[@backingInt(scope)].names.get(t.tokenSlice(member)) orelse return null;
+                return .{ .file = outer.file, .index = index, .inside = outer };
             },
-            else => return here,
+            else => return null,
         }
+    }
+
+    /// The function that `node` of `file` comes to through the names it is spelled with, and the
+    /// container that declares it; null where it comes to none the project shows.
+    fn function(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { inside: Place, node: Ast.Node.Index } {
+        const last = switch (w.resolve(file, node, depth)) {
+            .container => return null,
+            .expression => |place| place,
+        };
+        const found = w.binding(last.file, last.node, depth) orelse return null;
+        const declarations = w.project.declarations(w.handle(found.file)) catch return null;
+        const declaration = declarations[@backingInt(found.index)];
+        if (declaration.kind != .function) return null;
+        return .{ .inside = found.inside orelse return null, .node = declaration.node };
     }
 
     /// What the constant a name binds comes to; null for any other declaration.
@@ -926,6 +990,14 @@ const Walk = struct {
         return w.span(file, t, t.firstToken(node), t.lastToken(node), &.{}, 0);
     }
 
+    /// `tokens` of the type at `node`, which a caller meets as `met` says.
+    fn typeText(w: *Walk, file: glint.Project.FileId, t: *const Ast, node: Ast.Node.Index, met: Met) ![]const u8 {
+        const outer = w.met;
+        defer w.met = outer;
+        w.met = met;
+        return w.tokens(file, t, node);
+    }
+
     /// The tokens from `first` to `last` of `file`, one space apart, doc comments and `skipped`
     /// left out. Once the walk knows `names`, a name a declaration binds is written as what it
     /// comes to (`canonical`), so respelling a type through an alias changes no line, and
@@ -941,6 +1013,9 @@ const Walk = struct {
                 .r_paren, .r_brace, .r_bracket => true,
                 else => false,
             }) continue;
+            if (depth == 0) for (w.parts) |part| if (part.first <= token and token <= part.last) {
+                w.met = part.met;
+            };
             if (out.written().len != 0) try out.writer.writeByte(' ');
             if (try w.errorSet(t, token)) |set| {
                 try out.writer.writeAll(set.text);
@@ -1000,13 +1075,14 @@ const Walk = struct {
         }
     }
 
-    /// Keeps the container at `place`, which a signature names `written`, where that is no public
-    /// path of it: by its name alone, wherever it is declared (`src/a.zig:Map.Entry` is `Map.Entry`).
+    /// Keeps the container at `place`, which a type a caller meets names `written`, where that is
+    /// no public path of it: by its name alone, wherever it is declared (`src/a.zig:Map.Entry` is `Map.Entry`).
     fn keepPrivate(w: *Walk, place: Place, written: []const u8) !void {
         const public = w.public orelse return;
+        if (w.met == .not) return;
         if (public.get(place)) |paths| for (paths.items) |path| if (std.mem.eql(u8, path, written)) return;
         const from = if (std.mem.findScalarLast(u8, written, ':')) |colon| written[colon + 1 ..] else if (std.mem.endsWith(u8, written, ".zig")) std.Io.Dir.path.stem(written) else written;
-        try w.private.append(w.a, .{ .place = place, .name = try std.mem.replaceOwned(u8, w.a, from, " ", "") });
+        try w.private.append(w.a, .{ .place = place, .name = try std.mem.replaceOwned(u8, w.a, from, " ", ""), .met = w.met });
     }
 
     /// The function's parameter that `token` of `file` names, by its place: `#1` the first of the
@@ -1054,6 +1130,20 @@ const Walk = struct {
                 const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
                 index[t.lastToken(node)] = node.toOptional();
             }
+            // An enum's tag and a union's bare field are parsed as a type, and name nothing:
+            // `enum { fast, cover }` is not the `cover` the file imports.
+            for (0..t.nodes.len) |n| {
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+                var buffer: [2]Ast.Node.Index = undefined;
+                const holder = t.fullContainerDecl(&buffer, node) orelse continue;
+                if (!isEnum(t, node) and !isUnion(t, node)) continue;
+                for (holder.ast.members) |member| {
+                    const field = t.fullContainerField(member) orelse continue;
+                    if (field.ast.tuple_like) if (field.ast.type_expr.unwrap()) |tag| {
+                        index[t.lastToken(tag)] = .none;
+                    };
+                }
+            }
             try w.chains.put(w.a, file, index);
             break :made index;
         };
@@ -1072,18 +1162,52 @@ const Walk = struct {
         return null;
     }
 
-    /// `fn (types) return`: the prototype without its name and the names of its parameters.
-    fn signature(w: *Walk, file: glint.Project.FileId, t: *const Ast, proto: Ast.full.FnProto) ![]const u8 {
+    /// `fn (types) return`: the prototype without its name and the names of its parameters, of a
+    /// function declared in the container `inside`.
+    fn signature(w: *Walk, inside: Place, t: *const Ast, proto: Ast.full.FnProto) ![]const u8 {
+        const file = inside.file;
         var skipped: std.ArrayList(Ast.TokenIndex) = .empty;
+        var parts: std.ArrayList(Part) = .empty;
         if (proto.name_token) |token| try skipped.append(w.a, token);
         var it = proto.iterate(t);
-        while (it.next()) |param| if (param.name_token) |token| {
+        while (it.next()) |param| {
+            if (param.type_expr) |given| try parts.append(w.a, .{ .first = t.firstToken(given), .last = t.lastToken(given), .met = w.argument(inside, t, given) });
+            const token = param.name_token orelse continue;
             if (t.tokenTag(token + 1) == .colon) {
                 try skipped.append(w.a, token);
                 try skipped.append(w.a, token + 1);
             }
-        };
-        return w.span(file, t, proto.ast.fn_token, t.lastToken(proto.ast.return_type.unwrap() orelse return w.span(file, t, proto.ast.fn_token, proto.ast.fn_token, &.{}, 0)), skipped.items, 0);
+        }
+        const returned = proto.ast.return_type.unwrap() orelse return w.span(file, t, proto.ast.fn_token, proto.ast.fn_token, &.{}, 0);
+        try parts.append(w.a, .{ .first = t.firstToken(returned), .last = t.lastToken(returned), .met = .read });
+        const outer = w.met;
+        defer {
+            w.met = outer;
+            w.parts = &.{};
+        }
+        w.parts = parts.items;
+        return w.span(file, t, proto.ast.fn_token, t.lastToken(returned), skipped.items, 0);
+    }
+
+    /// How a caller meets the type `given` of a parameter of a function declared in `inside`. One
+    /// of the function's own container is a value the caller has already; so is what is passed by
+    /// a pointer to one, or to be written to. Any other it may write in the call.
+    fn argument(w: *Walk, inside: Place, t: *const Ast, given: Ast.Node.Index) Met {
+        var node = given;
+        var held = false;
+        while (true) {
+            if (t.fullPtrType(node)) |pointer| {
+                if (pointer.size == .one or pointer.const_token == null) held = true;
+                node = pointer.ast.child_type;
+            } else if (t.nodeTag(node) == .optional_type) {
+                node = t.nodeData(node).node;
+            } else break;
+        }
+        switch (w.resolve(inside.file, node, 0)) {
+            .container => |place| if (place.file == inside.file and place.node == inside.node) return .not,
+            .expression => {},
+        }
+        return if (held) .read else .written;
     }
 };
 
@@ -1514,6 +1638,64 @@ test "a private type a public signature names is listed by its fields, so a new 
     try std.testing.expectEqualStrings("private.Inner.n field: u8", try std.mem.join(a, "\n", inside.removed));
     // A private type no signature names is no part of the surface.
     for (try surfaceOf(a, &.{.{ "src/root.zig", "const Own = struct { a: u8 };\npub const x = 1;\n" }})) |line| try std.testing.expect(!std.mem.startsWith(u8, line, "private."));
+}
+
+test "a public type's own state is no part of the surface, a result is read by its fields, and what is both given and asked for is listed as asked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // warp 0.5.3 took a field out of what its brotli compressor's state holds: no caller names it.
+    const coder = "pub const Coder = struct {\n    state: State,\n    pub fn run(c: *Coder, other: Coder) void { _ = c; _ = other; }\n};\n";
+    const inner = try compared(a, coder ++ "const State = struct { hasher: Hasher };\nconst Hasher = struct { bits: u8 };\n", coder ++ "const State = struct { table: []u8 };\n");
+    try std.testing.expectEqual(0, inner.removed.len);
+    try std.testing.expectEqual(0, inner.added.len);
+    // A result: a field gone breaks who reads it, one more asks nothing of anybody, and what its
+    // own state is stays its own.
+    const stat = "pub fn stat() ?Stat { return null; }\n";
+    const before = stat ++ "const Stat = struct { size: u64, from: State };\nconst State = struct { a: u8 };\n";
+    const more = try compared(a, before, stat ++ "const Stat = struct { size: u64, from: State, blocks: u64 };\nconst State = struct { b: u8 };\n");
+    try std.testing.expectEqual(0, more.removed.len);
+    try std.testing.expectEqualStrings("private.Stat.blocks field: u64", try std.mem.join(a, "\n", more.added));
+    const less = try compared(a, before, stat ++ "const Stat = struct { from: State };\nconst State = struct { a: u8 };\n");
+    try std.testing.expectEqualStrings("private.Stat.size field: u64", try std.mem.join(a, "\n", less.removed));
+    // Both a result and an argument: the literal a caller writes of it is asked for a new field.
+    const both = "pub fn defaults() Options { return .{ .path = \"\" }; }\npub fn open(all: []const Options) void { _ = all; }\n";
+    const asked = try compared(a, both ++ "const Options = struct { path: []const u8 };\n", both ++ "const Options = struct { path: []const u8, mode: u8 };\n");
+    try std.testing.expectEqualStrings("private.Options requires: path", try std.mem.join(a, "\n", asked.removed));
+}
+
+test "a function a constant gives another name is listed as the function, by whatever private name it is reached" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // airlock's `pub const syncMapped = platform.syncMapped;`, whose parameters changed unseen.
+    const plain = "pub const open = impl.open;\npub const List = impl.List;\nconst impl = struct {\n";
+    const list_of = "pub fn List(comptime T: type) type { return struct { items: []T, pub fn len(l: @This()) usize { return l.items.len; } }; }\n};\n";
+    const before = plain ++ "pub fn open(a: u8) void { _ = a; }\n" ++ list_of;
+    const more = try compared(a, before, plain ++ "pub fn open(a: u8, b: u8) void { _ = a; _ = b; }\n" ++ list_of);
+    try std.testing.expectEqualStrings("pkg.open fn ( u8 ) void", try std.mem.join(a, "\n", more.removed));
+    try std.testing.expectEqualStrings("pkg.open fn ( u8 , u8 ) void", try std.mem.join(a, "\n", more.added));
+    const less = try compared(a, before, plain ++ "pub fn open(a: u8) void { _ = a; }\npub fn List(comptime T: type) type { return struct { items: []T }; }\n};\n");
+    try std.testing.expectEqualStrings("pkg.List().len fn ( pkg.List() ) usize", try std.mem.join(a, "\n", less.removed));
+    // The private name it is reached by is nothing a consumer sees, nor is where it is declared.
+    const renamed = try compared(a, before, "pub const open = other.open;\npub const List = other.List;\nconst other = struct {\npub fn open(a: u8) void { _ = a; }\n" ++ list_of);
+    try std.testing.expectEqual(0, renamed.removed.len);
+    try std.testing.expectEqual(0, renamed.added.len);
+    const in_place = try compared(a, "const Own = struct { pub fn open(a: u8) void { _ = a; } };\npub const open = Own.open;\n", "pub fn open(a: u8) void { _ = a; }\n");
+    try std.testing.expectEqual(0, in_place.removed.len);
+    try std.testing.expectEqual(0, in_place.added.len);
+}
+
+test "a tag of an enum or a bare field of a union written in a type names nothing, whatever the file imports by its name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // warp's `algorithm: enum { fast_cover, cover }` listed all of the cover.zig beside it.
+    const listed = try surfaceOf(a, &.{
+        .{ "src/root.zig", "const cover = @import(\"cover.zig\");\npub fn train(how: enum { fast, cover }, what: union(enum) { cover, all: u8 }) void { _ = how; _ = what; }\n" },
+        .{ "src/cover.zig", "pub const Model = struct { d: usize };\n" },
+    });
+    try std.testing.expectEqualStrings("pkg.train fn ( enum { fast , cover } , union ( enum ) { cover , all : u8 } ) void", try std.mem.join(a, "\n", listed));
 }
 
 test "a declaration reflowed over lines, an error set in another order and a computed constant's new value break nothing; the value needs an entry" {

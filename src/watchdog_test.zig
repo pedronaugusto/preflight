@@ -55,6 +55,10 @@ test "a job's deadline gives the run what is left of the job, and none once it h
     try std.testing.expectEqual(watchdog.Bound{ .limit = limit, .job = null }, watchdog.bound(io, limit, null));
     try std.testing.expectEqual(watchdog.Bound{ .limit = limit, .job = .fromSeconds(30) }, watchdog.bound(io, limit, 1_030));
     try std.testing.expectEqual(watchdog.Bound{ .limit = null, .job = .fromSeconds(0) }, watchdog.bound(io, null, 900));
+    // Only a job whose time has run out is out of it: not one with time left, nor a run in no job.
+    try std.testing.expect(watchdog.bound(io, null, 900).outOfTime());
+    try std.testing.expect(!watchdog.bound(io, null, 1_030).outOfTime());
+    try std.testing.expect(!watchdog.bound(io, limit, null).outOfTime());
 }
 
 /// A tree's CPU time, and its time waiting for a processor, as the test sets them, or a reading

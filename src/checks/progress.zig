@@ -129,6 +129,7 @@ pub const Running = struct {
         // Lines at once, twice, four times the first wait: each wait is as long as all before it.
         var wait = running.first;
         while (true) {
+            // glint-ignore: Z026 -- `stop` cancels the watch once the command has ended: there is no more to say
             running.c.io.sleep(wait.toIoDuration(), .awake) catch |err| switch (err) {
                 error.Canceled => return,
             };

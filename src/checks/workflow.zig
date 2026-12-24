@@ -461,7 +461,8 @@ pub fn write(c: src.Context, path: []const u8, text: []const u8) !void {
         part = next;
     }
     const file = dir.borrow().openFile(c.io, part, .{ .mode = .read_write, .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => try dir.borrow().createFile(c.io, part, .{ .exclusive = true }),
+        // To read too: Windows tells what a file is only to a handle that may.
+        error.FileNotFound => try dir.borrow().createFile(c.io, part, .{ .exclusive = true, .read = true }),
         else => return err,
     };
     defer file.close(c.io);

@@ -145,7 +145,7 @@ pub fn hostRefusal(b: *std.Build, message: []const u8) *std.Build.Step {
 
 /// A top-level step of preflight's, `name`, or, when the package already has a step
 /// by that name, one under no name: the package's own step keeps the name, nothing
-/// is overwritten and the build does not crash, and `refuseTaken` says what to do.
+/// is overwritten and the build does not crash, and `refuseTaken` fails it and says what to do.
 pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Build.Step {
     claimed.append(b.allocator, name) catch @panic("OOM");
     if (b.top_level_steps.get(name) == null) return b.step(name, description);
@@ -218,14 +218,19 @@ pub fn claimedSteps(b: *std.Build) []const *std.Build.Step {
     return steps.items;
 }
 
-/// Fails `tests` naming each step of preflight's that the build, or the package's
-/// own build, already had: the gate runs preflight's steps by name, so a package
-/// step of the same name would run in their place.
+/// Fails `tests`, and the step of that name, naming each step of preflight's that the build, or
+/// the package's own build, already had: the gate and a person run preflight's steps by name, so
+/// a package step of the same name would run in their place and pass (a package's `generate`
+/// wrote its own tables where its caller was to be made again).
 pub fn refuseTaken(b: *std.Build, package: *std.Build, tests: *std.Build.Step) void {
     if (package != b) for (claimed.items) |name| {
         if (package.top_level_steps.contains(name)) taken.append(b.allocator, name) catch @panic("OOM");
     };
-    for (taken.items) |name| tests.dependOn(&b.addFail(b.fmt("preflight: this package declares a step `{s}`, which preflight's gate runs by name as its own; give the package's step another name", .{name})).step);
+    for (taken.items) |name| {
+        const refusal = &b.addFail(b.fmt("preflight: this package declares a step `{s}`, which preflight's gate runs by name as its own; give the package's step another name", .{name})).step;
+        tests.dependOn(refusal);
+        if (b.top_level_steps.get(name)) |step| step.step.dependOn(refusal);
+    }
     taken.clearRetainingCapacity();
     claimed.clearRetainingCapacity();
 }

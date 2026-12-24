@@ -5680,6 +5680,22 @@ test "the test log level is a preflight option" {
     try std.testing.expect(std.mem.find(u8, loud.stderr, "preflight-log-marker") != null);
 }
 
+test "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    preflight.addCi(b, b, .{");
+    for ([_][]const u8{ "generate", "ci-test" }) |step| {
+        const ran = try buildFixture(a, tmp.dir, &.{ step, "-Dci-lint=false", "-Dci-bench-smoke=false" });
+        errdefer std.debug.print("{s}: {s}", .{ step, ran.stderr });
+        try std.testing.expect(!command.succeeded(ran));
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "this package declares a step `generate`, which preflight's gate runs by name as its own") != null);
+    }
+}
+
 test "a test binary run by hand names each test that failed, by an error it logged as by one it returned" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

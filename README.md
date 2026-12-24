@@ -113,9 +113,9 @@ project, and preflight's own gate runs it on every host.
 `ci-check`, `ci-link`, `ci-coverage`, `ci-api-docs`, `ci-held-git`, `generate`, `plan`, `measured`,
 `facts`, `cache`, `docs`, `fix`, `check-imports`, `surface`, `gate`, and with their options `bench`, `bench-build`, `bench-ab`, `fuzz`, `ci-fuzz`, `ci-properties`,
 `hardened`, `hardened-fuzz`, `hardened-tsan`, and `addConsumerCheck`'s `check-consumer` and
-`fetch-consumer`). A package that already has a step by one of those names keeps it, and its
-tests fail with a message naming the step to rename, since the gate would otherwise run the
-package's step in place of its own.
+`fetch-consumer`). A package that already has a step by one of those names keeps it, and that step
+and the package's tests fail with a message naming the step to rename, since the gate would
+otherwise run the package's step in place of its own.
 
 `addCi` also makes `check` compile, without linking or running anything, all `ci-check` does
 on the machine at hand: the tests, the programs they run (an example among them), the

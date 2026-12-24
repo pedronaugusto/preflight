@@ -73,6 +73,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `check-consumer`'s project that gives the package no option imports the modules it exports so: it asked for one an option adds, where the development build turns that option on, and failed.
 - An archive entry whose name holds a `:` is refused as one that climbs out is: Windows reads `C:name` as a file of that drive, outside the directory it is unpacked into.
 - A test binary run by hand names a test that failed by a leak or by an error it logged. It counted the test and named none.
+- On macOS, the line of a run that has printed nothing for a while names the commands its processes were started with, however large their environment. From 16 KiB of the two together it showed the environment's end, its values among it.
 
 ## [0.24.0] - 2026-12-24
 

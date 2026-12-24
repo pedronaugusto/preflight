@@ -73,6 +73,46 @@ pub fn joined(gpa: std.mem.Allocator, words: []const u8) ![]const u8 {
     return text;
 }
 
+/// The words processes were started with, macOS's by `KERN_PROCARGS2`: what `commandLines` reads
+/// there, and what the runner names a process that holds the tests' output by.
+pub const Arguments = struct {
+    /// As long as the system's longest arguments and environment (`kern.argmax`), as `ps` reads
+    /// them: a process's arguments are copied with its environment, and into less room than the
+    /// two take goes their end, which is the environment's, with nothing said of it.
+    room: []u8,
+
+    pub fn init(gpa: std.mem.Allocator) !Arguments {
+        var mib = [_]c_int{ std.c.CTL.KERN, std.c.KERN.ARGMAX };
+        var argmax: c_int = 0;
+        var size: usize = @sizeOf(c_int);
+        if (std.c.sysctl(&mib, mib.len, &argmax, &size, null, 0) != 0 or argmax <= 0) return error.ArgumentsUnsized;
+        return .{ .room = try gpa.alloc(u8, @intCast(argmax)) };
+    }
+
+    pub fn deinit(held: Arguments, gpa: std.mem.Allocator) void {
+        gpa.free(held.room);
+    }
+
+    /// `pid`'s words, each ending in a NUL, in the room until the next are read. The system
+    /// writes their count, the executable's path, NULs to align, then the words. Null for a
+    /// process that ended or is not this user's to read.
+    pub fn words(held: Arguments, pid: std.posix.pid_t) ?[]u8 {
+        var mib = [_]c_int{ std.c.CTL.KERN, std.c.KERN.PROCARGS2, pid };
+        var size: usize = held.room.len;
+        if (std.c.sysctl(&mib, mib.len, held.room.ptr, &size, null, 0) != 0 or size < @sizeOf(c_int)) return null;
+        const text = held.room[0..size];
+        const count: usize = @intCast(@max(0, std.mem.readInt(c_int, text[0..@sizeOf(c_int)], builtin.target.cpu.arch.endian())));
+        var at = std.mem.findScalarPos(u8, text, @sizeOf(c_int), 0) orelse return null;
+        while (at < text.len and text[at] == 0) at += 1;
+        const start = at;
+        var seen: usize = 0;
+        while (at < text.len and seen < count) : (at += 1) {
+            if (text[at] == 0) seen += 1;
+        }
+        return text[start..at];
+    }
+};
+
 /// One process of a system's table: its parent, and the CPU time it and the children it has
 /// waited for have used.
 const Process = struct { pid: std.posix.pid_t, parent: std.posix.pid_t, ns: u64 };
@@ -314,11 +354,16 @@ const Darwin = struct {
         var children: std.ArrayList(c_int) = .empty;
         defer children.deinit(gpa);
         try children.resize(gpa, 64);
+        const held: Arguments = try .init(gpa);
+        defer held.deinit(gpa);
         // The root first, then each generation as its parent is taken.
         var next: usize = 0;
         while (next < pending.items.len and lines.items.len < most) : (next += 1) {
             const pid = pending.items[next];
-            if (try arguments(gpa, pid)) |line| if (line.len != 0) try lines.append(gpa, line);
+            if (held.words(pid)) |words| {
+                const line = try joined(gpa, words);
+                if (line.len != 0) try lines.append(gpa, line);
+            }
             while (true) {
                 const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
                 const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);
@@ -334,27 +379,6 @@ const Darwin = struct {
             }
         }
         return lines.toOwnedSlice(gpa);
-    }
-
-    /// `pid`'s words by `KERN_PROCARGS2`: its argument count, its executable's path, NULs to
-    /// align, then the words; null for a process that ended or is not this user's to read.
-    fn arguments(gpa: std.mem.Allocator, pid: std.posix.pid_t) !?[]const u8 {
-        var mib = [_]c_int{ 1, 49, pid }; // CTL_KERN, KERN_PROCARGS2
-        var buffer: [16 * 1024]u8 = undefined;
-        var size: usize = buffer.len;
-        if (std.c.sysctl(&mib, mib.len, &buffer, &size, null, 0) != 0) return null;
-        if (size < @sizeOf(c_int)) return null;
-        const count: usize = @intCast(@max(0, std.mem.readInt(c_int, buffer[0..@sizeOf(c_int)], builtin.target.cpu.arch.endian())));
-        var at: usize = @sizeOf(c_int);
-        // The executable's path, then the NULs after it.
-        at = (std.mem.findScalarPos(u8, buffer[0..size], at, 0) orelse return null);
-        while (at < size and buffer[at] == 0) at += 1;
-        const start = at;
-        var words: usize = 0;
-        while (at < size and words < count) : (at += 1) {
-            if (buffer[at] == 0) words += 1;
-        }
-        return try joined(gpa, buffer[start..at]);
     }
 
     fn tree(gpa: std.mem.Allocator, root: Root) !Reading {

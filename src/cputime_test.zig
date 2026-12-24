@@ -260,3 +260,27 @@ test "a tree's command lines are its live processes', the root's first" {
     try std.testing.expectEqualStrings("/bin/sh -c sleep 30; :", lines[0]);
     try std.testing.expectEqualStrings("sleep 30", lines[1]);
 }
+
+test "a command line is read whole and alone, however large the environment beside it" {
+    if (os != .linux and os != .macos) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(a);
+    const large = try a.alloc(u8, 32 * 1024);
+    @memset(large, 'x');
+    try env.put("LARGE", large);
+    try env.put("KEPT", "to itself");
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sleep", "30" }, .environ_map = &env, .stdout = .ignore, .stderr = .ignore });
+    defer child.kill(io);
+    var lines: []const []const u8 = &.{};
+    // The child may not have executed the sleep yet: read until it has, a few seconds at most.
+    for (0..100) |_| {
+        lines = try cpu_time.commandLines(io, a, child.id.?, 8);
+        if (lines.len == 1 and std.mem.eql(u8, lines[0], "/bin/sleep 30")) break;
+        try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    }
+    try std.testing.expectEqual(@as(usize, 1), lines.len);
+    try std.testing.expectEqualStrings("/bin/sleep 30", lines[0]);
+}

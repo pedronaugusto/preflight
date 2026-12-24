@@ -862,7 +862,8 @@ compiles it held 17.
   dispatched for: the suites of the ARM runners (Linux
   on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
-  Linux ones), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
+  Linux ones; an entry whose `cpu` is past `x86_64_v3`, or past the baseline on ARM, is one some
+  of those runners lack, and is checked and linked alone), the ReleaseSafe suite on a riscv64 Linux kernel under QEMU and the Debug suite
   on FreeBSD's kernel under KVM, the Intel Mac's ReleaseSafe suite for a package that names
   `x86_64-macos` in `systems`, the hardened ThreadSanitizer run and, where the package
   declares shakedown and its `fuzz_minutes` are not 0, the hardened fuzz campaign (in ReleaseSafe)

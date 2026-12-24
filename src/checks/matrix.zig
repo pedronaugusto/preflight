@@ -1055,6 +1055,20 @@ fn kindCpu(os: []const u8) []const u8 {
     return if (std.mem.eql(u8, os, hosts[0]) or std.mem.eql(u8, os, hosts[2])) "x86_64_v3" else "baseline";
 }
 
+/// Whether every hosted runner of `os`'s kind has the CPU a `targets` entry names (`cpu`, null
+/// where it names none): the kind's own (`kindCpu`) or a level below it. Any other CPU's name,
+/// and one with features added, says nothing of the runners.
+fn everyRunnerHas(os: []const u8, cpu: src.Value) bool {
+    if (cpu != .string) return true;
+    const levels = [_][]const u8{ "baseline", "x86_64", "x86_64_v2", "x86_64_v3" };
+    const most = kindCpu(os);
+    for (levels) |level| {
+        if (std.mem.eql(u8, cpu.string, level)) return true;
+        if (std.mem.eql(u8, most, level)) return false;
+    }
+    return false;
+}
+
 /// The compile jobs a suite compiles in (`compile_jobs`, by its runner's key and its mode, as
 /// `shards`; a machine's suite by the machine's, `riscv64` or `freebsd`; a leg of the Linux legs'
 /// job by Linux's and the leg's mode): its binaries dealt among them (`compiling.deal`), as one
@@ -2699,12 +2713,15 @@ fn ownTargetJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job),
 /// The hosted runner that runs `target`'s suite in jobs of the target's own (`ownTargetJobs`):
 /// one that executes it as it is, on an ABI not the runner's own, or, for one a single system
 /// builds, that system's where it executes it, on any ABI: the runner's own jobs pass none of the
-/// entry's options. Null where there is none.
+/// entry's options. Null where there is none, and for an entry whose `cpu` is past what every
+/// runner of the kind has (`everyRunnerHas`): its suite would end in an illegal instruction on the
+/// nights its job drew an older machine, so the release tier's check and link are its evidence.
 fn ownRunner(target: src.Value) !?Runner {
     const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
     const sole = builtOn(target);
     if (sole == null and (query.abi orelse .gnu) == .gnu) return null;
     for (runners) |runner| if (query.os_tag == runner.os and query.cpu_arch == runner.arch) {
+        if (!everyRunnerHas(runner.host, src.get(target, "cpu"))) return null;
         if (sole) |system| return if (std.mem.eql(u8, system.runner, runner.host)) runner else null;
         return if (runner.os == .macos) null else runner;
     };
@@ -5187,7 +5204,33 @@ test "each entry of one triple is a target of its own: checked, linked and run w
     for ([_][]const Job{ release, nightly }) |jobs| for (jobs, 0..) |job, i| for (jobs[i + 1 ..]) |other| {
         try std.testing.expect(!std.mem.eql(u8, job.name, other.name));
     };
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, "test (x86_64-linux-musl#2 on ubuntu-latest, Debug)"));
+    // A CPU some runners of the kind lack is linked and checked, never run; the triple alone runs.
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, "test (x86_64-linux-musl on ubuntu-latest, Debug)"));
+    for (nightly) |job| try std.testing.expect(std.mem.find(u8, job.args, "-Dcpu=znver4") == null);
+}
+
+test "a target's suite runs for the CPU its entry names where every runner of the kind has it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { target: []const u8, cpu: []const u8, runs: bool };
+    for ([_]Case{
+        .{ .target = "x86_64-linux-musl", .cpu = "baseline", .runs = true },
+        .{ .target = "x86_64-linux-musl", .cpu = "x86_64_v2", .runs = true },
+        .{ .target = "x86_64-linux-musl", .cpu = "x86_64_v3", .runs = true },
+        .{ .target = "x86_64-linux-musl", .cpu = "x86_64_v4", .runs = false },
+        .{ .target = "x86_64-windows-msvc", .cpu = "znver4", .runs = false },
+        .{ .target = "aarch64-linux-musl", .cpu = "baseline", .runs = true },
+        .{ .target = "aarch64-linux-musl", .cpu = "neoverse_n2", .runs = false },
+    }) |case| {
+        const inputs = try parseJson(a, try a.print("{{\"targets\":[{{\"target\":\"{s}\",\"cpu\":\"{s}\"}}]}}", .{ case.target, case.cpu }));
+        var suites: usize = 0;
+        for (try plan(a, inputs, .nightly)) |job| suites += @intFromBool(std.mem.eql(u8, job.step, "ci-test") and std.mem.find(u8, job.args, try a.print("-Dcpu={s}", .{case.cpu})) != null and job.target != null);
+        std.testing.expectEqual(@as(usize, @intFromBool(case.runs)), @min(suites, 1)) catch |err| {
+            std.debug.print("{s} for {s}\n", .{ case.target, case.cpu });
+            return err;
+        };
+    }
 }
 
 test "a cross-compile job names the configured targets and the macOS and Windows ones, each with its own arguments" {

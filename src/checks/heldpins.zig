@@ -126,9 +126,12 @@ pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, r
             entry.value_ptr.* = bare;
         }
         const bare = entry.value_ptr.*;
-        const present = try git(c, &.{ "--no-lazy-fetch", "-C", bare, "cat-file", "-e", try c.a.print("{s}^{{commit}}", .{pin.commit}) });
-        const holding = if (present.ok) try git(c, &.{ "--no-lazy-fetch", "-C", bare, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", pin.commit, "refs/heads", "refs/tags" }) else present;
-        if (!(present.ok and holding.ok and holding.out.len != 0)) {
+        const present = try git(c, &.{ "-C", bare, "cat-file", "-e", pin.commit });
+        // 1 is its word for an object the repository has not; any other failure is git's own.
+        if (!present.ok and present.code != 1) return unread(c, pin, present);
+        const holding = if (present.ok) try git(c, &.{ "-C", bare, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", pin.commit, "refs/heads", "refs/tags" }) else present;
+        if (present.ok and !holding.ok) return unread(c, pin, holding);
+        if (holding.out.len == 0) {
             c.fail("pin: {s} pins {s}, which no branch or tag of {s} holds; a host may collect such a commit at any time, so push a branch that holds it", .{ pin.name, pin.commit, pin.remote });
             unheld += 1;
             continue;
@@ -144,8 +147,9 @@ pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, r
 /// the pin's; fails by name otherwise, naming a tag at the pinned commit where there is one.
 fn atTag(c: *src.Context, pin: Pin, bare: []const u8) !bool {
     const ref = pin.ref orelse {
-        const tags = try git(c, &.{ "--no-lazy-fetch", "-C", bare, "tag", "--points-at", pin.commit });
-        const first = if (tags.ok) std.mem.sliceTo(tags.out, '\n') else "";
+        const tags = try git(c, &.{ "-C", bare, "tag", "--points-at", pin.commit });
+        if (!tags.ok) return unread(c, pin, tags);
+        const first = std.mem.sliceTo(tags.out, '\n');
         if (first.len != 0) {
             c.fail("pin: {s} pins {s} by commit alone; a release pins each package at a tag: {s} is at it, `git+{s}?ref={s}#{s}`", .{ pin.name, pin.commit, first, pin.remote, first, pin.commit });
         } else {
@@ -153,7 +157,8 @@ fn atTag(c: *src.Context, pin: Pin, bare: []const u8) !bool {
         }
         return false;
     };
-    const tagged = try git(c, &.{ "--no-lazy-fetch", "-C", bare, "rev-parse", "--verify", "--quiet", try c.a.print("refs/tags/{s}^{{commit}}", .{ref}) });
+    const tagged = try git(c, &.{ "-C", bare, "rev-parse", "--verify", "--quiet", try c.a.print("refs/tags/{s}^{{commit}}", .{ref}) });
+    if (!tagged.ok and tagged.code != 1) return unread(c, pin, tagged);
     if (!tagged.ok) {
         c.fail("pin: {s} pins {s} at {s}, which is no tag of {s}; a release pins each package at a released tag", .{ pin.name, pin.commit, ref, pin.remote });
         return false;
@@ -184,12 +189,28 @@ fn clone(c: *src.Context, pin: Pin, bare: []const u8, patience: Patience) !bool 
     }
 }
 
-const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
+/// Fails the pin on what git said of its remote's fetched branches and tags: what holds the
+/// commit is not known, and nothing is said of the pin.
+fn unread(c: *src.Context, pin: Pin, ran: Ran) error{GitFailed} {
+    c.fail("pin: {s}: reading {s}'s branches and tags failed: {s}", .{ pin.name, pin.remote, if (ran.err.len != 0) ran.err else "git ended with no word" });
+    return error.GitFailed;
+}
 
+/// How a git command ended: whether well, its exit code where it exited, and what it wrote.
+const Ran = struct { ok: bool, code: ?u32, out: []const u8, err: []const u8 };
+
+/// git, which looks for a commit in what `clone` fetched alone: told so in its environment, which
+/// a git that has no such setting (before 2.45) leaves unread and fetches the commit by its name,
+/// so a commit it has then is still held by no branch or tag.
 fn git(c: *src.Context, args: []const []const u8) !Ran {
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{"git"}, args });
-    const result = try seam.run(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map }, .line);
-    return .{ .ok = result.term == .exited and result.term.exited == 0, .out = std.mem.trim(u8, result.stdout, " \t\r\n"), .err = std.mem.trim(u8, result.stderr, " \t\r\n") };
+    var environ: ?std.process.Environ.Map = null;
+    if (c.environ_map) |given| {
+        environ = try given.clone(c.a);
+        try environ.?.put("GIT_NO_LAZY_FETCH", "1");
+    }
+    const result = try seam.run(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = if (environ) |*own| own else null }, .line);
+    return .{ .ok = result.term == .exited and result.term.exited == 0, .code = if (result.term == .exited) result.term.exited else null, .out = std.mem.trim(u8, result.stdout, " \t\r\n"), .err = std.mem.trim(u8, result.stderr, " \t\r\n") };
 }
 
 test "a manifest's git pins are read by dependency, each with its remote and its commit; an archive or a ref is none" {
@@ -262,6 +283,52 @@ test "a pin to a commit no branch or tag of its remote holds is refused by name,
         if (case.held) try checked else try std.testing.expectError(error.UnheldPin, checked);
         try std.testing.expectEqual(@as(usize, if (case.held) 0 else 1), c.errors);
     }
+}
+
+test "a pin is judged by a git that lacks the newer options, and git's own failure is told as that, not as a pin nobody holds" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "remote", "package", "bin" }) |path| try tmp.dir.createDirPath(io, path);
+    var environ = try std.testing.environ.createMap(a);
+    const path = environ.get("PATH") orelse return error.SkipZigTest;
+    // The machine's git, but for the options of its command itself: git 2.43 refuses
+    // `--no-lazy-fetch` so. Where `broken` is there, it reads no ref.
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/git", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print(
+        \\#!/bin/sh
+        \\for arg in "$@"; do
+        \\    case "$arg" in
+        \\        --no-lazy-fetch) echo "unknown option: $arg" >&2; exit 129 ;;
+        \\        for-each-ref) if [ -e '{s}/broken' ]; then echo "fatal: the refs are damaged" >&2; exit 128; fi ;;
+        \\    esac
+        \\done
+        \\PATH='{s}'
+        \\exec git "$@"
+        \\
+    , .{ top, path }) });
+    try environ.put("PATH", try a.print("{s}/bin:{s}", .{ top, path }));
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(try tmp.dir.openDir(io, "remote", .{})), .environ_map = &environ, .held = &said };
+    const identity: []const []const u8 = &.{ "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false" };
+    for ([_][]const []const u8{ &.{"init"}, &.{ "commit", "--allow-empty", "-m", "kept" } }) |args| {
+        const ran = try git(&c, try std.mem.concat(a, []const u8, &.{ identity, args }));
+        if (!ran.ok) std.debug.print("{s}\n", .{ran.err});
+        try std.testing.expect(ran.ok);
+    }
+    const kept = (try git(&c, &.{ "rev-parse", "main" })).out;
+    c.dir = .of(try tmp.dir.openDir(io, "package", .{}));
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try a.print(".{{ .name = .sample, .dependencies = .{{ .fixture = .{{ .url = \"git+file://{s}/remote#{s}\", .hash = \"h\" }} }} }}", .{ top, kept }) });
+    try check(&c, "build.zig.zon", ".zig-cache/preflight-pins", false);
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try tmp.dir.writeFile(io, .{ .sub_path = "broken", .data = "" });
+    try std.testing.expectError(error.GitFailed, check(&c, "build.zig.zon", ".zig-cache/preflight-pins", false));
+    try std.testing.expect(std.mem.find(u8, said.written(), "branches and tags failed: fatal: the refs are damaged") != null);
+    try std.testing.expect(std.mem.find(u8, said.written(), "which no branch or tag of") == null);
 }
 
 test "a release pins each package at a tag whose commit is the pin's, naming each pin that is not; outside a release a held commit passes" {

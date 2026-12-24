@@ -49,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A program on a test machine that writes much before it reads its input no longer hangs with it: the machine's first process carries what the program writes while the program's input waits for room.
 - A FreeBSD machine's image takes a later tree's link over an earlier one's file, and a file over a link, as the riscv64 machine's does; both images are made where the file system names no entry's kind; and a machine starts from a package whose path holds a comma.
 - The fuzz report counts a parser whose input is marked untrusted (`aegis.input.Untrusted`), whatever it is a view of.
+- `preflight pin` reads what holds a pin with any git: one before 2.45 refused an option of it, and every pin was said to be held by no branch or tag. A git that fails is now said to, in its own words.
 
 ## [0.24.0] - 2026-12-24
 

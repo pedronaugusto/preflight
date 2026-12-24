@@ -258,11 +258,9 @@ fn freebsdRun(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Enviro
 /// The build names its cache to a run of the tests by this argument.
 const cache_flag = "--cache-dir=";
 
-/// Adds `path` to the run's scratch directories once.
-fn addScratch(gpa: std.mem.Allocator, scratch: *std.ArrayList(u8), scratched: *std.array_hash_map.String(void), path: []const u8) !void {
-    if ((try scratched.getOrPut(gpa, path)).found_existing) return;
-    try appendEntry(gpa, scratch, path);
-}
+/// What stands for the host's directory in the run's `mounts` where the directory is the
+/// machine's memory (vm/guest.zig and vm/freebsd/guest.zig read it).
+const memory_mark = "memory";
 
 /// Writes the run of `argv` in a directory of its own, as the machine's first
 /// process reads it (vm/guest.zig, vm/freebsd/guest.zig), and returns its path.
@@ -279,29 +277,18 @@ fn describe(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.
     for (argv[1..]) |arg| try appendEntry(gpa, &guest_argv, arg);
     try run_dir.writeFile(io, .{ .sub_path = "argv", .data = guest_argv.items });
 
-    var binds: std.ArrayList(u8) = .empty;
-    var bound: std.array_hash_map.String(void) = .empty;
-    for (try bindPlaces(io, gpa, here, program, argv[1..])) |place| try addBind(io, gpa, &binds, &bound, place);
-    try run_dir.writeFile(io, .{ .sub_path = "binds", .data = binds.items });
-    // Test files go where `std.testing.tmpDir` makes them, and in the tmp of the cache the
-    // build names to the tests: on the machine's own file system.
-    var scratch: std.ArrayList(u8) = .empty;
-    var scratched: std.array_hash_map.String(void) = .empty;
-    try addScratch(gpa, &scratch, &scratched, try std.Io.Dir.path.join(gpa, &.{ here, ".zig-cache", "tmp" }));
-    for (argv[1..]) |arg| if (std.mem.startsWith(u8, arg, cache_flag)) {
-        try addScratch(gpa, &scratch, &scratched, try std.Io.Dir.path.resolveAlloc(gpa, &.{ here, arg[cache_flag.len..], "tmp" }));
-    };
-    try run_dir.writeFile(io, .{ .sub_path = "scratch", .data = scratch.items });
-    // What the build made in a scratch directory for this run (a temporary input, a directory
-    // it takes the program's output from) is the host's, over the machine's memory there.
-    var given: std.ArrayList(u8) = .empty;
-    var over: std.array_hash_map.String(void) = .empty;
-    for (try givenPlaces(io, gpa, here, argv[1..], scratched.keys())) |place| try addBind(io, gpa, &given, &over, place);
-    try run_dir.writeFile(io, .{ .sub_path = "given", .data = given.items });
+    // Each directory at its path on the machine, then the host's own, or `memory_mark`.
+    var mounts: std.ArrayList(u8) = .empty;
+    var reach: std.ArrayList([]const u8) = .empty;
+    for (try mountsOf(io, gpa, here, program, argv[1..])) |each| {
+        try appendEntry(gpa, &mounts, each.path);
+        try appendEntry(gpa, &mounts, if (each.memory) memory_mark else try cwd.realPathFileAlloc(io, each.path, gpa));
+        try reach.append(gpa, each.path);
+    }
+    try run_dir.writeFile(io, .{ .sub_path = "mounts", .data = mounts.items });
     // The environment last: a host path in it passes only where the machine reaches it.
-    const reach = try std.mem.concat(gpa, []const u8, &.{ bound.keys(), scratched.keys() });
     var dropped: std.ArrayList([]const u8) = .empty;
-    try run_dir.writeFile(io, .{ .sub_path = "environ", .data = try guestEnviron(gpa, environ, reach, &dropped) });
+    try run_dir.writeFile(io, .{ .sub_path = "environ", .data = try guestEnviron(gpa, environ, reach.items, &dropped) });
     // A variable left out is never silent: its name, never its value.
     if (try droppedLine(gpa, dropped.items)) |line| try Io.File.stderr().writeStreamingAll(io, line);
     try run_dir.writeFile(io, .{ .sub_path = "cwd", .data = here });
@@ -418,7 +405,7 @@ test "a path a run's arguments name that the host has no entry at yet is made in
     const local = try Io.Dir.path.join(a, &.{ caches, "local" });
     const package = try Io.Dir.path.join(a, &.{ base, "package" });
     const bin = try Io.Dir.path.join(a, &.{ package, "zig-out", "bin" });
-    const places = try bindPlaces(io, a, package, try Io.Dir.path.join(a, &.{ bin, "test" }), &.{
+    const mounts = try mountsOf(io, a, package, try Io.Dir.path.join(a, &.{ bin, "test" }), &.{
         try a.print("--cache-dir={s}", .{local}),
         try a.print("--preflight-records={s}/preflight-counts", .{caches}),
         // A file not made yet, two directories below the nearest the host has.
@@ -427,9 +414,14 @@ test "a path a run's arguments name that the host has no entry at yet is made in
         "/preflight-no-such-directory/records",
         "--seed=0x2c3632ad",
     });
-    const want = [_][]const u8{ caches, local, package, bin };
-    try std.testing.expectEqual(want.len, places.len);
-    for (want, places) |w, p| try std.testing.expectEqualStrings(w, p);
+    try expectMounts(&.{
+        .{ .path = caches, .memory = false },
+        .{ .path = local, .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ local, "tmp" }), .memory = true },
+        .{ .path = package, .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ package, ".zig-cache", "tmp" }), .memory = true },
+        .{ .path = bin, .memory = false },
+    }, mounts);
     // A file the host has binds the directory holding it, as before.
     try tmp.dir.writeFile(io, .{ .sub_path = "caches/local/given", .data = "" });
     try std.testing.expectEqualStrings(local, (try placeOf(io, try Io.Dir.path.join(a, &.{ local, "given" }))).?);
@@ -453,7 +445,7 @@ test "what a run's arguments name beneath a scratch directory is the host's, bou
     try tmp.dir.writeFile(io, .{ .sub_path = ".zig-cache/tmp/0a/sub/in.txt", .data = "given" });
     const here = try tmp.dir.realPathFileAlloc(io, ".", a);
     const scratch = try Io.Dir.path.join(a, &.{ here, ".zig-cache", "tmp" });
-    const places = try givenPlaces(io, a, here, &.{
+    const mounts = try mountsOf(io, a, here, try Io.Dir.path.join(a, &.{ here, "test" }), &.{
         ".zig-cache/tmp/0a/sub/in.txt",
         "--out=.zig-cache/tmp/0b",
         // One not written yet is made in the directory the build made for it, named whole.
@@ -467,10 +459,87 @@ test "what a run's arguments name beneath a scratch directory is the host's, bou
         "--cache-dir=.zig-cache/tmp/0e/cache",
         "--listen=-",
         "--verbose",
-    }, &.{ scratch, try Io.Dir.path.join(a, &.{ scratch, "0e", "cache", "tmp" }) });
-    const want = [_][]const u8{ "0a/sub", "0b", "0c" };
-    try std.testing.expectEqual(want.len, places.len);
-    for (want, places) |w, p| try std.testing.expectEqualStrings(try Io.Dir.path.join(a, &.{ scratch, w }), p);
+    });
+    try expectMounts(&.{
+        .{ .path = here, .memory = false },
+        .{ .path = scratch, .memory = true },
+        .{ .path = try Io.Dir.path.join(a, &.{ scratch, "0a", "sub" }), .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ scratch, "0b" }), .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ scratch, "0c" }), .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ scratch, "0e", "cache", "tmp" }), .memory = true },
+    }, mounts);
+}
+
+fn expectMounts(want: []const Mounted, got: []const Mounted) !void {
+    errdefer for (got) |each| std.debug.print("{s}{s}\n", .{ each.path, if (each.memory) " (memory)" else "" });
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| {
+        try std.testing.expectEqualStrings(w.path, g.path);
+        try std.testing.expectEqual(w.memory, g.memory);
+    }
+}
+
+test "what a run's arguments name from the directory it runs in is on the machine wherever it is, and a word that is no path binds nothing" {
+    // The machines' paths are POSIX's, as their hosts' are.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "examples", "data", "zig-out/bin" }) |path| try tmp.dir.createDirPath(io, path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/in.txt", .data = "given" });
+    const package = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const examples = try Io.Dir.path.join(a, &.{ package, "examples" });
+    const bin = try Io.Dir.path.join(a, &.{ package, "zig-out", "bin" });
+    // As the build writes a file of the package for a run whose directory is another.
+    const mounts = try mountsOf(io, a, examples, try Io.Dir.path.join(a, &.{ bin, "example" }), &.{ "./../data/in.txt", "a word", "--level=3", "." });
+    try expectMounts(&.{
+        .{ .path = try Io.Dir.path.join(a, &.{ package, "data" }), .memory = false },
+        .{ .path = examples, .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ examples, ".zig-cache", "tmp" }), .memory = true },
+        .{ .path = bin, .memory = false },
+    }, mounts);
+}
+
+test "an argument that names a file of the machine's own system leaves that system there" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const mounts = try mountsOf(io, a, here, try Io.Dir.path.join(a, &.{ here, "test" }), &.{ "/dev/null", "--shell=/bin/sh", "/etc/hosts", "/usr/bin/env", "/", "/usr/bin/../../dev/null" });
+    try expectMounts(&.{
+        .{ .path = here, .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ here, ".zig-cache", "tmp" }), .memory = true },
+    }, mounts);
+    try std.testing.expect(!ofMachine("/usr/lib/zig") and !ofMachine("/tmp") and !ofMachine("/home/user"));
+}
+
+test "a program that runs in a scratch directory has it on the machine, its own scratch over it" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // As `b.tmpPath()` given as the run's directory, the build's cache named from there.
+    try tmp.dir.createDirPath(io, ".zig-cache/tmp/0a");
+    try tmp.dir.createDirPath(io, ".zig-cache/o/1b");
+    const cache = try tmp.dir.realPathFileAlloc(io, ".zig-cache", a);
+    const here = try Io.Dir.path.join(a, &.{ cache, "tmp", "0a" });
+    const mounts = try mountsOf(io, a, here, try Io.Dir.path.join(a, &.{ cache, "o", "1b", "test" }), &.{"--cache-dir=./../.."});
+    try expectMounts(&.{
+        .{ .path = try Io.Dir.path.join(a, &.{ cache, "o", "1b" }), .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ cache, "tmp" }), .memory = true },
+        .{ .path = here, .memory = false },
+        .{ .path = try Io.Dir.path.join(a, &.{ here, ".zig-cache", "tmp" }), .memory = true },
+    }, mounts);
 }
 
 test "a machine's run that did not pass is named and kept; one that passed is not described" {
@@ -652,46 +721,75 @@ fn appendEntry(gpa: std.mem.Allocator, list: *std.ArrayList(u8), entry: []const 
     try list.append(gpa, 0);
 }
 
-/// The directories the program can name, each to be bound at the path the program has for
-/// it: where it runs (`here`), where it is (`program`), and where each absolute path among
-/// its arguments (`args`, a `--name=` option's value too) points. A path the host has no
-/// entry at yet is one the program makes, so its nearest directory the host has is bound,
-/// and the program makes it there as it would on the host. Left unbound, the machine had no
-/// such directory: the run's records under a replay's caches (`--preflight-records`) were
-/// made in a directory the machine itself made, as root, for a bind beneath it, and the
-/// tests' process ended on AccessDenied (cloak nightly 49950597936). The host's root is never
-/// bound for one: the machine's root stays its own. Ancestors come first, as a bind made
-/// over one made before it would hide it.
-fn bindPlaces(io: Io, gpa: std.mem.Allocator, here: []const u8, program: []const u8, args: []const []const u8) ![]const []const u8 {
+/// A directory put on the machine for the program: the host's at `path`, or the machine's memory.
+const Mounted = struct { path: []const u8, memory: bool };
+
+/// The directories the machine has for the program, in the order it puts them there, each at
+/// the path the program has for it. The machine's memory is where test files go: where
+/// `std.testing.tmpDir` makes them, and the tmp of the cache the build names to the tests. The
+/// host's are where the program runs (`here`), where it is (`program`), and where its arguments
+/// (`args`, a `--name=` option's value too) point, an absolute path or one from `here`, which
+/// is how Zig writes a path of the build once the run has a directory of its own.
+///
+/// A path the host has no entry at yet is one the program makes, so its nearest directory the
+/// host has is bound, and the program makes it there as it would on the host. Left unbound,
+/// the machine had no such directory: the run's records under a replay's caches
+/// (`--preflight-records`) were made in a directory the machine itself made, as root, for a
+/// bind beneath it, and the tests' process ended on AccessDenied (cloak nightly 49950597936).
+///
+/// What the build made in a scratch directory for this run is the host's, over the machine's
+/// memory there: a temporary input, a directory it takes the program's output from, or the one
+/// the program runs in. Zig makes each in a directory of its own in `.zig-cache/tmp`. A scratch
+/// directory itself stays the machine's, and so does one an argument names that holds another
+/// scratch (a cache of the tests' own there). So does the machine's system (`ofMachine`).
+///
+/// Ancestors come first, the two kinds together: a directory put over one put there before it
+/// hides it.
+fn mountsOf(io: Io, gpa: std.mem.Allocator, here: []const u8, program: []const u8, args: []const []const u8) ![]const Mounted {
+    const Path = std.Io.Dir.path;
+    var scratch: std.array_hash_map.String(void) = .empty;
+    try scratch.put(gpa, try Path.join(gpa, &.{ here, ".zig-cache", "tmp" }), {});
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, cache_flag)) |cache| try scratch.put(gpa, try Path.resolveAlloc(gpa, &.{ here, cache, "tmp" }), {});
     var places: std.array_hash_map.String(void) = .empty;
-    try places.put(gpa, here, {});
-    try places.put(gpa, std.Io.Dir.path.dirname(program) orelse "/", {});
+    for ([_][]const u8{ here, Path.dirname(program) orelse "/" }) |own| if (!scratch.contains(own)) try places.put(gpa, own, {});
     for (args) |arg| {
         const value = valueOf(arg) orelse continue;
-        if (!std.Io.Dir.path.isAbsolute(value)) continue;
-        if (try placeOf(io, value)) |place| try places.put(gpa, place, {});
-    }
-    return ancestorsFirst(gpa, places.keys());
-}
-
-/// The host's directories beneath one of `scratch` that the program's arguments point to, bound
-/// once the scratch directories are the machine's memory, which hides what the host has there.
-/// Zig makes a run's temporary inputs, and the directory it takes some outputs from, each in a
-/// directory of its own in `.zig-cache/tmp`, and names them from where the program runs (`here`).
-/// A scratch directory itself stays the machine's, and so does one that holds another scratch
-/// (a cache of the tests' own there), which its bind would hide.
-fn givenPlaces(io: Io, gpa: std.mem.Allocator, here: []const u8, args: []const []const u8, scratch: []const []const u8) ![]const []const u8 {
-    var places: std.array_hash_map.String(void) = .empty;
-    for (args) |arg| {
-        const path = try std.Io.Dir.path.resolveAlloc(gpa, &.{ here, valueOf(arg) orelse continue });
-        if (!beneathOne(path, scratch)) continue;
-        const place = try placeOf(io, path) orelse continue;
-        const hides = for (scratch) |each| {
+        const path = try Path.resolveAlloc(gpa, &.{ here, value });
+        const in_scratch = beneathOne(path, scratch.keys());
+        // Beneath `here`, which is there whole, a word that is no path at all would be one too.
+        if (!Path.isAbsolute(value) and !in_scratch and (std.mem.eql(u8, path, here) or beneathOne(path, &.{here}))) continue;
+        // One given whole keeps the way it was written, each directory of which is made.
+        const place = try placeOf(io, if (Path.isAbsolute(value) and !in_scratch) value else path) orelse continue;
+        if (scratch.contains(place) or ofMachine(try Path.resolveAlloc(gpa, &.{place}))) continue;
+        const holds_scratch = for (scratch.keys()) |each| {
             if (beneathOne(each, &.{place})) break true;
         } else false;
-        if (beneathOne(place, scratch) and !hides) try places.put(gpa, place, {});
+        if (holds_scratch and beneathOne(place, scratch.keys())) continue;
+        try places.put(gpa, place, {});
     }
-    return ancestorsFirst(gpa, places.keys());
+    const mounts = try gpa.alloc(Mounted, scratch.count() + places.count());
+    for (mounts[0..scratch.count()], scratch.keys()) |*each, path| each.* = .{ .path = path, .memory = true };
+    for (mounts[scratch.count()..], places.keys()) |*each, path| each.* = .{ .path = path, .memory = false };
+    std.mem.sort(Mounted, mounts, {}, struct {
+        fn less(_: void, left: Mounted, right: Mounted) bool {
+            return std.mem.lessThan(u8, left.path, right.path);
+        }
+    }.less);
+    return mounts;
+}
+
+/// Whether the machine's system has a directory of its own at `place`, which the host's would
+/// hide: its devices, its programs, its libraries, the run user's account. An argument that
+/// names a file there (`/dev/null`, `/bin/sh`) names the machine's. A directory the host alone
+/// has beside them (`/usr/lib/zig`) is the host's.
+fn ofMachine(place: []const u8) bool {
+    const whole = [_][]const u8{ "/bin", "/boot", "/dev", "/etc", "/lib", "/libexec", "/proc", "/sbin", "/sys" };
+    for (whole) |each| if (std.mem.eql(u8, place, each)) return true;
+    if (beneathOne(place, &whole)) return true;
+    for ([_][]const u8{ "/", "/run", "/usr", "/usr/bin", "/usr/lib", "/usr/libexec", "/usr/local", "/usr/local/bin", "/usr/local/lib", "/usr/local/libexec", "/usr/local/sbin", "/usr/local/share", "/usr/sbin", "/usr/share", "/var" }) |each| {
+        if (std.mem.eql(u8, place, each)) return true;
+    }
+    return false;
 }
 
 /// Whether `path` lies beneath one of `scratch`, and is none of them.
@@ -706,17 +804,6 @@ fn valueOf(arg: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, arg, "--")) return arg;
     const equals = std.mem.findScalar(u8, arg, '=') orelse return null;
     return arg[equals + 1 ..];
-}
-
-/// A copy of `paths` in the order their binds are made.
-fn ancestorsFirst(gpa: std.mem.Allocator, paths: []const []const u8) ![]const []const u8 {
-    const sorted = try gpa.dupe([]const u8, paths);
-    std.mem.sort([]const u8, sorted, {}, struct {
-        fn less(_: void, left: []const u8, right: []const u8) bool {
-            return std.mem.lessThan(u8, left, right);
-        }
-    }.less);
-    return sorted;
 }
 
 /// The directory to bind for the absolute path `value`: itself when it is a directory, the
@@ -738,14 +825,6 @@ fn placeOf(io: Io, value: []const u8) !?[]const u8 {
         if (at.len < value.len) return if (std.mem.eql(u8, at, "/")) null else at;
         return if (stat.kind == .directory) value else std.Io.Dir.path.dirname(value) orelse "/";
     }
-}
-
-/// Binds `path` once: the machine's path, then the host's resolved one.
-fn addBind(io: Io, gpa: std.mem.Allocator, binds: *std.ArrayList(u8), bound: *std.array_hash_map.String(void), path: []const u8) !void {
-    if ((try bound.getOrPut(gpa, path)).found_existing) return;
-    const resolved = try Io.Dir.cwd().realPathFileAlloc(io, path, gpa);
-    try appendEntry(gpa, binds, path);
-    try appendEntry(gpa, binds, resolved);
 }
 
 /// The host's input, framed for the machine's first process (vm/guest.zig): a

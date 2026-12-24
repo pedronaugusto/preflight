@@ -35,6 +35,8 @@ const network_modules = [_][]const u8{"virtio_net"};
 const module_image = "/preflight/modules.squashfs";
 const module_mount = "/run/modules";
 const run_mount = "/run/preflight";
+/// What the host names in place of its directory where the machine's memory goes (vm/host.zig).
+const memory_mark = "memory";
 const host_mount = "/run/host";
 const guest_path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// The package's held git, which the build overlays under /usr/local (vm.zig): the
@@ -80,9 +82,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     }
     const argv = try readList(io, gpa, run_mount ++ "/argv");
     const environ = try readList(io, gpa, run_mount ++ "/environ");
-    const binds = try readList(io, gpa, run_mount ++ "/binds");
-    const scratch = try readList(io, gpa, run_mount ++ "/scratch");
-    const given = try readList(io, gpa, run_mount ++ "/given");
+    const mounts = try readList(io, gpa, run_mount ++ "/mounts");
     const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
     const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
     if (argv.len == 0) return error.NoProgram;
@@ -92,12 +92,13 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount9p("host", host_mount);
-    if (binds.len % 2 != 0 or given.len % 2 != 0) return error.UnpairedBind;
+    if (mounts.len % 2 != 0) return error.UnpairedMount;
+    // Ancestors first, as the host lists them (vm/host.zig's `mountsOf`).
     var pair: usize = 0;
-    while (pair < binds.len) : (pair += 2) try bind(io, gpa, binds[pair], binds[pair + 1]);
-    for (scratch) |path| try mountScratch(io, gpa, path);
-    pair = 0;
-    while (pair < given.len) : (pair += 2) try bind(io, gpa, given[pair], given[pair + 1]);
+    while (pair < mounts.len) : (pair += 2) {
+        const path, const resolved = mounts[pair..][0..2].*;
+        if (std.mem.eql(u8, resolved, memory_mark)) try mountScratch(io, gpa, path) else try bind(io, gpa, path, resolved);
+    }
     try check(linux.umount2(host_mount, linux.MNT.DETACH), error.UnmountHost);
 
     const ports = try openPorts(io, gpa);

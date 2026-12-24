@@ -70,6 +70,8 @@ const new_root = "/preflight/root";
 /// The run's description and the host's file system, at directories of the ISO image
 /// outside the program's root: it reaches only what is bound into that root.
 const run_mount = "/preflight/run";
+/// What the host names in place of its directory where the machine's memory goes (vm/host.zig).
+const memory_mark = "memory";
 const host_mount = "/preflight/host";
 const guest_path = "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin";
 /// The package's held git, which the build puts under the image's /usr/local (vm.zig's
@@ -109,9 +111,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     try mount("run", run_mount, "p9fs", &.{}, 0);
     const argv = try readList(io, gpa, run_mount ++ "/argv");
     const environ = try readList(io, gpa, run_mount ++ "/environ");
-    const binds = try readList(io, gpa, run_mount ++ "/binds");
-    const scratch = try readList(io, gpa, run_mount ++ "/scratch");
-    const given = try readList(io, gpa, run_mount ++ "/given");
+    const mounts = try readList(io, gpa, run_mount ++ "/mounts");
     const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
     const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
     if (argv.len == 0) return error.NoProgram;
@@ -121,13 +121,19 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount("host", host_mount, "p9fs", &.{}, 0);
-    if (binds.len % 2 != 0 or given.len % 2 != 0) return error.UnpairedBind;
+    if (mounts.len % 2 != 0) return error.UnpairedMount;
+    var memory: std.ArrayList([:0]const u8) = .empty;
     var pair: usize = 0;
+    while (pair < mounts.len) : (pair += 2) if (std.mem.eql(u8, mounts[pair + 1], memory_mark)) try memory.append(gpa, mounts[pair]);
+    const scratch = memory.items;
     var split: Splits = .empty;
-    while (pair < binds.len) : (pair += 2) try bindAround(io, gpa, .{ .path = binds[pair], .resolved = binds[pair + 1] }, scratch, user, &split);
-    for (scratch) |path| try mountScratch(io, gpa, path);
+    // Ancestors first, as the host lists them (vm/host.zig's `mountsOf`): a directory in a
+    // scratch goes on the machine's memory once that is there.
     pair = 0;
-    while (pair < given.len) : (pair += 2) try bind(io, gpa, given[pair], given[pair + 1]);
+    while (pair < mounts.len) : (pair += 2) {
+        const path, const resolved = mounts[pair..][0..2].*;
+        if (isScratch(path, scratch)) try mountScratch(io, gpa, path) else try bindAround(io, gpa, .{ .path = path, .resolved = resolved }, scratch, user, &split);
+    }
     // The host's file system stays open past the program's root, for what the program makes
     // in a split directory: it is carried to the host once the program ends.
     const host = try Io.Dir.cwd().openDir(io, host_mount, .{});

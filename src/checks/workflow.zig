@@ -220,7 +220,7 @@ pub fn generate(c: src.Context, planned_from: matrix.Inputs, manifest: []const u
 /// The jobs of an earlier caller that its generator wrote, and so may go: `land` is the one a
 /// caller generated before releases moved to bay held, which goes when it is generated again.
 /// In a workflow preflight did not generate, a job named so is its author's.
-const generated_jobs = [_][]const u8{ "gate", "land", "checks", "skip" };
+const generated_jobs = [_][]const u8{ "gate", "pages", "land", "checks", "skip" };
 
 /// The job `keepsEveryJob` refused to drop, for the command to name: the refusing thread's own.
 pub threadlocal var undeclared: []const u8 = "";
@@ -608,6 +608,11 @@ test "regeneration refuses to drop a job the configuration does not declare, and
     try keepsEveryJob(a, base, base, &.{});
     // What an earlier generator wrote goes with it.
     try keepsEveryJob(a, try std.mem.concat(a, u8, &.{ base, "  skip:\n    uses: ./skip.yml\n  checks:\n    runs-on: ubuntu-latest\n" }), base, &.{});
+    // The pages job goes with `pages`, as preflight wrote it; an author's own of the name stays.
+    const published = try render(a, try matrix.parseJson(a, "{\"zig\":\"0.17.0\",\"pages\":true}"), .{ .commit = pin }, ".", false, label, 0);
+    try std.testing.expect(std.mem.find(u8, published, "\n  pages:\n") != null);
+    try keepsEveryJob(a, published, base, &.{});
+    try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, "on: push\njobs:\n  pages:\n    runs-on: ubuntu-latest\n", base, &.{}));
     const own = try std.mem.concat(a, u8, &.{ base, "  sizes:  # kept\n    needs: gate\n    runs-on: ubuntu-latest\n" });
     try std.testing.expectError(error.UndeclaredCallerJob, keepsEveryJob(a, own, base, &.{}));
     // Declared, the job is a gate job: in the matrices, with no job of its own to keep.

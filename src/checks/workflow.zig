@@ -106,7 +106,7 @@ fn preflightEntry(a: std.mem.Allocator, text: []const u8) gantry.manifests.Parse
         switch (entry.scope()) {
             .development => return entry,
             .runtime => fetched = entry,
-            .override, .optional, .build => {},
+            .override, .optional, .build, .workspace => {},
         }
     }
     return fetched;

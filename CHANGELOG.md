@@ -66,6 +66,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A Linux leg split with `shards` is no longer refused for the seconds it once took whole in `legs_seconds`: following the refusal's own advice did not lift it.
 - The types job leaves a public `@"..."` declaration whose value is a bare `@compileError` unnamed, as it does any other: it named it, and failed on its error.
 - The changelog check reads a source whose name holds a letter outside ASCII at the last tag: what it declared was missing there, so a change of it was not named as breaking.
+- The nightly names a test block in a type function no test instantiates where another container of its file has a test of the same name: it took that one's run for the block's.
 
 ## [0.24.0] - 2026-12-24
 

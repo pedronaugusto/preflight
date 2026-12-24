@@ -8,7 +8,8 @@
 //! `checks.glint.test.a name` for `test "a name"` of `src/checks/glint.zig` in a binary rooted at
 //! `src/checks.zig`; `checks.glint.decltest.f` for `test f`; `checks.glint.test_0` for the first
 //! of the file with no name, each container counting its own). A container Zig names itself, one a
-//! function returns (`Ring(u8,4)`), matches whatever that name is.
+//! function returns (`Ring(u8,4)`), matches whatever Zig adds to that function's name, and never a
+//! test another container of the file holds under a name of its own.
 //!
 //! The nightly is judged as it ends (`preflight ran`, in the `runners` job), as it
 //! alone runs the tests on every system the package names (`matrix.legInTier`), by each job's
@@ -32,7 +33,29 @@ pub const Block = struct {
     /// Whether the name is whole. Else Zig names a container above it, and `name` is what
     /// follows that one's.
     whole: bool,
+    /// The function whose body writes the container Zig names, whose name Zig's begins with
+    /// (`Ring` for `Ring(u8,4)`); null where none does.
+    function: ?[]const u8 = null,
+
+    /// Whether `name`, a test's after its file's, may be this block's, whose name is not whole.
+    fn matches(block: Block, name: []const u8) bool {
+        if (name.len <= block.name.len + 1 or !std.mem.endsWith(u8, name, block.name)) return false;
+        const above = name[0 .. name.len - block.name.len - 1];
+        if (name[above.len] != '.') return false;
+        const function = block.function orelse return true;
+        var from: usize = 0;
+        while (std.mem.findPos(u8, above, from, function)) |at| : (from = at + 1) {
+            const after = at + function.len;
+            if (at != 0 and above[at - 1] != '.') continue;
+            // An instance's arguments, a type of its body's, or one Zig numbers (`Ring__struct_12`).
+            if (after < above.len and (above[after] == '(' or above[after] == '.' or std.mem.startsWith(u8, above[after..], "__"))) return true;
+        }
+        return false;
+    }
 };
+
+/// The names of the blocks whose name is whole, each after its file's path and a `:`.
+const Whole = std.StringHashMapUnmanaged(void);
 
 /// The tests a run ran, each by its root file's directory, `/` and its name
 /// (`src/checks.glint.test_0`; the name alone for a root at the top), and whether any run of it
@@ -48,8 +71,9 @@ pub const Tests = struct {
         entry.value_ptr.* = entry.value_ptr.* or !skipped;
     }
 
-    /// Whether `block` ran, or only ever skipped itself; null where no run held it.
-    fn of(t: *const Tests, a: std.mem.Allocator, block: Block) !?bool {
+    /// Whether `block` ran, or only ever skipped itself; null where no run held it. A test that is
+    /// one of `whole` is that block's, and no other's.
+    fn of(t: *const Tests, a: std.mem.Allocator, block: Block, whole: *const Whole) !?bool {
         const file = block.path[0 .. block.path.len - ".zig".len];
         var ran: ?bool = null;
         // The root may be in any directory above the file: the rest of the path is the name's.
@@ -60,9 +84,9 @@ pub const Tests = struct {
             if (block.whole) {
                 if (t.names.get(try a.print("{s}.{s}", .{ dotted, block.name }))) |did| ran = did or ran orelse false;
             } else for (t.names.keys(), t.names.values()) |name, did| {
-                if (name.len <= dotted.len + block.name.len + 2) continue;
-                if (!std.mem.startsWith(u8, name, dotted) or name[dotted.len] != '.') continue;
-                if (!std.mem.endsWith(u8, name, block.name) or name[name.len - block.name.len - 1] != '.') continue;
+                if (!std.mem.startsWith(u8, name, dotted) or name.len == dotted.len or name[dotted.len] != '.') continue;
+                const own = name[dotted.len + 1 ..];
+                if (!block.matches(own) or whole.contains(try a.print("{s}:{s}", .{ block.path, own }))) continue;
                 ran = did or ran orelse false;
             }
             from = 1 + (std.mem.findScalarPos(u8, file, from, '/') orelse return ran);
@@ -97,13 +121,29 @@ pub fn blocks(a: std.mem.Allocator, source: src.Source, out: *std.ArrayList(Bloc
             break;
         }
         // One no container's own constant is given: Zig names it.
-        each.place = if (named.get(each.node)) |name| .{ .text = try a.print("{s}{s}.", .{ above.text, name }), .whole = above.whole } else .{ .text = "", .whole = false };
+        each.place = if (named.get(each.node)) |name| .{ .text = try a.print("{s}{s}.", .{ above.text, name }), .whole = above.whole, .function = above.function } else .{ .text = "", .whole = false, .function = try functionAround(a, tree, each.*) };
         try member(a, source, each.members, each.place, &named, out);
     }
 }
 
 /// What stands before the name of a container's test: `Pair.`, or nothing for the file's own.
-const Place = struct { text: []const u8, whole: bool };
+const Place = struct { text: []const u8, whole: bool, function: ?[]const u8 = null };
+
+/// The name of the innermost function whose body holds `container`; null where none does.
+fn functionAround(a: std.mem.Allocator, tree: *const Ast, container: Container) !?[]const u8 {
+    var name: ?Ast.TokenIndex = null;
+    var innermost: Ast.TokenIndex = 0;
+    for (0..tree.nodes.len) |i| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tree.nodeTag(node) != .fn_decl) continue;
+        const first = tree.firstToken(node);
+        if (first < innermost or first > container.first or tree.lastToken(node) < container.last) continue;
+        var buffer: [1]Ast.Node.Index = undefined;
+        name = (tree.fullFnProto(&buffer, node) orelse continue).name_token orelse continue;
+        innermost = first;
+    }
+    return if (name) |token| try spelled(a, tree.tokenSlice(token)) else null;
+}
 
 const Container = struct {
     node: Ast.Node.Index,
@@ -135,7 +175,7 @@ fn member(a: std.mem.Allocator, source: src.Source, members: []const Ast.Node.In
             defer unnamed += 1;
             break :unnamed_test try a.print("test_{d}", .{unnamed});
         };
-        try out.append(a, .{ .path = source.path, .line = source.line(tree.firstToken(node)), .name = try a.print("{s}{s}", .{ place.text, name }), .whole = place.whole });
+        try out.append(a, .{ .path = source.path, .line = source.line(tree.firstToken(node)), .name = try a.print("{s}{s}", .{ place.text, name }), .whole = place.whole, .function = place.function });
     }
 }
 
@@ -150,10 +190,12 @@ pub const Unrun = struct { never: []const Block, skipped: []const Block, count: 
 pub fn unrun(a: std.mem.Allocator, sources: []const src.Source, tests: *const Tests) !Unrun {
     var all: std.ArrayList(Block) = .empty;
     for (sources) |source| try blocks(a, source, &all);
+    var whole: Whole = .empty;
+    for (all.items) |block| if (block.whole) try whole.put(a, try a.print("{s}:{s}", .{ block.path, block.name }), {});
     var never: std.ArrayList(Block) = .empty;
     var skipped: std.ArrayList(Block) = .empty;
     for (all.items) |block| {
-        const ran = try tests.of(a, block) orelse {
+        const ran = try tests.of(a, block, &whole) orelse {
             try never.append(a, block);
             continue;
         };
@@ -280,8 +322,27 @@ test "a block ran where a binary rooted in any directory above its file ran a te
         .{ "src/ring.zig", "test.wraps", true, null },
     }) |case| {
         errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
-        try std.testing.expectEqual(case[3], try tests.of(a, .{ .path = case[0], .line = 1, .name = case[1], .whole = case[2] }));
+        try std.testing.expectEqual(case[3], try tests.of(a, .{ .path = case[0], .line = 1, .name = case[1], .whole = case[2] }, &.empty));
     }
+}
+
+test "a block in a type function no test instantiates is no other container's of its name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const source = try parsed(a, "src/a.zig",
+        \\const S = struct { test {} test "push" {} };
+        \\pub fn Box(comptime T: type) type { return struct { item: T, test {} test "push" {} }; }
+        \\pub fn BigBox(comptime T: type) type { return struct { item: T, test {} }; }
+    );
+    var tests: Tests = .{};
+    for ([_][]const u8{ "a.S.test_0", "a.S.test.push", "a.BigBox(u8).test_0" }) |name| try tests.put(a, "src/a.zig", name, false);
+    const missing = (try unrun(a, &.{source}, &tests)).never;
+    try std.testing.expectEqual(@as(usize, 2), missing.len);
+    for (missing) |block| try std.testing.expectEqual(2, block.line);
+    // Each instance's, and that of a type its body names, is the block's.
+    for ([_][]const u8{ "a.Box(a.S).test_0", "a.Box(u8).test.push" }) |name| try tests.put(a, "src/a.zig", name, false);
+    try std.testing.expectEqual(@as(usize, 0), (try unrun(a, &.{source}, &tests)).never.len);
 }
 
 /// A line of a job's timings, for the package at `directory`.

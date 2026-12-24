@@ -157,8 +157,9 @@ const Scan = struct {
             else
                 continue;
             const declaration = try s.a.create(Declaration);
-            declaration.* = .{ .name = try std.mem.concat(s.a, u8, &.{ name, ".", tree.tokenSlice(token) }), .value = .{ .reached = .other } };
-            try made.declarations.put(s.a, tree.tokenSlice(token), declaration);
+            const own = try s.identifier(tree, token);
+            declaration.* = .{ .name = try std.mem.concat(s.a, u8, &.{ name, ".", own }), .value = .{ .reached = .other } };
+            try made.declarations.put(s.a, own, declaration);
             var buffer: [2]Ast.Node.Index = undefined;
             const refusing = if (tree.fullVarDecl(member)) |variable| refusing: {
                 const value = variable.ast.init_node.unwrap() orelse continue;
@@ -219,7 +220,7 @@ const Scan = struct {
             if (of != .containers) return of;
             var found: Reached = .other;
             for (of.containers) |each| {
-                found = try s.either(found, try s.reached(each.declarations.get(tree.tokenSlice(field)) orelse continue));
+                found = try s.either(found, try s.reached(each.declarations.get(try s.identifier(tree, field)) orelse continue));
             }
             return found;
         }
@@ -239,8 +240,9 @@ const Scan = struct {
         const token = tree.tokenSlice(tree.nodeMainToken(node));
         if (tree.nodeTag(node) == .identifier) {
             // The innermost container's that has one.
+            const name = try s.identifier(tree, tree.nodeMainToken(node));
             var scope: ?*const Container = in;
-            while (scope) |at| : (scope = at.outer) if (at.declarations.get(token)) |declaration| return s.reached(declaration);
+            while (scope) |at| : (scope = at.outer) if (at.declarations.get(name)) |declaration| return s.reached(declaration);
             return .other;
         }
         if (importPath(tree, node)) |literal| return if (try s.imported(in.file, literal)) |found| try s.one(found) else .other;
@@ -257,6 +259,13 @@ const Scan = struct {
         }
         for (s.imports) |each| if (each.importer == from.module and std.mem.eql(u8, each.name, import)) return s.containers.get(s.roots[each.imported]) orelse null;
         return null;
+    }
+
+    /// The name the identifier at `token` spells, as `@typeName` and the generated root have it:
+    /// the text of an `@"..."`.
+    fn identifier(s: *Scan, tree: *const Ast, token: Ast.TokenIndex) std.mem.Allocator.Error![]const u8 {
+        const written = tree.tokenSlice(token);
+        return if (std.mem.startsWith(u8, written, "@\"")) try s.text(written[1..]) orelse written else written;
     }
 
     /// The text of `literal`, a string literal, null where it is no valid one: the compiler's error.
@@ -356,6 +365,30 @@ fn escaped(w: *std.Io.Writer, text: []const u8) !void {
         if (byte == ' ' or byte == '#') try w.writeByte('\\');
         if (byte == '$') try w.writeByte('$');
         try w.writeByte(byte);
+    }
+}
+
+test "a refusing declaration written @\"...\" is listed by the name it spells, and followed by it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "root.zig", .data =
+        \\pub const @"async" = @compileError("removed: use spawn");
+        \\pub const old = @This().@"async";
+        \\pub const @"Old Names" = struct { pub const Kept = @compileError("no"); };
+        \\
+    });
+    const found = try scan(a, std.testing.io, tmp.dir, &.{"root.zig"}, &.{});
+    try std.testing.expectEqual(3, found.names.len);
+    for ([_][]const u8{ "root.async", "root.Old Names.Kept", "root.old" }) |name| {
+        for (found.names) |each| {
+            if (std.mem.eql(u8, each, name)) break;
+        } else {
+            std.debug.print("{s} is not listed\n", .{name});
+            return error.TestUnexpectedResult;
+        }
     }
 }
 

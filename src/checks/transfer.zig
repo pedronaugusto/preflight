@@ -115,7 +115,10 @@ fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic
     defer sent.deinit();
     try sent.sendBodiless();
     var redirects: [8 * 1024]u8 = undefined;
-    var response = try sent.receiveHead(&redirects);
+    var response = sent.receiveHead(&redirects) catch |err| switch (err) {
+        error.ReadFailed => return readFailure(&sent),
+        else => |e| return e,
+    };
     if (response.head.content_encoding != .identity) return error.UnsupportedCompressionMethod;
     // Read here: the head's bytes are the body's once it is read.
     const status = response.head.status;
@@ -133,7 +136,7 @@ fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic
     while (output.written().len <= request.most) {
         const moved = body.stream(&output.writer, .limited(request.most + 1 - output.written().len)) catch |err| switch (err) {
             error.EndOfStream => break,
-            error.ReadFailed => return response.bodyErr().?,
+            error.ReadFailed => return readFailure(&sent),
             else => |e| return e,
         };
         if (received_so_far) |count| _ = count.fetchAdd(.fromRaw(moved), .monotonic) catch aegis.assert.never("no read receives more bytes than a u64 counts");
@@ -144,6 +147,15 @@ fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic
         return error.ShortBody;
     };
     return .{ .status = status, .body = received, .retry_after = retry_after };
+}
+
+/// Why a read of `sent`'s answer failed: a chunked body's own fault, else the connection's (reset,
+/// cut in a TLS record, cancelled as `fetch` ends a quiet read), which Zig 0.17 keeps in the
+/// connection alone.
+fn readFailure(sent: *const std.http.Client.Request) anyerror {
+    if (sent.reader.body_err) |err| return err;
+    const connection = sent.connection orelse return error.ReadFailed;
+    return connection.getReadError() orelse error.ReadFailed;
 }
 
 test "a body shorter than its response states is a failed transfer, a whole one is the body, and one past the most asked for is refused" {
@@ -207,10 +219,60 @@ test "a read that receives nothing is ended once it has been quiet for its bound
     try std.testing.expect(whole_started.durationTo(.now(io, .awake)).raw.nanoseconds < 5 * std.time.ns_per_s);
 }
 
+test "a transfer that stops part way through its body is quiet for its bound and then ended, and one reset there has failed" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const c: src.Context = .{ .a = arena.allocator(), .io = io };
+    const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    // Three of the ten bytes stated, and the connection left open: the read ended there took the
+    // body's own error for the connection's, which it had none of, and panicked.
+    {
+        var server = try address.listen(io, .{});
+        defer server.deinit(io);
+        var accepted: ?std.Io.net.Stream = null;
+        const serving = try std.Thread.spawn(.{}, respond, .{ &server, "abc", &accepted });
+        const stalled = fetch(&c, .{ .url = try c.a.print("http://127.0.0.1:{d}/git.tar.xz", .{server.socket.address.getPort()}), .most = 10 }, .fromMilliseconds(300));
+        serving.join();
+        if (accepted) |stream| stream.close(io);
+        try std.testing.expectError(error.Timeout, stalled);
+    }
+    // Closed once the client has the three bytes, its request never read: Linux resets the
+    // connection, another system may end it.
+    const Closing = struct {
+        fn serve(server: *std.Io.net.Server, received: *const aegis.Atomic(Received)) !void {
+            var accepted: ?std.Io.net.Stream = null;
+            defer if (accepted) |stream| stream.close(std.testing.io);
+            try respond(server, "abc", &accepted);
+            for (0..1000) |_| {
+                if (received.load(.monotonic).raw() == 3) return;
+                try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+            }
+        }
+    };
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var received: aegis.Atomic(Received) = .init(.fromRaw(0));
+    const serving = try std.Thread.spawn(.{}, Closing.serve, .{ &server, &received });
+    const reset = read(&c, .{ .url = try c.a.print("http://127.0.0.1:{d}/git.tar.xz", .{server.socket.address.getPort()}), .most = 10 }, &received);
+    serving.join();
+    if (reset) |_| return error.TestExpectedError else |err| switch (err) {
+        error.ConnectionResetByPeer => {},
+        error.ShortBody => try std.testing.expect(@import("builtin").target.os.tag != .linux),
+        else => return err,
+    }
+}
+
 /// One response that states ten bytes and sends `body`, then ends its side of the connection:
 /// the client reads the body to that end. The connection is `accepted`, for the test to close.
 /// Test support, `heldgit.zig`'s too.
 pub fn serve(server: *std.Io.net.Server, body: []const u8, accepted: *?std.Io.net.Stream) !void {
+    try respond(server, body, accepted);
+    try accepted.*.?.shutdown(std.testing.io, .send);
+}
+
+/// `serve`'s response alone, its side of the connection left open.
+fn respond(server: *std.Io.net.Server, body: []const u8, accepted: *?std.Io.net.Stream) !void {
     const io = std.testing.io;
     const stream = try server.accept(io);
     accepted.* = stream;
@@ -218,7 +280,6 @@ pub fn serve(server: *std.Io.net.Server, body: []const u8, accepted: *?std.Io.ne
     var writer = stream.writer(io, &out);
     try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{s}", .{body});
     try writer.interface.flush();
-    try stream.shutdown(io, .send);
 }
 
 test "how long a server asks to be left alone is read with its refusal" {

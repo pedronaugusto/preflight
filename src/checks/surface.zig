@@ -817,6 +817,15 @@ const Walk = struct {
             if (std.mem.eql(u8, mutability, "const")) try w.add("{s} value = {s}", .{ path, try w.tokens(file, t, init) });
             return;
         }
+        // A function given another name is the function: `pub const open = impl.open;`.
+        if (w.function(file, init, depth)) |given| {
+            const target = try w.tree(given.inside.file);
+            var buffer: [1]Ast.Node.Index = undefined;
+            if (target.fullFnProto(&buffer, given.node)) |proto| {
+                try w.add("{s} {s}", .{ path, try w.signature(given.inside, target, proto) });
+                return w.made(try w.a.print("{s}()", .{path}), given.inside.file, given.node, depth + 1);
+            }
+        }
         const described = try w.describe(path, file, init, depth + 1);
         if (decl.ast.type_node == .none) try w.add("{s} {s} {s}", .{ path, mutability, described });
     }
@@ -901,29 +910,57 @@ const Walk = struct {
                 const target = w.project.imported(file, spelling) orelse return here;
                 return .{ .container = .{ .file = target, .node = .root } };
             },
+            .identifier, .field_access => {
+                const found = w.binding(file, node, depth) orelse return here;
+                return w.declared(found.file, found.index, depth) orelse here;
+            },
+            else => return here,
+        }
+    }
+
+    /// The declaration that a name or a member of `file` binds, `a` or `a.b.C`; null where the
+    /// project shows none.
+    fn binding(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { file: glint.Project.FileId, index: glint.Declaration.Id, inside: ?Place } {
+        const t = w.tree(file) catch return null;
+        switch (t.nodeTag(node)) {
             .identifier => {
                 const name = t.tokenSlice(t.nodeMainToken(node));
-                const scopes = w.project.scopes(w.handle(file)) catch return here;
+                const scopes = w.project.scopes(w.handle(file)) catch return null;
                 var scope = w.scopeAt(file, t.nodeMainToken(node));
                 while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
                     const index = scopes[@backingInt(s)].names.get(name) orelse continue;
-                    return w.declared(file, index, depth) orelse here;
+                    const inside: ?Place = if (s == scopes[0].id) .{ .file = file, .node = .root } else if (scopes[@backingInt(s)].kind == .container) .{ .file = file, .node = scopes[@backingInt(s)].node } else null;
+                    return .{ .file = file, .index = index, .inside = inside };
                 }
-                return here;
+                return null;
             },
             .field_access => {
                 const left, const member = t.nodeData(node).node_and_token;
                 const outer = switch (w.resolve(file, left, depth + 1)) {
                     .container => |place| place,
-                    .expression => return here,
+                    .expression => return null,
                 };
-                const scope = (w.scopeOf(outer.file, outer.node) catch return here) orelse return here;
-                const scopes = w.project.scopes(w.handle(outer.file)) catch return here;
-                const index = scopes[@backingInt(scope)].names.get(t.tokenSlice(member)) orelse return here;
-                return w.declared(outer.file, index, depth) orelse here;
+                const scope = (w.scopeOf(outer.file, outer.node) catch return null) orelse return null;
+                const scopes = w.project.scopes(w.handle(outer.file)) catch return null;
+                const index = scopes[@backingInt(scope)].names.get(t.tokenSlice(member)) orelse return null;
+                return .{ .file = outer.file, .index = index, .inside = outer };
             },
-            else => return here,
+            else => return null,
         }
+    }
+
+    /// The function that `node` of `file` comes to through the names it is spelled with, and the
+    /// container that declares it; null where it comes to none the project shows.
+    fn function(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { inside: Place, node: Ast.Node.Index } {
+        const last = switch (w.resolve(file, node, depth)) {
+            .container => return null,
+            .expression => |place| place,
+        };
+        const found = w.binding(last.file, last.node, depth) orelse return null;
+        const declarations = w.project.declarations(w.handle(found.file)) catch return null;
+        const declaration = declarations[@backingInt(found.index)];
+        if (declaration.kind != .function) return null;
+        return .{ .inside = found.inside orelse return null, .node = declaration.node };
     }
 
     /// What the constant a name binds comes to; null for any other declaration.
@@ -1625,6 +1662,28 @@ test "a public type's own state is no part of the surface, a result is read by i
     const both = "pub fn defaults() Options { return .{ .path = \"\" }; }\npub fn open(all: []const Options) void { _ = all; }\n";
     const asked = try compared(a, both ++ "const Options = struct { path: []const u8 };\n", both ++ "const Options = struct { path: []const u8, mode: u8 };\n");
     try std.testing.expectEqualStrings("private.Options requires: path", try std.mem.join(a, "\n", asked.removed));
+}
+
+test "a function a constant gives another name is listed as the function, by whatever private name it is reached" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // airlock's `pub const syncMapped = platform.syncMapped;`, whose parameters changed unseen.
+    const plain = "pub const open = impl.open;\npub const List = impl.List;\nconst impl = struct {\n";
+    const list_of = "pub fn List(comptime T: type) type { return struct { items: []T, pub fn len(l: @This()) usize { return l.items.len; } }; }\n};\n";
+    const before = plain ++ "pub fn open(a: u8) void { _ = a; }\n" ++ list_of;
+    const more = try compared(a, before, plain ++ "pub fn open(a: u8, b: u8) void { _ = a; _ = b; }\n" ++ list_of);
+    try std.testing.expectEqualStrings("pkg.open fn ( u8 ) void", try std.mem.join(a, "\n", more.removed));
+    try std.testing.expectEqualStrings("pkg.open fn ( u8 , u8 ) void", try std.mem.join(a, "\n", more.added));
+    const less = try compared(a, before, plain ++ "pub fn open(a: u8) void { _ = a; }\npub fn List(comptime T: type) type { return struct { items: []T }; }\n};\n");
+    try std.testing.expectEqualStrings("pkg.List().len fn ( pkg.List() ) usize", try std.mem.join(a, "\n", less.removed));
+    // The private name it is reached by is nothing a consumer sees, nor is where it is declared.
+    const renamed = try compared(a, before, "pub const open = other.open;\npub const List = other.List;\nconst other = struct {\npub fn open(a: u8) void { _ = a; }\n" ++ list_of);
+    try std.testing.expectEqual(0, renamed.removed.len);
+    try std.testing.expectEqual(0, renamed.added.len);
+    const in_place = try compared(a, "const Own = struct { pub fn open(a: u8) void { _ = a; } };\npub const open = Own.open;\n", "pub fn open(a: u8) void { _ = a; }\n");
+    try std.testing.expectEqual(0, in_place.removed.len);
+    try std.testing.expectEqual(0, in_place.added.len);
 }
 
 test "a tag of an enum or a bare field of a union written in a type names nothing, whatever the file imports by its name" {

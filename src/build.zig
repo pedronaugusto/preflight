@@ -937,7 +937,8 @@ fn scriptPath(b: *std.Build, own: []const u8, root: []const u8) []const u8 {
 /// the package's install step is its own builder's, and what `dev` installs is `b`'s: both
 /// are read.
 fn releaseModes(b: *std.Build, package: *std.Build, config: Config) void {
-    if (b.user_input_options.contains("optimize") or b.user_input_options.contains("release")) return;
+    // `-Doptimize` and `-Drelease`, or Zig's own `--release`, which is no option of the build's.
+    if (b.user_input_options.contains("optimize") or b.user_input_options.contains("release") or b.graph.release_mode != .off) return;
     const lint = b.top_level_steps.get("lint") orelse return;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .empty;

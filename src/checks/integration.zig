@@ -1967,6 +1967,12 @@ test "a program the package's build installs ReleaseFast fails the lint of its d
     errdefer std.debug.print("{s}\n", .{refused.stderr});
     try std.testing.expect(!command.succeeded(refused));
     try std.testing.expect(std.mem.find(u8, refused.stderr, "release: sample-tool is installed fast although no mode was chosen") != null);
+    // The caller chose a mode, by either of Zig's ways to: what is installed is its own.
+    for ([_][]const u8{ "-Doptimize=fast", "--release=fast" }) |choice| {
+        const chosen = try buildFixture(a, development, &.{ "refusals", choice });
+        if (!command.succeeded(chosen)) std.debug.print("{s}: {s}\n", .{ choice, chosen.stderr });
+        try std.testing.expect(command.succeeded(chosen));
+    }
     try edit(a, development, "build.zig", ".{ .tests = step }", ".{ .tests = step, .release_fast = &.{.{ .artifact = \"sample-tool\", .reason = \"measured\" }} }");
     const named = try buildFixture(a, development, &.{"refusals"});
     if (!command.succeeded(named)) std.debug.print("{s}\n", .{named.stderr});

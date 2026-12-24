@@ -214,9 +214,15 @@ fn pagesCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
 fn apiDocsCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "api_docs")) !void {
     // The run names the repository and the commit `site.json` gives (`release_data`).
     c.environ_map = env;
-    const written = try checks.pages.apiDocs(c, args.out, args.module);
+    const imports = try c.a.alloc(checks.docs_sources.Import, args.import.len);
+    for (args.import, imports) |text, *each| each.* = checks.docs_sources.parseImport(text, args.root.len) orelse {
+        c.fail("api-docs: --import={s} is not I:J:NAME, two of the {d} roots' indices and the name the first imports the second as", .{ text, args.root.len });
+        return;
+    };
+    const written = try checks.pages.apiDocs(c, args.out, .{ .documented = args.module, .roots = args.root, .imports = imports });
     if (c.errors != 0) return;
-    if (env.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (written) "docs=true\n" else "docs=false\n");
+    if (env.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (written != null) "docs=true\n" else "docs=false\n");
+    if (written) |archive| if (env.get("GITHUB_STEP_SUMMARY")) |summary| try append(c.*, summary, try c.a.print("- API docs: {s}, {d:.2} MB, {d} modules\n", .{ checks.pages.docs_archive, @as(f64, @floatFromInt(archive.bytes)) / 1e6, archive.modules }));
 }
 
 /// `poisoned`: the declarations the API root leaves unnamed, and the files read for them,

@@ -21,6 +21,7 @@ const github = @import("github.zig");
 const coverage = @import("coverage.zig");
 const manifest = @import("manifest.zig");
 const release_data = @import("release/data.zig");
+const docs_sources = @import("docs_sources.zig");
 
 /// Where, under the package's directory, the jobs leave their parts: the docs (`docs_tree`, the
 /// archive `docs_archive`) and the coverage summary (`coverage_summary`).
@@ -66,11 +67,26 @@ fn safeName(name: []const u8) bool {
     return std.mem.findAny(u8, name, "/\\\x00") == null;
 }
 
-/// `api-docs`: each module's autodoc (`modules`, `NAME=DIR`) copied into `<out>/api-docs/<NAME>`,
-/// with an index naming them, and the tree's archive at `<out>/api-docs.tar.gz`. With no module,
-/// the package exports none: `<out>/api-docs.none` says so in their place, and there is nothing
-/// for a release to attach. Returns whether it wrote docs.
-pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !bool {
+/// The package's modules, as `ci-api-docs` passes them.
+pub const Modules = struct {
+    /// Each exported one's docs as autodoc wrote them, `NAME=DIR`.
+    documented: []const []const u8 = &.{},
+    /// The root file of each module of the package's own: the documented ones', in their order, then
+    /// those they import.
+    roots: []const []const u8 = &.{},
+    /// Those modules' imports of each other.
+    imports: []const docs_sources.Import = &.{},
+};
+
+/// What `apiDocs` wrote: how many modules' docs, and the archive's size.
+pub const Archived = struct { modules: usize, bytes: usize };
+
+/// `api-docs`: each documented module's autodoc in `<out>/api-docs/<NAME>`, the viewer as Zig
+/// emits it and the sources it reads as `docs_sources` finds them, with an index naming the modules,
+/// and the tree's archive at `<out>/api-docs.tar.gz`. With no module, the package exports none:
+/// `<out>/api-docs.none` says so in their place, there is nothing for a release to attach, and the
+/// answer is null.
+pub fn apiDocs(c: *src.Context, out: []const u8, modules: Modules) !?Archived {
     const a = c.a;
     const cwd = std.Io.Dir.cwd();
     const tree = try std.Io.Dir.path.join(a, &.{ out, docs_tree });
@@ -82,51 +98,59 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: []const []const u8) !b
         error.FileNotFound => {},
         else => |e| return e,
     };
-    if (modules.len == 0) {
+    if (modules.documented.len == 0) {
         try cwd.createDirPath(c.io, out);
         try cwd.writeFile(c.io, .{ .sub_path = none_path, .data = "the package exports no module (b.addModule): no API docs to publish\n" });
         c.report("api-docs: the package exports no module (b.addModule): no API docs to publish\n", .{});
         // A release of it still says what the package is, with no module to name.
         try release_data.writeSiteFile(c, out, &.{});
-        return false;
+        return null;
     }
+    if (modules.roots.len < modules.documented.len) {
+        c.fail("api-docs: {d} --module and {d} --root: each module's root is given, in their order", .{ modules.documented.len, modules.roots.len });
+        return null;
+    }
+    const tracked = try docs_sources.tracked(c) orelse return null;
     // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
     // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected: warp's
     // release run 47731935188), though macOS reads it.
     var into = try std.Io.Dir.cwd().createDirPathOpen(c.io, tree, .{ .open_options = .{ .iterate = true } });
     defer into.close(c.io);
     var names: std.ArrayList([]const u8) = .empty;
-    for (modules) |given| {
+    for (modules.documented, 0..) |given, at| {
         const module = splitModule(given) orelse {
             c.fail("api-docs: `{s}` is no module's docs, NAME=DIR", .{given});
             continue;
         };
         var from = try std.Io.Dir.cwd().openDir(c.io, module.dir, .{ .iterate = true });
         defer from.close(c.io);
-        try copyTree(c, from, into, module.name);
+        try copyTree(c, from, into, module.name, docs_sources.name);
+        const members = try docs_sources.members(c, tracked, module.name, at, modules.roots, modules.imports);
+        try into.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ module.name, docs_sources.name }), .data = try docs_sources.archive(a, members) });
         try names.append(a, module.name);
     }
-    if (c.errors != 0) return false;
+    if (c.errors != 0) return null;
     std.mem.sort([]const u8, names.items, {}, lessThan);
     try into.writeFile(c.io, .{ .sub_path = "index.html", .data = try docsIndex(a, names.items) });
     const archive = try pack(c, into);
     try cwd.writeFile(c.io, .{ .sub_path = archive_path, .data = archive });
-    c.report("api-docs: {d} modules in {s}, archived as {s}\n", .{ names.items.len, tree, docs_archive });
+    c.report("api-docs: {d} modules in {s}, archived as {s}, {d} bytes\n", .{ names.items.len, tree, docs_archive, archive.len });
     // What a release says of the package, naming each module's directory in the archive.
     try release_data.writeSiteFile(c, out, names.items);
-    return true;
+    return .{ .modules = names.items.len, .bytes = archive.len };
 }
 
 fn lessThan(_: void, x: []const u8, y: []const u8) bool {
     return std.mem.lessThan(u8, x, y);
 }
 
-/// Copies the tree `from` into `to` under `under`.
-fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8) !void {
+/// Copies the tree `from` into `to` under `under`, but for its file `but`.
+fn copyTree(c: *src.Context, from: std.Io.Dir, to: std.Io.Dir, under: []const u8, but: ?[]const u8) !void {
     try to.createDirPath(c.io, under);
     var walker = try from.walk(c.a);
     defer walker.deinit();
     while (try walker.next(c.io)) |entry| {
+        if (but) |left| if (std.mem.eql(u8, entry.path, left)) continue;
         const target = try std.Io.Dir.path.join(c.a, &.{ under, entry.path });
         switch (entry.kind) {
             .directory => try to.createDirPath(c.io, target),
@@ -231,7 +255,7 @@ pub fn assemble(c: *src.Context, tier: Tier, input: []const u8, out: []const u8,
     if (try exists(c, given, docs_tree)) {
         var tree = try given.openDir(c.io, docs_tree, .{ .iterate = true });
         defer tree.close(c.io);
-        try copyTree(c, tree, site_dir, "docs");
+        try copyTree(c, tree, site_dir, "docs", null);
     } else if (try exists(c, given, docs_archive)) {
         var docs = try site_dir.createDirPathOpen(c.io, "docs", .{});
         defer docs.close(c.io);
@@ -607,6 +631,17 @@ test "a docs archive unpacks to the tree it was packed from, and a member that l
     try std.testing.expectError(error.InvalidDocsArchive, unpack(&c, bad[0..n], back));
 }
 
+/// Makes `dir` a repository that tracks what it holds, with none of the user's git settings.
+fn track(a: std.mem.Allocator, dir: std.Io.Dir) !void {
+    var env = try std.testing.environ.createMap(a);
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    for ([_][]const []const u8{ &.{ "git", "init", "-q" }, &.{ "git", "add", "-A" } }) |argv| {
+        const ran = try seam.run(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = dir }, .environ_map = &env }, .line);
+        if (ran.term != .exited or ran.term.exited != 0) return error.FixtureGitFailed;
+    }
+}
+
 test "api-docs gathers each module's docs into the tree, an index naming them, and archives the tree" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -617,20 +652,35 @@ test "api-docs gathers each module's docs into the tree, an index naming them, a
     try tmp.dir.createDirPath(c.io, "o/1/docs_warp");
     try tmp.dir.writeFile(c.io, .{ .sub_path = "o/1/docs_warp/index.html", .data = "<html>" });
     try tmp.dir.writeFile(c.io, .{ .sub_path = "o/1/docs_warp/sources.tar", .data = "tar" });
+    try tmp.dir.createDirPath(c.io, "package/src");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "package/src/warp.zig", .data = "pub const x = 1;\n" });
+    var package = try tmp.dir.openDir(c.io, "package", .{});
+    defer package.close(c.io);
+    try track(a, package);
+    c.dir = .of(package);
     const root = try tmp.dir.realPathFileAlloc(c.io, ".", a);
     const out = try std.Io.Dir.path.join(a, &.{ root, "pages" });
     const module = try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "1", "docs_warp" })});
     var held: std.Io.Writer.Allocating = .init(a);
     c.held = &held;
-    try std.testing.expect(try apiDocs(&c, out, &.{module}));
+    const written = (try apiDocs(&c, out, .{ .documented = &.{module}, .roots = &.{"src/warp.zig"} })).?;
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.startsWith(u8, held.written(), "api-docs: 1 modules in "));
-    try std.testing.expectEqualStrings("tar", try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
+    // Autodoc's sources are not published: the package's own are, as `docs_sources` finds them.
+    try std.testing.expectEqualStrings(try docs_sources.archive(a, &.{.{ .name = "warp/src/warp.zig", .bytes = "pub const x = 1;\n" }}), try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
+    try std.testing.expectEqual(written.bytes, (try seam.file(c.io, tmp.dir, "pages/api-docs.tar.gz", a, .site)).len);
+    try std.testing.expect(std.mem.find(u8, held.written(), try a.print("api-docs.tar.gz, {d} bytes\n", .{written.bytes})) != null);
     try tmp.dir.access(c.io, "pages/api-docs/index.html", .{});
     // The archive holds the tree: its index and the module's two files.
     var back = try tmp.dir.createDirPathOpen(c.io, "back", .{});
     defer back.close(c.io);
     try std.testing.expectEqual(@as(usize, 3), try unpack(&c, try seam.file(c.io, tmp.dir, "pages/api-docs.tar.gz", a, .site), back));
+    // A root git does not track publishes nothing, and says which.
+    try package.writeFile(c.io, .{ .sub_path = "src/new.zig", .data = "" });
+    try std.testing.expect(try apiDocs(&c, out, .{ .documented = &.{module}, .roots = &.{"src/new.zig"} }) == null);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "api-docs: module `warp`: its docs would publish src/new.zig, which git does not track\n") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/api-docs.tar.gz", .{}));
 }
 
 test "a module's docs are NAME=DIR, its name one part of a path" {
@@ -820,7 +870,7 @@ test "api-docs of a package that exports no module writes no docs and says so in
     const out = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(c.io, ".", a), "pages" });
     var held: std.Io.Writer.Allocating = .init(a);
     c.held = &held;
-    try std.testing.expect(!try apiDocs(&c, out, &.{}));
+    try std.testing.expect(try apiDocs(&c, out, .{}) == null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     // Off GitHub, no run names the repository and the commit `site.json` gives.
     try std.testing.expectEqualStrings("api-docs: the package exports no module (b.addModule): no API docs to publish\n" ++
@@ -831,7 +881,13 @@ test "api-docs of a package that exports no module writes no docs and says so in
     // Run again with a module, the record of none goes.
     try tmp.dir.createDirPath(c.io, "o/docs_warp");
     try tmp.dir.writeFile(c.io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
-    try std.testing.expect(try apiDocs(&c, out, &.{try a.print("warp={s}", .{try tmp.dir.realPathFileAlloc(c.io, "o/docs_warp", a)})}));
+    try tmp.dir.createDirPath(c.io, "package");
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "package/warp.zig", .data = "" });
+    var package = try tmp.dir.openDir(c.io, "package", .{});
+    defer package.close(c.io);
+    try track(a, package);
+    c.dir = .of(package);
+    try std.testing.expect(try apiDocs(&c, out, .{ .documented = &.{try a.print("warp={s}", .{try tmp.dir.realPathFileAlloc(c.io, "o/docs_warp", a)})}, .roots = &.{"warp.zig"} }) != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ no_docs, .{}));
 }
 
@@ -848,20 +904,24 @@ test "api-docs on a run on GitHub writes site.json beside the docs, naming the m
     // The systems it runs on: the run's plan proves these and no other.
     try tmp.dir.writeFile(io, .{ .sub_path = "package/ci/workflow.json", .data = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\"]}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "package/CHANGELOG.md", .data = "## [Unreleased]\n\n## [0.3.0] - 2026-12-20\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig", .data = "" });
     try tmp.dir.createDirPath(io, "o/docs_warp");
     try tmp.dir.writeFile(io, .{ .sub_path = "o/docs_warp/index.html", .data = "<html>" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     const out = try std.Io.Dir.path.join(a, &.{ root, "pages" });
     var env: std.process.Environ.Map = .init(a);
+    const path_variable = std.testing.environ.getAlloc(a, "PATH") catch "/usr/bin:/bin";
+    try env.put("PATH", path_variable);
     try env.put("GITHUB_REPOSITORY", "o/warp");
     try env.put("GITHUB_SHA", "0123abcd");
     var held: std.Io.Writer.Allocating = .init(a);
     var package = try tmp.dir.openDir(io, "package", .{});
     defer package.close(io);
+    try track(a, package);
     var c: src.Context = .{ .a = a, .io = io, .dir = .of(package), .environ_map = &env, .held = &held };
     errdefer std.debug.print("{s}\n", .{held.written()});
 
-    try std.testing.expect(try apiDocs(&c, out, &.{try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "docs_warp" })})}));
+    try std.testing.expect(try apiDocs(&c, out, .{ .documented = &.{try a.print("warp={s}", .{try std.Io.Dir.path.join(a, &.{ root, "o", "docs_warp" })})}, .roots = &.{"build.zig"} }) != null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     const with_docs = try release_data.parseSite(a, try seam.file(io, tmp.dir, "pages/" ++ release_data.site_file, a, .site));
     try std.testing.expectEqualStrings("warp", with_docs.name);
@@ -877,7 +937,7 @@ test "api-docs on a run on GitHub writes site.json beside the docs, naming the m
 
     // A package that exports no module still says what it is, naming no archive: its Release
     // has none (retrofit 0.1.0's).
-    try std.testing.expect(!try apiDocs(&c, out, &.{}));
+    try std.testing.expect(try apiDocs(&c, out, .{}) == null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     const text = try seam.file(io, tmp.dir, "pages/" ++ release_data.site_file, a, .site);
     const without = try release_data.parseSite(a, text);

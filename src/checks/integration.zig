@@ -7579,6 +7579,83 @@ test "a job that builds the held git says why before it starts, and times the bu
     try std.testing.expect(std.mem.startsWith(u8, summary, try a.print("- phase `{s}`: ", .{why})));
 }
 
+test "a module's API docs open on its own root and hold the package's committed files it reaches, though a module of it is rooted at the repository's top" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // relic 0.31.1's shape: README.md is a module, so autodoc's sources hold every Zig file under
+    // the repository's top, its caches among them; and visor 0.6.1's, whose docs opened on
+    // another file than src/visor.zig.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\const preflight = @import("preflight");
+        \\
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const module = b.addModule("sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+        \\    module.addImport("README.md", b.createModule(.{ .root_source_file = b.path("README.md") }));
+        \\    const step = b.step("test", "Run the tests");
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+        \\    preflight.addCi(b, b, .{ .tests = step });
+        \\}
+        \\
+    });
+    try tmp.dir.createDirPath(io, ".zig-cache/o");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "src/sample.zig", "pub const other = @import(\"another.zig\");\n\ntest \"runs\" {}\n" },
+        .{ "src/another.zig", "pub const x = 1;\n" },
+        .{ "src/unreached.zig", "pub const y = 1;\n" },
+        .{ ".zig-cache/o/cached.zig", "pub const secret = 1;\n" },
+        .{ ".gitignore", "/.zig-cache/\n/zig-pkg\n" },
+        .{ "summary", "" },
+    }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+    try fixtureGit(a, tmp.dir, &.{ "init", "-q" });
+    try fixtureGit(a, tmp.dir, &.{ "add", "-A" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("GITHUB_STEP_SUMMARY", try tmp.dir.realPathFileAlloc(io, "summary", a));
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-api-docs"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    errdefer std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // The archive a release publishes, opened: what the viewer reads, in its order.
+    const archive = try seam.file(io, tmp.dir, ".zig-cache/preflight-pages/api-docs.tar.gz", a, .site);
+    const sources = (try unpackedFile(a, archive, "sample/sources.tar")) orelse return error.TestExpectedSources;
+    var reader: std.Io.Reader = .fixed(sources);
+    var file_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var link_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var files: std.tar.Iterator = .init(&reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
+    var names: std.ArrayList([]const u8) = .empty;
+    while (try files.next()) |file| try names.append(a, try a.dupe(u8, file.name));
+    try std.testing.expectEqualStrings("sample/src/sample.zig\nsample/src/another.zig", try std.mem.join(a, "\n", names.items));
+    // The viewer itself, with them.
+    for ([_][]const u8{ "sample/index.html", "sample/main.js", "sample/main.wasm" }) |part| try std.testing.expect(try unpackedFile(a, archive, part) != null);
+    const summary = try seam.packageFile(io, tmp.dir, "summary", a);
+    try std.testing.expect(std.mem.find(u8, summary, "- API docs: api-docs.tar.gz, 0.") != null);
+    try std.testing.expect(std.mem.find(u8, summary, " MB, 1 modules\n") != null);
+}
+
+/// The bytes of the file `name` in the gzip'd tar `archive`; null where it holds none.
+fn unpackedFile(a: std.mem.Allocator, archive: []const u8, name: []const u8) !?[]const u8 {
+    var input: std.Io.Reader = .fixed(archive);
+    const window = try a.alloc(u8, std.compress.flate.max_window_len);
+    var inflate: std.compress.flate.Decompress = .init(&input, .gzip, window);
+    var file_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var link_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var files: std.tar.Iterator = .init(&inflate.reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
+    while (try files.next()) |file| {
+        if (!std.mem.eql(u8, file.name, name)) continue;
+        var bytes: std.Io.Writer.Allocating = .init(a);
+        try files.streamRemaining(file, &bytes.writer);
+        return bytes.written();
+    }
+    return null;
+}
+
 test "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

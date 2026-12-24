@@ -1,8 +1,13 @@
 //! API docs, the release tier's part of the package's site (`checks/pages.zig`): `ci-api-docs`
 //! runs Zig's autodoc (`-femit-docs`) over each module the package exports, and preflight's
 //! program gathers them into the package's `.zig-cache/preflight-pages/api-docs`, one directory
-//! per module, with the tree's archive beside it, which the tag's GitHub Release carries.
+//! per module, with the tree's archive beside it, which the tag's GitHub Release carries. The
+//! sources each is read from are the program's to write (`checks/docs_sources.zig`): autodoc's own
+//! hold every file under each module's folder, so the step gives it the package's modules, their
+//! root files and what each imports.
 const std = @import("std");
+const compiled = @import("compiled.zig");
+const coverage = @import("coverage.zig");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -22,9 +27,22 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     var names: std.ArrayList([]const u8) = .empty;
     for (package.modules.keys()) |name| names.append(b.allocator, name) catch @panic("OOM");
     std.mem.sort([]const u8, names.items, {}, lessThan);
+    // The package's own modules, those documented first, in the order of their `--module`, then
+    // each they import, at any depth. One exported under two names is two pages, so stands twice:
+    // an import of it is the first's.
+    const Own = struct { module: *std.Build.Module, root: []const u8 };
+    var own: std.ArrayList(Own) = .empty;
+    var index: std.AutoHashMapUnmanaged(*std.Build.Module, usize) = .empty;
     for (names.items) |name| {
         const module = package.modules.get(name).?;
         if (module.root_source_file == null) continue;
+        const root = coverage.packageRoot(b, package, module) orelse {
+            run.step.dependOn(&b.addFail(b.fmt("ci-api-docs: module `{s}`: its root is no Zig file of the package, so its docs would publish what no commit holds", .{name})).step);
+            continue;
+        };
+        const first = index.getOrPut(b.allocator, module) catch @panic("OOM");
+        if (!first.found_existing) first.value_ptr.* = own.items.len;
+        own.append(b.allocator, .{ .module = module, .root = root }) catch @panic("OOM");
         const docs_root = if (module.resolved_target != null) module else hosted: {
             const copy = b.allocator.create(std.Build.Module) catch @panic("OOM");
             copy.init(module.owner, .{ .existing = module });
@@ -35,6 +53,18 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         const object = b.addObject(.{ .name = objectName(b, name), .root_module = docs_root });
         run.addArg("--module");
         run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });
+    }
+    for (0..own.items.len) |at| for (compiled.reachedBy(b, own.items[at].module)) |module| {
+        if (index.contains(module)) continue;
+        const root = coverage.packageRoot(b, package, module) orelse continue;
+        index.put(b.allocator, module, own.items.len) catch @panic("OOM");
+        own.append(b.allocator, .{ .module = module, .root = root }) catch @panic("OOM");
+    };
+    for (own.items, 0..) |each, importer| {
+        run.addArg(b.fmt("--root={s}", .{each.root}));
+        for (each.module.import_table.keys(), each.module.import_table.values()) |name, imported| {
+            if (index.get(imported)) |at| run.addArg(b.fmt("--import={d}:{d}:{s}", .{ importer, at, name }));
+        }
     }
     run.has_side_effects = true;
     const step = configure.claim(b, "ci-api-docs", "The package's API docs, Zig's autodoc of each module it exports, gathered with their archive for its site (.zig-cache/preflight-pages)");

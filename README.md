@@ -590,7 +590,9 @@ the gate has ended, in the release and nightly tiers, from the default branch. A
 does not has no such job, and its releases still carry their data (below). The release tier builds the docs in
 its source checks job once they pass, `zig build ci-api-docs`: Zig's autodoc (`-femit-docs`)
 of each module the package exports (`b.addModule`), gathered into
-`.zig-cache/preflight-pages/api-docs/<module>/` with the tree's archive, `api-docs.tar.gz`,
+`.zig-cache/preflight-pages/api-docs/<module>/`, its sources the committed files the module's root
+reaches in the package and no others ([docs/release-data.md](docs/release-data.md)), with the
+tree's archive, `api-docs.tar.gz`, its size in the job's summary,
 kept as the run's artifact `preflight-api-docs-<commit>` for the pages job where there is one, and the archive alone
 as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. A
 package that exports no module, a program's, has no API docs: the step says so and passes,

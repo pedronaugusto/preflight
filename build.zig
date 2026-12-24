@@ -251,6 +251,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
     .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
     .{ .part = 5, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" },
+    .{ .part = 5, .name = "a module's API docs open on its own root and hold the package's committed files it reaches, though a module of it is rooted at the repository's top" },
     .{ .part = 5, .name = "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer" },
     .{ .part = 7, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 4, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },

@@ -98,8 +98,16 @@ value of more than one line is refused by the lint, by name.
 ## `api-docs.tar.gz`
 
 A gzip tar of `index.html`, naming the modules, and each module's autodoc under `<module>/`,
-as Zig emits it: its own `index.html`, `main.js`, `main.wasm` and `sources.tar`. A nightly's
-Pages site takes its docs from the latest release's archive.
+Zig's viewer as Zig emits it (`index.html`, `main.js` and `main.wasm`) and the sources it reads,
+`sources.tar`, as preflight writes them. A nightly's Pages site takes its docs from the latest
+release's archive.
+
+`sources.tar` holds the files the module's docs reach: its root file first, which the viewer opens
+on, then each it imports, and those of the package's other modules it imports, each at
+`<module>/<path in the package>` and once. Every one is a file git tracks: a module whose docs
+would publish another is refused, by its name and the file's. Zig's standard library and the
+package's dependencies are not in it. The viewer needs neither: a type of theirs is shown by its
+name, without a link, and a declaration that re-exports one shows its value and not its docs.
 
 ## `coverage.json`
 

@@ -124,7 +124,7 @@ fn walk(b: *std.Build, package: *std.Build, step: *std.Build.Step, seen: *std.Au
 /// A module's root as a path under the package, where it is one of the package's files: the
 /// package's own, or this build's where it is the package's. Null for any other: a dependency's,
 /// a generated one.
-fn packageRoot(b: *std.Build, package: *std.Build, module: *std.Build.Module) ?[]const u8 {
+pub fn packageRoot(b: *std.Build, package: *std.Build, module: *std.Build.Module) ?[]const u8 {
     const root = module.root_source_file orelse return null;
     const sub_path = switch (root) {
         .src_path => |path| if (path.owner == package or (path.owner == b and b == package)) path.sub_path else return null,

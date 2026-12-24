@@ -208,7 +208,7 @@ report included, is in the pipe before its ending is seen: once it has ended, th
 forwarding stops, its read canceled through `std.Io.Batch`, which still yields a read
 that completed as it was canceled, and never between a read and its write; the rest is
 read until the pipe ends. A process that still holds the pipe two seconds after the
-last byte is named (Linux: the descriptors in `/proc`; macOS: libproc's pipe peers) and
+tests' process ended, writing or not, is named (Linux: the descriptors in `/proc`; macOS: libproc's pipe peers) and
 fails a run that would have passed. The tests' ending becomes the supervisor's: its exit
 status, Windows' whole, or its signal raised again. The tests' process ends with the
 supervisor however that ends (the build kills the process it started when a test

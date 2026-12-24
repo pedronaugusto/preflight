@@ -264,6 +264,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it" },
     .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it" },
     .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches" },
+    .{ .part = 5, .name = "a process a crashed test leaves writing to the tests' output is named two seconds later, however often it writes" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

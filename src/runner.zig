@@ -831,6 +831,8 @@ const Supervisor = struct {
     /// How long a process the tests left may hold their output after the
     /// tests' process has ended: one that is ending lets go well within it.
     const release: std.Io.Duration = .fromSeconds(2);
+    /// More than any system's pipe holds: what the tests' process wrote before its end is less.
+    const pipe_most = 1024 * 1024;
 
     fn run(init: std.process.Init.Minimal, args: []const [:0]const u8) noreturn {
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{ .environ = init.environ });
@@ -912,8 +914,8 @@ const Supervisor = struct {
         var forwarding = try sio.concurrent(pump, .{ sio, output, stderr, &forwarder, .none });
         // Everything the tests' process wrote is in the pipe once it has
         // ended. The forwarding stops then, losing nothing it read, and the
-        // rest is read here, until the pipe ends or stays quiet for `release`
-        // with a process still holding it.
+        // rest is read here, until the pipe ends or `release` is over with a
+        // process still holding it, however much that one goes on writing.
         const status = process_tree.waitStatus(&child);
         const term = try child.wait(sio);
         // The tests' process held the questions' only write end, closed on exec
@@ -922,8 +924,8 @@ const Supervisor = struct {
         const forwarded = try forwarding.cancel(sio);
         const held = switch (forwarded) {
             .ended => false,
-            .quiet => unreachable, // forwarding has no quiet bound
-            .canceled => try pump(sio, output, stderr, &forwarder, .{ .duration = .{ .raw = release, .clock = .awake } }) == .quiet,
+            .held => unreachable, // forwarding has no end of its own
+            .canceled => try pump(sio, output, stderr, &forwarder, .{ .deadline = .fromNow(sio, .{ .raw = release, .clock = .awake }) }) == .held,
         };
         if (held) try nameHolders(sio, output, stderr);
         // The tests' output is through first: a failed answering is the run's error after it.
@@ -1181,15 +1183,18 @@ const Supervisor = struct {
     };
 
     /// How forwarding stopped.
-    const Pumped = enum { ended, quiet, canceled };
+    const Pumped = enum { ended, held, canceled };
 
-    /// Forwards `from` to `to` until `from` ends, nothing comes for `quiet`
-    /// (`.none`: never), or the task is canceled. Every byte read is written
+    /// Forwards `from` to `to` until `from` ends, `until` is over (`.none`:
+    /// never), or the task is canceled. What is in the pipe as `until` ends is
+    /// read first, so a supervisor that got no processor meanwhile finds the
+    /// pipe's end and names nobody; a writer that never stops is `held` once
+    /// more came than a pipe holds. Every byte read is written
     /// however it stops, through `forwarder`, which a pump that goes on from a canceled one
     /// takes over: a read is canceled through its batch, which still
     /// yields a read that completed as it was canceled, and the write that
     /// follows is never canceled.
-    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, forwarder: *Forwarder, quiet: std.Io.Timeout) !Pumped {
+    fn pump(sio: std.Io, from: std.Io.File, to: std.Io.File, forwarder: *Forwarder, until: std.Io.Timeout) !Pumped {
         var out_buffer: [4096]u8 = undefined;
         var out = to.writerStreaming(sio, &out_buffer);
         const w = &out.interface;
@@ -1198,11 +1203,12 @@ const Supervisor = struct {
         var storage: [1]std.Io.Operation.Storage = undefined;
         var batch: std.Io.Batch = .init(&storage);
         defer batch.cancel(sio);
+        var late: usize = 0;
         while (true) {
             batch.addAt(0, inbound.streaming(from, &data));
             var stop: ?Pumped = null;
-            batch.awaitConcurrent(sio, quiet) catch |err| switch (err) {
-                error.Timeout => stop = .quiet,
+            batch.awaitConcurrent(sio, until) catch |err| switch (err) {
+                error.Timeout => stop = .held,
                 error.Canceled => stop = .canceled,
                 else => |e| return e,
             };
@@ -1211,7 +1217,7 @@ const Supervisor = struct {
             if (stop != null) batch.cancel(sio);
             const read = batch.next() orelse {
                 // A canceled pump is followed by one that reads the rest.
-                if (stop == .quiet) try forwarder.end(w);
+                if (stop == .held) try forwarder.end(w);
                 return stop orelse error.ReadVanished;
             };
             const n = read.result.file_read_streaming catch |err| switch (err) {
@@ -1222,8 +1228,15 @@ const Supervisor = struct {
                 else => |e| return e,
             };
             try forwarder.write(sio, &out, buffer[0..n]);
-            // Bytes came, so it was not quiet; a cancel still stops here.
+            // Bytes came as it stopped: a cancel stops here, and an end looks once more.
             if (stop == .canceled) return .canceled;
+            const left = until.toDurationFromNow(sio) orelse continue;
+            if (left.raw.nanoseconds > 0) continue;
+            late += n;
+            if (late > pipe_most) {
+                try forwarder.end(w);
+                return .held;
+            }
         }
     }
 

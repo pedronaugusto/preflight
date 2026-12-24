@@ -4971,6 +4971,36 @@ test "a process a test leaves holding the tests' output is named at once, and a 
     try std.testing.expect(std.mem.find(u8, crashed.stderr, "processes it started still hold its output") != null);
 }
 
+test "a process a crashed test leaves writing to the tests' output is named two seconds later, however often it writes" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // It writes each half second for a minute: a run that waits for a pause finds it ended by
+    // itself, and names none.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "leaves a process that writes, then crashes" {
+        \\    _ = try std.process.spawn(std.testing.io, .{ .argv = &.{ "sh", "-c", "i=0; while [ $i -lt 120 ]; do echo tick; sleep 0.5; i=$((i+1)); done" } });
+        \\    @panic("the crash's own words");
+        \\}
+        \\
+    });
+    // In one process, and dispatched to workers as a hosted job runs them.
+    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |extra| {
+        const crashed = try gate(a, tmp.dir, extra);
+        const named = std.mem.find(u8, crashed.stderr, "processes it started still hold its output") != null;
+        if (!named) std.debug.print("{s}", .{crashed.stderr});
+        try std.testing.expect(!command.succeeded(crashed));
+        try std.testing.expect(std.mem.find(u8, crashed.stderr, "the crash's own words") != null);
+        try std.testing.expect(named);
+    }
+}
+
 test "a test the watchdog ends leaves no process it started running" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

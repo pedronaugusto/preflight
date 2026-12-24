@@ -265,6 +265,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it" },
     .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches" },
     .{ .part = 5, .name = "a process a crashed test leaves writing to the tests' output is named two seconds later, however often it writes" },
+    .{ .part = 6, .name = "a module an option adds is the ordinary consumer's to import, not that of the project that gives no option" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

@@ -5418,7 +5418,7 @@ test "a package whose build asks for a lazy dependency is refused by the consume
     // The project that calls no function was built, from a store without shakedown, which the
     // other project's has.
     const pin = try shakedownPin(a);
-    try tmp.dir.access(io, ".zig-cache/preflight-consumer.plain/src/main.zig", .{});
+    try tmp.dir.access(io, ".zig-cache/preflight-consumer.plain/build.zig", .{});
     try tmp.dir.access(io, try a.print(".zig-cache/preflight-consumer.packages/{s}", .{pin.hash}), .{});
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print(".zig-cache/preflight-consumer.plain.packages/{s}", .{pin.hash}), .{}));
     // Asked for in `build` too, it is every consumer's to fetch, whatever the project calls.
@@ -5428,6 +5428,29 @@ test "a package whose build asks for a lazy dependency is refused by the consume
     const says = try a.print("check-consumer: `build` in preflight_sample's build.zig asks for shakedown ({s}), a lazy dependency", .{pin.hash});
     if (std.mem.find(u8, refused.stderr, says) == null) std.debug.print("{s}\n", .{refused.stderr});
     try std.testing.expect(std.mem.find(u8, refused.stderr, says) != null);
+}
+
+test "a module an option adds is the ordinary consumer's to import, not that of the project that gives no option" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    if (b.option(bool, "more", "The module of more") orelse false) _ = b.addModule("sample_more", .{ .root_source_file = b.path("src/more.zig") });
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/more.zig", .data = "pub const count: u32 = 3;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\nconst more = @import(\"sample_more\");\npub fn main() void {\n    _ = sample.sum(2, more.count);\n}\n" });
+    try edit(a, tmp.dir, "build.zig", ".program = b.path(\"ci/consumer.zig\") }", ".program = b.path(\"ci/consumer.zig\"), .modules = &.{ \"preflight_sample\", \"sample_more\" }, .options = &.{.{ .name = \"more\", .value = .{ .flag = true } }} }");
+    const built = try buildFixture(a, tmp.dir, &.{ "check-consumer", "-Dmore=true" });
+    if (!command.succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(command.succeeded(built));
+    // The project that gives no option was built too, without it.
+    try tmp.dir.access(io, ".zig-cache/preflight-consumer.plain/build.zig", .{});
 }
 
 test "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" {

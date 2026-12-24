@@ -229,7 +229,7 @@ check fetches nothing, so the development build calls each function itself first
 the module is built from is then fetched.
 
 Where the package's manifest has a lazy dependency, the check builds a second project, which names
-the package, gives it no option, imports the modules of `.modules` and calls no function. Its store
+the package, gives it no option, imports those of `.modules` it exports so and calls no function. Its store
 holds none of the package's lazy packages, and it fetches nothing, so it proves that a consumer who
 calls no function downloads none of them. A package whose `build` asks for one is refused, naming
 the lazy package and the package's `build.zig`: ask for it in the function that makes the module.

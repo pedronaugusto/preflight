@@ -127,6 +127,9 @@ const Shape = struct {
     modules: []const []const u8,
     options: []const Option = &.{},
     functions: []const []const u8 = &.{},
+    /// Whether the project gives the package no option and calls none of its functions: it
+    /// imports those of `modules` the package exports so.
+    plain: bool = false,
 };
 
 /// The step that fetches what the check reads, which it waits on.
@@ -158,10 +161,10 @@ fn joined(run: *std.Build.Step.Run) void {
 ///
 /// Where the package's manifest has a lazy dependency, a second project (`plain_flag`) names the
 /// package, gives it no option, calls none of its functions and imports those of
-/// `Options.modules` this build has. It is built from a store that holds none of the lazy
-/// packages, so a package whose `build` asks for one is refused by the name of both. A lazy
-/// package that a package it always fetches pins too, not as lazy, is in every consumer's store,
-/// and stays in this one.
+/// `Options.modules` it exports so: one an option adds is the ordinary project's to import. It is
+/// built from a store that holds none of the lazy packages, so a package whose `build` asks for
+/// one is refused by the name of both. A lazy package that a package it always fetches pins too,
+/// not as lazy, is in every consumer's store, and stays in this one.
 pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, options: Options) void {
     // Its command line is ensign's, fetched with the checks' own.
     const ensign_module = (configure.lazy(pkg, "ensign", .{ .target = b.graph.host, .optimize = .debug }) orelse return).module("ensign");
@@ -222,12 +225,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         .functions = options.functions,
         .modules = configuration.modules orelse names,
     }));
-    if (hasLazy(package)) {
-        var plain_modules: std.ArrayList([]const u8) = .empty;
-        for (names) |name| if (package.modules.contains(name)) plain_modules.append(b.allocator, name) catch @panic("OOM");
-        // A configuration's name holds no dot, so none has this directory.
-        step.dependOn(runs.add(.{ .name = "check-consumer without lazy packages", .project = "preflight-consumer.plain", .modules = plain_modules.items, .plain = true }));
-    }
+    // A configuration's name holds no dot, so none has this directory.
+    if (hasLazy(package)) step.dependOn(runs.add(.{ .name = "check-consumer without lazy packages", .project = "preflight-consumer.plain", .modules = names, .plain = true }));
     // The program checked against the package's own modules too, which also tells lint what
     // each name it imports is: the configured graph is all lint reads, and the consumer's
     // project is written only when the check runs. A module some configuration leaves out may
@@ -455,13 +454,13 @@ pub fn main(init: std.process.Init) !void {
             try say(io, "check-consumer: this system refused a link to a package, so the consumer's packages are copied, which takes longer\n", .{});
         }
     }
-    const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items, .functions = args.functions };
+    const shape: Shape = .{ .package = args.package, .modules = args.modules, .options = dependency_options.items, .functions = args.functions, .plain = args.plain };
     var global: OwnedDir = .init(try cwd.openDir(io, args.global_cache, .{}));
     defer global.deinit(io);
     // The other project's run reads the graph, which is the same for both.
     if (!args.plain) try checkGraph(a, io, package_dir.borrow().*, package_manifest, shape.package, global.borrow().*);
-    const text = if (args.plain) try plainProgram(a, shape.modules) else try input.file(io, cwd, args.program, a, .program);
-    try dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = text });
+    // The plain project's build writes its own.
+    if (!args.plain) try dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = try input.file(io, cwd, args.program, a, .program) });
     const relative = if (try fetched(a, io, root, dir, directory, package_manifest)) fetched_name else in_place;
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try manifest(a, shape.package, relative) });
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try script(a, shape) });
@@ -599,13 +598,25 @@ fn refusal(a: std.mem.Allocator, package: []const u8, said: []const u8, lazy: []
     return out.written();
 }
 
-/// The program of the project that calls no function: it imports `modules`, and nothing else.
-fn plainProgram(a: std.mem.Allocator, modules: []const []const u8) ![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(a);
-    try out.writer.writeAll("comptime {\n");
-    for (modules) |module| try out.writer.print("    _ = @import(\"{f}\");\n", .{std.zig.fmtString(module)});
-    try out.writer.writeAll("}\n\npub fn main() void {}\n");
-    return out.written();
+/// The plain project's program, made by its build: what it imports of `shape.modules` is what the
+/// package exports as that build configures it, and nothing else.
+fn plainProgram(w: *std.Io.Writer, shape: Shape) !void {
+    try w.writeAll("    const wanted = [_][]const u8{");
+    for (shape.modules, 0..) |module, i| try w.print("{s}\"{f}\"", .{ if (i == 0) " " else ", ", std.zig.fmtString(module) });
+    try w.writeAll(
+        \\ };
+        \\    var program: []const u8 = "pub fn main() void {}\n";
+        \\    for (wanted) |name| if (package.builder.modules.contains(name)) {
+        \\        program = b.fmt("{s}comptime {{\n    _ = @import(\"{f}\");\n}}\n", .{ program, std.zig.fmtString(name) });
+        \\    };
+        \\    const exe = b.addExecutable(.{ .name = "consumer", .root_module = b.createModule(.{
+        \\        .root_source_file = b.addWriteFiles().add("main.zig", program),
+        \\        .target = target,
+        \\        .optimize = optimize,
+        \\    }) });
+        \\    for (wanted) |name| if (package.builder.modules.get(name)) |module| exe.root_module.addImport(name, module);
+        \\
+    );
 }
 
 /// The directories of Zig's global cache that hold what it compiled (its build tools, the
@@ -775,6 +786,11 @@ fn script(a: std.mem.Allocator, shape: Shape) ![]const u8 {
         .text => |text| try w.print(", .{f} = \"{f}\"", .{ std.zig.fmtIdPU(option.name), std.zig.fmtString(text) }),
     };
     try w.writeAll(" });\n");
+    if (shape.plain) {
+        try plainProgram(w, shape);
+        try w.writeAll("    b.installArtifact(exe);\n}\n");
+        return out.written();
+    }
     try w.writeAll("    const exe = b.addExecutable(.{ .name = \"consumer\", ");
     try w.writeAll(".root_module = b.createModule(.{\n        .root_source_file = b.path(\"src/main.zig\"),\n        .target = target,\n        .optimize = optimize,\n        .imports = &.{\n");
     for (shape.modules) |module| try w.print("            .{{ .name = \"{f}\", .module = package.module(\"{f}\") }},\n", .{ std.zig.fmtString(module), std.zig.fmtString(module) });
@@ -856,12 +872,21 @@ test "the generated consumer calls each function that makes a module and imports
     try std.testing.expect(std.mem.find(u8, none, "made_by") == null and std.mem.find(u8, none, "asked") == null);
 }
 
-test "the project that calls no function imports the modules it is given, and names nothing of build.zig" {
+test "the project that calls no function imports the modules the package exports to it, and names nothing of build.zig" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const text = try plainProgram(a, &.{ "parley", "parley.wire" });
-    try std.testing.expectEqualStrings("comptime {\n    _ = @import(\"parley\");\n    _ = @import(\"parley.wire\");\n}\n\npub fn main() void {}\n", text);
+    const text = try script(a, .{ .package = "parley", .modules = &.{ "parley", "parley.wire" }, .plain = true });
+    for ([_][]const u8{
+        "const wanted = [_][]const u8{ \"parley\", \"parley.wire\" };\n",
+        "if (package.builder.modules.contains(name)) {",
+        "if (package.builder.modules.get(name)) |module| exe.root_module.addImport(name, module);",
+    }) |line| {
+        errdefer std.debug.print("{s}\nin\n{s}\n", .{ line, text });
+        try std.testing.expect(std.mem.find(u8, text, line) != null);
+    }
+    // A module the package makes behind an option it is not given is none it lacks.
+    try std.testing.expect(std.mem.find(u8, text, "package.module(") == null and std.mem.find(u8, text, "made_by") == null);
     const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, text, 0), .{});
     try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
 }
@@ -998,6 +1023,15 @@ test "the consumers' cache takes what the build's cache compiled and keeps its p
     try std.testing.expectError(error.FileNotFound, consumers.access(io, "p", .{}));
     // A second check, or another configuration's at once, finds them linked.
     try std.testing.expectEqual(.shared, try shareCompiled(io, a, global, global_path, consumers));
+    // The build's cache is another now, and the one linked is gone.
+    try tmp.dir.createDirPath(io, "moved");
+    var moved = try tmp.dir.openDir(io, "moved", .{});
+    defer moved.close(io);
+    try tmp.dir.deleteTree(io, "global/o");
+    try std.testing.expectEqual(.shared, try shareCompiled(io, a, moved, try tmp.dir.realPathFileAlloc(io, "moved", a), consumers));
+    try consumers.createDirPath(io, "o/def");
+    try moved.access(io, "o/def", .{});
+    try consumers.access(io, "z/kept", .{});
 }
 
 test "a package fetched by hash is copied for the consumer, one reached by path is not" {
@@ -1023,15 +1057,6 @@ test "the consumer check's program reads what add writes: its options, packages,
     try std.testing.expectEqual(@as(usize, 2), args.functions.len);
     try std.testing.expectEqualStrings("oauth", args.functions[0]);
     try std.testing.expectEqualStrings("http", args.functions[1]);
-    // The build's cache is another now, and the one linked is gone.
-    try tmp.dir.createDirPath(io, "moved");
-    var moved = try tmp.dir.openDir(io, "moved", .{});
-    defer moved.close(io);
-    try tmp.dir.deleteTree(io, "global/o");
-    try std.testing.expectEqual(.shared, try shareCompiled(io, a, moved, try tmp.dir.realPathFileAlloc(io, "moved", a), consumers));
-    try consumers.createDirPath(io, "o/def");
-    try moved.access(io, "o/def", .{});
-    try consumers.access(io, "z/kept", .{});
     try std.testing.expectEqual(@as(usize, 2), args.modules.len);
     try std.testing.expectEqualStrings("warp.zon", args.modules[1]);
 }

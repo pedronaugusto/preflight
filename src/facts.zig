@@ -211,7 +211,7 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         // A poisoned configuration is deleted at clean exit. Read it while
         // the server is alive; never race a path notification against exit.
         const bytes = try seam.document(c.io, c.directory(), config_path, c.a, .whole);
-        const config = try configured_build.load(c.a, bytes);
+        const config = try configured_build.load(c.a, bytes, .{});
         var buffer: [16]u8 = undefined;
         var writer = stdin.borrow().writerStreaming(c.io, &buffer);
         try writer.interface.writeStruct(std.zig.Client.Message.Header{ .tag = .exit, .bytes_len = 0 }, .little);
@@ -741,7 +741,7 @@ test "build protocol chunked transport cancellation child status and output faul
     var writer = Io.Writer.failing;
     const fixture = @import("facts_test.zig");
     const seed = try fixture.seed(a);
-    const loaded = try configured_build.load(a, seed);
+    const loaded = try configured_build.load(a, seed, .{});
     try std.testing.expectError(error.WriteFailed, write(a, .{ .config = loaded, .path = "path" }, &writer));
 }
 

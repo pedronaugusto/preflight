@@ -81,8 +81,9 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
             return;
         },
     };
+    const breaking = try breakingSince(c.a, try c.read("CHANGELOG.md"), since);
     // Reported where it was found.
-    const change = surfaceSince(c, tag, modules, builds) catch |err| switch (err) {
+    const change = surfaceSince(c, tag, modules, builds, try movesIn(c.a, breaking)) catch |err| switch (err) {
         error.SurfaceUnreadable, error.HistoryUnreadable => return,
         // What the tag exported is unknown, as a package's with no release is: said once, and
         // the release after it, whose `build.zig` names its modules, is the next one compared.
@@ -99,11 +100,10 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
     }
     // Each one is named where it breaks, so the CHANGELOG tells a user every one: one entry
     // covered them all.
-    const breaking = try breakingSince(c.a, try c.read("CHANGELOG.md"), since);
     var unnamed: std.ArrayList([]const u8) = .empty;
     for (gone) |line| if (!namesCode(breaking, declarationPath(line, modules), modules)) try unnamed.append(c.a, line);
     if (unnamed.items.len != 0) {
-        c.fail("CHANGELOG.md: since {s} the package removed or changed these public declarations, and no ### Breaking or ### Removed entry since names them; name each there in code form, with its container (`S.field`, `S.run`):{s}", .{ tag, try listed(c.a, unnamed.items) });
+        c.fail("CHANGELOG.md: since {s} the package removed or changed these public declarations, and no ### Breaking or ### Removed entry since names them; name each there in code form, with its container (`S.field`, `S.run`), or a container moved whole once, its old path and then its new one (`S`, now `new.S`):{s}", .{ tag, try listed(c.a, unnamed.items) });
         return;
     }
     if (said != .none) return;
@@ -202,6 +202,35 @@ fn breakingSince(a: std.mem.Allocator, text: []const u8, since: ?std.SemanticVer
         }
     }
     return out.toOwnedSlice();
+}
+
+/// The containers the entries of `breaking` say moved: two code spans one after the other in one
+/// entry, the old path and the new. Which of the pairs are containers' the comparison knows.
+fn movesIn(a: std.mem.Allocator, breaking: []const u8) ![]const surface.Move {
+    var moves: std.ArrayList(surface.Move) = .empty;
+    var rest = breaking;
+    while (rest.len != 0) {
+        const end = if (std.mem.find(u8, rest, "\n- ")) |at| at + 1 else rest.len;
+        defer rest = rest[end..];
+        var spans = std.mem.splitScalar(u8, rest[0..end], '`');
+        _ = spans.next();
+        var last: ?[]const u8 = null;
+        while (spans.next()) |span| {
+            // What follows the entry's last backtick, or one with no other, is prose.
+            _ = spans.next() orelse break;
+            const path = std.mem.trim(u8, span, " ");
+            if (last) |from| if (from.len != 0 and path.len != 0) try moves.append(a, .{ .from = from, .to = path });
+            last = path;
+        }
+    }
+    return moves.items;
+}
+
+test "an entry's code spans, each with the next, are what may have moved; no pair spans two entries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const moves = try movesIn(arena.allocator(), "- `tree` is\n  `tree.engine`; see `docs`.\n- `gone` is no more.\n- plain\n");
+    try std.testing.expectEqualDeep(@as([]const surface.Move, &.{ .{ .from = "tree", .to = "tree.engine" }, .{ .from = "tree.engine", .to = "docs" } }), moves);
 }
 
 /// The declaration a surface line names, below its module (`pkg.S.run fn ...` is `S.run`): its
@@ -394,14 +423,15 @@ fn must(c: *src.Context, argv: []const []const u8) ![]const u8 {
 
 /// The public surface's change since `tag`, each module read where `tag`'s `build.zig` rooted
 /// it, so a module moved or gone is compared too. `configured` is what the configured build
-/// exports now (`modulesSince`), and `builds` its modules, which a facade is read through.
-pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds) !surface.Change {
+/// exports now (`modulesSince`), and `builds` its modules, which a facade is read through. What a
+/// container of `moves` holds unchanged at its new path is no change.
+pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds, moves: []const surface.Move) !surface.Change {
     const modules = try modulesSince(c, tag, configured);
     var then = try surfaceAt(c, tag, modules.then, builds);
     defer then.deinit();
     var now: surface.Reading = try .init(c.a, c.a, c.io, modules.now, Tree{ .c = c }, builds);
     defer now.deinit();
-    return surface.compare(c.a, &then, &now);
+    return surface.compare(c.a, &then, &now, moves);
 }
 
 /// The `addModule` the public surface reads a module from: its name and its root as literals.
@@ -740,7 +770,7 @@ test "a file whose name git quotes is read at the tag as any other" {
     try f.write("src/caf\u{e9}.zig", "pub fn kept() void {}\n");
     var c = f.context();
     var builds: Builds = .{};
-    const change = try surfaceSince(&c, "v0.1.1", &package_modules, &builds);
+    const change = try surfaceSince(&c, "v0.1.1", &package_modules, &builds, &.{});
     try std.testing.expectEqual(@as(usize, 1), change.removed.len);
     try std.testing.expect(std.mem.find(u8, change.removed[0], "gone") != null);
     try std.testing.expectEqual(@as(usize, 0), change.added.len);
@@ -860,7 +890,7 @@ test "a shallow clone and a failing git are errors, never a surface compared wit
     try std.testing.expect(std.mem.find(u8, f.held.written(), "this clone is shallow") != null);
     var c = f.context();
     var unconfigured: Builds = .{};
-    try std.testing.expectError(error.HistoryUnreadable, surfaceSince(&c, "v9.9.9", &package_modules, &unconfigured));
+    try std.testing.expectError(error.HistoryUnreadable, surfaceSince(&c, "v9.9.9", &package_modules, &unconfigured, &.{}));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
 }
 

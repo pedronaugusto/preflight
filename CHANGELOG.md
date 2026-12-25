@@ -43,6 +43,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A name under `fuzz.parsers` or `fuzz.trusted` in `ci/preflight.json` that no function of the package's own code has fails the lint, as does a `fuzz` of another shape or with another key: a renamed parser, or a misspelt `parsers`, left the report and nothing said so.
 - `generate` leaves a `.gitattributes` the package wrote itself while it holds a rule the one made would drop, and names each: it replaced the file, an LFS filter with it.
 - A package's own step by a name preflight's gate runs (`generate`, `lint`, `check-consumer`) fails, naming the step to rename, as the package's tests do. It ran in preflight's place and passed: a package's `generate` wrote its own tables, and its caller stayed stale.
+- A breaking entry that names a container's old path and then its new one covers every declaration the container holds
+  unchanged there, and every one elsewhere that only names a type of it. Each had to be named: 370 of relic's for one
+  file moved. What changed besides is still named itself.
 - A failed build of an MSVC target (`x86_64-windows-msvc`) on Linux or macOS says that C for it needs the Windows SDK, and names the `built_on` entry to write. It ended in the compiler's `'stdio.h' file not found` alone.
 
 ### Fixed

@@ -46,7 +46,7 @@ const max_depth = 32;
 pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) ![]const []const u8 {
     var surface: Reading = try .init(a, gpa, io, modules, reader, builds);
     defer surface.deinit();
-    return (try surface.written(null)).lines;
+    return (try surface.written(null, &.empty)).lines;
 }
 
 /// A surface read and not yet written: two of them are written for each other (`written`), so
@@ -90,6 +90,14 @@ pub const Reading = struct {
         surface.project.deinit();
     }
 
+    /// Every public path of a container.
+    fn publicPaths(surface: *const Reading) !std.StringHashMapUnmanaged(void) {
+        var every: std.StringHashMapUnmanaged(void) = .empty;
+        var each = surface.paths.valueIterator();
+        while (each.next()) |paths| for (paths.items) |path| try every.put(surface.a, path, {});
+        return every;
+    }
+
     /// Records the container at `node` of `file` as declared at `origin`, and those its
     /// constants name.
     fn declare(surface: *Reading, file: glint.Project.FileId, node: Ast.Node.Index, origin: []const u8) !void {
@@ -112,12 +120,19 @@ pub const Reading = struct {
     /// `other` has as well, and where it has none, by where the source declares it if `other`
     /// has a container declared there: a shorter alias added or taken away, or a private type
     /// made public, changes no line of a declaration that names the type.
-    fn written(surface: *const Reading, other: ?*const Reading) !Written {
+    /// `moves` holds each path of the earlier of the two whose container the later has elsewhere,
+    /// by the path it has there, which both then write.
+    fn written(surface: *const Reading, other: ?*const Reading, moves: *const Paths) !Written {
         const a = surface.a;
-        var shared: std.StringHashMapUnmanaged(void) = .empty;
+        var shared: Paths = .empty;
         if (other) |against| {
             var each = against.paths.valueIterator();
-            while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, {});
+            while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, path);
+            var moved = moves.iterator();
+            while (moved.next()) |move| {
+                try shared.put(a, move.key_ptr.*, move.value_ptr.*);
+                try shared.put(a, move.value_ptr.*, move.value_ptr.*);
+            }
         }
         var names: std.AutoHashMapUnmanaged(Place, []const u8) = .empty;
         var containers = surface.paths.iterator();
@@ -171,12 +186,15 @@ const Written = struct {
     }
 };
 
-/// The shortest of `paths`, the first in order of those as short; of those `among` holds, when
-/// it is given. Null when there is none.
-fn shortest(paths: []const []const u8, among: ?*const std.StringHashMapUnmanaged(void)) ?[]const u8 {
+/// Public paths, each by the one it is written as.
+const Paths = std.StringHashMapUnmanaged([]const u8);
+
+/// The shortest of `paths`, the first in order of those as short; of those `among` holds, as it
+/// writes them, when it is given. Null when there is none.
+fn shortest(paths: []const []const u8, among: ?*const Paths) ?[]const u8 {
     var best: ?[]const u8 = null;
-    for (paths) |path| {
-        if (among) |held| if (!held.contains(path)) continue;
+    for (paths) |own_path| {
+        const path = if (among) |held| held.get(own_path) orelse continue else own_path;
         const current = best orelse {
             best = path;
             continue;
@@ -457,19 +475,82 @@ fn stringLiteral(a: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !
 /// that no caller meets any more has no line among the removed: a caller met it through a
 /// declaration, whose own line is there and says what broke, and has no name for the type. One
 /// a caller is still given and no longer writes is asked for no field, so what it required is
-/// not there either.
-pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading) !Change {
-    const then = try before.written(after);
-    const now = try after.written(before);
-    var met: std.ArrayList([]const u8) = .empty;
-    for (then.lines) |line| {
+/// not there either. A declaration of a container `moves` names, which `after` has unchanged at
+/// the new path, is not there, nor is one that changed only by naming a type of it.
+pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading, moves: []const Move) !Change {
+    const whole = try resolved(a, before, after, moves);
+    const images = try imagesOf(a, before, after, whole);
+    const then = try before.written(after, &images);
+    const now = try after.written(before, &images);
+    const later: Later = try .init(a, now.lines);
+    var there: std.StringHashMapUnmanaged(void) = .empty;
+    for (now.lines) |line| try there.put(a, pathOf(line), {});
+    var gone: std.ArrayList([]const u8) = .empty;
+    lines: for (then.lines) |line| {
         if (then.owner(line)) |path| {
             const still = now.private.get(path) orelse continue;
             if (still != .written and split(line, " requires: ") != null) continue;
         }
-        try met.append(a, line);
+        if (later.holds(line)) continue;
+        const path = pathOf(line);
+        // One still there at its old path changed there, whatever the new path has.
+        if (!there.contains(path)) for (whole) |move| {
+            const rest = below(path, move.from) orelse continue;
+            if (later.holds(try a.print("{s}{s}{s}", .{ move.to, rest, line[path.len..] }))) continue :lines;
+        };
+        try gone.append(a, line);
     }
-    return .{ .removed = try removed(a, met.items, now.lines), .added = try added(a, then.lines, now.lines) };
+    return .{ .removed = gone.items, .added = try added(a, then.lines, now.lines) };
+}
+
+/// A container the package moved or renamed, by its public path before and now, with its module's
+/// name or without.
+pub const Move = struct { from: []const u8, to: []const u8 };
+
+/// `moves` by their whole paths: those whose `from` was a container's and whose `to` is one's now,
+/// in the same module where neither names one.
+fn resolved(a: std.mem.Allocator, before: *const Reading, after: *const Reading, moves: []const Move) ![]const Move {
+    if (moves.len == 0) return &.{};
+    const then = try before.publicPaths();
+    const now = try after.publicPaths();
+    var whole: std.ArrayList(Move) = .empty;
+    for (moves) |move| for (before.roots) |root| {
+        const from = if (then.contains(move.from)) move.from else try a.print("{s}.{s}", .{ root.name, move.from });
+        const to = if (now.contains(move.to)) move.to else try a.print("{s}.{s}", .{ root.name, move.to });
+        if (then.contains(from) and now.contains(to) and !std.mem.eql(u8, from, to)) try whole.append(a, .{ .from = from, .to = to });
+    };
+    return whole.items;
+}
+
+/// Each public path of a container of `before` that `after` has no container at, by the one
+/// `moves` leads it to there.
+fn imagesOf(a: std.mem.Allocator, before: *const Reading, after: *const Reading, moves: []const Move) !Paths {
+    var images: Paths = .empty;
+    if (moves.len == 0) return images;
+    const now = try after.publicPaths();
+    var each = before.paths.valueIterator();
+    while (each.next()) |paths| for (paths.items) |path| {
+        if (now.contains(path)) continue;
+        for (moves) |move| {
+            const image = try a.print("{s}{s}", .{ move.to, below(path, move.from) orelse continue });
+            if (now.contains(image)) {
+                try images.put(a, path, image);
+                break;
+            }
+        }
+    };
+    return images;
+}
+
+/// What follows the container `from` in `path`, one of its own or of a declaration in it.
+fn below(path: []const u8, from: []const u8) ?[]const u8 {
+    const rest = std.mem.cutPrefix(u8, path, from) orelse return null;
+    return if (rest.len == 0 or rest[0] == '.') rest else null;
+}
+
+/// The declaration a line is for.
+fn pathOf(line: []const u8) []const u8 {
+    return line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len];
 }
 
 /// A comparison's outcome.
@@ -486,20 +567,34 @@ pub const Change = struct {
 /// declaration removed or changed, a breaking change. A constant's value changed is not one
 /// (`added` lists it), and neither is a struct that requires fewer fields than it did.
 pub fn removed(a: std.mem.Allocator, before: []const []const u8, after: []const []const u8) ![]const []const u8 {
-    var now: std.StringHashMapUnmanaged(void) = .empty;
-    var requires: std.StringHashMapUnmanaged([]const u8) = .empty;
-    for (after) |line| {
-        try now.put(a, line, {});
-        if (split(line, " requires: ")) |parts| try requires.put(a, parts[0], parts[1]);
-    }
+    const later: Later = try .init(a, after);
     var gone: std.ArrayList([]const u8) = .empty;
-    for (before) |line| {
-        if (now.contains(line) or split(line, " value = ") != null) continue;
-        if (split(line, " requires: ")) |parts| if (requires.get(parts[0])) |fewer| if (within(fewer, parts[1])) continue;
-        try gone.append(a, line);
-    }
+    for (before) |line| if (!later.holds(line)) try gone.append(a, line);
     return gone.items;
 }
+
+/// The later of two surfaces, asked for a line of the earlier.
+const Later = struct {
+    now: std.StringHashMapUnmanaged(void) = .empty,
+    /// The fields each struct requires, by its path.
+    requires: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn init(a: std.mem.Allocator, after: []const []const u8) !Later {
+        var later: Later = .{};
+        for (after) |line| {
+            try later.now.put(a, line, {});
+            if (split(line, " requires: ")) |parts| try later.requires.put(a, parts[0], parts[1]);
+        }
+        return later;
+    }
+
+    /// Whether what `line` says still holds for a consumer's build (`removed`).
+    fn holds(later: *const Later, line: []const u8) bool {
+        if (later.now.contains(line) or split(line, " value = ") != null) return true;
+        const parts = split(line, " requires: ") orelse return false;
+        return within(later.requires.get(parts[0]) orelse return false, parts[1]);
+    }
+};
 
 /// The lines of `after` that `before` does not hold: declarations added, and constants whose
 /// value changed. Each needs an entry.
@@ -1949,6 +2044,10 @@ test "a switch between files lists what each prong names; a tag's number needs a
 
 /// What `after` changed from `before`, each the text of the package's root.
 fn compared(a: std.mem.Allocator, before: []const u8, after: []const u8) !Change {
+    return comparedWith(a, before, after, &.{});
+}
+
+fn comparedWith(a: std.mem.Allocator, before: []const u8, after: []const u8, moves: []const Move) !Change {
     var sides: [2]Reading = undefined;
     for (&sides, [_][]const u8{ before, after }, 0..) |*side, text, n| {
         errdefer for (sides[0..n]) |*read| read.deinit();
@@ -1956,7 +2055,37 @@ fn compared(a: std.mem.Allocator, before: []const u8, after: []const u8) !Change
         side.* = try .init(a, std.testing.allocator, std.testing.io, &.{.{ .name = "pkg", .root = "src/root.zig" }}, files, Known{});
     }
     defer for (&sides) |*side| side.deinit();
-    return compare(a, &sides[0], &sides[1]);
+    return compare(a, &sides[0], &sides[1], moves);
+}
+
+test "a container named with its new path covers what it holds unchanged and what only names a type of it, and nothing that changed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const types = "pub const Report = struct { path: []const u8, inner: Inner = .{}, pub const Inner = struct { n: u8 = 0 }; };\n";
+    const adds = "pub fn add(report: *Report) void { _ = report; }\n";
+    const kept = "pub const kept = struct { pub fn run() void {} };\n";
+    const use = "pub fn use(r: ?*tree.Report) tree.Report.Inner { _ = r; return .{}; }\n";
+    const before = "pub const tree = struct {\n" ++ types ++ adds ++ kept ++ "};\n" ++ use;
+    const now = "pub const tree = struct {\n" ++ kept ++ "pub const engine = struct {\n" ++ types ++ adds ++ "};\n};\npub fn use(r: ?*tree.engine.Report) tree.engine.Report.Inner { _ = r; return .{}; }\n";
+    try std.testing.expect((try compared(a, before, now)).removed.len > 4);
+    for ([_]Move{ .{ .from = "tree", .to = "tree.engine" }, .{ .from = "pkg.tree", .to = "pkg.tree.engine" } }) |move|
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", (try comparedWith(a, before, now, &.{move})).removed));
+    // A path that is no container's, before or now, moves nothing.
+    try std.testing.expect((try comparedWith(a, before, now, &.{.{ .from = "tree", .to = "tree.motor" }})).removed.len > 4);
+    // One member changed on its way is the one line left, by its old path.
+    const changed = try std.mem.replaceOwned(u8, a, now, "report: *Report", "report: *const Report");
+    const left = (try comparedWith(a, before, changed, &.{.{ .from = "tree", .to = "tree.engine" }})).removed;
+    try std.testing.expectEqual(@as(usize, 1), left.len);
+    try std.testing.expect(std.mem.startsWith(u8, left[0], "pkg.tree.add fn "));
+    // One still at its old path, changed there, is a change whatever the new path has.
+    const both = try std.mem.replaceOwned(u8, a, now, "pub const kept", "pub fn add() void {}\npub const kept");
+    const stays = (try comparedWith(a, before, both, &.{.{ .from = "tree", .to = "tree.engine" }})).removed;
+    try std.testing.expectEqual(@as(usize, 1), stays.len);
+    try std.testing.expect(std.mem.startsWith(u8, stays[0], "pkg.tree.add fn "));
+    // A type renamed is one moved.
+    const renamed = (try comparedWith(a, "pub const Old = struct { n: u8 };\npub fn get() Old { return .{ .n = 1 }; }\n", "pub const New = struct { n: u8 };\npub fn get() New { return .{ .n = 1 }; }\n", &.{.{ .from = "Old", .to = "New" }})).removed;
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", renamed));
 }
 
 test "a tag or a field an exhaustive switch names, added or taken away, is a removed line; a non-exhaustive enum's is not" {

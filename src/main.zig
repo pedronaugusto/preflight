@@ -902,7 +902,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
     var out: std.Io.Writer.Allocating = .init(c.a);
     if (args.since) |since| {
         // Asked for by name, a tag whose surface is unknown fails: there is nothing to compare.
-        const change = checks.release.surfaceSince(c, since, exported, &builds) catch |err| switch (err) {
+        const change = checks.release.surfaceSince(c, since, exported, &builds, &.{}) catch |err| switch (err) {
             error.BaselineUnreadable => {
                 c.fail(checks.release.unread_baseline ++ ": nothing to compare with", .{ since, checks.release.literal_module, since });
                 return;

@@ -45,6 +45,15 @@ fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     try linkPackages(a, dir, package_root);
 }
 
+/// Writes `lines` at the end of the fixture's `build`, after its `addCi`: what reads or joins the
+/// steps preflight made. A program of the package belongs before that call.
+fn afterGate(a: std.mem.Allocator, dir: std.Io.Dir, lines: []const u8) !void {
+    const build = try dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1 << 20));
+    const call = std.mem.find(u8, build, "preflight.addCi(") orelse return error.TestExpectedGate;
+    const end = (std.mem.findPos(u8, build, call, "\n}\n") orelse return error.TestExpectedGate) + 1;
+    try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{ build[0..end], lines, build[end..] }) });
+}
+
 /// Links the fixture's `zig-pkg` to preflight's own. Zig copies every package a build uses into
 /// its package's `zig-pkg`, preflight's whole tree of them (1.1 GB) for each fixture, and builds
 /// each again from the copy: seven of a fixture's first build's seconds on a Mac at rest, in
@@ -1749,7 +1758,7 @@ test "a check that runs a step the lint sits under, or that the build has no ste
     try fixture(a, tmp.dir);
     // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did;
     // `after` runs it too, a step the build adds once preflight's are there.
-    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(", "    b.step(\"after\", \"The lint, by another name\").dependOn(&b.top_level_steps.get(\"lint\").?.step);\n    preflight.addConsumerCheck(");
+    try afterGate(a, tmp.dir, "    b.step(\"after\", \"The lint, by another name\").dependOn(&b.top_level_steps.get(\"lint\").?.step);\n");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
     const refused = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(refused));
@@ -1766,7 +1775,7 @@ test "a check that runs a step the lint sits under, or that the build has no ste
     try std.testing.expect(std.mem.find(u8, refused.stderr, " build test after gone check-imports") == null);
 }
 
-test "the steps `checks` names and the consumer check are one build after the lint, wherever the build adds the consumer check" {
+test "the steps `checks` names and the consumer check are one build after the lint" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1779,22 +1788,58 @@ test "the steps `checks` names and the consumer check are one build after the li
     // tests, which ran it past 300 s on a busy machine.
     // Named twice, it is one build's step.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
-    // The consumer check is named nowhere: added after `addCi`, then before it.
-    const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
-    for ([_]bool{ false, true }) |before| {
-        if (before) {
-            try edit(a, tmp.dir, "build.zig", consumer, "");
-            try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", consumer ++ "    preflight.addCi(b, b, .{");
-        }
-        const beside = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
-        errdefer std.debug.print("{s}\n", .{beside.stderr});
-        try std.testing.expect(command.succeeded(beside));
-        // A passing lint prints each stage's phase, and the checks' build its own, after it.
-        const layout = std.mem.find(u8, beside.stderr, "preflight: phase namespace layout: ") orelse return error.TestExpectedLayoutPhase;
-        const own = std.mem.find(u8, beside.stderr, " build check-imports check-consumer: ") orelse return error.TestExpectedChecksPhase;
-        try std.testing.expect(layout < own);
-        try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports check-consumer: "));
+    // The consumer check is named nowhere: the lint runs it where the build has it.
+    const beside = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    errdefer std.debug.print("{s}\n", .{beside.stderr});
+    try std.testing.expect(command.succeeded(beside));
+    // A passing lint prints each stage's phase, and the checks' build its own, after it.
+    const layout = std.mem.find(u8, beside.stderr, "preflight: phase namespace layout: ") orelse return error.TestExpectedLayoutPhase;
+    const own = std.mem.find(u8, beside.stderr, " build check-imports check-consumer: ") orelse return error.TestExpectedChecksPhase;
+    try std.testing.expect(layout < own);
+    try std.testing.expectEqual(1, std.mem.count(u8, beside.stderr, " build check-imports check-consumer: "));
+}
+
+test "the lint fails on each program and test a build declares after addCi, by name, and on none declared before it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/late_tool.zig", .data = "pub fn main() void {}\n\ntest \"a late test\" {}\n" });
+    // `writes` is needed by the source of a module alone: Zig puts it under the program that
+    // imports the module once `build` has returned, and `addCi` is to have seen it all the same.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+        \\    const early = b.addExecutable(.{ .name = "early-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/late_tool.zig"), .target = b.graph.host, .optimize = .debug }) });
+        \\    const writes = b.addExecutable(.{ .name = "writes", .root_module = b.createModule(.{ .root_source_file = b.path("ci/late_tool.zig"), .target = b.graph.host, .optimize = .debug }) });
+        \\    early.root_module.addAnonymousImport("table", .{ .root_source_file = b.addRunArtifact(writes).addOutputFileArg("table.zig") });
+        \\    b.step("early", "A program of the package's").dependOn(&early.step);
+        \\    preflight.addCi(b, b, .{
+    );
+    const named = "lint: call addCi last in the build";
+    const last = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    {
+        errdefer std.debug.print("{s}\n", .{last.stderr});
+        try std.testing.expectEqual(null, std.mem.find(u8, last.stderr, named));
+        try std.testing.expect(command.succeeded(last));
     }
+    const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
+    try edit(a, tmp.dir, "build.zig", consumer, "");
+    try afterGate(a, tmp.dir,
+        \\    const late = b.createModule(.{ .root_source_file = b.path("ci/late_tool.zig"), .target = b.graph.host, .optimize = .debug });
+        \\    const tool = b.step("late", "A program declared after addCi, and its test");
+        \\    tool.dependOn(&b.addExecutable(.{ .name = "late-tool", .root_module = late }).step);
+        \\    tool.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "late-test", .root_module = late })).step);
+        \\
+    ++ consumer);
+    const refused = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    errdefer std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(!command.succeeded(refused));
+    const at = std.mem.find(u8, refused.stderr, named) orelse return error.TestExpectedLate;
+    const line = refused.stderr[at .. std.mem.findScalarPos(u8, refused.stderr, at, '\n') orelse refused.stderr.len];
+    for ([_][]const u8{ "late-tool (ci/late_tool.zig)", "late-test (ci/late_tool.zig)", "consumer-program (ci/consumer.zig)" }) |name| try std.testing.expect(std.mem.find(u8, line, name) != null);
+    for ([_][]const u8{ "early-tool", "writes (" }) |name| try std.testing.expectEqual(null, std.mem.find(u8, line, name));
 }
 
 test "the build of the lint's checks takes the preflight the lint's was given, and compiles none" {
@@ -1949,7 +1994,7 @@ test "ci-check compiles the package, a program only a step of its own runs among
         \\    }
         \\    preflight.addCi(b, b, .{
     );
-    try edit(a, tmp.dir, "build.zig", consumer, consumer ++
+    try afterGate(a, tmp.dir,
         \\    const holds = b.step("holds-program", "Fail where ci-check compiles preflight's program, or check runs none");
         \\    if (compiles(&b.top_level_steps.get("ci-check").?.step)) holds.dependOn(&b.addFail("ci-check compiles preflight").step);
         \\    if (!compiles(&b.top_level_steps.get("check").?.step)) holds.dependOn(&b.addFail("check runs no preflight").step);
@@ -3681,7 +3726,7 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
     try orderedFixture(a, tmp.dir, ".{ .first = &.{tests}, .then = &.{ helpers[3], helpers[1] } }");
     // The build reads its own graph as the gate left it, which is what Zig's build runner starts
     // steps from, in whatever order its seed gives those that are ready.
-    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(",
+    try afterGate(a, tmp.dir,
         \\    if (b.user_input_options.contains("ci-compile-only")) {
         \\        var others: usize = 0;
         \\        var starting: usize = 0;
@@ -3701,7 +3746,7 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
         \\        if (starting > 3) @panic("more compiles start beside the suite's than there are chains");
         \\        std.debug.print("graph read: {d} others\\n", .{others});
         \\    }
-        \\    preflight.addConsumerCheck(
+        \\
     );
     const compiled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", "-j64" }), .cwd = .{ .dir = tmp.dir } });
     const whole = command.succeeded(compiled) and std.mem.find(u8, compiled.stderr, "graph read: ") != null;
@@ -5924,7 +5969,6 @@ test "a package's step of a name preflight's gate runs fails, by that name, whoe
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    _ = b.step(\"check-consumer\", \"The package's own\");\n    preflight.addCi(b, b, .{");
-    // The fixture adds the consumer check after `addCi`, whose tests know nothing of that one.
     for ([_][2][]const u8{ .{ "generate", "generate" }, .{ "ci-test", "generate" }, .{ "check-consumer", "check-consumer" } }) |case| {
         const step, const named = case;
         const ran = try buildFixture(a, tmp.dir, &.{ step, "-Dci-lint=false", "-Dci-bench-smoke=false" });
@@ -7878,14 +7922,11 @@ test "toolchain hardened selects LLVM for the native fuzz rebuild" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const build = try tmp.dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1024 * 1024));
-    const replacement =
+    try afterGate(a, tmp.dir,
         \\const backend = b.step("backend-proof", "Require LLVM instrumentation for the native fuzz rebuild");
         \\if (tests.use_llvm != true) backend.dependOn(&b.addFail("hardened tests must select LLVM before fuzz instrumentation").step);
-        \\preflight.addConsumerCheck(b, b,
-    ;
-    const modified = try std.mem.replaceOwned(u8, a, build, "preflight.addConsumerCheck(b, b,", replacement);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
+        \\
+    );
     const result = try buildFixture(a, tmp.dir, &.{ "backend-proof", "-Dci-hardened=true" });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
@@ -7898,14 +7939,12 @@ test "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const build = try tmp.dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1024 * 1024));
     // The fixture fuzzes its tests (no fuzz step of its own): the step the fuzzer runs.
-    const modified = try std.mem.replaceOwned(u8, a, build, "preflight.addConsumerCheck(b, b,",
+    try afterGate(a, tmp.dir,
         \\const backend = b.step("backend-proof", "Require LLVM for the fuzz step's tests");
         \\if (tests.use_llvm != true) backend.dependOn(&b.addFail("the fuzz step's tests are not built with LLVM").step);
-        \\preflight.addConsumerCheck(b, b,
+        \\
     );
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
     const fuzzing = try buildFixture(a, tmp.dir, &.{ "backend-proof", "-Dci-fuzzing=true" });
     if (!command.succeeded(fuzzing)) std.debug.print("{s}", .{fuzzing.stderr});
     try std.testing.expect(command.succeeded(fuzzing));
@@ -7922,19 +7961,17 @@ test "toolchain hardened leaves a module that takes its artifact's mode taking i
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    const build = try tmp.dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1024 * 1024));
     // Zig's test runner reads the tests from the `builtin` of its own mode: a
     // runner module raised to ReleaseSafe under a Debug root finds none.
-    const imported = try std.mem.replaceOwned(u8, a, build, "    preflight.addCi(b, b, .{",
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
         \\    tests.root_module.addImport("inherits", b.createModule(.{ .root_source_file = b.path("src/sample.zig") }));
         \\    preflight.addCi(b, b, .{
     );
-    const modified = try std.mem.replaceOwned(u8, a, imported, "preflight.addConsumerCheck(b, b,",
+    try afterGate(a, tmp.dir,
         \\const modes = b.step("modes-proof", "Require a module without a mode to keep taking its artifact's");
         \\if (tests.root_module.import_table.get("inherits").?.optimize != null) modes.dependOn(&b.addFail("hardened gave a module without a mode one of its own").step);
-        \\preflight.addConsumerCheck(b, b,
+        \\
     );
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = modified });
     const result = try buildFixture(a, tmp.dir, &.{ "modes-proof", "-Dci-hardened=true" });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));

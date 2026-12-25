@@ -45,6 +45,7 @@
 const std = @import("std");
 const configure = @import("configure.zig");
 const package_listing = @import("package_listing.zig");
+const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
 
 /// The step the lint runs, configured for x86_64 Linux, to build the roots: glint's own name for
@@ -209,7 +210,7 @@ const Roots = struct {
                 } else r.leaveOut(compile);
             }
         }
-        for (step.dependencies.items) |dependency| r.artifacts(package, dependency);
+        for (reach.from(r.b, step)) |needed| r.artifacts(package, needed);
     }
 
     /// A test's root is compiled as its test object (`kind` test_obj), an API root as a plain

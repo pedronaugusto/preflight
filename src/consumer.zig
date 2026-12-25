@@ -138,19 +138,20 @@ const fetch_step = "fetch-consumer";
 /// The check's step.
 const step_name = "check-consumer";
 
-/// The runs of the lint's checks a build has (`addCi`) while it has no `check-consumer`, each to
-/// run it too once `add` adds it: the configuring thread's own, as the build graph it configures is.
-threadlocal var lints: std.ArrayList(*std.Build.Step.Run) = .empty;
+/// What `ci/workflow.json` got wrong of the package's configurations (`declared`), a failure each
+/// that `check` has too (`refuse`): the configuring thread's own, as the build graph it configures is.
+threadlocal var refusals: std.ArrayList(*std.Build.Step) = .empty;
 
-/// Has `run`, `b`'s run of the lint's checks (`preflight extra-checks`), run `check-consumer` too,
-/// once `b` has it: the package's build calls `addCi` and `addConsumerCheck` in either order.
+/// Has `run`, `b`'s run of the lint's checks (`preflight extra-checks`), run `check-consumer` too
+/// where `b` has it.
 pub fn join(b: *std.Build, run: *std.Build.Step.Run) void {
-    if (b.top_level_steps.contains(step_name)) return joined(run);
-    lints.append(b.allocator, run) catch @panic("OOM");
+    if (b.top_level_steps.contains(step_name)) run.addArg("--step=" ++ step_name);
 }
 
-fn joined(run: *std.Build.Step.Run) void {
-    run.addArg("--step=" ++ step_name);
+/// Fails `check`, `b`'s step, on a configuration `addConsumerCheck` refused: the package's
+/// `check` in it is the ci tier's.
+pub fn refuse(b: *std.Build, check: *std.Build.Step) void {
+    for (refusals.items) |failure| if (failure.owner == b) check.dependOn(failure);
 }
 
 /// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them), with `pkg`'s sources,
@@ -195,15 +196,13 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         packages.append(b.allocator, b.fmt("{s}{s}={s}", .{ package_flag, hash, entry.build_root })) catch @panic("OOM");
     }
     const names = if (options.modules.len > 0) options.modules else &.{options.package};
-    for (lints.items) |run| if (run.step.owner == b) joined(run);
     const step = configure.claim(b, step_name, b.fmt("Build a project that depends on {s}, with only the packages it needs", .{options.package}));
     const configurations = switch (declared(b, package)) {
         .ok => |list| list,
         .problem => |problem| {
-            // The package's own `check` in that configuration is the ci tier's: it fails too.
             const fail = b.addFail(problem);
             step.dependOn(&fail.step);
-            if (b.top_level_steps.get("check")) |check| check.step.dependOn(&fail.step);
+            refusals.append(b.allocator, &fail.step) catch @panic("OOM");
             return;
         },
     };

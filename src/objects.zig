@@ -2,6 +2,7 @@
 //! intact; this graph emits objects and never proves a successful SDK link.
 const std = @import("std");
 const compiled_roots = @import("compiled.zig");
+const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
 
 /// `ci-check` compiles the tests, the installed artifacts, the package's
@@ -97,7 +98,7 @@ fn declared(projection: *Projection, debug: *Projection, package: *std.Build, wa
         const own = if (root.root_source_file) |file| compiled_roots.ownedBy(package, file) else false;
         if (own and here(package, root) and !projection.modules.contains(root) and !debug.modules.contains(root)) debug.compile(compiled);
     }
-    for (step.dependencies.items) |dependency| declared(projection, debug, package, walked, dependency);
+    for (reach.from(projection.b, step)) |needed| declared(projection, debug, package, walked, needed);
 }
 
 /// Whether `module` is compiled for this machine's system.

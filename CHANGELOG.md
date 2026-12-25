@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A pattern without `/` in `ci/layers.zig` names a file of the package's own directory, as gantry 0.6 reads it: it matched a file's name at any depth, for which write `**/fake.zig`.
 - `test_roots` in `ci/preflight.json` is refused: the lint reads the test roots from the build.
 - The nightly fails on a test block of the package's sources that none of its jobs ran, naming its file and line, and the lint no longer looks for one. The lint followed imports from the test roots to the files they reach, as Zig does while it compiles: it refused a file whose tests ran where it could not follow, and passed one whose tests did not.
+- `addCi` is the last call of the build, after every program and test of the package and after `addConsumerCheck`, and the lint fails on each declared after it, by name. What it reads types from and what `ci-check` compiles was chosen among what the build had declared by then, so a program below the call was in neither and nothing said so. Move the call to the end; what needs one of its steps (`b.top_level_steps.get("ci")`) still follows it.
 
 ### Added
 
@@ -44,6 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A name under `fuzz.parsers` or `fuzz.trusted` in `ci/preflight.json` that no function of the package's own code has fails the lint, as does a `fuzz` of another shape or with another key: a renamed parser, or a misspelt `parsers`, left the report and nothing said so.
 - `generate` leaves a `.gitattributes` the package wrote itself while it holds a rule the one made would drop, and names each: it replaced the file, an LFS filter with it.
 - A package's own step by a name preflight's gate runs (`generate`, `lint`, `check-consumer`) fails, naming the step to rename, as the package's tests do. It ran in preflight's place and passed: a package's `generate` wrote its own tables, and its caller stayed stale.
+- glint reads types from, and `ci-check` compiles, a program that only a module needs: one that writes the module's source, or whose path an options module holds. Zig puts it under the programs that import the module once `build` has returned, so `addCi` saw none of them.
 - `ci-check`, and `check` with it, compiles in Debug every program of the package that any of its steps holds for this
   machine. One that only a step of its own runs (a generator, a tool) was compiled by nothing, so it could stop
   compiling and every gate pass.

@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
     }) });
     const profile_step = b.step("profile-tests", "Run native fuzz and concurrent test consumers");
     profile_step.dependOn(&b.addRunArtifact(profile).step);
+    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
     preflight.addCi(b, b, .{
         .tests = step,
         .bench = sampleBench(target, optimize),
@@ -30,7 +31,6 @@ pub fn build(b: *std.Build) void {
         // The machine's tests answer the host's side through the channel: one run holds both.
         .unsharded = if (handshake) |sides| b.allocator.dupe(*std.Build.Step.Compile, &.{sides.tests}) catch @panic("OOM") else &.{},
     });
-    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
     if (handshake) |sides| sides.afterMachine();
 }
 

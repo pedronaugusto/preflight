@@ -551,6 +551,30 @@ pub fn testsOutsideRunner(a: std.mem.Allocator, snapshot: Snapshot, step_name: [
     return a.dupe([]const u8, outside.keys());
 }
 
+/// Each program, test, object and library of the checked package that the finished build has and
+/// the top-level step `seen` (`ci-seen`, `src/seen.zig`) does not hold: declared after `addCi`,
+/// which neither the compiled roots nor `ci-check` then read. Named by its artifact and its root
+/// file, in the order the build makes them; compared by step, since two may share both. Null for
+/// a build without that step, one that calls no `addCi`.
+pub fn unseen(a: std.mem.Allocator, snapshot: Snapshot, seen: []const u8) !?[]const []const u8 {
+    const c = &snapshot.config;
+    var held: std.AutoHashMapUnmanaged(C.Step.Index, void) = .empty;
+    for (c.steps) |step| {
+        if (step.owner != .root or step.extended.cast(c, C.Step.TopLevel) == null or !std.mem.eql(u8, step.name.slice(c), seen)) continue;
+        for (step.deps.slice(c)) |index| try held.put(a, index, {});
+        break;
+    } else return null;
+    var found: std.ArrayList([]const u8) = .empty;
+    for (c.steps, 0..) |step, index| {
+        const compiled = step.extended.cast(c, C.Step.Compile) orelse continue;
+        if (compiled.flags4.expect_errors != .none or held.contains(@fromBackingInt(@intCast(index)))) continue;
+        const file = (compiled.root_module.get(c).root_source_file.unwrap() orelse continue).get(c);
+        if (file != .source_path or !snapshot.instance(file.source_path.owner)) continue;
+        try found.append(a, try a.print("{s} ({s})", .{ compiled.root_name.slice(c), try configured_build.named(a, file.source_path.sub_path.slice(c)) }));
+    }
+    return found.items;
+}
+
 fn isTest(compiled: C.Step.Compile) bool {
     return compiled.flags3.kind == .@"test" or compiled.flags3.kind == .test_obj;
 }

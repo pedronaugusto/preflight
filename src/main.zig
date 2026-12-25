@@ -575,6 +575,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // on, beside this machine's: a module only one of them adds is linted on every run, and an
     // import of it names a module.
     var per_target: std.ArrayList([]const src.BuildModule) = .empty;
+    // What stands after `addCi` in the build for this machine or for any of those targets.
+    var late: std.array_hash_map.String(void) = .empty;
+    try declaredLate(a, &late, snapshot);
     // Zig's library, where std is: `--zig-std` names its `std`.
     const zig_lib = if (args.zig_std) |dir| std.Io.Dir.path.dirname(dir) else null;
     try per_target.append(a, try facts.buildModules(a, snapshot, zig_lib));
@@ -597,6 +600,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             continue;
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
+        try declaredLate(a, &late, built);
         try configured_targets.append(a, name);
     }
     // A build with no target option is this machine's alone.
@@ -611,8 +615,10 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             },
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
+        try declaredLate(a, &late, built);
     };
     timer.end(c.*, log);
+    if (args.half != .types and late.count() != 0) c.fail("lint: call addCi last in the build, after every program and test and after addConsumerCheck: it reads what is declared by then, so glint read no types from {s}, declared after it, and ci-check did not compile {s}", .{ try std.mem.join(a, ", ", late.keys()), if (late.count() == 1) "it" else "them" });
     const configured = try facts.unionModules(a, per_target.items);
     const build_modules = if (args.build_scripts) |path| try facts.withBuildScripts(a, configured, try checks.input.document(c.io, std.Io.Dir.cwd(), path, a, .list)) else configured;
     const exported = try modules(a, args.module);
@@ -1003,6 +1009,14 @@ fn refuseChecks(c: *src.Context, path: []const u8, config: src.Value, snapshot: 
         }
     }
 }
+
+/// Adds to `late` each program and test of the package that `snapshot` has and `addCi` did not see.
+fn declaredLate(a: std.mem.Allocator, late: *std.array_hash_map.String(void), snapshot: facts.Snapshot) !void {
+    for (try facts.unseen(a, snapshot, seen_step) orelse return) |name| try late.put(a, name, {});
+}
+
+/// The step of the build that holds what `addCi` saw (src/seen.zig declares it).
+const seen_step = @import("seen.zig").step_name;
 
 /// Starts the timer of one source check, which `lint` names in the log.
 fn stage(c: *src.Context, label: []const u8) checks.phases.Timer {

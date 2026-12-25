@@ -91,6 +91,11 @@ they are the development build and the package; without it, one builder is both.
 the gate runs are a step of `b`, complete when `addCi` is called: it gives each test it
 finds there preflight's runner, and the gate refuses one added after, by name.
 
+Call `addCi` last, after every program and test of the package and after `addConsumerCheck`. It
+chooses what glint reads types from and what `ci-check` compiles among what the build has
+declared by then, and the lint fails on a program or test declared later, by name. What needs a
+step `addCi` makes (`b.top_level_steps.get("ci")`) still follows it.
+
 Every push to a `land/` branch and every pull request then runs the ci tier on that commit
 (the source checks, the suite in Debug on Linux, macOS and Windows, and the
 package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
@@ -207,7 +212,7 @@ program runs every point once at its smallest size. A repository with a `bench/`
 directory and no `.bench` fails its tests by name.
 
 `preflight.addConsumerCheck(b, package, .{ .package = "name", .program = package.path("ci/consumer.zig") })`
-adds `check-consumer`, which the lint runs with the package's other checks: it builds a generated project that depends on the package
+adds `check-consumer`, which the lint runs with the package's other checks (call it before `addCi`): it builds a generated project that depends on the package
 by path with fetching off and a Zig cache of its own, so the build a consumer gets
 cannot reach the package's CI dependencies or anything cached for them. Its packages are what a
 fetch of the package brings, read from the package's manifest. `.modules` names the modules the

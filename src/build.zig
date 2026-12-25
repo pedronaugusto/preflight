@@ -18,6 +18,7 @@ const parts = @import("parts.zig");
 const dealt = @import("dealt.zig");
 const compiling = @import("compiling.zig");
 const recording = @import("recording.zig");
+const seen_step = @import("seen.zig");
 const own_options = @import("own_options.zig");
 const family = @import("family.zig");
 const Tool = @import("tool.zig").Tool;
@@ -161,6 +162,8 @@ pub fn ciTarget(b: *std.Build) std.Build.ResolvedTarget {
 /// installed artifacts and modules the gate reads. In a package developed with
 /// bay, `dev` passes its development build and the package as a dependency of
 /// it; without bay, `build` passes its own builder as both.
+/// Call it last, after every program and test of the package and after `addConsumerCheck`: it
+/// reads what the build has declared by then, and the lint fails on a program declared later.
 pub fn addCi(b: *std.Build, package: *std.Build, config: Config) void {
     if (b.pkg_hash.len != 0) return;
     const steps: Steps = .create(b, config);
@@ -170,6 +173,8 @@ pub fn addCi(b: *std.Build, package: *std.Build, config: Config) void {
     if (config.tests.owner != b) config.tests.dependOn(&b.addFail("addCi .tests: the tests the gate runs are a step of the build that calls addCi; with bay, define them in dev").step);
     const tools = configure.lazy(b, "preflight", .{}) orelse return;
     steps.install(b, package, tools.builder, config);
+    // After every walk of it: what the build declares from here on, the lint names.
+    seen_step.add(b, package);
 }
 
 /// The program that runs the checks: `held`, the binary the runner holds, or the checks
@@ -182,8 +187,8 @@ fn checksTool(held_program: ?[]const u8, b: *std.Build, pkg: *std.Build, host: s
 /// Adds `check-consumer` to `b`, over `package` (as `addCi` takes them): a project that depends
 /// on the package, built with nothing fetched, and, for a package with a lazy dependency, one that
 /// calls none of its functions, built with none of its lazy packages there; and `fetch-consumer`,
-/// which fetches what the check reads and which it waits on (`consumer.zig`). The lint `addCi`
-/// adds to `b` runs it, whichever of the two is called first.
+/// which fetches what the check reads and which it waits on (`consumer.zig`). Call it before
+/// `addCi`, whose lint runs it and reads its program with the package's own.
 pub fn addConsumerCheck(b: *std.Build, package: *std.Build, options: consumer.Options) void {
     if (b.pkg_hash.len != 0) return;
     const pkg = (configure.lazy(b, "preflight", .{}) orelse return).builder;
@@ -434,6 +439,7 @@ const Steps = struct {
             run.has_side_effects = true;
             check.dependOn(&run.step);
         }
+        consumer.refuse(b, check);
         steps.optionsCompile(b, package, executable, check);
         hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
         objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable });

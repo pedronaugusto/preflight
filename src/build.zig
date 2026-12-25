@@ -238,7 +238,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .smoke = b.option(bool, "ci-bench-smoke", "Smoke benchmark rows in local tests (hosted CI compiles only)") orelse true,
         .sdk = b.option([]const u8, "ci-sdk", "Native macOS SDK root, supplied by the hosted runner"),
         .lint_enabled = b.option(bool, "ci-lint", "Run glint's lint beside the tests; false leaves it out, and only it: the other source checks run either way") orelse true,
-        .release = b.option(bool, "ci-release", "The release tier's source checks: every shipped ban's finding fails, the reported ones included") orelse false,
+        .release = b.option(bool, "ci-release", "The release tier's source checks: every shipped ban's finding fails, the reported ones included, as every lint does under the family's policy") orelse false,
         .checks = b.option([]const u8, prebuilt_checks, "Path of a preflight built from this commit, which the hosted runner holds, in place of compiling the checks"),
         .bay = b.option([]const u8, prebuilt_bay, "Path of the bay built beside it, which the hosted runner holds, in place of compiling bay"),
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,

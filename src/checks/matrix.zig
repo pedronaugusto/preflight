@@ -2860,7 +2860,8 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
 /// build. The lint's other half, glint over the types its compiled roots give it, is
 /// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes (run
 /// 49436967923: compiled roots 146 s, glint 45 s, the hosted configures 81 s). The release
-/// bar (`-Dci-release`) fails on every aegis-pack finding; a landing's reports the flow rules'.
+/// bar (`-Dci-release`) fails on every finding of a rule a package declares; under the family's
+/// policy a landing's does too, and without it a landing prints those its profile reports.
 /// In the nightly, which plans no snippets job, the source checks hold the types leg.
 fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier, bar: Tier) !Job {
     var job = single(tier, .{

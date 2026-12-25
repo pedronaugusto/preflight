@@ -286,6 +286,7 @@ both read. Under it:
 - the hardened profile runs for every package, on shakedown's quarantine (so `hardened` is
   no key of its `ci/workflow.json`, and a hardened run with no shakedown declared is refused);
 - `glint.json` holds every rule at glint's profile `strict` or above, so it names that profile;
+- the shipped bans' findings fail the lint in every tier, those at `report` included (Repository facts);
 - what the build installs is ReleaseSafe unless `Config.release_fast` says why;
 - the CHANGELOG is checked in bay's format (it is too for a package developed with bay);
 - benchmarks measure through shakedown.
@@ -421,7 +422,7 @@ glint's other profiles are `core`, `reviewed` and `none`; the family's policy ta
 `strict`.
 
 A rule at `gate` fails the run on what it finds; one at `report` prints and never fails, but for
-the shipped bans, which the release tier fails on. glint leaves no site undecided: a site is a finding, a
+the shipped bans, which the release tier fails on, and under the family's policy every tier. glint leaves no site undecided: a site is a finding, a
 report or nothing, and a run error (a file it cannot parse, an import no mapping names, a
 budget run out, a configuration naming nothing) stops the run. The lint maps the modules of
 the build for every target `ci/workflow.json` names and every system the package runs on, so a

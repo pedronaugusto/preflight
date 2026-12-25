@@ -26,8 +26,8 @@ pub const Inputs = struct {
     build: assembly.Build = .{},
     /// Apply the findings' fixes to the package's sources (`zig build fix`).
     fix: bool = false,
-    /// The release tier's bar: every shipped ban's finding fails, the reported ones too, which
-    /// a landing only reads.
+    /// The release tier's bar: every shipped ban's finding fails, the reported ones too. The
+    /// family's policy holds it in every tier; without it a landing only reads the reported ones.
     release: bool = false,
     /// The package's compiled roots (`--compiled`): binaries its build compiled with Zig's
     /// self-hosted x86_64 backend, its test roots and the root that references its exported
@@ -95,7 +95,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     defer report.deinit();
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
-    judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release);
+    judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release or inputs.held == .family);
     assertions(c, &assembled.project, &report);
 }
 
@@ -626,6 +626,35 @@ test "two revisions of one package are linted by its rules once, and two package
     for ([_][]const u8{ "`X001` is declared by two packages", "zig-pkg/checks-0.2.0/src/root.zig", "zig-pkg/checks-0.1.0/src/root.zig" }) |part| {
         try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }
+}
+
+test "what a package's reported rule finds fails every tier under the family's policy, and the release tier alone without it" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    // The package's rule is hygiene, which every profile of glint's holds at a report.
+    try f.file("zig-pkg/checks-0.1.0/src/root.zig",
+        \\pub fn bare() void {}
+        \\pub fn held() void {}
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = "bare", .kind = .hygiene, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X001, .decl = bare, .with = .{held}, .why = "w" }} };
+        \\
+    );
+    try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .checks, .version = \"0.1.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
+    try f.file("src/root.zig", "const checks = @import(\"checks\");\npub fn run() void {\n    checks.bare();\n}\n");
+    const modules = [_]src.BuildModule{
+        .{ .root = "src/root.zig", .imports = &.{.{ .name = "checks", .module = 1 }} },
+        .{ .root = "zig-pkg/checks-0.1.0/src/root.zig", .imports = &.{} },
+    };
+    var printed_lines: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &printed_lines;
+    for ([_]family.Policy{ .adapt, .family }) |held| for ([_]bool{ false, true }) |release| {
+        errdefer std.debug.print("{t}, release {}:\n{s}\n", .{ held, release, printed_lines.written() });
+        printed_lines.clearRetainingCapacity();
+        const errors = try f.checked(held, strict, .{ .modules = &modules }, .{ .release = release });
+        try std.testing.expectEqual(@as(usize, if (held == .family or release) 1 else 0), errors);
+        try std.testing.expect(std.mem.find(u8, printed_lines.written(), "X001: src/root.zig:3:") != null);
+    };
 }
 
 test "a clean run leaves its lists empty, not as the run before it wrote them" {

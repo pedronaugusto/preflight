@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A pattern without `/` in `ci/layers.zig` names a file of the package's own directory, as gantry 0.6 reads it: it matched a file's name at any depth, for which write `**/fake.zig`.
 - `test_roots` in `ci/preflight.json` is refused: the lint reads the test roots from the build.
 - The nightly fails on a test block of the package's sources that none of its jobs ran, naming its file and line, and the lint no longer looks for one. The lint followed imports from the test roots to the files they reach, as Zig does while it compiles: it refused a file whose tests ran where it could not follow, and passed one whose tests did not.
+- Under `"policy": "family"` the lint fails in every tier on each finding of a rule a package declares, one its profile only reports included (aegis's A004): the ci tier printed it and passed, and the release tier failed on it. Mend each line that begins `glint: A004:` in an ordinary lint.
 - `addCi` is the last call of the build, after every program and test of the package and after `addConsumerCheck`, and the lint fails on each declared after it, by name. What it reads types from and what `ci-check` compiles was chosen among what the build had declared by then, so a program below the call was in neither and nothing said so. Move the call to the end; what needs one of its steps (`b.top_level_steps.get("ci")`) still follows it.
 
 ### Added

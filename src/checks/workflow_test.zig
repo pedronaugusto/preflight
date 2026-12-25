@@ -257,9 +257,9 @@ test "a declared advisory job is non-blocking by Zig master's rule, and its budg
             if (std.mem.find(u8, step, try a.print("steps.{s}.", .{id})) != null) break true;
         } else false;
         // A declared job never runs a step whose condition leaves it out; the setup's inputs
-        // that name it (`saves`) are no condition.
+        // that name it (`saves`, `machine`) are no condition.
         const condition = if (std.mem.find(u8, step, "\n        if: ")) |at| step[at .. std.mem.findScalarPos(u8, step, at + 1, '\n') orelse step.len] else "";
-        if (after or std.mem.find(u8, step, "matrix.machine ==") != null or std.mem.find(u8, step, "matrix.machine !=") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, condition, "matrix.advisory != true") != null) {
+        if (after or std.mem.find(u8, condition, "matrix.machine ==") != null or std.mem.find(u8, condition, "matrix.machine !=") != null or std.mem.find(u8, step, "matrix.step ==") != null or std.mem.find(u8, step, "if: matrix.operation == 'compile'") != null or std.mem.find(u8, condition, "matrix.advisory != true") != null) {
             if (std.mem.find(u8, step, "\n        id: ")) |at| try left_out.append(a, step[at + 13 .. std.mem.findScalarPos(u8, step, at + 13, '\n') orelse step.len]);
             continue;
         }

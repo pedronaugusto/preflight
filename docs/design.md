@@ -332,6 +332,12 @@ installs those archives as they are (`dpkg`), reading no index and no server: an
 same packages each time, so another's are never tried. They are saved once the machine is ready,
 before the tests, so a job a slow mirror leaves too few minutes still spares the next one.
 
+A test machine's Zig comes from ziglang.org alone, where the host's comes from mirrors too. It is a
+lazy package that only a run naming Zig asks for, known once the build is configured: mirrors would
+have every machine job end its first fetch by the clock and carry a list of third parties. The
+hosted cache keeps it instead, saved after a red job too, so a slow answer costs one job at each new
+pin and that job's rerun finds the package.
+
 Rock Ridge readers disagree on a symbolic link whose SL entries split between two
 components (libarchive starts each entry without a `/`; FreeBSD follows the last
 component's continue flag), so the writer ends an entry only inside a continued name,

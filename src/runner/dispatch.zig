@@ -32,6 +32,12 @@ pub const worker_flag = "--preflight-worker=";
 pub const Result = struct {
     flags: FromWorker.TestResults.Flags,
     output: []u8,
+    /// Whether the test was not run, the time for the tests having run out before its turn.
+    late: bool = false,
+
+    /// A test not run: a skip to the build, which starts no process for it; the run fails for it
+    /// as it ends.
+    pub const not_run: Result = .{ .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 }, .output = &.{}, .late = true };
 };
 
 /// How the workers ended once every test was answered (`Dispatch.finish`).
@@ -74,6 +80,8 @@ pub const Dispatch = struct {
     fence_token: []const u8,
     /// The tests' names, in the order the build asks for them.
     names: []const []const u8,
+    /// Whether the time for the tests is over: no test is handed out then.
+    over: *const fn () bool,
     mutex: Io.Mutex = .init,
     changed: Io.Condition = .init,
     /// The next test a worker is handed; `names.len` once every one is.
@@ -84,7 +92,7 @@ pub const Dispatch = struct {
 
     /// Starts `count` workers, at most one per test, for the tests `names` in the order the
     /// build asks for them. `args` is the run's own command line, `seed` its order's seed.
-    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, count: usize, seed: u32, drop_prefixes: []const []const u8) !*Dispatch {
+    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, count: usize, seed: u32, drop_prefixes: []const []const u8, over: *const fn () bool) !*Dispatch {
         const d = try gpa.create(Dispatch);
         var token_bytes: [8]u8 = undefined;
         io.random(&token_bytes);
@@ -107,6 +115,7 @@ pub const Dispatch = struct {
             .argv = argv.items,
             .fence_token = fence_token,
             .names = names,
+            .over = over,
             .results = results,
             .workers = try gpa.alloc(Worker, @min(count, names.len)),
             .started = .now(io, .awake),
@@ -214,7 +223,7 @@ const Worker = struct {
 
     fn run(w: *Worker) void {
         const d = w.dispatch;
-        while (d.take()) |index| d.put(index, w.one(index));
+        while (d.take()) |index| d.put(index, if (d.over()) .not_run else w.one(index));
         w.stop();
     }
 

@@ -5843,7 +5843,7 @@ test "a test binary run by hand names each test that failed, by an error it logg
     try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight: 2 failed tests; seed ") != null);
 }
 
-test "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so" {
+test "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -5861,6 +5861,8 @@ test "tests whose own watchdog cannot end them are ended by their supervisor as 
         \\test "stops its process" {
         \\    try std.posix.kill(if (builtin.os.tag == .linux) std.os.linux.getpid() else std.c.getpid(), .STOP);
         \\}
+        \\test "one" {}
+        \\test "two" {}
         \\
     });
     const installed = try buildFixture(a, tmp.dir, &.{ "by-hand", "-Dci-lint=false" });
@@ -5877,6 +5879,26 @@ test "tests whose own watchdog cannot end them are ended by their supervisor as 
     try std.testing.expect(!command.succeeded(ran));
     try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight test runner: the job's time is running out and the tests' process, ") != null);
     try std.testing.expect(std.mem.find(u8, ran.stderr, "it is ended with every process it started\n") != null);
+    // Asked for each test as a build asks, the time over from the start: every one is answered, no
+    // test's body runs (one would stop the process), and the run fails once, by their count.
+    const Client = std.zig.Client.Message;
+    var asked: std.Io.Writer.Allocating = .init(a);
+    try asked.writer.writeStruct(Client.Header{ .tag = .query_test_metadata, .bytes_len = 0 }, .little);
+    for (0..3) |index| {
+        try asked.writer.writeStruct(Client.Header{ .tag = .run_test, .bytes_len = @sizeOf(u32) }, .little);
+        try asked.writer.writeInt(u32, @intCast(index), .little);
+    }
+    try asked.writer.writeStruct(Client.Header{ .tag = .exit, .bytes_len = 0 }, .little);
+    try tmp.dir.writeFile(io, .{ .sub_path = "asked", .data = asked.written() });
+    try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{std.Io.Clock.real.now(io).toSeconds()}));
+    for ([_][]const u8{ "--listen=-", "--listen=- --preflight-workers=2" }) |how| {
+        const late = try seam.build(a, io, .{ .argv = &.{ "/bin/sh", "-c", try a.print("exec \"$0\" {s} < asked", .{how}), program }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        errdefer std.debug.print("{s}: {s}", .{ how, late.stderr });
+        try std.testing.expect(!command.succeeded(late));
+        try std.testing.expect(std.mem.find(u8, late.stderr, "preflight: 3 tests did not run, sample.test.") != null);
+        try std.testing.expect(std.mem.find(u8, late.stderr, " the first: the job's time was up\n") != null);
+        try std.testing.expect(std.mem.find(u8, late.stderr, "watchdog") == null);
+    }
 }
 
 test "an error one test logs fails that test alone, and a fuzz test after it runs" {

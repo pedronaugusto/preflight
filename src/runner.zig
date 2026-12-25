@@ -812,10 +812,12 @@ fn serve(init: std.process.Init.Minimal) !void {
                     try forward(passed_output.items);
                     try forward(ending.output);
                     progress.line(io, "{d} tests across {d} workers in {d:.1}s", .{ order.len, d.workers.len, seconds(started.untilNow(io).raw.nanoseconds) });
+                    endNotRun();
                     if (!ending.passed) std.process.exit(1);
                     return;
                 }
                 progress.line(io, "{d} tests in {d:.1}s, the {d} under a second taking {d:.1}s of it", .{ tests_timed, seconds(started.untilNow(io).raw.nanoseconds), tests_timed - tests_slow, seconds(quick_ns) });
+                endNotRun();
                 return;
             },
             .query_test_metadata => {
@@ -1601,6 +1603,33 @@ fn noteSkipped(index: u32, status: std.zig.Server.Message.TestResults.Status) !v
     try skipped_tests.append(std.heap.page_allocator, name);
 }
 
+/// The tests not run, the time for them having run out before their turn, and the first's name.
+var not_run: usize = 0;
+var first_not_run: []const u8 = "";
+
+/// Whether the time a job has for its tests is over. The build starts a process again for each
+/// test after one that ended its own, so a test the watchdog then ended for having no time to
+/// start cost a process each, 8 s on a virtual machine, and read as a failure of its own: relic's
+/// FreeBSD job was at its 24th when the host cancelled it (158838148490).
+fn timeOver() bool {
+    const left = bound.bound(io, null, job_deadline).job orelse return false;
+    return left.nanoseconds == 0;
+}
+
+fn noteNotRun(index: u32) void {
+    if (not_run == 0) first_not_run = builtin.test_functions[order[index]].name;
+    not_run += 1;
+}
+
+/// Fails the run as it ends for the tests not run, in one line; the one the watchdog ended as the
+/// time ran out is named by it.
+fn endNotRun() void {
+    if (not_run == 0) return;
+    report("preflight: {d} test{s} did not run, {s} the first: the job's time was up\n", .{ not_run, if (not_run == 1) "" else "s", first_not_run });
+    progress.line(io, "{d} test{s} did not run, {s} the first: the job's time was up", .{ not_run, if (not_run == 1) "" else "s", first_not_run });
+    std.process.exit(1);
+}
+
 /// This process's progress file, which a hosted job prints as it lands (`timings.Progress`), and
 /// what it has timed: the tests, the slow ones among them, and the time the rest took.
 var progress: timings.Progress = .{};
@@ -1638,7 +1667,7 @@ fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
     dispatch_threaded = .init(gpa, .{ .environ = init.environ });
     const names = try gpa.alloc([]const u8, order.len);
     for (order, names) |index, *name| name.* = builtin.test_functions[index].name;
-    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, workers.?, testing.random_seed, &.{Supervisor.flag});
+    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver);
 }
 
 /// What the tests that passed wrote, in their order, until the run ends: the build gives a failed
@@ -1658,7 +1687,7 @@ fn answer(server: *std.zig.Server, d: *dispatch.Dispatch) !void {
     const index = try server.receiveBody_u32();
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
-    try noteSkipped(index, result.flags.status);
+    if (result.late) noteNotRun(index) else try noteSkipped(index, result.flags.status);
     if (reported(result.flags)) {
         try forward(result.output);
         try Supervisor.awaitRead();
@@ -1680,6 +1709,13 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
         try server.serveStringMessage(.test_started, &.{});
         try fence(index);
         try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
+        return;
+    }
+    // A worker is handed none then; one handed as the time runs out is ended by its watchdog.
+    if (worker_token == null and timeOver()) {
+        noteNotRun(index);
+        try server.serveStringMessage(.test_started, &.{});
+        try server.serveTestResults(.{ .index = index, .flags = dispatch.Result.not_run.flags });
         return;
     }
     var watchdog: Watchdog = .{ .name = test_fn.name };

@@ -211,6 +211,13 @@ fn over(c: src.Context, until: std.Io.Timeout) bool {
     return left.raw.nanoseconds <= 0;
 }
 
+/// Whether the runner has no more time for tests: it takes none in the job's last 20 s
+/// (`watchdog.naming_s`).
+fn endingTests(c: src.Context, until: std.Io.Timeout) bool {
+    const left = until.toDurationFromNow(c.io) orelse return false;
+    return left.raw.nanoseconds <= 20 * std.time.ns_per_s;
+}
+
 /// Runs `recorded` in the job's environment, ended at `until`; whether it passed.
 fn one(c: src.Context, environ: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally, until: std.Io.Timeout) !bool {
     if (over(c, until)) {
@@ -321,8 +328,8 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
     while (true) {
         var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv.items, .cwd = try c.cwdPath(cwdOf(recorded)), .environ = env, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .pipe, .stderr = .inherit } } });
         defer child.deinit(c.io);
-        var session: Session = .{ .c = c, .child = &child, .spec = recorded.spec, .tally = tally };
-        const ended = try session.served(&metadata, until) orelse return session.late(metadata);
+        var session: Session = .{ .c = c, .child = &child, .spec = recorded.spec, .tally = tally, .until = until };
+        const ended = try session.served(&metadata) orelse return session.late(metadata);
         if (!session.passed) passed = false;
         child.closeStdin(c.io);
         const term = try child.waitTimeout(c.io, until) orelse {
@@ -382,6 +389,8 @@ const Session = struct {
     child: *conduit.Child,
     spec: format.Spec,
     tally: *Tally,
+    /// When the job's time ends (`replay`).
+    until: std.Io.Timeout,
     passed: bool = true,
     /// The test the process was asked for and has not answered.
     active: ?u32 = null,
@@ -399,11 +408,12 @@ const Session = struct {
         broken,
     };
 
-    /// `serve` until `until`; null where that came first, the process then ended with every
+    /// `serve` until the job's time ends; null where that came first, the process then ended with every
     /// process it started. Served beside this task, which is the one that ends the process: a
     /// read of its output has no end of its own while something holds the pipe.
-    fn served(session: *Session, metadata: *?Metadata, until: std.Io.Timeout) !?Ended {
+    fn served(session: *Session, metadata: *?Metadata) !?Ended {
         const io = session.c.io;
+        const until = session.until;
         var serving = try io.concurrent(serve, .{ session, metadata });
         // Ends the reading where a process that left the tree still holds the output, and is
         // nothing to a serving that has returned: what it said is taken below, or came too late.
@@ -504,7 +514,9 @@ const Session = struct {
             .pass => {},
             .skip => {
                 session.tally.skipped += 1;
-                c.report("preflight: {s}: '{s}' skipped\n", .{ session.spec.name, name });
+                // The runner answers each test it has no more time for with a skip, says how many
+                // in one line and fails as it ends.
+                if (!endingTests(c, session.until)) c.report("preflight: {s}: '{s}' skipped\n", .{ session.spec.name, name });
             },
             .fail => {
                 session.passed = false;

@@ -137,7 +137,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" },
     .{ .part = 2, .name = "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" },
     .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned" },
-    .{ .part = 1, .name = "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so" },
+    .{ .part = 1, .name = "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" },
     .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
     .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },
     .{ .part = 7, .name = "hosted output appends to existing records" },

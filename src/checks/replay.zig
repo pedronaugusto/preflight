@@ -421,7 +421,7 @@ const Session = struct {
         while (!session.answered.isSet()) {
             session.answered.waitTimeout(io, until) catch |err| switch (err) {
                 error.Timeout => if (over(session.c, until) and !session.answered.isSet()) {
-                    _ = try session.child.killWait(io, .fromRaw(0));
+                    _ = try session.child.killWait(io, .zero);
                     return null;
                 },
                 error.Canceled => return error.Canceled,

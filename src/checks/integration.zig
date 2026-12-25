@@ -4883,7 +4883,8 @@ test "the watchdog names a stalled test that holds the stderr lock, as a hung cr
         \\    if (atexit(&never) != 0) return error.HandlerUnset;
         \\    var buffer: [64]u8 = undefined;
         \\    _ = std.debug.lockStderr(&buffer);
-        \\    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);
+        \\    // Past every bound: a process its exit left standing is not to end by the test's own return.
+        \\    try std.Io.sleep(std.testing.io, .fromSeconds(3600), .awake);
         \\}
         \\
     });

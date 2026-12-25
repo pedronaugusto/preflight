@@ -91,6 +91,25 @@ pub fn innerDeadline(job_deadline: ?i64) ?i64 {
     return (job_deadline orelse return null) -| naming_s;
 }
 
+/// How long before the job's deadline the runner's supervisor ends tests that did not end by their
+/// own watchdog (`naming_s`), which is a thread of the tests' process: one stopped whole, or
+/// stuck as it exits, has none. A worker's supervisor ends its tests before the dispatcher's
+/// ends them all, and both before the replay or the gate ends the run.
+pub const supervising_s = 10;
+pub const worker_supervising_s = 15;
+
+/// How long a supervisor gives its tests at the least, however late they started: their watchdog
+/// names the first of them then, as one that did not start.
+pub const supervised_least: std.Io.Duration = .fromSeconds(5);
+
+/// How long a supervisor gives the tests it started now, by the job's deadline; null for a job
+/// with none.
+pub fn supervised(io: std.Io, job_deadline: ?i64, worker: bool) ?std.Io.Duration {
+    const before: i64 = if (worker) worker_supervising_s else supervising_s;
+    const left = bound(io, null, (job_deadline orelse return null) -| before).job orelse return null;
+    return .fromNanoseconds(@max(left.nanoseconds, supervised_least.nanoseconds));
+}
+
 /// `job_deadline` is the job's, in seconds of `io`'s real clock, or null for a
 /// job with none.
 pub fn bound(io: std.Io, limit: ?std.Io.Duration, job_deadline: ?i64) Bound {

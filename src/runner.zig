@@ -459,9 +459,10 @@ const Watchdog = struct {
         progress.line(io, "{s}", .{std.mem.trim(u8, text.buffered(), "\n")});
         var stderr = diagnosticsFile().writerStreaming(io, &.{});
         // The process ends next either way: a line lost on stderr has nowhere else to go.
-        stderr.interface.writeAll(text.buffered()) catch if (orphaned) Supervisor.lost() else std.process.exit(1);
+        stderr.interface.writeAll(text.buffered()) catch if (orphaned) Supervisor.lost() else process_tree.endNow(1);
         if (orphaned) Supervisor.lost();
-        std.process.exit(1);
+        // The stalled test may hold a lock an exit waits for.
+        process_tree.endNow(1);
     }
 
     /// A test's progress: the CPU time of the tests' process tree, and its time waiting for a
@@ -523,7 +524,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (Supervisor.possible) if (lifeline) |handles| Supervisor.follow(handles) catch |err| std.debug.panic("preflight test runner: the supervisor's lifeline and readings: {t}", .{err});
     if (lifeline == null and Supervisor.possible) Supervisor.run(init, args);
     order = order_module.init(io, init, args, builtin.test_functions, !listen, options.unsharded) catch |err| std.debug.panic("test runner seed, shard and order: {t}", .{err});
-    job_deadline = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
+    job_deadline = bound.innerDeadline(readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err}));
     FuzzNames.read(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_FUZZ_NAMES: {t}", .{err});
     Coverage.read(init.environ) catch |err| std.debug.panic("test runner {s}: {t}", .{ Coverage.variable, err });
     if (!listen) return terminal(init) catch |err| std.debug.panic("preflight test runner: {t}", .{err});
@@ -777,10 +778,11 @@ var tests_environ: ?std.process.Environ = null;
 const control_prefix = "PREFLIGHT_";
 extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) std.os.windows.BOOL;
 
+/// The job's own deadline, `PREFLIGHT_DEADLINE`.
 fn readDeadline(environ: std.process.Environ) !?i64 {
     var env = try environ.createMap(std.heap.page_allocator);
     defer env.deinit();
-    return bound.innerDeadline(try bound.parseDeadline(env.get("PREFLIGHT_DEADLINE")));
+    return bound.parseDeadline(env.get("PREFLIGHT_DEADLINE"));
 }
 
 fn serve(init: std.process.Init.Minimal) !void {
@@ -861,7 +863,8 @@ const Supervisor = struct {
     fn run(init: std.process.Init.Minimal, args: []const [:0]const u8) noreturn {
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{ .environ = init.environ });
         const sio = threaded.io();
-        const ending = supervise(sio, args) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
+        const job = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
+        const ending = supervise(sio, args, bound.supervised(sio, job, worker_token != null)) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
         exitAs(ending);
     }
 
@@ -873,7 +876,9 @@ const Supervisor = struct {
         held: bool,
     };
 
-    fn supervise(sio: std.Io, args: []const [:0]const u8) !Ending {
+    /// Runs the tests in a process of their own to its end, ended with every process it started
+    /// once `left` is over (null: a run with no job's deadline).
+    fn supervise(sio: std.Io, args: []const [:0]const u8, left: ?std.Io.Duration) !Ending {
         const gpa = std.heap.page_allocator;
         const self = try std.process.executablePathAlloc(sio, gpa);
         defer gpa.free(self);
@@ -921,6 +926,10 @@ const Supervisor = struct {
         // the holders of their output are named.
         const tree = try Tree.hold(&child);
         defer tree.end(sio);
+        var overdue: Overdue = .{ .tree = tree };
+        var overseeing = if (left) |given| try sio.concurrent(Overdue.watch, .{ &overdue, sio, given }) else null;
+        // On a way out before the tests' process is waited for.
+        defer if (overseeing) |*o| o.cancel(sio);
         // Answered until the tests' process ends, its questions' end with it:
         // the tree its process leads (POSIX), the job that holds it (Windows).
         const root: cpu_time.Root = if (builtin.target.os.tag == .windows) tree.job else tree.group;
@@ -942,6 +951,9 @@ const Supervisor = struct {
         // process still holding it, however much that one goes on writing.
         const status = process_tree.waitStatus(&child);
         const term = try child.wait(sio);
+        overdue.ended.set(sio);
+        // Its line, where it ended the tests, is written before what is left of theirs.
+        if (overseeing) |*o| o.await(sio);
         // The tests' process held the questions' only write end, closed on exec
         // there: it has ended, and the answering with it.
         const answered = answering.await(sio);
@@ -958,6 +970,25 @@ const Supervisor = struct {
     }
 
     const Tree = process_tree.Tree;
+
+    /// Ends the tests' tree once the supervisor's time for it is over. Their watchdog ends them
+    /// first and names the test; this is for a tests' process whose watchdog cannot: one stopped
+    /// whole, or stuck between its tests or as it exits.
+    const Overdue = struct {
+        tree: Tree,
+        /// Set once the tests' process has ended.
+        ended: std.Io.Event = .unset,
+
+        fn watch(overdue: *Overdue, sio: std.Io, left: std.Io.Duration) void {
+            if (!bound.expired(sio, &overdue.ended, left)) return;
+            // Before the line: a stderr nobody reads takes none, and the tests end all the same.
+            overdue.tree.kill();
+            var line: [256]u8 = undefined;
+            const text = std.mem.print(&line, "\npreflight test runner: the job's time is running out and the tests' process, {f} after it started, was not ended by its own watchdog: it is ended with every process it started\n", .{left}) catch unreachable; // unreachable: a duration prints in well under the 80 bytes left
+            // A stderr that takes no line loses only the line: the tests' ending says they were killed.
+            std.Io.File.stderr().writeStreamingAll(sio, text) catch return;
+        }
+    };
 
     /// A pipe of the supervisor's and the tests' process's: the lifeline, whose
     /// write end only the supervisor holds and whose read end, the tests'
@@ -1110,7 +1141,7 @@ const Supervisor = struct {
     /// the build had killed the run (the gate of preflight ae13677, under load).
     fn lost() noreturn {
         if (builtin.target.os.tag != .windows) _ = std.posix.system.kill(0, .KILL);
-        std.process.exit(1);
+        process_tree.endNow(1);
     }
 
     /// Whether a reading's error is the supervisor's end: the answers' pipe ended, or the

@@ -47,6 +47,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A suite's replay ends at the job's deadline: a run that has not ended by then is ended with every process it
+  started and named by the test it was waited for, what it wrote is shown, and the runs after it are said not to
+  have started. It waited without end, so the host cancelled the job and its log named nothing.
+- The test runner's supervisor ends the tests' process as the job's time runs out where the process's own watchdog
+  has not, and says so: one stopped whole, or stuck between its tests or as it exits, ran until the host's limit.
+- A watchdog that names a stalled test ends its process at once. It exited through libc, which waits for the lock of
+  each of its streams, so a test stalled holding stdout's kept the process running with the watchdog's line written.
 - A line a test's task logs while its cancel is pending is written. It was lost, and counted as an error the test
   logged, which failed a test that had passed.
 - `zig build fix` writes each source whole or not at all, and leaves one that changed since the run read it, naming it. A write that failed part way left a source cut short, and an edit saved while the run was on was lost.

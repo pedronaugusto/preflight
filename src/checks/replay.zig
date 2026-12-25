@@ -6,13 +6,16 @@
 //! dispatches each binary's tests to the runner's cores (`--preflight-workers`, which the
 //! recorded command line holds), divides them between the job's shards (`PREFLIGHT_SHARD`) and
 //! ends a test at the job's deadline (`PREFLIGHT_DEADLINE`), all from the environment the job
-//! starts it in. A run that holds nothing to divide runs on the one shard its name is dealt to
+//! starts it in. No build and no gate bounds a replay from outside, so it holds each run to that
+//! deadline itself: a run that has not ended by then is ended and named, by the test it was
+//! waited for. A run that holds nothing to divide runs on the one shard its name is dealt to
 //! (`dealt.zig`); every other runs on each.
 const std = @import("std");
 const conduit = @import("conduit");
 const strand = @import("strand");
 const src = @import("source.zig");
 const input = @import("input.zig");
+const deadline = @import("deadline.zig");
 const format = @import("../recorded.zig");
 const dealt = @import("../dealt.zig");
 const roots = @import("roots.zig");
@@ -158,6 +161,13 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
         c.report("preflight: PREFLIGHT_SHARD={s}: a shard is i/n, from 1/n to n/n\n", .{text});
         return error.InvalidShard;
     } else null;
+    const given = environ.get("PREFLIGHT_DEADLINE");
+    const left = deadline.left(c.io, given) catch |err| {
+        if (err == error.InvalidDeadline) c.report("preflight: PREFLIGHT_DEADLINE={s}: the job's deadline is whole seconds since the epoch\n", .{given.?});
+        return err;
+    };
+    // On the clock the waits take.
+    const until: std.Io.Timeout = if (left) |span| .{ .deadline = .fromNow(c.io, .{ .raw = span.toIoDuration(), .clock = .awake }) } else .none;
     const places = try roots.here(c, environ, dir);
     var tally: Tally = .{};
     for (names.items) |name| {
@@ -172,7 +182,7 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
             continue;
         };
         tally.runs += 1;
-        const passed = one(c, environ, recorded, &tally) catch |err| switch (err) {
+        const passed = one(c, environ, recorded, &tally, until) catch |err| switch (err) {
             error.OutOfMemory, error.Canceled => return err,
             // This run's own: a program that does not start, or that writes past what a check
             // reads. The others run all the same, as a build's do.
@@ -195,13 +205,23 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.order(u8, left, right) == .lt;
 }
 
-/// Runs `recorded` in the job's environment; whether it passed.
-fn one(c: src.Context, environ: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally) !bool {
+/// Whether the job's time is over.
+fn over(c: src.Context, until: std.Io.Timeout) bool {
+    const left = until.toDurationFromNow(c.io) orelse return false;
+    return left.raw.nanoseconds <= 0;
+}
+
+/// Runs `recorded` in the job's environment, ended at `until`; whether it passed.
+fn one(c: src.Context, environ: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally, until: std.Io.Timeout) !bool {
+    if (over(c, until)) {
+        c.report("preflight: {s} did not start: the job's time had run out before its turn\n", .{recorded.spec.name});
+        return false;
+    }
     try ensureCwd(c, recorded);
     const env = try environment(c.a, environ, recorded);
     return switch (recorded.spec.stdio) {
-        .zig_test => tests(c, &env, recorded, tally),
-        .check => checked(c, &env, recorded),
+        .zig_test => tests(c, &env, recorded, tally, until),
+        .check => checked(c, &env, recorded, until),
         .inherit => plain(c, &env, recorded),
     };
 }
@@ -226,11 +246,16 @@ fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
 
 /// A run held to its checks: its exit, and its output exactly or holding each piece. What it
 /// wrote is held for them, so where one fails all of it is shown: the error it failed with, a
-/// panic's message and trace, is nowhere else.
-fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded) !bool {
+/// panic's message and trace, is nowhere else. One still running at `until` is ended, and shown so.
+fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, until: std.Io.Timeout) !bool {
     if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
-    const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env }, .checked);
+    const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env, .timeout = until }, .checked);
     const spec = recorded.spec;
+    if (ran.timed_out) {
+        c.report("preflight: {s} still ran when the job's time ran out: it is ended, with every process it started\n", .{spec.name});
+        wrote(c, spec.name, ran);
+        return false;
+    }
     var passed = true;
     if (spec.exit) |code| if (ran.term != .exited or ran.term.exited != code) {
         c.report("preflight: {s}: expected exit {d}, got {any}\n", .{ spec.name, code, ran.term });
@@ -252,10 +277,15 @@ fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format
         c.report("preflight: {s}: its error output lacks {s}\n", .{ spec.name, text });
         passed = false;
     };
-    if (!passed) for ([_][2][]const u8{ .{ "output", ran.stdout }, .{ "error output", ran.stderr } }) |wrote| {
-        c.report("preflight: {s}: its {s}{s}\n{s}{s}", .{ spec.name, wrote[0], if (wrote[1].len == 0) " is empty" else ":", wrote[1], if (wrote[1].len == 0 or wrote[1][wrote[1].len - 1] == '\n') "" else "\n" });
-    };
+    if (!passed) wrote(c, spec.name, ran);
     return passed;
+}
+
+/// Shows all that the run `name` wrote.
+fn wrote(c: src.Context, name: []const u8, ran: input.Ran) void {
+    for ([_][2][]const u8{ .{ "output", ran.stdout }, .{ "error output", ran.stderr } }) |stream| {
+        c.report("preflight: {s}: its {s}{s}\n{s}{s}", .{ name, stream[0], if (stream[1].len == 0) " is empty" else ":", stream[1], if (stream[1].len == 0 or stream[1][stream[1].len - 1] == '\n') "" else "\n" });
+    }
 }
 
 fn refuseInput(c: src.Context, recorded: format.Recorded) bool {
@@ -276,8 +306,9 @@ fn cwdOf(recorded: format.Recorded) std.process.Child.Cwd {
 /// A test binary driven over Zig's test protocol, as the build drives it: its tests asked for,
 /// then each in turn; a process that ends in a test fails that test, and one is started again
 /// for the tests after it. Whether every test passed, leaked nothing and logged no error, and
-/// the binary exited 0.
-fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally) !bool {
+/// the binary exited 0. One that has not ended by `until` is ended, named by the test it was
+/// waited for; its answers until then, and its error output, were the job's as they came.
+fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, tally: *Tally, until: std.Io.Timeout) !bool {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(c.a, recorded.argv);
     if (recorded.cache_dir) |dir| try argv.append(c.a, try c.a.print("--cache-dir={s}", .{dir}));
@@ -291,10 +322,13 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
         var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv.items, .cwd = try c.cwdPath(cwdOf(recorded)), .environ = env, .stdio = .{ .streams = .{ .stdin = .pipe, .stdout = .pipe, .stderr = .inherit } } });
         defer child.deinit(c.io);
         var session: Session = .{ .c = c, .child = &child, .spec = recorded.spec, .tally = tally };
-        const ended = try session.serve(&metadata);
+        const ended = try session.served(&metadata, until) orelse return session.late(metadata);
         if (!session.passed) passed = false;
         child.closeStdin(c.io);
-        const term = try child.wait(c.io);
+        const term = try child.waitTimeout(c.io, until) orelse {
+            _ = try child.killWait(c.io, .fromRaw(0));
+            return session.late(metadata);
+        };
         switch (ended) {
             .done => {
                 if (!conduit.succeeded(term)) {
@@ -306,6 +340,10 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
             .crashed => |index| {
                 c.report("preflight: {s}: '{s}' ended the test process ({any})\n", .{ recorded.spec.name, metadata.?.name(index), term });
                 passed = false;
+                if (over(c, until)) {
+                    c.report("preflight: {s}: the tests after it did not run: the job's time had run out\n", .{recorded.spec.name});
+                    return false;
+                }
             },
             .broken => {
                 c.report("preflight: {s}: the test process ended ({any}) before it answered\n", .{ recorded.spec.name, term });
@@ -345,6 +383,10 @@ const Session = struct {
     spec: format.Spec,
     tally: *Tally,
     passed: bool = true,
+    /// The test the process was asked for and has not answered.
+    active: ?u32 = null,
+    /// Set once `serve` has returned.
+    answered: std.Io.Event = .unset,
     input_buffer: [64]u8 = undefined,
     output_buffer: [4096]u8 = undefined,
 
@@ -357,27 +399,65 @@ const Session = struct {
         broken,
     };
 
+    /// `serve` until `until`; null where that came first, the process then ended with every
+    /// process it started. Served beside this task, which is the one that ends the process: a
+    /// read of its output has no end of its own while something holds the pipe.
+    fn served(session: *Session, metadata: *?Metadata, until: std.Io.Timeout) !?Ended {
+        const io = session.c.io;
+        var serving = try io.concurrent(serve, .{ session, metadata });
+        // Ends the reading where a process that left the tree still holds the output, and is
+        // nothing to a serving that has returned: what it said is taken below, or came too late.
+        defer if (serving.cancel(io)) |_| {} else |_| {};
+        while (!session.answered.isSet()) {
+            session.answered.waitTimeout(io, until) catch |err| switch (err) {
+                error.Timeout => if (over(session.c, until) and !session.answered.isSet()) {
+                    _ = try session.child.killWait(io, .fromRaw(0));
+                    return null;
+                },
+                error.Canceled => return error.Canceled,
+            };
+        }
+        return try serving.await(io);
+    }
+
+    /// Names a process ended at the job's deadline by what it was waited for; false, as its run
+    /// failed.
+    fn late(session: *const Session, metadata: ?Metadata) bool {
+        const c = session.c;
+        const name = session.spec.name;
+        const known = metadata orelse {
+            c.report("preflight: {s}: the job's time ran out before the test process said what its tests are: it is ended, with every process it started\n", .{name});
+            return false;
+        };
+        if (session.active) |index| {
+            c.report("preflight: {s}: the job's time ran out while '{s}' was waited for: the test process is ended, with every process it started\n", .{ name, known.name(index) });
+        } else {
+            c.report("preflight: {s}: the job's time ran out with every test answered and the test process still running: it is ended, with every process it started\n", .{name});
+        }
+        return false;
+    }
+
     /// Asks the process for its tests, or where an earlier one ended in a test, for the next,
     /// then each in turn, until all are answered or the process ends.
     fn serve(session: *Session, metadata: *?Metadata) !Ended {
         const c = session.c;
+        defer session.answered.set(c.io);
         var writer = session.child.stdinWriter(c.io, &session.input_buffer) orelse return error.TestInput;
         const w = &writer.interface;
         const out = session.child.stdoutFile() orelse return error.TestOutput;
         var reader = input.testProtocol(c.io, out, &session.output_buffer);
         const r = &reader.interface;
-        var active: ?u32 = null;
         if (metadata.*) |*known| {
-            active = known.following();
-            ask(w, active) catch return unanswered(active);
+            session.active = known.following();
+            ask(w, session.active) catch return unanswered(session.active);
         } else {
             send(w, .query_test_metadata, &.{}) catch return .broken;
         }
         while (true) {
             const header = r.takeStruct(Server.Header, .little) catch |err| switch (err) {
-                error.EndOfStream, error.ReadFailed => return if (active) |index| .{ .crashed = index } else if (metadata.* != null and metadata.*.?.next >= metadata.*.?.names.len) .done else .broken,
+                error.EndOfStream, error.ReadFailed => return if (session.active) |index| .{ .crashed = index } else if (metadata.* != null and metadata.*.?.next >= metadata.*.?.names.len) .done else .broken,
             };
-            const body = r.readAllocAll(c.a, header.bytes_len) catch return if (active) |index| .{ .crashed = index } else .broken;
+            const body = r.readAllocAll(c.a, header.bytes_len) catch return if (session.active) |index| .{ .crashed = index } else .broken;
             var body_reader: std.Io.Reader = .fixed(body);
             switch (header.tag) {
                 .test_metadata => {
@@ -387,14 +467,14 @@ const Session = struct {
                     const panics = try c.a.alloc(u32, head.tests_len);
                     for (panics) |*each| each.* = try body_reader.takeInt(u32, .little);
                     metadata.* = .{ .names = names, .expected_panic_msgs = panics, .string_bytes = try body_reader.take(head.string_bytes_len) };
-                    active = metadata.*.?.following();
-                    ask(w, active) catch return unanswered(active);
+                    session.active = metadata.*.?.following();
+                    ask(w, session.active) catch return unanswered(session.active);
                 },
                 .test_results => {
                     const results = try body_reader.takeStruct(Server.TestResults, .little);
                     session.count(metadata.*.?, results);
-                    active = metadata.*.?.following();
-                    ask(w, active) catch return unanswered(active);
+                    session.active = metadata.*.?.following();
+                    ask(w, session.active) catch return unanswered(session.active);
                 },
                 // A test's start, a fuzzer's report, the Zig version: nothing a replay keeps.
                 else => {},
@@ -448,14 +528,10 @@ fn send(w: *std.Io.Writer, tag: Client.Tag, body: []const u8) !void {
     try w.flush();
 }
 
-test "a test process that ends between two tests, exiting 0, fails the run by the one it was asked for next" {
-    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+/// What a test process of two tests, `first` and `second`, answers: `metadata`, and `result`,
+/// that the first passed, a file each in `dir` for a script that plays the process.
+fn answers(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
     const names = "first\x00second\x00";
     var metadata: std.Io.Writer.Allocating = .init(a);
     const head: Server.TestMetadata = .{ .string_bytes_len = names.len, .tests_len = 2 };
@@ -467,8 +543,19 @@ test "a test process that ends between two tests, exiting 0, fails the run by th
     var result: std.Io.Writer.Allocating = .init(a);
     try result.writer.writeStruct(Server.Header{ .tag = .test_results, .bytes_len = @sizeOf(Server.TestResults) }, .little);
     try result.writer.writeStruct(Server.TestResults{ .index = 0, .flags = .{ .status = .pass, .fuzz = false, .log_err_count = 0, .leak_count = 0 } }, .little);
-    try tmp.dir.writeFile(io, .{ .sub_path = "metadata", .data = metadata.written() });
-    try tmp.dir.writeFile(io, .{ .sub_path = "result", .data = result.written() });
+    try dir.writeFile(io, .{ .sub_path = "metadata", .data = metadata.written() });
+    try dir.writeFile(io, .{ .sub_path = "result", .data = result.written() });
+}
+
+test "a test process that ends between two tests, exiting 0, fails the run by the one it was asked for next" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try answers(a, tmp.dir);
     // Asked for its tests (8 bytes) and for the first (12), it takes no more before it answers
     // for the first; started again, it has none left to run.
     try tmp.dir.writeFile(io, .{ .sub_path = "tests.sh", .data =
@@ -488,14 +575,54 @@ test "a test process that ends between two tests, exiting 0, fails the run by th
     const c: src.Context = .{ .a = a, .io = io, .held = &said };
     var tally: Tally = .{};
     const recorded: format.Recorded = .{ .spec = .{ .name = "run tests", .stdio = .zig_test, .once = false }, .argv = &.{ "/bin/sh", try std.Io.Dir.path.join(a, &.{ root, "tests.sh" }), root } };
-    try std.testing.expect(!try tests(c, &env, recorded, &tally));
+    try std.testing.expect(!try tests(c, &env, recorded, &tally, .none));
     try std.testing.expectEqual(1, tally.tests);
     try std.testing.expect(std.mem.startsWith(u8, said.written(), "preflight: run tests: 'second' ended the test process"));
 }
 
+test "a run still going at the job's deadline is ended and named by what it was waited for, with what it wrote, and the run after it does not start" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try answers(a, tmp.dir);
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // Each never ends of itself, and a process it started holds its output as it does.
+    const Case = struct { script: []const u8, stdio: @FieldType(format.Spec, "stdio") = .zig_test, said: []const []const u8 };
+    for ([_]Case{
+        .{ .script = "cd \"$1\"; cat metadata; head -c 20 > asked; cat result; sleep 600", .said = &.{ "preflight: run hangs: the job's time ran out while 'second' was waited for: ", ", 1 tests, 0 skipped, 2 runs failed\n" } },
+        .{ .script = "sleep 600", .said = &.{"preflight: run hangs: the job's time ran out before the test process said what its tests are: "} },
+        .{ .script = "cd \"$1\"; cat metadata result result; sleep 600", .said = &.{"preflight: run hangs: the job's time ran out with every test answered and the test process still running: "} },
+        .{ .script = "echo half; echo 'where it stood' >&2; sleep 600", .stdio = .check, .said = &.{ "preflight: run hangs still ran when the job's time ran out: ", "its output:\nhalf\n", "its error output:\nwhere it stood\n" } },
+    }) |case| {
+        const began: std.Io.Clock.Timestamp = .now(io, .awake);
+        const failed = try replayUntil(a, tmp.dir, std.Io.Clock.real.now(io).toSeconds() + 3, &.{
+            .{ .spec = .{ .name = "run hangs", .stdio = case.stdio, .once = false, .exit = if (case.stdio == .check) 0 else null }, .argv = &.{ "/bin/sh", "-c", case.script, "sh", root } },
+            .{ .spec = .{ .name = "run after", .stdio = .check, .once = false, .exit = 0 }, .argv = &.{ "/bin/sh", "-c", ": > \"$1\"", "sh", try std.Io.Dir.path.join(a, &.{ root, "after" }) } },
+        });
+        errdefer std.debug.print("{s}\n", .{failed.said});
+        try std.testing.expect(failed.tally == null);
+        for (case.said) |piece| try std.testing.expect(std.mem.find(u8, failed.said, piece) != null);
+        try std.testing.expect(std.mem.find(u8, failed.said, "preflight: run after did not start: the job's time had run out before its turn\n") != null);
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "after", .{}));
+        // Far under the ten minutes the run would have taken, however slow the machine.
+        try std.testing.expect(began.untilNow(io).raw.nanoseconds < 120 * std.time.ns_per_s);
+    }
+}
+
 /// Replays `runs`, recorded in a directory of their own; what the replay reported, and its tally
 /// or its error.
-fn replayOf(a: std.mem.Allocator, dir: std.Io.Dir, runs: []const format.Recorded) !struct { said: []const u8, tally: ?Tally } {
+fn replayOf(a: std.mem.Allocator, dir: std.Io.Dir, runs: []const format.Recorded) !Replayed {
+    return replayUntil(a, dir, null, runs);
+}
+
+const Replayed = struct { said: []const u8, tally: ?Tally };
+
+/// `replayOf` in a job whose deadline is `until`, whole seconds since the epoch.
+fn replayUntil(a: std.mem.Allocator, dir: std.Io.Dir, until: ?i64, runs: []const format.Recorded) !Replayed {
     const io = std.testing.io;
     try dir.createDirPath(io, format.directory ++ "/0/tests");
     for (runs, 0..) |run, order| {
@@ -505,6 +632,7 @@ fn replayOf(a: std.mem.Allocator, dir: std.Io.Dir, runs: []const format.Recorded
     }
     var environ = try std.testing.environ.createMap(a);
     _ = environ.swapRemove("PREFLIGHT_SHARD");
+    if (until) |seconds| try environ.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{seconds})) else _ = environ.swapRemove("PREFLIGHT_DEADLINE");
     var said: std.Io.Writer.Allocating = .init(a);
     const c: src.Context = .{ .a = a, .io = io, .held = &said, .environ_map = &environ };
     const tally: ?Tally = replay(c, &environ, try std.Io.Dir.path.join(a, &.{ try dir.realPathFileAlloc(io, ".", a), format.directory, "0", "tests" })) catch |err| switch (err) {

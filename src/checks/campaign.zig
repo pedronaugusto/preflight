@@ -8,13 +8,8 @@ const aegis = @import("aegis");
 const src = @import("source.zig");
 const jobs_given = @import("../jobs.zig");
 const budget = @import("budget.zig");
+const deadline = @import("deadline.zig");
 const fuzzed = @import("fuzzed.zig");
-
-/// When a file was last written: an instant of the real clock, in nanoseconds as std keeps it.
-const Saved = aegis.units.Instant(std.Io.Clock.real, .nanosecond, i96);
-
-/// A hosted job's deadline, `PREFLIGHT_DEADLINE`: whole seconds of the real clock.
-const Deadline = aegis.units.Instant(std.Io.Clock.real, .second, i64);
 
 /// What a campaign leaves of the job's deadline for its own end: the fuzzers asked to end, and
 /// ended outright the budget's grace later (10 s at most), the build runner's exit, and the
@@ -53,7 +48,15 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, step: []con
     // job's deadline (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs
     // cost, and is judged on what the fuzzer ran by then (warp's, chronicle's and strand's
     // campaigns were cancelled at their 20 minutes, 43783174223, 43783866546).
-    const left = if (try untilDeadline(c, env.get("PREFLIGHT_DEADLINE"))) |until| until.saturatingSub(ending_margin) else null;
+    const given = env.get("PREFLIGHT_DEADLINE");
+    const job = deadline.left(c.io, given) catch |err| switch (err) {
+        error.InvalidDeadline => {
+            c.fail("fuzz campaign: PREFLIGHT_DEADLINE is {s}, not whole seconds since the epoch", .{given.?});
+            return error.CheckFailed;
+        },
+        else => return err,
+    };
+    const left = if (job) |until| until.saturatingSub(ending_margin) else null;
     var expired = false;
     if (left != null and builtin.target.os.tag != .windows) {
         if (left.?.compare(.literal("0s")) != .gt) return c.fail("fuzz campaign: the job's deadline (PREFLIGHT_DEADLINE), less the {f} its end takes, passed before the campaign began", .{ending_margin});
@@ -76,20 +79,4 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, step: []con
         else
             c.fail("fuzz campaign: the fuzzer ran no input; a fuzz test that never starts fails as one that crashes", .{}),
     }
-}
-
-/// What is left until `deadline`, whole seconds since the epoch as `PREFLIGHT_DEADLINE` holds
-/// them; null where it is unset (a campaign outside a hosted job runs to its count of runs), and
-/// none left once it has passed.
-fn untilDeadline(c: *src.Context, deadline: ?[]const u8) !?budget.Span {
-    const text = deadline orelse return null;
-    const seconds = std.fmt.parseInt(i64, text, 10) catch {
-        c.fail("fuzz campaign: PREFLIGHT_DEADLINE is {s}, not whole seconds since the epoch", .{text});
-        return error.CheckFailed;
-    };
-    const end = Deadline.fromRaw(seconds).convert(.nanosecond, i96, .exact);
-    const now = try Saved.fromIoTimestamp(.now(c.io, .real), .exact);
-    const left = now.saturatingDurationTo(end);
-    if (left.compare(.fromRaw(0)) != .gt) return .fromRaw(0);
-    return budget.Span.fromIoDuration(left.toIoDuration(), .down) catch .fromRaw(std.math.maxInt(u64));
 }

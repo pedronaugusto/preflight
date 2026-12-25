@@ -14,6 +14,7 @@ pub const glint = @import("checks/glint.zig");
 pub const lint_policy = @import("checks/lint_policy.zig");
 pub const fuzz = @import("checks/fuzz.zig");
 pub const campaign = @import("checks/campaign.zig");
+pub const deadline = @import("checks/deadline.zig");
 pub const budget = @import("checks/budget.zig");
 pub const fuzzed = @import("checks/fuzzed.zig");
 pub const heldgit = @import("checks/heldgit.zig");

@@ -129,6 +129,17 @@ pub fn waitStatus(child: *std.process.Child) u32 {
 extern "kernel32" fn WaitForSingleObject(handle: std.os.windows.HANDLE, milliseconds: std.os.windows.DWORD) callconv(.winapi) std.os.windows.DWORD;
 extern "kernel32" fn GetExitCodeProcess(process: std.os.windows.HANDLE, code: *std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL;
 
+/// Ends this process at once with `code`: no exit handler runs and no lock is waited for. For a
+/// process ended while a thread of it is stuck, which may hold what an exit waits for: libc's
+/// `exit` takes the lock of each of its streams, and a test stalled holding stdout's kept its
+/// process, its watchdog's line written, from ever ending. What the process left in libc's
+/// buffers is lost with it.
+pub fn endNow(code: u8) noreturn {
+    if (builtin.target.os.tag == .windows) _ = Tree.TerminateProcess(std.os.windows.GetCurrentProcess(), code);
+    if (builtin.link_libc and builtin.target.os.tag != .windows) std.c._exit(code);
+    std.process.exit(code);
+}
+
 /// Ends this process as its program ended: with its exit status (`status`, Windows' whole),
 /// or by its signal, so the build reads the program's ending as this process's own. `who`
 /// names this process where a signal cannot be raised.

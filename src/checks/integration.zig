@@ -4845,7 +4845,7 @@ test "a test run another run of the tests waits for takes preflight's runner, on
     try std.testing.expect(std.mem.find(u8, stalled.stderr, "waited for made no progress for 300ms") != null);
 }
 
-test "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does" {
+test "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does, and ends its process though an exit would hang" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -4853,10 +4853,18 @@ test "the watchdog names a stalled test that holds the stderr lock, as a hung cr
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    module.link_libc = true;\n    const tests = b.addTest(.{ .root_module = module });\n");
     try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromMilliseconds(300), .reason = \"the watchdog under test\" } }");
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
+        \\// What an exit runs waits for good, as libc's own does for a stream's lock a stalled test
+        \\// holds: the watchdog ends the process without it.
+        \\extern "c" fn atexit(handler: *const fn () callconv(.c) void) c_int;
+        \\fn never() callconv(.c) void {
+        \\    while (true) std.Io.sleep(std.testing.io, .fromSeconds(60), .awake) catch {};
+        \\}
         \\test "stalls holding stderr" {
+        \\    if (atexit(&never) != 0) return error.HandlerUnset;
         \\    var buffer: [64]u8 = undefined;
         \\    _ = std.debug.lockStderr(&buffer);
         \\    try std.Io.sleep(std.testing.io, .fromSeconds(30), .awake);
@@ -5833,6 +5841,42 @@ test "a test binary run by hand names each test that failed, by an error it logg
     try std.testing.expect(std.mem.find(u8, ran.stderr, "sample.test.returns an error: Returned; seed ") != null);
     try std.testing.expect(std.mem.find(u8, ran.stderr, "sample.test.passes") == null);
     try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight: 2 failed tests; seed ") != null);
+}
+
+test "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, made ++ "    b.step(\"by-hand\", \"Install the tests\").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = \"by-hand.exe\" }).step);\n");
+    // Stopped whole, the watchdog's thread with it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\const builtin = @import("builtin");
+        \\test "stops its process" {
+        \\    try std.posix.kill(if (builtin.os.tag == .linux) std.os.linux.getpid() else std.c.getpid(), .STOP);
+        \\}
+        \\
+    });
+    const installed = try buildFixture(a, tmp.dir, &.{ "by-hand", "-Dci-lint=false" });
+    if (!command.succeeded(installed)) std.debug.print("{s}", .{installed.stderr});
+    try std.testing.expect(command.succeeded(installed));
+    const program = try tmp.dir.realPathFileAlloc(io, "zig-out/bin/by-hand.exe", a);
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    // Its watchdog's time is over 20 s before the job's (`watchdog.naming_s`), once the test has
+    // stopped the process, and the supervisor's 10 s before it.
+    try env.put("PREFLIGHT_DEADLINE", try a.print("{d}", .{std.Io.Clock.real.now(io).toSeconds() + 24}));
+    const ran = try seam.build(a, io, .{ .argv = &.{program}, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    errdefer std.debug.print("{s}", .{ran.stderr});
+    try std.testing.expect(!command.succeeded(ran));
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight test runner: the job's time is running out and the tests' process, ") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "it is ended with every process it started\n") != null);
 }
 
 test "an error one test logs fails that test alone, and a fuzz test after it runs" {

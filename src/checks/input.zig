@@ -12,6 +12,9 @@ pub const Command = struct {
     argv: []const []const u8,
     cwd: std.process.Child.Cwd = .inherit,
     environ_map: ?*const std.process.Environ.Map = null,
+    /// When the program is ended, with every process it started, where it has not ended by then
+    /// (`Ran.timed_out`); `.none` waits as long as it takes.
+    timeout: std.Io.Timeout = .none,
 };
 
 /// A program run to its end: how it ended, and its output and error output, `gpa`'s.
@@ -19,6 +22,8 @@ pub const Ran = struct {
     term: conduit.Term,
     stdout: []u8,
     stderr: []u8,
+    /// Whether it was ended at the command's `timeout`: the output is what it had written.
+    timed_out: bool,
 };
 
 pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || std.Io.Dir.RealPathFileAllocError || error{StreamTooLong};
@@ -37,10 +42,10 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) R
     var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = cwd, .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = .ignore, .stdout = .pipe, .stderr = .pipe } } });
     defer child.deinit(io);
     // One byte past the limit says whether a stream wrote more than it.
-    var output = try child.output(gpa, io, .{ .max_bytes = .fromRaw(limit + 1) });
+    var output = try child.output(gpa, io, .{ .max_bytes = .fromRaw(limit + 1), .timeout = command.timeout });
     defer output.deinit();
     if (output.stdout().len > limit or output.stderr().len > limit or output.stdoutTruncated() or output.stderrTruncated()) return error.StreamTooLong;
-    return .{ .term = output.term(), .stdout = output.takeStdout(), .stderr = output.takeStderr() };
+    return .{ .term = output.term(), .timed_out = output.timedOut(), .stdout = output.takeStdout(), .stderr = output.takeStderr() };
 }
 
 /// How much of a file a read takes: each read names the kind of file it is.

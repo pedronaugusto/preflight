@@ -241,6 +241,21 @@ test "a run inside the job's build ends before the gate ends the build" {
     try std.testing.expectEqual(@as(?i64, 1_000 - watchdog.naming_s), watchdog.innerDeadline(1_000));
 }
 
+test "a supervisor ends its tests after their own watchdog had its turn, a worker's before the dispatcher's, and gives tests that start late a moment to be named" {
+    const io = std.testing.io;
+    try std.testing.expect(watchdog.naming_s > watchdog.worker_supervising_s);
+    try std.testing.expect(watchdog.worker_supervising_s > watchdog.supervising_s);
+    try std.testing.expect(watchdog.supervising_s > 0);
+    try std.testing.expectEqual(@as(?std.Io.Duration, null), watchdog.supervised(io, null, false));
+    try std.testing.expectEqual(@as(?std.Io.Duration, watchdog.supervised_least), watchdog.supervised(io, 1, false));
+    const far = 4_102_444_800;
+    const whole = watchdog.bound(io, null, far).job.?;
+    const worker = watchdog.supervised(io, far, true).?;
+    const dispatcher = watchdog.supervised(io, far, false).?;
+    try std.testing.expect(worker.nanoseconds < dispatcher.nanoseconds);
+    try std.testing.expect(dispatcher.nanoseconds < whole.nanoseconds);
+}
+
 test "a tree whose CPU time falls, a process leaving it with its time, makes progress only from there" {
     var clock: Clock = .init(std.testing.io, .{});
     const io = clock.io();

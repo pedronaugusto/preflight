@@ -7,7 +7,7 @@ const Size = aegis.units.Bytes(u64);
 /// Removes what Zig built from the cache at `path` where it holds more than `cap` bytes: the
 /// next build makes it again. Its fetched packages and tools stay.
 pub fn trim(c: src.Context, path: []const u8, cap: Size) !void {
-    if (cap.raw() == 0) return error.InvalidCacheCap;
+    if (cap.eql(.fromRaw(0))) return error.InvalidCacheCap;
     const stat = std.Io.Dir.cwd().statFile(c.io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
@@ -21,7 +21,7 @@ pub fn trim(c: src.Context, path: []const u8, cap: Size) !void {
     while (try walker.next(c.io)) |entry| {
         if (entry.kind == .file) bytes +|= (try entry.dir.statFile(c.io, entry.basename, .{})).size;
     }
-    if (bytes <= cap.raw()) return;
+    if (Size.fromRaw(bytes).compare(cap) != .gt) return;
     c.report("cache: {f} exceeds {f}; rebuilding products\n", .{ Size.fromRaw(bytes), cap });
     for ([_][]const u8{ "o", "h", "z", "tmp" }) |name| try dir.deleteTree(c.io, name);
 }

@@ -11,11 +11,13 @@
 //! waited for. A run that holds nothing to divide runs on the one shard its name is dealt to
 //! (`dealt.zig`); every other runs on each.
 const std = @import("std");
+const aegis = @import("aegis");
 const conduit = @import("conduit");
 const strand = @import("strand");
 const src = @import("source.zig");
 const input = @import("input.zig");
 const deadline = @import("deadline.zig");
+const Span = @import("budget.zig").Span;
 const format = @import("../recorded.zig");
 const dealt = @import("../dealt.zig");
 const roots = @import("roots.zig");
@@ -208,14 +210,14 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// Whether the job's time is over.
 fn over(c: src.Context, until: std.Io.Timeout) bool {
     const left = until.toDurationFromNow(c.io) orelse return false;
-    return left.raw.nanoseconds <= 0;
+    return Span.fromIoDurationClamped(left.raw, .down).eql(.fromRaw(0));
 }
 
 /// Whether the runner has no more time for tests: it takes none in the job's last 20 s
 /// (`watchdog.naming_s`).
 fn endingTests(c: src.Context, until: std.Io.Timeout) bool {
     const left = until.toDurationFromNow(c.io) orelse return false;
-    return left.raw.nanoseconds <= 20 * std.time.ns_per_s;
+    return Span.fromIoDurationClamped(left.raw, .down).compare(.literal("20s")) != .gt;
 }
 
 /// Runs `recorded` in the job's environment, ended at `until`; whether it passed.
@@ -395,7 +397,7 @@ const Session = struct {
     /// The test the process was asked for and has not answered.
     active: ?u32 = null,
     /// Set once `serve` has returned.
-    answered: std.Io.Event = .unset,
+    answered: aegis.Signal(void) = .init(),
     input_buffer: [64]u8 = undefined,
     output_buffer: [4096]u8 = undefined,
 
@@ -415,12 +417,12 @@ const Session = struct {
         const io = session.c.io;
         const until = session.until;
         var serving = try io.concurrent(serve, .{ session, metadata });
-        // Ends the reading where a process that left the tree still holds the output, and is
-        // nothing to a serving that has returned: what it said is taken below, or came too late.
+        // Ends the reading where a process that left the tree still holds the output.
+        // glint-ignore: Z026 -- nothing to a serving that has returned: what it said is taken below, or came too late
         defer if (serving.cancel(io)) |_| {} else |_| {};
-        while (!session.answered.isSet()) {
-            session.answered.waitTimeout(io, until) catch |err| switch (err) {
-                error.Timeout => if (over(session.c, until) and !session.answered.isSet()) {
+        while (session.answered.get() == null) {
+            _ = session.answered.waitTimeout(io, until) catch |err| switch (err) {
+                error.Timeout => if (over(session.c, until) and session.answered.get() == null) {
                     _ = try session.child.killWait(io, .zero);
                     return null;
                 },
@@ -451,7 +453,7 @@ const Session = struct {
     /// then each in turn, until all are answered or the process ends.
     fn serve(session: *Session, metadata: *?Metadata) !Ended {
         const c = session.c;
-        defer session.answered.set(c.io);
+        defer aegis.assert.invariant(session.answered.set(c.io, {}), "a session is served once");
         var writer = session.child.stdinWriter(c.io, &session.input_buffer) orelse return error.TestInput;
         const w = &writer.interface;
         const out = session.child.stdoutFile() orelse return error.TestOutput;

@@ -38,7 +38,7 @@ const least_left: Span = .literal("30s");
 /// The shortest a session counts as having taken, so that a pace is never a division by zero.
 const least_took: Span = .literal("1s");
 /// How long a session asked to end at the deadline has before it is ended outright.
-const ending_grace: std.Io.Duration = .fromSeconds(10);
+const ending_grace = aegis.units.Duration(.second, u32).literal("10s").toIoDuration();
 
 /// The minutes the job fuzzes for: `given` (`--minutes`), else `PREFLIGHT_FUZZ_MINUTES` (a
 /// dispatched run's `fuzz-minutes`) when set and not empty, else `fuzz_minutes` in the
@@ -78,23 +78,9 @@ pub fn nextLimit(limit: u64, took: Span, left: Span) u64 {
     return @intFromFloat(std.math.clamp(runs * ratio, @as(f64, @floatFromInt(least_limit)), runs * 8));
 }
 
-/// The time since `since` on the awake clock.
+/// The time since `since` on the awake clock: none for a clock read out of order.
 fn elapsed(c: *src.Context, since: std.Io.Clock.Timestamp) Span {
-    return spanOf(since.untilNow(c.io).raw);
-}
-
-/// `duration` as a span: none where it is negative, a clock read out of order or a time already
-/// passed, and the longest where it is longer than that.
-pub fn spanOf(duration: std.Io.Duration) Span {
-    if (duration.nanoseconds <= 0) return .fromRaw(0);
-    return Span.fromIoDuration(duration, .down) catch .fromRaw(std.math.maxInt(u64));
-}
-
-test "a negative duration is no span, not the longest one" {
-    try std.testing.expectEqual(Span.fromRaw(0), spanOf(.fromNanoseconds(-1)));
-    try std.testing.expectEqual(Span.fromRaw(0), spanOf(.fromNanoseconds(std.math.minInt(i96))));
-    try std.testing.expectEqual(Span.fromRaw(1), spanOf(.fromNanoseconds(1_999_999)));
-    try std.testing.expectEqual(Span.fromRaw(std.math.maxInt(u64)), spanOf(.fromNanoseconds(std.math.maxInt(i96))));
+    return .fromIoDurationClamped(since.untilNow(c.io).raw, .down);
 }
 
 /// How a bounded run ended: of itself, passing or failing, or at the deadline.

@@ -561,15 +561,8 @@ fn openPort(io: Io, path: [*:0]const u8) !c.fd_t {
 
 var status_port: c.fd_t = -1;
 
-/// Runs the program with pipes for its standard streams, as a build gives a program
-/// on any host, and carries them over the ports: the `io` port's frames to its stdin
-/// (vm/host.zig frames what the host writes, an empty frame for the end of it), its
-/// stdout to the `io` port and its stderr to `err`. Every process that ends meanwhile
-/// is reaped; what the program leaves running is killed once it ends, as its machine
-/// goes with it.
-fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
-    const argv_z = try gpa.allocSentinel(?[*:0]const u8, program.argv.len, null);
-    for (program.argv, argv_z) |arg, *slot| slot.* = arg.ptr;
+/// The program's environment: the host's, with the machine's own for what names a program or a home.
+fn environment(gpa: std.mem.Allocator, program: Program) ![:null]?[*:0]const u8 {
     var env: std.ArrayList(?[*:0]const u8) = .empty;
     for (program.environ) |item| {
         // The machine's own programs and login shell, and its home for the user.
@@ -582,7 +575,41 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     if (c.access(held_git, c.X_OK) == 0) try env.append(gpa, "PREFLIGHT_GIT=" ++ held_git);
     try env.append(gpa, "SHELL=/bin/sh");
     try env.append(gpa, (try gpa.printSentinel("HOME={s}", .{program.home}, 0)).ptr);
-    const env_z = try env.toOwnedSliceSentinel(gpa, null);
+    return env.toOwnedSliceSentinel(gpa, null);
+}
+
+/// Makes the forked child the program, as `user` in `cwd`, its standard streams `streams` and its
+/// signals `unblocked`: only async-signal-safe calls until exec. The pipes' other ends and the ports
+/// close on exec.
+fn become(user: User, cwd: [*:0]const u8, argv: [:null]const ?[*:0]const u8, env: [:null]const ?[*:0]const u8, streams: [3]c.fd_t, unblocked: *const c.sigset_t) noreturn {
+    if (sigprocmask(sig_setmask, unblocked, null) != 0) c._exit(126);
+    const groups = [_]c.gid_t{user.gid};
+    if (setgroups(groups.len, &groups) != 0) c._exit(126);
+    if (c.setgid(user.gid) != 0) c._exit(126);
+    if (c.setuid(user.uid) != 0) c._exit(126);
+    if (c.chdir(cwd) != 0) c._exit(126);
+    for (streams, 0..) |from, to| if (c.dup2(from, @intCast(to)) < 0) c._exit(126); // safe: three streams
+    _ = c.execve(argv[0].?, argv.ptr, env.ptr); // safe: only a failed exec returns
+    c._exit(127);
+}
+
+/// The status `child` ends with, waited for.
+fn waitFor(child: c.pid_t) !c_int {
+    var status: c_int = 0;
+    while (c.waitpid(child, &status, 0) != child) if (c._errno().* != @backingInt(c.E.INTR)) return error.Wait;
+    return status;
+}
+
+/// Runs the program with pipes for its standard streams, as a build gives a program
+/// on any host, and carries them over the ports: the `io` port's frames to its stdin
+/// (vm/host.zig frames what the host writes, an empty frame for the end of it), its
+/// stdout to the `io` port and its stderr to `err`. Every process that ends meanwhile
+/// is reaped; what the program leaves running is killed once it ends, as its machine
+/// goes with it.
+fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
+    const argv_z = try gpa.allocSentinel(?[*:0]const u8, program.argv.len, null);
+    for (program.argv, argv_z) |arg, *slot| slot.* = arg.ptr;
+    const env_z = try environment(gpa, program);
     const cwd_z = try gpa.dupeSentinel(u8, program.cwd, 0);
 
     // Children's endings arrive as kqueue events, so that the first process reaps
@@ -598,19 +625,7 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     const stderr = try pipe();
     const child = c.fork();
     if (child < 0) return error.Fork;
-    if (child == 0) {
-        // The child: only async-signal-safe calls until exec. The pipes' other
-        // ends and the ports close on exec.
-        if (sigprocmask(sig_setmask, &unblocked, null) != 0) c._exit(126);
-        const groups = [_]c.gid_t{program.user.gid};
-        if (setgroups(groups.len, &groups) != 0) c._exit(126);
-        if (c.setgid(program.user.gid) != 0) c._exit(126);
-        if (c.setuid(program.user.uid) != 0) c._exit(126);
-        if (c.chdir(cwd_z) != 0) c._exit(126);
-        if (c.dup2(stdin[0], 0) < 0 or c.dup2(stdout[1], 1) < 0 or c.dup2(stderr[1], 2) < 0) c._exit(126);
-        _ = c.execve(argv_z[0].?, argv_z.ptr, env_z.ptr); // safe: only a failed exec returns
-        c._exit(127);
-    }
+    if (child == 0) become(program.user, cwd_z, argv_z, env_z, .{ stdin[0], stdout[1], stderr[1] }, &unblocked);
     closeFd(stdin[0]);
     closeFd(stdout[1]);
     closeFd(stderr[1]);
@@ -700,16 +715,10 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
             try writeAll(if (index == 1) ports.io else ports.err, buffer[0..@intCast(rc)]); // safe: a positive read count
         }
     };
-    while (status == null) {
-        var raw_status: c_int = 0;
-        if (c.waitpid(child, &raw_status, 0) == child) {
-            status = raw_status;
-        } else if (c._errno().* != @backingInt(c.E.INTR)) return error.Wait;
-    }
+    const wait_status: u32 = @bitCast(status orelse try waitFor(child)); // safe: wait status bits, read as unsigned
     _ = c.kill(-1, .KILL); // safe: no process may be left, and none may be too
     var ignored: ?c_int = null;
     reap(child, &ignored);
-    const wait_status: u32 = @bitCast(status.?); // safe: wait status bits, read as unsigned
     return if (std.posix.W.IFEXITED(wait_status)) .{ .exited = std.posix.W.EXITSTATUS(wait_status) } else .{ .signal = @backingInt(std.posix.W.TERMSIG(wait_status)) };
 }
 

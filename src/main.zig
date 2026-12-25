@@ -494,6 +494,24 @@ fn fixedSources(c: *src.Context, directories: []const []const u8) ![]const src.S
     return all.items;
 }
 
+/// The test roots of `run` that neither set of `walked` sources holds, the package's own (an
+/// integration suite under `tests/`), read for the fuzz targets they hold: a target is a test
+/// wherever the package keeps it.
+fn unwalkedRoots(c: *src.Context, run: []const []const u8, walked: []const []const src.Source) ![]const src.Source {
+    var tests: std.ArrayList(src.Source) = .empty;
+    for (run) |root| {
+        const held = for (walked) |set| {
+            const found = for (set) |source| {
+                if (src.samePath(root, source.path)) break true;
+            } else false;
+            if (found) break true;
+        } else false;
+        if (held or !src.ownPath(root) or !try c.exists(root)) continue;
+        try tests.append(c.a, try src.Source.parse(c.a, root, try c.read(root)));
+    }
+    return tests.items;
+}
+
 /// `lint`: the source checks over the repository's files, then the check on the configured build's revisions.
 fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     const a = c.a;
@@ -544,19 +562,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // A test root may be in what ships or in what the repository keeps beside it (its
     // checks under ci/, its benchmarks), which is linted and never shipped.
     const code = try src.collectCode(c.*, policy.sources());
-    // A test root neither walks, the package's own (an integration suite under `tests/`), is
-    // read for the fuzz targets it holds: a target is a test wherever the package keeps it.
-    var tests: std.ArrayList(src.Source) = .empty;
-    for (roots.run) |root| {
-        const walked = for ([_][]const src.Source{ sources, code }) |set| {
-            const found = for (set) |source| {
-                if (src.samePath(root, source.path)) break true;
-            } else false;
-            if (found) break true;
-        } else false;
-        if (walked or !src.ownPath(root) or !try c.exists(root)) continue;
-        try tests.append(a, try src.Source.parse(a, root, try c.read(root)));
-    }
+    const tests = try unwalkedRoots(c, roots.run, &.{ sources, code });
     // Zig runs a binary's tests only when a run runs it.
     if (args.half != .types) for (roots.unrun) |unrun| c.fail("{s}: its tests are compiled ({s}) and never run: no run under {s} runs a test binary of it; run it with the tests, or drop it", .{ unrun.root, try std.mem.join(a, ", ", unrun.artifacts), try std.mem.join(a, ", ", steps) });
     timer.end(c.*, log);
@@ -613,7 +619,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         defer timer.end(c.*, log);
         break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
     };
-    try lint(c, init.gpa, config, &policy, sources, tests.items, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
+    try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
     // The build names its packages from its root, under bay the development build's.
     const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";

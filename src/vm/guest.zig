@@ -387,16 +387,8 @@ fn findPorts(io: Io, gpa: std.mem.Allocator) !?Ports {
 
 var status_port: linux.fd_t = -1;
 
-/// Runs the program with pipes for its standard streams, as a build gives a program
-/// on any host, and carries them over the ports: the `io` port's frames to its stdin
-/// (vm/host.zig frames what the host writes, an empty frame for the end of it), its
-/// stdout to the `io` port and its stderr to `err`. A port is a device that blocks a
-/// read past what has arrived, so a program reading it directly with `readv` would
-/// wait on its second buffer. Every process that ends meanwhile is reaped; what the
-/// program leaves running is killed once it ends, as its machine goes with it.
-fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
-    const argv_z = try gpa.allocSentinel(?[*:0]const u8, program.argv.len, null);
-    for (program.argv, argv_z) |arg, *slot| slot.* = arg.ptr;
+/// The program's environment: the host's, with the machine's own for what names a program or a home.
+fn environment(gpa: std.mem.Allocator, program: Program) ![:null]?[*:0]const u8 {
     var env: std.ArrayList(?[*:0]const u8) = .empty;
     for (program.environ) |entry| {
         // The machine's own programs and login shell, and its home for the user.
@@ -410,7 +402,20 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
         try env.append(gpa, "PREFLIGHT_GIT=" ++ held_git);
     try env.append(gpa, "SHELL=/bin/sh");
     try env.append(gpa, (try gpa.printSentinel("HOME={s}", .{program.home}, 0)).ptr);
-    const env_z = try env.toOwnedSliceSentinel(gpa, null);
+    return env.toOwnedSliceSentinel(gpa, null);
+}
+
+/// Runs the program with pipes for its standard streams, as a build gives a program
+/// on any host, and carries them over the ports: the `io` port's frames to its stdin
+/// (vm/host.zig frames what the host writes, an empty frame for the end of it), its
+/// stdout to the `io` port and its stderr to `err`. A port is a device that blocks a
+/// read past what has arrived, so a program reading it directly with `readv` would
+/// wait on its second buffer. Every process that ends meanwhile is reaped; what the
+/// program leaves running is killed once it ends, as its machine goes with it.
+fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
+    const argv_z = try gpa.allocSentinel(?[*:0]const u8, program.argv.len, null);
+    for (program.argv, argv_z) |arg, *slot| slot.* = arg.ptr;
+    const env_z = try environment(gpa, program);
     const cwd_z = try gpa.dupeSentinel(u8, program.cwd, 0);
 
     // Children end with a signal the first process takes from a descriptor, so that

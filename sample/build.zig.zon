@@ -8,8 +8,8 @@
         .preflight = .{ .path = ".." },
         // The benchmarks measure through shakedown; nothing else fetches it.
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.3#6f72708d7d75a810dc9b33bd6d8ebba476647ab9",
-            .hash = "shakedown-0.8.3-BR8U4zqoIADizT7FXO9_DKEk-XIkExhQkcpBoZRGcwCO",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.10.0#d137824dd090c7e01769463bc2db44d0ca7431eb",
+            .hash = "shakedown-0.10.0-BR8U43U2JAAJ67hJ1SHjx5Cg4-jT3CyqMGTdqTLFIVUM",
             .lazy = true,
         },
     },

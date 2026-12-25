@@ -965,7 +965,7 @@ fn compiledRootsWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []c
     return count;
 }
 
-test "a prebuilt preflight lists what the API roots leave unnamed in a cached run: made once under Zig's lock, and again when a source changes" {
+test "a prebuilt preflight lists what the API roots leave unnamed in one cached run for the roots that reach the same files, and again when a source changes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -977,9 +977,7 @@ test "a prebuilt preflight lists what the API roots leave unnamed in a cached ru
     const given: []const []const u8 = if (held_checks == null) &.{try a.print("-Dci-checks={s}", .{program})} else &.{};
     const argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots", "--summary", "all" }, given }));
     const job: seam.Command = .{ .argv = argv, .cwd = .{ .dir = tmp.dir } };
-    // A declaration no other fixture has, so this fixture's listings are its own: one build's
-    // API roots list the same files more than once, and each listing with side effects removed
-    // the others' output as it was made (glint-c's gate, 2026-12-16: DirNotEmpty).
+    // A declaration no other fixture has, so this fixture's listing is its own.
     const sample = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
     for ([_][]const u8{ "first_poisoned", "second_poisoned" }) |name| {
         try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print("{s}\n/// Gone.\npub const {s} = @compileError(\"gone\");\n", .{ sample, name }) });
@@ -987,15 +985,18 @@ test "a prebuilt preflight lists what the API roots leave unnamed in a cached ru
         const made = try seam.build(a, io, job);
         errdefer std.debug.print("{s}", .{made.stderr});
         try std.testing.expect(command.succeeded(made));
+        // Two API roots, and one listing between them.
+        try std.testing.expect(std.mem.find(u8, made.stderr, "api1") != null);
+        try std.testing.expectEqual(1, std.mem.count(u8, made.stderr, "(poisoned.zig) success"));
+        try std.testing.expectEqual(0, std.mem.count(u8, made.stderr, "(poisoned.zig) cached"));
         const again = try seam.build(a, io, job);
         errdefer std.debug.print("{s}", .{again.stderr});
         try std.testing.expect(command.succeeded(again));
-        try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) cached") != null);
         // A listing run again where nothing changed: what its depfile told Zig's cache, and
-        // whether each file it names is there (Windows, nightly 50294546865: one of the two ran
-        // again, the other was cached).
+        // whether each file it names is there.
         if (std.mem.find(u8, again.stderr, "(poisoned.zig) success") != null) std.debug.print("{s}", .{try listings(a, io, try tmp.dir.realPathFileAlloc(io, ".", a))});
-        try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) success") == null);
+        try std.testing.expectEqual(0, std.mem.count(u8, again.stderr, "(poisoned.zig) success"));
+        try std.testing.expectEqual(1, std.mem.count(u8, again.stderr, "(poisoned.zig) cached"));
     }
 }
 

@@ -839,23 +839,7 @@ fn readable(target: std.Target) bool {
 /// glint's compiled roots compile it (`Roots.apiRoot`), and so does the release tier's cross
 /// check, for each target (`objects.zig`).
 pub fn apiModule(b: *std.Build, tool: Tool, roots: []const *std.Build.Module, reached: []const *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, strip: ?bool) *std.Build.Module {
-    const listing = tool.generate(b);
-    listing.addArg("poisoned");
-    const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
-    _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
-    // Each reached module with a root file is a ROOT, counted in order; each import of one by
-    // another, by the name the importer's table gives it, an `--import`, so an alias through a
-    // module's import (conduit's `const tty = @import("conduit.tty")`) reaches what it names.
-    var index: std.AutoHashMapUnmanaged(*std.Build.Module, usize) = .empty;
-    for (reached) |each| if (each.root_source_file != null) index.put(b.allocator, each, index.count()) catch @panic("OOM");
-    for (reached) |each| {
-        const importer = index.get(each) orelse continue;
-        for (each.import_table.keys(), each.import_table.values()) |name, imported| {
-            const at = index.get(imported) orelse continue;
-            listing.addArg(b.fmt("--import={d}:{d}:{s}", .{ importer, at, name }));
-        }
-    }
-    for (reached) |each| if (each.root_source_file) |file| listing.addFileArg(file);
+    const listed = unnamed(b, tool, reached);
     var source: std.Io.Writer.Allocating = .init(b.allocator);
     source.writer.writeAll("const roots = [_]type{") catch @panic("OOM");
     for (0..roots.len) |at| source.writer.print(" @import(\"reached{d}\"),", .{at}) catch @panic("OOM");
@@ -865,6 +849,52 @@ pub fn apiModule(b: *std.Build, tool: Tool, roots: []const *std.Build.Module, re
     for (roots, 0..) |module, at| api_module.addImport(b.fmt("reached{d}", .{at}), module);
     api_module.addImport("poisoned", b.createModule(.{ .root_source_file = listed }));
     return api_module;
+}
+
+/// What `preflight poisoned` is given for one listing, and what it writes.
+const Listing = struct { b: *std.Build, files: []const std.Build.LazyPath, imports: []const []const u8, listed: std.Build.LazyPath };
+/// The listings the build makes, for `unnamed`: the configuring thread's own, as the build graph
+/// it configures is.
+threadlocal var listings: std.ArrayList(Listing) = .empty;
+
+/// The listing of what an API root leaves unnamed of `reached`'s files, one run for every root
+/// that reaches the same: two of one command ask Zig's cache for one entry at one moment, and on
+/// Windows one of them ran again in a build where nothing had changed (nightly 50294546865).
+fn unnamed(b: *std.Build, tool: Tool, reached: []const *std.Build.Module) std.Build.LazyPath {
+    // Each reached module with a root file is a ROOT, counted in order; each import of one by
+    // another, by the name the importer's table gives it, an `--import`, so an alias through a
+    // module's import (conduit's `const tty = @import("conduit.tty")`) reaches what it names.
+    var index: std.AutoHashMapUnmanaged(*std.Build.Module, usize) = .empty;
+    var files: std.ArrayList(std.Build.LazyPath) = .empty;
+    for (reached) |each| if (each.root_source_file) |file| {
+        index.put(b.allocator, each, index.count()) catch @panic("OOM");
+        files.append(b.allocator, file) catch @panic("OOM");
+    };
+    var named: std.ArrayList([]const u8) = .empty;
+    for (reached) |each| {
+        const importer = index.get(each) orelse continue;
+        for (each.import_table.keys(), each.import_table.values()) |name, imported| {
+            const at = index.get(imported) orelse continue;
+            named.append(b.allocator, b.fmt("--import={d}:{d}:{s}", .{ importer, at, name })) catch @panic("OOM");
+        }
+    }
+    for (listings.items) |known| if (known.b == b and lists(b, known, files.items, named.items)) return known.listed;
+    const listing = tool.generate(b);
+    listing.addArg("poisoned");
+    const listed = listing.addOutputFileArg2("poisoned.zig", .{ .prefix = "--out=" });
+    _ = listing.addDepFileOutputArg2("poisoned.d", .{ .prefix = "--depfile=" });
+    listing.addArgs(named.items);
+    for (files.items) |file| listing.addFileArg(file);
+    listings.append(b.allocator, .{ .b = b, .files = files.items, .imports = named.items, .listed = listed }) catch @panic("OOM");
+    return listed;
+}
+
+/// Whether `known` lists `files`, imported as `named` says.
+fn lists(b: *std.Build, known: Listing, files: []const std.Build.LazyPath, named: []const []const u8) bool {
+    if (known.files.len != files.len or known.imports.len != named.len) return false;
+    for (known.imports, named) |one, other| if (!std.mem.eql(u8, one, other)) return false;
+    for (known.files, files) |one, other| if (!pathAlike(b.graph, one, other, .whole)) return false;
+    return true;
 }
 
 /// `module` and every module it imports, at any depth, each once.

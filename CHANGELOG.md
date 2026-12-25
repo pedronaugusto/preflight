@@ -58,6 +58,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- What the API roots leave unnamed is listed once for the roots that reach the same files. Each root ran the same command,
+  and on Windows one of two could run again in a build where nothing had changed.
 - Every build preflight starts takes the `-j` of the build it is started in: `zig build check -j3` or `bay dev lint -j3`
   holds the lint's compiled roots, each target's `ci-check`, the hardened, coverage and fuzzing runs, a consumer's build
   and a nested one to three jobs. Each ran a job per CPU unless `PREFLIGHT_JOBS` was set too, and the hardened, coverage

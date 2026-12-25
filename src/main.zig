@@ -583,7 +583,8 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const zig_lib = if (args.zig_std) |dir| std.Io.Dir.path.dirname(dir) else null;
     try per_target.append(a, try facts.buildModules(a, snapshot, zig_lib));
     timer = .begin(c.*, "each target's configured build");
-    var configured_targets: std.ArrayList([]const u8) = .empty;
+    // Those read, and those one other system alone builds: no system's build stands for either.
+    var named_targets: std.ArrayList([]const u8) = .empty;
     for (try src.items(src.get(try c.options("ci/workflow.json"), "targets"))) |target| {
         const name = checks.matrix.targetName(target) catch |err| {
             c.fail("lint: a target in ci/workflow.json names no target ({t}), so its build's modules are not mapped", .{err});
@@ -591,6 +592,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         };
         if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) {
             c.progress("lint: {s} is built on {s} alone, so its build is not configured on this host, nor its modules read\n", .{ name, system.name });
+            try named_targets.append(a, name);
             continue;
         };
         // As the target's own jobs build it, its `cpu`, its `args` and `build_args` among the
@@ -602,16 +604,22 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
         try declaredLate(a, &late, built);
-        try configured_targets.append(a, name);
+        try named_targets.append(a, name);
     }
     // A build with no target option is this machine's alone.
-    if (declares(snapshot, "-Dtarget")) for (try checks.matrix.unmapped(a, workflow.config, configured_targets.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
+    if (declares(snapshot, "-Dtarget")) for (try checks.matrix.unmapped(a, workflow.config, named_targets.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
         const options = try replaced(a, args.build_option, try checks.matrix.crossOptions(a, workflow.config, .{ .string = system.name }));
-        // Its suites configure it on a machine of its own, which may hold what this one does not.
+        // Unread, what that build alone compiles would go unchecked, or be named as no build's.
         const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
-                c.progress("lint: the build for {s} could not be configured on this host ({t}), so its modules are not read\n", .{ system.name, err });
+                // `built_on` takes a system with a hosted runner. A kernel's suite is built on x86_64 Linux,
+                // where the lint reads it too: another host may lack what that build needs.
+                if (checks.matrix.runnerSystem(system.runner) != null) {
+                    c.fail("lint: the build for {s}, a system the package runs on, could not be configured ({t}), so its modules are not read; where that system alone can configure it, say so in ci/workflow.json's targets: {{\"target\": \"{s}\", \"built_on\": \"{s}\"}}", .{ system.name, err, system.name, system.name });
+                } else if (builtin.target.os.tag == .linux and builtin.target.cpu.arch == .x86_64) {
+                    c.fail("lint: the build for {s}, a system the package runs on, could not be configured ({t}), so its modules are not read", .{ system.name, err });
+                } else c.progress("lint: the build for {s} could not be configured on this host ({t}), so its modules are not read\n", .{ system.name, err });
                 continue;
             },
         };

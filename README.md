@@ -1452,6 +1452,8 @@ release tier checks it there, in Debug and in ReleaseSmall, within that system's
 or in a job of its own where the tier has none there; it links there too a target whose suite no
 runner runs.
 Elsewhere the cross job leaves it out, and the lint and `zig build check` pass over it by name.
+A system of `systems` whose build cannot be configured where the lint runs, and that no entry
+gives a `built_on`, fails the lint.
 An MSVC target that names no `built_on` builds anywhere while the package compiles no C for it; a build
 of one that fails without the SDK is told of the key.
 Any other key of an entry than `target`, `cpu`, `args` and `built_on` is refused. `build_args` supplies flags to every

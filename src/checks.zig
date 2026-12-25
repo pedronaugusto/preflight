@@ -148,6 +148,7 @@ test {
     _ = command;
     _ = paths;
     _ = phases;
+    _ = deadline;
     _ = @import("checks/workflow_test.zig");
     _ = @import("checks/roots.zig");
 }

@@ -5831,15 +5831,21 @@ test "a test runner of its own runs with the watchdog off, and fails by name whe
     try std.testing.expect(std.mem.find(u8, sharded.stderr, "test: a test runner of its own runs every shard's tests") != null);
 }
 
-/// A test whose cancel is pending when it allocates through `std.testing.allocator` while
-/// std.debug's lock is contended: the allocator captures a stack, whose unwinder takes that lock
-/// (`SelfInfo/MachO.findModule`), and the test's next wait must still end in the cancel.
+/// A test whose cancel is pending when it captures a stack while std.debug's lock is contended:
+/// the unwinder takes that lock (`SelfInfo/MachO.findModule`), and the test's next wait must still
+/// end in the cancel. It captures the stack itself: `std.testing.allocator` does for each block only
+/// in a run of named tests.
 const cancel_through_capture =
     \\const std = @import("std");
     \\const Io = std.Io;
     \\var never: u32 = 0;
     \\var held: std.atomic.Value(bool) = .init(false);
-    \\const Outcome = error{ Canceled, CancelLost, OutOfMemory }!void;
+    \\var captured: std.atomic.Value(bool) = .init(false);
+    \\const Outcome = error{ Canceled, CancelLost }!void;
+    \\fn capture() void {
+    \\    var addresses: [8]usize = undefined;
+    \\    std.mem.doNotOptimizeAway(std.debug.captureCurrentStackTrace(.{}, &addresses));
+    \\}
     \\fn holder(io: Io) Outcome {
     \\    // The cancel is pending: taken by a cancelation point and armed again.
     \\    while (true) {
@@ -5850,7 +5856,8 @@ const cancel_through_capture =
     \\        std.Thread.yield() catch {};
     \\    }
     \\    while (!held.load(.acquire)) std.Thread.yield() catch {};
-    \\    std.testing.allocator.free(try std.testing.allocator.alloc(u8, 16));
+    \\    capture();
+    \\    captured.store(true, .release);
     \\    // Bounds only a lost cancel's failure.
     \\    io.futexWaitTimeout(u32, &never, 0, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }) catch |err| switch (err) {
     \\        error.Canceled => return error.Canceled,
@@ -5864,18 +5871,22 @@ const cancel_through_capture =
     \\    const io = std.testing.io;
     \\    const debug_io = std.Options.debug_io;
     \\    // The modules are loaded, so the capture takes only the lock.
-    \\    std.testing.allocator.free(try std.testing.allocator.alloc(u8, 1));
+    \\    capture();
     \\    const si = try std.debug.getSelfDebugInfo();
-    \\    // Started first: starting a task allocates, and so captures a stack, which takes the lock.
+    \\    // Started first: starting a task allocates, and so may capture a stack, which takes the lock.
     \\    var future = try io.concurrent(holder, .{io});
     \\    var outcome: Outcome = undefined;
     \\    const canceller = try std.Thread.spawn(.{}, cancel, .{ &future, io, &outcome });
     \\    try si.mutex.lock(debug_io);
     \\    held.store(true, .release);
-    \\    // The holder waits for the lock: release it.
-    \\    while (si.mutex.state.load(.acquire) != .contended) std.Thread.yield() catch {};
+    \\    // The holder waits for the lock: release it. A capture that never took it ends the wait.
+    \\    const contended = while (si.mutex.state.load(.acquire) != .contended) {
+    \\        if (captured.load(.acquire)) break si.mutex.state.load(.acquire) == .contended;
+    \\        std.Thread.yield() catch {};
+    \\    } else true;
     \\    si.mutex.unlock(debug_io);
     \\    canceller.join();
+    \\    if (!contended) return error.CaptureTookNoLock;
     \\    try std.testing.expectError(error.Canceled, outcome);
     \\}
     \\

@@ -333,7 +333,7 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
         if (!session.passed) passed = false;
         child.closeStdin(c.io);
         const term = try child.waitTimeout(c.io, until) orelse {
-            _ = try child.killWait(c.io, .fromRaw(0));
+            _ = try child.killWait(c.io, .zero);
             return session.late(metadata);
         };
         switch (ended) {

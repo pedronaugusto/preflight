@@ -690,6 +690,8 @@ const Walk = struct {
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
     /// Each file's error sets by their first token (`errorSet`).
     sets: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
+    /// What each error set met holds (`gather`).
+    held: std.AutoHashMapUnmanaged(Place, Held) = .empty,
 
     /// How a caller meets a type.
     const Met = enum(u2) {
@@ -1089,48 +1091,74 @@ const Walk = struct {
         return if (t.lastToken(node) <= last) node else null;
     }
 
-    /// The error set at `node` of `file` as what it holds, however it is written: the names it
-    /// lists itself or through the package's sets it merges, each once and in order, then the sets
-    /// it takes from elsewhere (`std.fs.File.OpenError`), whose members the project does not show.
+    /// What an error set holds, each once and in order.
+    const Held = struct {
+        /// The names the package writes out.
+        members: []const []const u8 = &.{},
+        /// The sets it takes from elsewhere, as they are spelled (`std.fs.File.OpenError`), whose
+        /// members the project does not show.
+        others: []const []const u8 = &.{},
+    };
+
+    /// The error set at `node` of `file` as what it holds, however it is written: its names, listed
+    /// by itself or by the package's sets it merges, then the sets of elsewhere.
     fn setText(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ![]const u8 {
-        var members: std.array_hash_map.String(void) = .empty;
-        var others: std.array_hash_map.String(void) = .empty;
-        try w.gather(file, node, &members, &others, depth);
+        const held = try w.gather(file, node, depth);
         // It holds every other.
-        if (others.contains("anyerror")) return "anyerror";
-        std.mem.sort([]const u8, members.keys(), {}, lessThan);
-        std.mem.sort([]const u8, others.keys(), {}, lessThan);
-        const elsewhere = try std.mem.join(w.a, " || ", others.keys());
-        if (members.count() == 0 and others.count() != 0) return elsewhere;
-        const own_names = try w.a.print("error {{ {s} }}", .{try std.mem.join(w.a, " , ", members.keys())});
-        return if (others.count() == 0) own_names else w.a.print("{s} || {s}", .{ own_names, elsewhere });
+        for (held.others) |other| if (std.mem.eql(u8, other, "anyerror")) return other;
+        const elsewhere = try std.mem.join(w.a, " || ", held.others);
+        if (held.members.len == 0 and held.others.len != 0) return elsewhere;
+        const listed = try w.a.print("error {{ {s} }}", .{try std.mem.join(w.a, " , ", held.members)});
+        return if (held.others.len == 0) listed else w.a.print("{s} || {s}", .{ listed, elsewhere });
     }
 
-    /// Adds what the error set at `node` holds: the names written out to `members`, a set the
-    /// project does not show to `others`, as it is spelled.
-    fn gather(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, members: *std.array_hash_map.String(void), others: *std.array_hash_map.String(void), depth: usize) anyerror!void {
+    /// What the set at `node` holds, worked out once however many signatures name it: a package's
+    /// widest set merges most of its others, and each of its functions has it.
+    fn gather(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) anyerror!Held {
+        const place: Place = .{ .file = file, .node = node };
+        if (w.held.get(place)) |known| return known;
         const t = try w.tree(file);
-        switch (t.nodeTag(node)) {
-            .error_set_decl => {
+        const held: Held = switch (t.nodeTag(node)) {
+            .error_set_decl => written: {
+                var names: std.ArrayList([]const u8) = .empty;
                 for (t.firstToken(node)..t.lastToken(node)) |n| {
                     const token: Ast.TokenIndex = @intCast(n); // safe: a token of the tree
-                    if (t.tokenTag(token) == .identifier) try members.put(w.a, t.tokenSlice(token), {});
+                    if (t.tokenTag(token) == .identifier) try names.append(w.a, t.tokenSlice(token));
                 }
-                return;
+                break :written .{ .members = try joined(w.a, names.items, &.{}) };
             },
-            .merge_error_sets => {
+            .merge_error_sets => merged: {
                 const left, const right = t.nodeData(node).node_and_node;
-                try w.gather(file, left, members, others, depth);
-                return w.gather(file, right, members, others, depth);
+                const one = try w.gather(file, left, depth);
+                const other = try w.gather(file, right, depth);
+                break :merged .{ .members = try joined(w.a, one.members, other.members), .others = try joined(w.a, one.others, other.others) };
             },
-            .grouped_expression => return w.gather(file, t.nodeData(node).node_and_token[0], members, others, depth),
-            .identifier, .field_access => if (w.names != null and depth <= max_depth) switch (w.resolve(file, node, depth)) {
-                .container => {},
-                .expression => |place| if (isErrorSet(try w.tree(place.file), place.node)) return w.gather(place.file, place.node, members, others, depth + 1),
+            .grouped_expression => try w.gather(file, t.nodeData(node).node_and_token[0], depth),
+            else => named: {
+                if (yielded(t, node)) |value| break :named try w.gather(file, value, depth);
+                if (w.names != null and depth <= max_depth) switch (w.resolve(file, node, depth)) {
+                    .container => {},
+                    .expression => |named| if (isErrorSet(try w.tree(named.file), named.node)) break :named try w.gather(named.file, named.node, depth + 1),
+                };
+                const spelled = try w.a.alloc([]const u8, 1);
+                spelled[0] = try w.span(file, t, t.firstToken(node), t.lastToken(node), &.{}, depth);
+                break :named .{ .others = spelled };
             },
-            else => {},
-        }
-        try others.put(w.a, try w.span(file, t, t.firstToken(node), t.lastToken(node), &.{}, depth), {});
+        };
+        try w.held.put(w.a, place, held);
+        return held;
+    }
+
+    /// The names of both lists, each once and in order.
+    fn joined(a: std.mem.Allocator, one: []const []const u8, other: []const []const u8) ![]const []const u8 {
+        const all = try std.mem.concat(a, []const u8, &.{ one, other });
+        std.mem.sort([]const u8, all, {}, lessThan);
+        var kept: usize = 0;
+        for (all) |name| if (kept == 0 or !std.mem.eql(u8, all[kept - 1], name)) {
+            all[kept] = name;
+            kept += 1;
+        };
+        return all[0..kept];
     }
 
     /// The name `first..last` of `file` spells (`a`, `a.b.C`, `@This()`), as a signature
@@ -1351,13 +1379,32 @@ fn containerKeyword(t: *const Ast, node: Ast.Node.Index) ?std.zig.Token.Tag {
     return t.tokenTag(decl.ast.main_token);
 }
 
-/// Whether `node` writes an error set out: its names, sets merged, or either in parentheses.
+/// Whether `node` writes an error set out: its names, sets merged, or either in parentheses or
+/// given by a block (`yielded`).
 fn isErrorSet(t: *const Ast, node: Ast.Node.Index) bool {
     return switch (t.nodeTag(node)) {
         .error_set_decl, .merge_error_sets => true,
         .grouped_expression => isErrorSet(t, t.nodeData(node).node_and_token[0]),
-        else => false,
+        else => if (yielded(t, node)) |value| isErrorSet(t, value) else false,
     };
+}
+
+/// What the block at `node` gives where it only raises the branch quota for it, as a set merged of
+/// many needs: `errors: { @setEvalBranchQuota(4000); break :errors A || B; }`. Null for any other.
+fn yielded(t: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const statements = t.blockStatements(&buffer, node) orelse return null;
+    if (statements.len == 0) return null;
+    for (statements[0 .. statements.len - 1]) |statement| {
+        switch (t.nodeTag(statement)) {
+            .builtin_call_two, .builtin_call_two_comma => {},
+            else => return null,
+        }
+        if (!std.mem.eql(u8, t.tokenSlice(t.nodeMainToken(statement)), "@setEvalBranchQuota")) return null;
+    }
+    const end = statements[statements.len - 1];
+    if (t.nodeTag(end) != .@"break") return null;
+    return t.nodeData(end).opt_token_and_opt_node[1].unwrap();
 }
 
 fn isEnum(t: *const Ast, node: Ast.Node.Index) bool {
@@ -1875,6 +1922,9 @@ test "an error set is compared by what it holds: merged, named, split or grouped
     try std.testing.expectEqualStrings("pkg.ReadError const = error { Late , TooLong } || std . Io . File . OpenError || std . mem . Allocator . Error\npkg.read fn ( ) error { Late , TooLong } || std . Io . File . OpenError || std . mem . Allocator . Error ! void", try std.mem.join(a, "\n", more.removed));
     const fewer = try compared(a, whole, io ++ "pub const ReadError = std.mem.Allocator.Error || error{ TooLong, Late };\npub fn read() ReadError!void {}\npub fn none() error{}!void {}\n");
     try std.testing.expectEqual(2, fewer.removed.len);
+    // A block that raises the branch quota for a long merge gives the merge.
+    const quota = try compared(a, whole, io ++ "pub const ReadError = errors: {\n    @setEvalBranchQuota(4000);\n    break :errors std.Io.File.OpenError || error{Late} || std.mem.Allocator.Error || error{TooLong};\n};\npub fn read() ReadError!void {}\npub fn none() error{}!void {}\n");
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", quota.removed));
     // Every error there is holds each set merged with it, and a set a parameter gives is the parameter's.
     const any = try compared(a, "pub const E = anyerror;\npub fn of(comptime T: type) (T.Error || error{Late})!void {}\n", "pub const E = anyerror || error{Late};\npub fn of(comptime Kind: type) (error{Late} || Kind.Error)!void {}\n");
     try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", any.removed));

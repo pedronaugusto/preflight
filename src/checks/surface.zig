@@ -52,10 +52,10 @@ const max_depth = 32;
 pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) ![]const []const u8 {
     var surface: Reading = try .init(a, gpa, io, modules, reader, builds);
     defer surface.deinit();
-    return (try surface.written(null, &.empty)).lines;
+    return (try surface.written(&try surface.named(null, &.empty, &.empty))).lines;
 }
 
-/// A surface read and not yet written: two of them are written for each other (`written`), so
+/// A surface read and not yet written: two of them are named for each other (`named`), so
 /// that a comparison of the two sees what changed and not what a declaration came to be called.
 pub const Reading = struct {
     a: std.mem.Allocator,
@@ -67,7 +67,7 @@ pub const Reading = struct {
     /// Where the source declares each container that a constant names, `src/map.zig:Map.Entry`
     /// (a file by its path alone), and the container declared there.
     origins: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
-    declared: std.StringHashMapUnmanaged(void) = .empty,
+    declared: std.StringHashMapUnmanaged(Place) = .empty,
 
     const Exported = struct { name: []const u8, file: glint.Project.FileId };
 
@@ -108,7 +108,7 @@ pub const Reading = struct {
     /// constants name.
     fn declare(surface: *Reading, file: glint.Project.FileId, node: Ast.Node.Index, origin: []const u8) !void {
         try surface.origins.put(surface.a, .{ .file = file, .node = node }, origin);
-        try surface.declared.put(surface.a, origin, {});
+        try surface.declared.put(surface.a, origin, .{ .file = file, .node = node });
         const t = try surface.project.syntax(surface.project.handle(file));
         var buffer: [2]Ast.Node.Index = undefined;
         const members = if (node == .root) t.rootDecls() else (t.fullContainerDecl(&buffer, node) orelse return).ast.members;
@@ -121,14 +121,15 @@ pub const Reading = struct {
         }
     }
 
-    /// The surface's lines, sorted and without repeats. A signature names a container by its
-    /// shortest public path. Written to be compared with `other`, by its shortest path that
-    /// `other` has as well, and where it has none, by where the source declares it if `other`
-    /// has a container declared there: a shorter alias added or taken away, or a private type
-    /// made public, changes no line of a declaration that names the type.
-    /// `moves` holds each path of the earlier of the two whose container the later has elsewhere,
-    /// by the path it has there, which both then write.
-    fn written(surface: *const Reading, other: ?*const Reading, moves: *const Paths) !Written {
+    /// What a signature names each container by: its shortest public path. To be compared with
+    /// `other`, its shortest path that `other` has as well, and where it has none, where the
+    /// source declares it if `other` has a container declared there: a shorter alias added or
+    /// taken away, or a private type made public, changes no line of a declaration that names
+    /// the type. `moves` holds each path of the earlier of the two whose container the later has
+    /// elsewhere, by the path it has there, which both then write. `theirs` is what `other` names
+    /// its containers by, where that is known: a container named by where it is declared is named
+    /// as `other` names the one declared there, which may be by a path another container moved to.
+    fn named(surface: *const Reading, other: ?*const Reading, moves: *const Paths, theirs: *const Names) !Names {
         const a = surface.a;
         var shared: Paths = .empty;
         if (other) |against| {
@@ -140,18 +141,24 @@ pub const Reading = struct {
                 try shared.put(a, move.value_ptr.*, move.value_ptr.*);
             }
         }
-        var names: std.AutoHashMapUnmanaged(Place, []const u8) = .empty;
+        var names: Names = .empty;
         var containers = surface.paths.iterator();
         while (containers.next()) |entry| {
             try names.put(a, entry.key_ptr.*, shortest(entry.value_ptr.items, null).?); // safe: a container is recorded with a path
         }
         if (other) |against| {
             var origins = surface.origins.iterator();
-            while (origins.next()) |entry| if (against.declared.contains(entry.value_ptr.*)) try names.put(a, entry.key_ptr.*, entry.value_ptr.*);
+            while (origins.next()) |entry| if (against.declared.get(entry.value_ptr.*)) |same| try names.put(a, entry.key_ptr.*, theirs.get(same) orelse entry.value_ptr.*);
             containers = surface.paths.iterator();
             while (containers.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
         }
-        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = &names, .public = &surface.paths };
+        return names;
+    }
+
+    /// The surface's lines, sorted and without repeats, each container by its name in `names`.
+    fn written(surface: *const Reading, names: *const Names) !Written {
+        const a = surface.a;
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = names, .public = &surface.paths };
         for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
         // What a caller writes for a private type a signature names (`open(.{ .path = p })`), and
         // what those it names in turn hold; what a caller reads of one it is given. One met both
@@ -191,6 +198,9 @@ const Written = struct {
         return path;
     }
 };
+
+/// What a signature names each container by.
+const Names = std.AutoHashMapUnmanaged(Place, []const u8);
 
 /// Public paths, each by the one it is written as.
 const Paths = std.StringHashMapUnmanaged([]const u8);
@@ -486,8 +496,9 @@ fn stringLiteral(a: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !
 pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading, moves: []const Move) !Change {
     const whole = try resolved(a, before, after, moves);
     const images = try imagesOf(a, before, after, whole);
-    const then = try before.written(after, &images);
-    const now = try after.written(before, &images);
+    const names = try after.named(before, &images, &.empty);
+    const then = try before.written(&try before.named(after, &images, &names));
+    const now = try after.written(&names);
     const later: Later = try .init(a, now.lines);
     var there: std.StringHashMapUnmanaged(void) = .empty;
     for (now.lines) |line| try there.put(a, pathOf(line), {});
@@ -789,7 +800,7 @@ const Walk = struct {
     /// The containers being listed, so a container that reaches itself ends there.
     open: std.ArrayList(struct { file: glint.Project.FileId, node: Ast.Node.Index }),
     /// What a signature names each container by. Null while the walk learns the paths.
-    names: ?*const std.AutoHashMapUnmanaged(Place, []const u8) = null,
+    names: ?*const Names = null,
     /// Where a walk that learns the containers' public paths puts them, its lines then not the
     /// surface's.
     learned: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
@@ -2136,6 +2147,23 @@ test "a container named with its new path covers what it holds unchanged and wha
     // A type renamed is one moved.
     const renamed = (try comparedWith(a, "pub const Old = struct { n: u8 };\npub fn get() Old { return .{ .n = 1 }; }\n", "pub const New = struct { n: u8 };\npub fn get() New { return .{ .n = 1 }; }\n", &.{.{ .from = "Old", .to = "New" }})).removed;
     try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", renamed));
+}
+
+test "a private type made public at the path another type moved to changes no declaration that names it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // `Context` had no public path; `Clock`, which had one, is `date.Context` now.
+    const context = "const Context = struct { now: u8, zone: u8 = 0 };\npub fn expiry(clock: Context) u8 { return clock.now; }\n";
+    const before = context ++ "pub const Clock = struct { now: u8, zone: u8 = 0 };\npub fn resolve(clock: Clock) u8 { return clock.now; }\n";
+    const now = context ++ "pub const date = struct { pub const Context = Hidden; };\nconst Hidden = Context;\npub fn resolve(clock: Context) u8 { return clock.now; }\n";
+    const move: []const Move = &.{.{ .from = "Clock", .to = "date.Context" }};
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", (try comparedWith(a, before, now, move)).removed));
+    // One that takes another type now is a change still.
+    const other = try std.mem.replaceOwned(u8, a, now, "expiry(clock: Context)", "expiry(clock: struct { now: u8 })");
+    const left = (try comparedWith(a, before, other, move)).removed;
+    try std.testing.expectEqual(@as(usize, 1), left.len);
+    try std.testing.expect(std.mem.startsWith(u8, left[0], "pkg.expiry fn "));
 }
 
 test "a tag or a field an exhaustive switch names, added or taken away, is a removed line; a non-exhaustive enum's is not" {

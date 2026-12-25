@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-25
+
 ### Added
 
 - preflight is pinned as a tool: `bay add --tool` (bay 0.4.2) puts it in `.tools`, whose packages are a graph of their own, so a package builds with it whatever versions the two pin of a package both use. The pin checks, a release's among them, the preflight a caller runs, `bay dev` for each step, a nested build's shared pins and `site.json` read `.tools` as they read `.dev_dependencies`, which still works. The lint reads a tool's package that a file of the package imports (gantry, from `ci/layers.zig`) and none that the tool is built on.

@@ -6,8 +6,8 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.9.3#7662f41f7d255536ea636a6677770246717738af",
-            .hash = "glint-0.9.3-3jcpoZXPGgD2WsZsvKQDw5kggXEvTyXebcLudOY9CbCV",
+            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.11.0#6194fe56074bdb0836d929248cce38a233a783e8",
+            .hash = "glint-0.11.0-3jcpoXLOIQCPMjQeYwUD5DHwLtMjEJ7aGjG_p-axg5Wm",
             .lazy = true,
         },
 
@@ -123,8 +123,8 @@
         // The child processes preflight runs: conduit's Child kills the tree it started, waits
         // under a deadline and bounds what it collects.
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.12.0#89ceebda83d025e5fbf951975123fb1c6e4117e6",
-            .hash = "conduit-0.12.0-4rIA71-7GACmh3pgUcOZBl4EP6muudVAwZ_W7Bk22h_2",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.13.0#314538fdd5808e5b84e2e4f807e7df7024b0e580",
+            .hash = "conduit-0.13.0-4rIA74kMGwDT1yQpbxwZ_brgoxkrLr6Q1YDWg3zl2ZVA",
             .lazy = true,
         },
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and

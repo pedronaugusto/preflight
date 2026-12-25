@@ -1841,7 +1841,7 @@ test "the lint holds the build to the jobs generate plans: a macOS job of the pa
     try std.testing.expect(std.mem.find(u8, result.stderr, "TooManyJobs") == null);
 }
 
-test "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" {
+test "ci-check compiles the package, a program only a step of its own runs among it, and none of preflight's own program, which the steps its check holds run" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1874,6 +1874,22 @@ test "ci-check compiles the package and none of preflight's own program, which t
     const held = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "holds-program" }, .cwd = .{ .dir = tmp.dir } });
     if (!command.succeeded(held)) std.debug.print("{s}\n", .{held.stderr});
     try std.testing.expect(command.succeeded(held));
+    // A tool on a step of its own that no longer compiles fails `ci-check`, at its own file; one
+    // for another system is that system's to compile.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/stale_tool.zig", .data = "pub fn main() void {\n    renamed_since();\n}\n" });
+    try edit(a, tmp.dir, "build.zig", consumer, consumer ++
+        \\    for ([_][]const u8{ "stale-tool", "other-tool" }, [_]std.Build.ResolvedTarget{ b.graph.host, b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }) }) |name, tool_target| {
+        \\        const tool = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{ .root_source_file = b.path("ci/stale_tool.zig"), .target = tool_target, .optimize = .fast }) });
+        \\        b.step(name, "Run a tool").dependOn(&b.addRunArtifact(tool).step);
+        \\    }
+        \\
+    );
+    const stale = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "ci-check" }, .cwd = .{ .dir = tmp.dir } });
+    errdefer std.debug.print("{s}\n", .{stale.stderr});
+    try std.testing.expect(!command.succeeded(stale));
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "stale-tool") != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "other-tool") == null);
 }
 
 test "a manifest whose version is not the changelog's newest release fails the lint by name" {

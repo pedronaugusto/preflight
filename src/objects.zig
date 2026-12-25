@@ -5,7 +5,8 @@ const compiled_roots = @import("compiled.zig");
 const Tool = @import("tool.zig").Tool;
 
 /// `ci-check` compiles the tests, the installed artifacts, the package's
-/// `check` graph, its public modules and, in Debug, its benchmarks.
+/// `check` graph, its public modules and, in Debug, its benchmarks and every other program
+/// its steps hold for this machine (`declared`).
 /// A consumer may build the package with libc, where `builtin.link_libc`
 /// selects other code (visor 0.5.7 broke on x86_64-windows-gnu so, a path no
 /// compile without libc reached): `ci-check` compiles the tests and the public
@@ -48,10 +49,10 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     projection.collect(package.getInstallStep(), links);
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
-    if (steps.bench) |bench| {
-        var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
-        debug.collect(bench, links);
-    }
+    var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
+    if (steps.bench) |bench| debug.collect(bench, links);
+    var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for ([_]*std.Build{ package, b }) |declaring| for (declaring.top_level_steps.values()) |top| declared(&projection, &debug, package, &walked, &top.step);
     var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
@@ -79,6 +80,28 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         const object = b.addObject(.{ .name = "ci-api", .root_module = api });
         objects.dependOn(&object.step);
     };
+}
+
+/// Has `debug` compile each program of `package` that `step` holds for this machine and neither
+/// projection has: one a step of its own alone runs (a generator, a tool), which nothing compiled
+/// until someone ran that step (relic's tools/encodings.zig called a package by an order of
+/// arguments it no longer had, and every gate passed). One for another target is left to that
+/// target's own steps: which it builds for, the build alone knows.
+fn declared(projection: *Projection, debug: *Projection, package: *std.Build, walked: *std.AutoHashMapUnmanaged(*std.Build.Step, void), step: *std.Build.Step) void {
+    if ((walked.getOrPut(package.allocator, step) catch @panic("OOM")).found_existing) return;
+    if (step.cast(std.Build.Step.Compile)) |compiled| {
+        const root = compiled.root_module;
+        const own = if (root.root_source_file) |file| file == .src_path and file.src_path.owner == package else false;
+        if (own and here(package, root) and !projection.modules.contains(root) and !debug.modules.contains(root)) debug.compile(compiled);
+    }
+    for (step.dependencies.items) |dependency| declared(projection, debug, package, walked, dependency);
+}
+
+/// Whether `module` is compiled for this machine's system.
+fn here(b: *std.Build, module: *std.Build.Module) bool {
+    const target = (module.resolved_target orelse return false).result;
+    const host = b.graph.host.result;
+    return target.cpu.arch == host.cpu.arch and target.os.tag == host.os.tag and target.abi == host.abi;
 }
 
 const Projection = struct {

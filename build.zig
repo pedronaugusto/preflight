@@ -134,7 +134,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, an option it does not declare, and one it takes once given twice" },
     .{ .part = 6, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
     .{ .part = 2, .name = "a package with a release behind it passes the lint: the module its build exports is the one its build.zig names, on every host" },
-    .{ .part = 4, .name = "ci-check compiles the package and none of preflight's own program, which the steps its check holds run" },
+    .{ .part = 4, .name = "ci-check compiles the package, a program only a step of its own runs among it, and none of preflight's own program, which the steps its check holds run" },
     .{ .part = 2, .name = "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" },
     .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned" },
     .{ .part = 1, .name = "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" },

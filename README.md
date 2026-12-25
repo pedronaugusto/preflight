@@ -1470,7 +1470,8 @@ tier's alone, one job. Static jobs explicitly distinguish `execute`, `objects` a
 `link` operations; SDK links stay on their system's runner.
 
 `ci-check` emits objects for the configured test graph, installed artifacts,
-the `check` graph and public modules, the benchmarks in Debug,
+the `check` graph and public modules, the benchmarks and every program another step holds
+for this machine in Debug,
 helpers, generated inputs and transitive native libraries. The benchmarks as
 they are built to run, in ReleaseFast, are the release tier's Linux ReleaseFast
 suite's, which compiles them and runs each once (`--smoke`): that optimizing

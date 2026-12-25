@@ -21,7 +21,7 @@ const github = @import("github.zig");
 const coverage = @import("coverage.zig");
 const manifest = @import("manifest.zig");
 const release_data = @import("release/data.zig");
-const docs_sources = @import("docs_sources.zig");
+const sources = @import("pages/sources.zig");
 
 /// Where, under the package's directory, the jobs leave their parts: the docs (`docs_tree`, the
 /// archive `docs_archive`) and the coverage summary (`coverage_summary`).
@@ -77,14 +77,14 @@ pub const Modules = struct {
     /// those they import.
     roots: []const []const u8 = &.{},
     /// Those modules' imports of each other.
-    imports: []const docs_sources.Import = &.{},
+    imports: []const sources.Import = &.{},
 };
 
 /// What `apiDocs` wrote: how many modules' docs, and the archive's size.
 pub const Archived = struct { modules: usize, bytes: usize };
 
 /// `api-docs`: each documented module's autodoc in `<out>/api-docs/<NAME>`, the viewer as Zig
-/// emits it and the sources it reads as `docs_sources` finds them, with an index naming the modules,
+/// emits it and the sources it reads as `pages/sources.zig` finds them, with an index naming the modules,
 /// and the tree's archive at `<out>/api-docs.tar.gz`. With no module, the package exports none:
 /// `<out>/api-docs.none` says so in their place, there is nothing for a release to attach, and the
 /// answer is null.
@@ -112,7 +112,7 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: Modules) !?Archived {
         c.fail("api-docs: {d} --module and {d} --root: each module's root is given, in their order", .{ modules.documented.len, modules.roots.len });
         return null;
     }
-    const tracked = try docs_sources.tracked(c) orelse return null;
+    const tracked = try sources.tracked(c) orelse return null;
     // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
     // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected: warp's
     // release run 47731935188), though macOS reads it.
@@ -126,9 +126,9 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: Modules) !?Archived {
         };
         var from = try std.Io.Dir.cwd().openDir(c.io, module.dir, .{ .iterate = true });
         defer from.close(c.io);
-        try copyTree(c, from, into, module.name, docs_sources.name);
-        const members = try docs_sources.members(c, tracked, module.name, at, modules.roots, modules.imports);
-        try into.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ module.name, docs_sources.name }), .data = try docs_sources.archive(a, members) });
+        try copyTree(c, from, into, module.name, sources.name);
+        const members = try sources.members(c, tracked, module.name, at, modules.roots, modules.imports);
+        try into.writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ module.name, sources.name }), .data = try sources.archive(a, members) });
         try names.append(a, module.name);
     }
     if (c.errors != 0) return null;
@@ -697,8 +697,8 @@ test "api-docs gathers each module's docs into the tree, an index naming them, a
     const written = (try apiDocs(&c, out, .{ .documented = &.{module}, .roots = &.{"src/warp.zig"} })).?;
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expect(std.mem.startsWith(u8, held.written(), "api-docs: 1 modules in "));
-    // Autodoc's sources are not published: the package's own are, as `docs_sources` finds them.
-    try std.testing.expectEqualStrings(try docs_sources.archive(a, &.{.{ .name = "warp/src/warp.zig", .bytes = "pub const x = 1;\n" }}), try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
+    // Autodoc's sources are not published: the package's own are, as `pages/sources.zig` finds them.
+    try std.testing.expectEqualStrings(try sources.archive(a, &.{.{ .name = "warp/src/warp.zig", .bytes = "pub const x = 1;\n" }}), try seam.file(c.io, tmp.dir, "pages/api-docs/warp/sources.tar", a, .site));
     try std.testing.expectEqual(written.bytes, (try seam.file(c.io, tmp.dir, "pages/api-docs.tar.gz", a, .site)).len);
     try std.testing.expect(std.mem.find(u8, held.written(), try a.print("api-docs.tar.gz, {d} bytes\n", .{written.bytes})) != null);
     try tmp.dir.access(c.io, "pages/api-docs/index.html", .{});

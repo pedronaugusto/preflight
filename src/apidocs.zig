@@ -2,7 +2,7 @@
 //! runs Zig's autodoc (`-femit-docs`) over each module the package exports, and preflight's
 //! program gathers them into the package's `.zig-cache/preflight-pages/api-docs`, one directory
 //! per module, with the tree's archive beside it, which the tag's GitHub Release carries. The
-//! sources each is read from are the program's to write (`checks/docs_sources.zig`): autodoc's own
+//! sources each is read from are the program's to write (`checks/pages/sources.zig`): autodoc's own
 //! hold every file under each module's folder, so the step gives it the package's modules, their
 //! root files and what each imports.
 const std = @import("std");

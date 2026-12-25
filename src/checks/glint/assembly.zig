@@ -984,7 +984,7 @@ test "what a tool's package is built on is external, so a package it shares with
             .{ .root = layer_rules, .imports = &.{ .{ .name = "aegis", .module = 4 }, .{ .name = "names", .module = 5 } } },
             .{ .root = try a.print("{s}/aegis-0.5.1/src/root.zig", .{tool}), .imports = &.{} },
             .{ .root = names, .imports = &.{} },
-            .{ .root = gantry, .imports = &.{ .{ .name = "aegis", .module = 7 }, .{ .name = "names", .module = 5 } } },
+            .{ .root = layer_rules, .imports = &.{ .{ .name = "aegis", .module = 7 }, .{ .name = "names", .module = 5 } } },
             .{ .root = try a.print("{s}/bay-0.4.3/src/aegis.zig", .{tool}), .imports = &.{} },
         };
         var c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };

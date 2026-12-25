@@ -17,10 +17,10 @@
 //! - A file is shown where it is, once: a module imported by two names is found by the first alone.
 const std = @import("std");
 const hold = @import("hold");
-const src = @import("source.zig");
-const seam = @import("input.zig");
-const poisoned = @import("poisoned.zig");
-const importNames = @import("glint/assembly.zig").importNames;
+const src = @import("../source.zig");
+const seam = @import("../input.zig");
+const poisoned = @import("../poisoned.zig");
+const importNames = @import("../glint/assembly.zig").importNames;
 const path = std.Io.Dir.path;
 
 /// The archive's name, as the viewer's page fetches it.

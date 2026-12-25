@@ -2696,7 +2696,7 @@ test "the image a package names is the runner of each of its Apple Silicon jobs,
     }
     try std.testing.expect(macs > 3);
     // A release's data names it too.
-    for (try supportedSystems(a, named), try supportedSystems(a, usual)) |given, was| try std.testing.expectEqualStrings(if (std.mem.eql(u8, was.runner, hosts[1])) "xcode-27" else was.runner, given.runner);
+    for (try supportedSystems(a, named.config), try supportedSystems(a, usual.config)) |given, was| try std.testing.expectEqualStrings(if (std.mem.eql(u8, was.runner, hosts[1])) "xcode-27" else was.runner, given.runner);
     // No image of a Mac, and one of an Intel Mac, which the package's own leg runs on.
     for ([_][]const u8{ "\"ubuntu-latest\"", "\"macos-26-intel\"", "27", "\"\"" }) |value| {
         try std.testing.expectError(error.InvalidMacosImage, plan(a, try parseJson(a, try a.print("{{\"macos_image\":{s}}}", .{value})), .ci));
@@ -6813,7 +6813,7 @@ test "the lint configures the build of each system the package runs on that no t
         .{ .config = "{\"systems\":[\"x86_64-linux\",\"x86_64-windows\"]}", .configured = &.{ "x86_64-linux.5.10-gnu", "aarch64-windows-gnu" }, .left = "x86_64-windows" },
         .{ .config = "{}", .configured = &.{ "x86_64-linux-gnu", "aarch64-linux-gnu", "x86_64-windows-gnu", "aarch64-windows-gnu" }, .left = "riscv64-linux x86_64-freebsd" },
     }) |case| {
-        const left = try unmapped(a, try parseJson(a, case.config), case.configured, .macos, .aarch64);
+        const left = try unmapped(a, (try parseJson(a, case.config)).config, case.configured, .macos, .aarch64);
         const names = try a.alloc([]const u8, left.len);
         for (names, left) |*name, system| name.* = system.name;
         try std.testing.expectEqualStrings(case.left, try std.mem.join(a, " ", names));

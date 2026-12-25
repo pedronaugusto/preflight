@@ -12,8 +12,8 @@
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.5.3#81e197ec13d4252d802ebde2fc44842800df4cf8",
-            .hash = "gantry-0.5.3-1iNrkfxBDwCUHf-7FO4nV3r82oZ5NyW2TyP9D1Mu2TKo",
+            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.6.0#6a411afba23152ec31b4cb759b81a392ca5faf1e",
+            .hash = "gantry-0.6.0-1iNrkdTDEAA6WNT93SukA-w1EwdtvnhIfI06CoQiSp0l",
             .lazy = true,
         },
 
@@ -130,8 +130,8 @@
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and
         // convert each number from its digits.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
-            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.18.0#4e0b907283c00102a47c93d35e267bc57d62c9c8",
+            .hash = "strand-0.18.0-8LNWVrbVLgD47VgbbYkn6YctdLeqXcQ-i05CLxpNoPgS",
             .lazy = true,
         },
 

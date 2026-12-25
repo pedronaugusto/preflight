@@ -69,6 +69,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A plain `zig build` whose package and preflight bring two revisions of a package that declares `lint_rules` (aegis,
+  airlock, almanac) is linted (glint 0.11): it was refused with `InvalidSelection`. Two packages that declare one rule id
+  are still refused, by the id and the files that declare it.
 - A release's `site.json` and API docs are of the package it releases where its jobs run in another directory
   (`generate --working-directory`). 0.24.2's own files described the sample package its jobs run in: `site.json` named
   `preflight_sample` 0.0.0, and `coverage.json` held the sample's coverage. Such a release now carries no `coverage.json`.

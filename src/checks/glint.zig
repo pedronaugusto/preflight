@@ -55,8 +55,17 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     // does not have resolves against them.
     const declared = glint.packageRules(c.a, &assembled.project) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        // Two packages with one rule id, else more rules than ids.
+        error.InvalidSelection => {
+            if (try glint.packageClash(c.a, &assembled.project)) |clash| {
+                const first, const second = clash.files;
+                c.fail("glint: `{s}` is declared by two packages, in {s} and in {s}: a run reads one rule under an id", .{ clash.id, assembled.project.at(first).input.name, assembled.project.at(second).input.name });
+            } else c.fail("glint: the program's packages declare more rules than glint has ids for", .{});
+            return;
+        },
         else => {
-            c.fail("glint: the packages' lint_rules could not be read ({t}): two packages declare one rule id, or more rules than ids", .{err});
+            c.fail("glint: the packages' lint_rules could not be read ({t})", .{err});
             return;
         },
     };
@@ -577,6 +586,45 @@ test "the gate fails on what Policy.fails says" {
             try std.testing.expectEqual(level == .gate or (release and case.rule == .P007), fails);
             try std.testing.expectEqual(fails, try f.checked(.adapt, document, .{}, .{ .release = release }) != 0);
         };
+    }
+}
+
+test "two revisions of one package are linted by its rules once, and two packages with one rule id are refused, both named" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    const rules =
+        \\pub fn bare() void {}
+        \\pub fn held() void {}
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = "bare", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X001, .decl = bare, .with = .{held}, .why = "w" }} };
+        \\
+    ;
+    // As a plain `zig build` keeps them: the package's own revision, and the one `dep` pins.
+    try f.file("zig-pkg/checks-0.2.0/src/root.zig", rules);
+    try f.file("zig-pkg/checks-0.1.0/src/root.zig", rules);
+    try f.file("zig-pkg/dep-0.1.0/src/root.zig", "pub const checks = @import(\"checks\");\n");
+    try f.file("zig-pkg/dep-0.1.0/build.zig.zon", ".{ .name = .dep, .version = \"0.1.0\", .fingerprint = 0x3, .paths = .{\"\"} }\n");
+    try f.file("zig-pkg/checks-0.2.0/build.zig.zon", ".{ .name = .checks, .version = \"0.2.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
+    try f.file("src/root.zig", "const checks = @import(\"checks\");\npub const dep = @import(\"dep\");\npub fn run() void {\n    checks.bare();\n}\n");
+    const modules = [_]src.BuildModule{
+        .{ .root = "src/root.zig", .imports = &.{ .{ .name = "checks", .module = 1 }, .{ .name = "dep", .module = 2 } } },
+        .{ .root = "zig-pkg/checks-0.2.0/src/root.zig", .imports = &.{} },
+        .{ .root = "zig-pkg/dep-0.1.0/src/root.zig", .imports = &.{.{ .name = "checks", .module = 3 }} },
+        .{ .root = "zig-pkg/checks-0.1.0/src/root.zig", .imports = &.{} },
+    };
+    var said: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &said;
+    errdefer std.debug.print("{s}\n", .{said.written()});
+    // The older revision's manifest: the same package's, then another's.
+    try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .checks, .version = \"0.1.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
+    try std.testing.expectEqual(@as(usize, 1), try f.run(.family, strict, .{ .modules = &modules }));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said.written(), "X001: src/root.zig:4:"));
+    said.clearRetainingCapacity();
+    try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .other, .version = \"0.1.0\", .fingerprint = 0x8, .paths = .{\"\"} }\n");
+    try std.testing.expectEqual(@as(usize, 1), try f.run(.family, strict, .{ .modules = &modules }));
+    for ([_][]const u8{ "`X001` is declared by two packages", "zig-pkg/checks-0.2.0/src/root.zig", "zig-pkg/checks-0.1.0/src/root.zig" }) |part| {
+        try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }
 }
 

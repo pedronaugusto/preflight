@@ -1006,6 +1006,13 @@ const api_source =
     \\const std = @import("std");
     \\const poisoned = @import("poisoned").names;
     \\
+    \\/// What std.Build reads from the root of the build's own program, here of no package: a
+    \\/// function that takes a `*std.Build` compiles in a module that holds one beside its `main`.
+    \\pub const dependencies = struct {
+    \\    pub const packages = struct {};
+    \\    pub const root_deps: []const struct { []const u8, []const u8 } = &.{};
+    \\};
+    \\
     \\/// Whether `T.name`'s value is a bare @compileError: even its type is refused.
     \\fn refused(comptime T: type, comptime name: []const u8) bool {
     \\    const full = @typeName(T) ++ "." ++ name;

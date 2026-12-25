@@ -617,6 +617,9 @@ test "the compiled roots hold a program of the package from another instance of 
     try fixture(a, tmp.dir);
     const program = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion });
     for ([_][]const u8{ "src/linux_tool.zig", "src/mac_tool.zig", "src/named_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
+    // A program whose file holds what a build script calls too, which Zig compiles only where the
+    // root names the build's packages.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/linux_tool.zig", .data = try std.mem.concat(a, u8, &.{ program, "\npub fn wire(b: *@import(\"std\").Build) void {\n    _ = b.dependency(\"tool\", .{});\n}\n" }) });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/stray.zig", .data = try std.mem.concat(a, u8, &.{ "test \"stray\" {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // Another package, of the same name.
     try tmp.dir.createDirPath(io, "twin/src");

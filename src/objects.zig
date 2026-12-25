@@ -52,6 +52,9 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     if (steps.bench) |bench| debug.collect(bench, links);
     var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    // What the projections made is no step of the package's: compiled again, each of its objects
+    // would be one more under the step the walk reads.
+    walked.put(package.allocator, objects, {}) catch @panic("OOM");
     for ([_]*std.Build{ package, b }) |declaring| for (declaring.top_level_steps.values()) |top| declared(&projection, &debug, package, &walked, &top.step);
     var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     libc.collect(tests, null);

@@ -1852,11 +1852,27 @@ test "ci-check compiles the package, a program only a step of its own runs among
     // The sample has a `check` of its own, which preflight's compiles of the other targets and of
     // the options' values join: each of warp's 19 cross builds compiled preflight so (nightly run
     // 49711383016). `holds-program` fails by what `ci-check` depends on, and compiles none of it.
+    // The tools, each on a step of its own, are more than the list of `ci-check`'s objects has
+    // room for as it is walked: one object each, and none of an object.
     const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/held_tool.zig", .data = "pub fn main() void {}\n" });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+        \\    const tools = 64;
+        \\    for (0..tools) |index| {
+        \\        const tool = b.addExecutable(.{ .name = b.fmt("held-tool-{d}", .{index}), .root_module = b.createModule(.{ .root_source_file = b.path("ci/held_tool.zig"), .target = b.graph.host, .optimize = .fast }) });
+        \\        b.step(b.fmt("held-tool-{d}", .{index}), "Run a tool").dependOn(&b.addRunArtifact(tool).step);
+        \\    }
+        \\    preflight.addCi(b, b, .{
+    );
     try edit(a, tmp.dir, "build.zig", consumer, consumer ++
         \\    const holds = b.step("holds-program", "Fail where ci-check compiles preflight's program, or check runs none");
         \\    if (compiles(&b.top_level_steps.get("ci-check").?.step)) holds.dependOn(&b.addFail("ci-check compiles preflight").step);
         \\    if (!compiles(&b.top_level_steps.get("check").?.step)) holds.dependOn(&b.addFail("check runs no preflight").step);
+        \\    var objects: usize = 0;
+        \\    for (b.top_level_steps.get("ci-check").?.step.dependencies.items) |held| if (held.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.root_source_file) |file| {
+        \\        if (file == .src_path and std.mem.eql(u8, file.src_path.sub_path, "ci/held_tool.zig")) objects += 1;
+        \\    };
+        \\    if (objects != tools) holds.dependOn(&b.addFail(b.fmt("ci-check compiles {d} objects of {d} tools", .{ objects, tools })).step);
         \\
     );
     const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
@@ -1876,6 +1892,7 @@ test "ci-check compiles the package, a program only a step of its own runs among
     try std.testing.expect(command.succeeded(held));
     // A tool on a step of its own that no longer compiles fails `ci-check`, at its own file; one
     // for another system is that system's to compile.
+    try edit(a, tmp.dir, "build.zig", "const tools = 64;", "const tools = 0;");
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/stale_tool.zig", .data = "pub fn main() void {\n    renamed_since();\n}\n" });
     try edit(a, tmp.dir, "build.zig", consumer, consumer ++
         \\    for ([_][]const u8{ "stale-tool", "other-tool" }, [_]std.Build.ResolvedTarget{ b.graph.host, b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }) }) |name, tool_target| {

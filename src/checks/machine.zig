@@ -300,6 +300,10 @@ test "a broken repository beside Ubuntu's does not fail the machine's install, a
     const archive = "an archive apt reads the hash of";
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(archive, &digest, .{});
+    // apt tells a changed index by its time in whole seconds, and this one may be written within
+    // the second the first was read in: it reads it anew.
+    for ([_][]const u8{ "var/lib/apt/lists", "var/cache/apt" }) |path| try tmp.dir.deleteTree(io, path);
+    for ([_][]const u8{ "var/lib/apt/lists/partial", "var/cache/apt/archives/partial" }) |path| try tmp.dir.createDirPath(io, path);
     try tmp.dir.writeFile(io, .{ .sub_path = "ubuntu/qemu.deb", .data = archive });
     try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/Packages", .{index}), .data = try a.print("Package: qemu-system-riscv\nVersion: 1\nArchitecture: all\nFilename: qemu.deb\nSize: {d}\nSHA256: {x}\n\n", .{ archive.len, digest }) });
     try tmp.dir.writeFile(io, .{ .sub_path = ubuntu_sources, .data = try a.print("Types: deb\nURIs: copy:{s}/ubuntu\nSuites: resolute\nComponents: main\nTrusted: yes\n", .{root}) });

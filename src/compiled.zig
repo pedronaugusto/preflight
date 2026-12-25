@@ -63,16 +63,24 @@ pub const together_option = "ci-roots-together";
 /// Declares `compiled-roots` on `b`: each compiled root of `tests`, of the modules
 /// `package` exports, of `package`'s own artifacts and of the build scripts, installed as
 /// `compiled-roots/<n>-<name>.o`, beside those the step has already. `tool`, preflight's program, lists the declarations each API root
-/// leaves unnamed (`poisoned`).
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, together: bool) void {
+/// leaves unnamed (`poisoned`). Gives `read` each compile a root reads.
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, options: Options, read: *std.ArrayList(*std.Build.Step)) void {
     const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
-    var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = together, .count = step.dependencies.items.len };
+    var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
     roots.collect(tests);
+    // What preflight compiles of the package again, for `ci-check` and here, is none of its own.
+    for ([_]*std.Build.Step{ options.ci_check, step }) |made| roots.visited_artifacts.put(b.allocator, made, {}) catch @panic("OOM");
     for (b.top_level_steps.values()) |top| roots.artifacts(package, &top.step);
     roots.api(package);
     roots.scripts(package);
-    roots.noteLeftOut();
+    roots.note(left_out_name, roots.left_out.items);
+    roots.note(other_target_name, roots.other_target.items);
+    roots.note(differing_name, roots.differing.items);
 }
+
+/// How the roots are made: whether the API roots share compiles (`together_option`), and
+/// `ci-check`'s step, whose objects are none of the package's own.
+pub const Options = struct { together: bool, ci_check: *std.Build.Step };
 
 /// Where under the install prefix the roots' notes are: apart from the roots, which the lint
 /// reads every file of.
@@ -80,6 +88,10 @@ pub const notes_directory = "compiled-roots-notes";
 
 /// The note naming each test or artifact left out on this host (`Roots.left_out`), one a line.
 pub const left_out_name = "left-out";
+/// The note naming each built only for another target than x86_64 Linux (`Roots.other_target`).
+pub const other_target_name = "other-target";
+/// The note naming each test no root reads though one reads its root file (`Roots.differing`).
+pub const differing_name = "differing";
 
 /// The option the lint configures the roots with that makes `toolTarget` x86_64 Linux, which
 /// no other configuring of the build passes.
@@ -146,27 +158,40 @@ const Roots = struct {
     /// Each test or artifact whose target the host chose as other than x86_64 Linux (`hostChosen`),
     /// by its compile's name, each once: a root on an x86_64 Linux host and none here.
     left_out: std.ArrayList([]const u8) = .empty,
+    /// Each test or program of the package's own that the build names another target than x86_64
+    /// Linux for, with its file and that target: no host's roots read it.
+    other_target: std.ArrayList([]const u8) = .empty,
+    /// Each test outside the tests' step whose root file a root reads from another test, with
+    /// other modules, options or filters: what is compiled only so is not read.
+    differing: std.ArrayList([]const u8) = .empty,
+    /// Each compile a root reads, for `ci-seen`.
+    read: *std.ArrayList(*std.Build.Step),
     /// Each generated source already found `unrunnable` and refused, each once.
     refused: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
 
     /// Names `compile`, a test or artifact a root would compile, as left out on this host where
     /// the host chose its target as other than x86_64 Linux (`hostChosen`); one the build names
-    /// another target for is no root on any host, and left out of nothing.
+    /// another target for is no root on any host, and named with it (`other_target`).
     fn leaveOut(r: *Roots, compile: *std.Build.Step.Compile) void {
         const target = compile.root_module.resolved_target orelse return;
-        if (!hostChosen(target.query)) return;
-        for (r.left_out.items) |known| if (std.mem.eql(u8, known, compile.name)) return;
-        r.left_out.append(r.b.allocator, compile.name) catch @panic("OOM");
+        if (hostChosen(target.query)) return r.addName(&r.left_out, compile.name);
+        r.addName(&r.other_target, r.b.fmt("{s} ({s}, {t}-{t})", .{ compile.name, fileName(r.b, compile), target.result.cpu.arch, target.result.os.tag }));
     }
 
-    /// The note of the compiles left out (`left_out`), installed beside the roots as
-    /// `notes_directory/left_out_name` for the lint to print: one per line.
-    fn noteLeftOut(r: *Roots) void {
-        if (r.left_out.items.len == 0) return;
-        std.mem.sort([]const u8, r.left_out.items, {}, lessThan);
-        const text = std.mem.join(r.b.allocator, "\n", r.left_out.items) catch @panic("OOM");
-        const written = r.b.addWriteFiles().add(left_out_name, r.b.fmt("{s}\n", .{text}));
-        r.step.dependOn(&r.b.addInstallFileWithDir(written, .{ .custom = notes_directory }, left_out_name).step);
+    /// Adds `text` to `names`, once.
+    fn addName(r: *Roots, names: *std.ArrayList([]const u8), text: []const u8) void {
+        for (names.items) |known| if (std.mem.eql(u8, known, text)) return;
+        names.append(r.b.allocator, text) catch @panic("OOM");
+    }
+
+    /// The note `file` of `names`, one per line, installed beside the roots under
+    /// `notes_directory` for the lint to print; none where there is nothing to name.
+    fn note(r: *Roots, file: []const u8, names: [][]const u8) void {
+        if (names.len == 0) return;
+        std.mem.sort([]const u8, names, {}, lessThan);
+        const text = std.mem.join(r.b.allocator, "\n", names) catch @panic("OOM");
+        const written = r.b.addWriteFiles().add(file, r.b.fmt("{s}\n", .{text}));
+        r.step.dependOn(&r.b.addInstallFileWithDir(written, .{ .custom = notes_directory }, file).step);
     }
 
     /// Every test compile `step` reaches, each once, compiled again as a root.
@@ -178,16 +203,42 @@ const Roots = struct {
             // another target than x86_64 Linux is none glint reads (a helper for the host other
             // than x86_64 Linux is left out, and named: `leaveOut`).
             if (!compile.kind.isTest() or compile.expect_errors != null) return;
-            if (!readable(compile.rootModuleTarget())) return r.leaveOut(compile);
-            if (r.target == null) r.target = compile.root_module.resolved_target;
-            if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
-            const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
-            for (r.tests.items) |known| if (known.alike(test_root, .code)) return;
-            r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
-            r.root(compile.name, compile.step.owner, compile.root_module, .test_obj, compile.filters, compile.test_runner);
-            return;
+            return r.testObject(compile);
         }
         for (step.dependencies.items) |dependency| r.collect(dependency);
+    }
+
+    /// Compiles `compile`, a test, as a root, where no root alike to it is there already.
+    fn testObject(r: *Roots, compile: *std.Build.Step.Compile) void {
+        if (!readable(compile.rootModuleTarget())) return r.leaveOut(compile);
+        r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
+        if (r.target == null) r.target = compile.root_module.resolved_target;
+        if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
+        const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
+        for (r.tests.items) |known| if (known.alike(test_root, .code)) return;
+        r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
+        r.root(compile.name, compile.step.owner, compile.root_module, .test_obj, compile.filters, compile.test_runner);
+    }
+
+    /// A test of the package's own that a step other than the tests' holds (`properties`,
+    /// `check`): a root where none reads its file yet. Where one does, the second costs a compile
+    /// and mostly repeats the first (the suite again in another mode), so it is none: alike, its
+    /// types are read there; with other modules, options or filters, it is named (`differing`).
+    fn stray(r: *Roots, compile: *std.Build.Step.Compile) void {
+        if (r.visited.contains(&compile.step)) return;
+        const graph = compile.step.owner.graph;
+        const module = compile.root_module;
+        var same_file = false;
+        if (readable(compile.rootModuleTarget())) for (r.tests.items) |known| {
+            const file = known.module.root_source_file orelse continue;
+            if (!pathAlike(graph, file, module.root_source_file.?, .code)) continue;
+            same_file = true;
+            const whole: TestRoot = .{ .module = module, .filters = known.filters, .runner = compile.test_runner };
+            if (known.filters.len != 0 or !known.alike(whole, .code)) continue;
+            return r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
+        };
+        if (!same_file) return r.testObject(compile);
+        r.addName(&r.differing, r.b.fmt("{s} ({s})", .{ compile.name, fileName(r.b, compile) }));
     }
 
     /// Every executable, library or object `step` reaches that the package itself declares
@@ -195,7 +246,7 @@ const Roots = struct {
     /// a dependency's artifact is that package's to lint) and
     /// that is built for x86_64 Linux (a tool for another host is left out, and named:
     /// `leaveOut`): its root module is an API root's, so its `main`, its exports and what they
-    /// call are compiled.
+    /// call are compiled. A test outside the tests' step is `stray`'s.
     fn artifacts(r: *Roots, package: *std.Build, step: *std.Build.Step) void {
         const entry = r.visited_artifacts.getOrPut(r.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
@@ -203,8 +254,11 @@ const Roots = struct {
             const file = compile.root_module.root_source_file;
             const own = file != null and ownedBy(package, file.?);
             // A compile that expects its errors (a negative fixture) makes no object to read.
-            if (own and !compile.kind.isTest() and compile.expect_errors == null) {
-                if (readable(compile.rootModuleTarget())) {
+            if (own and compile.expect_errors == null) {
+                if (compile.kind.isTest()) {
+                    r.stray(compile);
+                } else if (readable(compile.rootModuleTarget())) {
+                    r.read.append(r.b.allocator, step) catch @panic("OOM");
                     if (r.target == null) r.target = compile.root_module.resolved_target;
                     once(r.b, &r.artifact_modules, compile.root_module);
                 } else r.leaveOut(compile);
@@ -814,6 +868,18 @@ fn rootsTarget(b: *std.Build) bool {
         .scalar => |text| std.mem.eql(u8, text, "true"),
         else => false,
     };
+}
+
+/// The root file of `compile` as the package's `build.zig` spells it, for a note.
+fn fileName(b: *std.Build, compile: *std.Build.Step.Compile) []const u8 {
+    const sub_path = switch (compile.root_module.root_source_file orelse return "no Zig source") {
+        .src_path => |path| path.sub_path,
+        .dependency => |path| path.sub_path,
+        else => return "a generated file",
+    };
+    const file = b.allocator.dupe(u8, sub_path) catch @panic("OOM");
+    std.mem.replaceScalar(u8, file, '\\', '/');
+    return file;
 }
 
 /// Whether `file` is one of `package`'s own files, as its build names it (`b.path`) or as a build

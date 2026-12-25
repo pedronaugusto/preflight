@@ -174,7 +174,7 @@ pub fn addCi(b: *std.Build, package: *std.Build, config: Config) void {
     const tools = configure.lazy(b, "preflight", .{}) orelse return;
     steps.install(b, package, tools.builder, config);
     // After every walk of it: what the build declares from here on, the lint names.
-    seen_step.add(b, package);
+    seen_step.add(b, package, steps.read.items);
 }
 
 /// The program that runs the checks: `held`, the binary the runner holds, or the checks
@@ -339,6 +339,8 @@ const Steps = struct {
     /// the tests changes their runs; none for every other build.
     away_runs: std.AutoHashMapUnmanaged(*std.Build.Step, void),
     profile_options: hardened.Options,
+    /// Each compile a compiled root or `ci-check` reads, for `ci-seen` (`seen.zig`).
+    read: *std.ArrayList(*std.Build.Step),
 
     fn create(b: *std.Build, config: Config) Steps {
         const controls = declareCiOptions(b);
@@ -355,7 +357,9 @@ const Steps = struct {
         forceTests(b, config.tests, &walked, &forced);
         const objects_step = configure.claim(b, "ci-check", "Compile root, test, benchmark (Debug) and helper objects without linking or executing");
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
-        return .{ .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        const read = b.allocator.create(std.ArrayList(*std.Build.Step)) catch @panic("OOM");
+        read.* = .empty;
+        return .{ .read = read, .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
@@ -442,7 +446,7 @@ const Steps = struct {
         consumer.refuse(b, check);
         steps.optionsCompile(b, package, executable, check);
         hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
-        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable });
+        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
         addCommandSteps(b, package, executable, config);
@@ -607,7 +611,7 @@ const Steps = struct {
         fixing.setCwd(package.path("."));
         fixing.has_side_effects = true;
         // What glint takes its types from: the tests and the exported API, compiled for it.
-        compiled.add(b, package, config.tests, executable, steps.roots_together);
+        compiled.add(b, package, config.tests, executable, .{ .together = steps.roots_together, .ci_check = steps.objects }, steps.read);
         configure.claim(b, "fix", "Apply glint's deterministic fixes to the sources, then report what is left").dependOn(&fixing.step);
         // The documented snippets alone: a lint that fails, or refuses its configuration,
         // never hides a broken one, and the hosted plan runs them as a job of their own.

@@ -8,6 +8,7 @@ const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
 const facts = @import("facts.zig");
+const seen = @import("seen.zig");
 const jobs_given = @import("jobs.zig");
 const outer = @import("outer.zig");
 const watchdog = @import("watchdog.zig");
@@ -640,7 +641,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
 /// them, as glint names both (src/compiled.zig declares it).
-const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out" };
+const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out", .other_target = "other-target", .differing = "differing" };
 
 /// The package's compiled roots, what glint takes its types from: the build's
 /// `compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
@@ -681,20 +682,28 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     return paths.items;
 }
 
-/// Says, in one line, which tests and tools the roots left out on this host: each built for a
-/// target the host chose (`b.graph.host`) that is not x86_64 Linux here, whose sites a hosted
-/// x86_64 Linux runner decides and this host does not.
+/// Says what no root read, a line for each reason: which tests and tools the roots left out on this
+/// host, each built for a target the host chose (`b.graph.host`) that is not x86_64 Linux here,
+/// whose sites a hosted x86_64 Linux runner decides and this host does not; which are built only
+/// for another target, whose sites no host decides; and which tests outside the tests' step have
+/// their root file read from another test, with other modules, options or filters.
 fn leftOut(c: *src.Context, prefix: []const u8) !void {
-    const path = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.notes, compiled_roots.left_out });
+    if (try noted(c, prefix, compiled_roots.left_out)) |names| c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.len, if (names.len == 1) "" else "s", try std.mem.join(c.a, ", ", names), if (names.len == 1) "is" else "are" });
+    if (try noted(c, prefix, compiled_roots.other_target)) |names| c.progress("lint: built only for another target than x86_64-linux, so typed on no host: {s}\n", .{try std.mem.join(c.a, ", ", names)});
+    if (try noted(c, prefix, compiled_roots.differing)) |names| c.progress("lint: not typed, as another test of the same root file is, which has other modules, options or filters: {s}\n", .{try std.mem.join(c.a, ", ", names)});
+}
+
+/// The lines of the roots' note `file`, null where there is none.
+fn noted(c: *src.Context, prefix: []const u8, file: []const u8) !?[]const []const u8 {
+    const path = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.notes, file });
     const text = checks.input.packageFile(c.io, std.Io.Dir.cwd(), path, c.a) catch |err| switch (err) {
-        error.FileNotFound => return,
+        error.FileNotFound => return null,
         else => return err,
     };
     var names: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| try names.append(c.a, line);
-    if (names.items.len == 0) return;
-    c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.items.len, if (names.items.len == 1) "" else "s", try std.mem.join(c.a, ", ", names.items), if (names.items.len == 1) "is" else "are" });
+    return if (names.items.len == 0) null else names.items;
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {
@@ -1012,11 +1021,8 @@ fn refuseChecks(c: *src.Context, path: []const u8, config: src.Value, snapshot: 
 
 /// Adds to `late` each program and test of the package that `snapshot` has and `addCi` did not see.
 fn declaredLate(a: std.mem.Allocator, late: *std.array_hash_map.String(void), snapshot: facts.Snapshot) !void {
-    for (try facts.unseen(a, snapshot, seen_step) orelse return) |name| try late.put(a, name, {});
+    for (try facts.unseen(a, snapshot, seen.step_name, seen.unread_name) orelse return) |name| try late.put(a, name, {});
 }
-
-/// The step of the build that holds what `addCi` saw (src/seen.zig declares it).
-const seen_step = @import("seen.zig").step_name;
 
 /// Starts the timer of one source check, which `lint` names in the log.
 fn stage(c: *src.Context, label: []const u8) checks.phases.Timer {

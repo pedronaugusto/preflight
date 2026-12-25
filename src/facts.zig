@@ -552,16 +552,20 @@ pub fn testsOutsideRunner(a: std.mem.Allocator, snapshot: Snapshot, step_name: [
 }
 
 /// Each program, test, object and library of the checked package that the finished build has and
-/// the top-level step `seen` (`ci-seen`, `src/seen.zig`) does not hold: declared after `addCi`,
-/// which neither the compiled roots nor `ci-check` then read. Named by its artifact and its root
+/// the top-level step `seen` (`ci-seen`, `src/seen.zig`) holds neither as read nor under its step
+/// `unread`: `addCi` never came upon it, as it was declared later. Named by its artifact and its root
 /// file, in the order the build makes them; compared by step, since two may share both. Null for
 /// a build without that step, one that calls no `addCi`.
-pub fn unseen(a: std.mem.Allocator, snapshot: Snapshot, seen: []const u8) !?[]const []const u8 {
+pub fn unseen(a: std.mem.Allocator, snapshot: Snapshot, seen: []const u8, unread: []const u8) !?[]const []const u8 {
     const c = &snapshot.config;
     var held: std.AutoHashMapUnmanaged(C.Step.Index, void) = .empty;
     for (c.steps) |step| {
         if (step.owner != .root or step.extended.cast(c, C.Step.TopLevel) == null or !std.mem.eql(u8, step.name.slice(c), seen)) continue;
-        for (step.deps.slice(c)) |index| try held.put(a, index, {});
+        for (step.deps.slice(c)) |index| {
+            try held.put(a, index, {});
+            const under = index.ptr(c);
+            if (std.mem.eql(u8, under.name.slice(c), unread)) for (under.deps.slice(c)) |each| try held.put(a, each, {});
+        }
         break;
     } else return null;
     var found: std.ArrayList([]const u8) = .empty;

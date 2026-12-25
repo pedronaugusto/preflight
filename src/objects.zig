@@ -39,7 +39,8 @@ const Tool = @import("tool.zig").Tool;
 /// with (src/runner/analysis.zig): one that names each test and needs no system.
 pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
 
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps) void {
+/// Gives `read` each step whose program or test an object here compiles.
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) void {
     const objects = steps.objects;
     const links = steps.links;
     // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
@@ -57,6 +58,11 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     // would be one more under the step the walk reads.
     walked.put(package.allocator, objects, {}) catch @panic("OOM");
     for ([_]*std.Build{ package, b }) |declaring| for (declaring.top_level_steps.values()) |top| declared(&projection, &debug, package, &walked, &top.step);
+    for ([_]*const Projection{ &projection, &debug }) |each| {
+        var compiles = each.artifacts.keyIterator();
+        while (compiles.next()) |original| read.append(b.allocator, &original.*.step) catch @panic("OOM");
+    }
+    read.appendSlice(b.allocator, debug.twins.items) catch @panic("OOM");
     var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     libc.collect(tests, null);
     for (package.modules.values()) |module| {
@@ -96,7 +102,12 @@ fn declared(projection: *Projection, debug: *Projection, package: *std.Build, wa
     if (step.cast(std.Build.Step.Compile)) |compiled| {
         const root = compiled.root_module;
         const own = if (root.root_source_file) |file| compiled_roots.ownedBy(package, file) else false;
-        if (own and here(package, root) and !projection.modules.contains(root) and !debug.modules.contains(root)) debug.compile(compiled);
+        if (own and here(package, root)) {
+            // A module a test compiles, or another imports, is read as far as that one reaches:
+            // the program of the same module has its `main` read by an object of its own.
+            const rooted: Rooted = .{ .module = root, .is_test = compiled.kind.isTest() };
+            if (projection.rooted.contains(rooted) or debug.rooted.contains(rooted)) debug.twins.append(debug.b.allocator, step) catch @panic("OOM") else debug.compile(compiled);
+        }
     }
     for (reach.from(projection.b, step)) |needed| declared(projection, debug, package, walked, needed);
 }
@@ -107,6 +118,9 @@ fn here(b: *std.Build, module: *std.Build.Module) bool {
     const host = b.graph.host.result;
     return target.cpu.arch == host.cpu.arch and target.os.tag == host.os.tag and target.abi == host.abi;
 }
+
+/// A module as a compile's root: a test's object holds its tests, a program's its `main`.
+const Rooted = struct { module: *std.Build.Module, is_test: bool };
 
 const Projection = struct {
     b: *std.Build,
@@ -141,6 +155,10 @@ const Projection = struct {
     sdks: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty,
     artifacts: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, *std.Build.Step.Compile) = .empty,
     options: std.AutoHashMapUnmanaged(*std.Build.Step.Options, *std.Build.Step.Options) = .empty,
+    /// The root modules of `artifacts`, each with what its compile was.
+    rooted: std.AutoHashMapUnmanaged(Rooted, void) = .empty,
+    /// The compiles `declared` leaves to an object of the same root (`rooted`).
+    twins: std.ArrayList(*std.Build.Step) = .empty,
 
     /// `links`: where the compiles found go to be linked, null for a
     /// projection that only compiles.
@@ -226,6 +244,7 @@ const Projection = struct {
         // A C library's object has no Zig to analyze: its compile is clang's, and is emitted.
         if (object.expect_errors == null and (!p.semantic or original.root_module.root_source_file == null)) _ = object.getEmittedBin();
         p.artifacts.put(p.b.allocator, original, object) catch @panic("OOM");
+        p.rooted.put(p.b.allocator, .{ .module = original.root_module, .is_test = original.kind.isTest() }, {}) catch @panic("OOM");
         return object;
     }
 

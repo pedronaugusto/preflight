@@ -4,7 +4,6 @@
 //! (`fuzzed.zig`).
 const std = @import("std");
 const builtin = @import("builtin");
-const aegis = @import("aegis");
 const src = @import("source.zig");
 const jobs_given = @import("../jobs.zig");
 const budget = @import("budget.zig");

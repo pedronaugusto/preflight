@@ -233,23 +233,28 @@ test "an entry's code spans, each with the next, are what may have moved; no pai
     try std.testing.expectEqualDeep(@as([]const surface.Move, &.{ .{ .from = "tree", .to = "tree.engine" }, .{ .from = "tree.engine", .to = "docs" } }), moves);
 }
 
-/// The declaration a surface line names, below its module (`pkg.S.run fn ...` is `S.run`): its
-/// path, with the container that holds it.
-fn declarationPath(line: []const u8, modules: []const surface.Module) []const u8 {
+/// Whether `breaking` names the declaration a surface line names, by its path below its module
+/// (`pkg.S.run fn ...` is `S.run`), with the container that holds it. Below each module whose name
+/// the line starts with: `pkg.http.Server.run` is `Server.run` of the module `pkg.http`, and
+/// `http.Server.run` to one who writes the names from `pkg`.
+fn namesDeclaration(breaking: []const u8, line: []const u8, modules: []const surface.Module) bool {
     const path = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len];
+    var below = false;
     for (modules) |module| {
-        if (path.len > module.name.len and std.mem.startsWith(u8, path, module.name) and path[module.name.len] == '.') return path[module.name.len + 1 ..];
+        if (path.len <= module.name.len or !std.mem.startsWith(u8, path, module.name) or path[module.name.len] != '.') continue;
+        below = true;
+        if (namesCode(breaking, path[module.name.len + 1 ..], modules)) return true;
     }
     // A module the package no longer exports: its name has no dot of its own.
-    return path[if (std.mem.findScalar(u8, path, '.')) |dot| dot + 1 else 0..];
+    return !below and namesCode(breaking, path[if (std.mem.findScalar(u8, path, '.')) |dot| dot + 1 else 0..], modules);
 }
 
 /// Whether `breaking` says that the declaration of the surface line `line` is gone or changed: it
 /// names it, or the container of `gone` that held it, whose every declaration went with it.
 fn told(breaking: []const u8, line: []const u8, gone: []const []const u8, modules: []const surface.Module) bool {
-    if (namesCode(breaking, declarationPath(line, modules), modules)) return true;
+    if (namesDeclaration(breaking, line, modules)) return true;
     for (gone) |container| {
-        if (surface.heldBy(line, container) and namesCode(breaking, declarationPath(container, modules), modules)) return true;
+        if (surface.heldBy(line, container) and namesDeclaration(breaking, container, modules)) return true;
     }
     return false;
 }
@@ -318,12 +323,26 @@ fn spanNames(span: []const u8, path: []const u8) bool {
     return j == path.len or std.mem.eql(u8, path[j..], "()");
 }
 
+test "a declaration of a module named below another is named from either, whichever the build adds first" {
+    const outer: surface.Module = .{ .name = "pkg", .root = "src/a.zig" };
+    const inner: surface.Module = .{ .name = "pkg.http", .root = "src/http.zig" };
+    const line = "pkg.http.Server.run fn ( ) void";
+    for ([_][2]surface.Module{ .{ outer, inner }, .{ inner, outer } }) |modules| {
+        try std.testing.expect(namesDeclaration("- `Server.run` is gone.\n", line, &modules));
+        try std.testing.expect(namesDeclaration("- `http.Server.run` is gone.\n", line, &modules));
+        try std.testing.expect(namesDeclaration("- `pkg.http.Server.run` is gone.\n", line, &modules));
+        try std.testing.expect(!namesDeclaration("- `run` is gone.\n", line, &modules));
+        try std.testing.expect(!namesDeclaration("- `tls.Server.run` is gone.\n", line, &modules));
+    }
+}
+
 test "a breaking entry names a declaration in code form, with its container" {
     const modules = [_]surface.Module{ .{ .name = "pkg", .root = "src/a.zig" }, .{ .name = "build.zig", .root = "build.zig" } };
-    try std.testing.expectEqualStrings("run", declarationPath("pkg.run fn ( usize ) void", &modules));
-    try std.testing.expectEqualStrings("S.x", declarationPath("pkg.S.x u32", &modules));
-    try std.testing.expectEqualStrings("Config.bench", declarationPath("build.zig.Config.bench ?Bench", &modules));
-    try std.testing.expectEqualStrings("T.y", declarationPath("gone.T.y u8", &modules));
+    try std.testing.expect(namesDeclaration("- `run` takes a size.\n", "pkg.run fn ( usize ) void", &modules));
+    try std.testing.expect(namesDeclaration("- `S.x` is gone.\n", "pkg.S.x u32", &modules));
+    try std.testing.expect(namesDeclaration("- `Config.bench` is gone.\n", "build.zig.Config.bench ?Bench", &modules));
+    try std.testing.expect(namesDeclaration("- `T.y` is gone.\n", "gone.T.y u8", &modules));
+    try std.testing.expect(!namesDeclaration("- `x` is gone.\n", "pkg.S.x u32", &modules));
     try std.testing.expect(namesCode("- `run` takes a size.\n", "run", &modules));
     try std.testing.expect(namesCode("- `run(size: u32)` takes a smaller size.\n", "run", &modules));
     try std.testing.expect(namesCode("- `pkg.S.x` is gone.\n", "S.x", &modules));
@@ -336,7 +355,7 @@ test "a breaking entry names a declaration in code form, with its container" {
     try std.testing.expect(!namesCode("- `a` and run and `b`.\n", "run", &modules));
     // A type function's container, named with its parameters as a reader writes it: a surface
     // line names it `Ring()`.
-    try std.testing.expectEqualStrings("bounded.Ring().head", declarationPath("pkg.bounded.Ring().head field: usize", &modules));
+    try std.testing.expect(namesDeclaration("- `bounded.Ring(T, N).head` is gone.\n", "pkg.bounded.Ring().head field: usize", &modules));
     try std.testing.expect(namesCode("- `bounded.Ring(T, N).head` is `aegis_head`.\n", "bounded.Ring().head", &modules));
     try std.testing.expect(namesCode("- `pkg.bounded.Ring(T, N).head` is gone.\n", "bounded.Ring().head", &modules));
     try std.testing.expect(namesCode("- `bounded.Budget(Repr)` requires less.\n", "bounded.Budget()", &modules));

@@ -58,6 +58,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A breaking entry names a declaration of a module such as `pkg.http` from that module or from `pkg`, `Server.run` or
+  `http.Server.run`. It was read below whichever of the two the build added first, so a build that added its modules in
+  another order asked for the other name.
 - A suite's replay ends at the job's deadline: a run that has not ended by then is ended with every process it
   started and named by the test it was waited for, what it wrote is shown, and the runs after it are said not to
   have started. It waited without end, so the host cancelled the job and its log named nothing.

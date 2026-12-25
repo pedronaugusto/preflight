@@ -241,6 +241,20 @@ test "a run inside the job's build ends before the gate ends the build" {
     try std.testing.expectEqual(@as(?i64, 1_000 - watchdog.naming_s), watchdog.innerDeadline(1_000));
 }
 
+test "a run with no limit of its own is bounded by the job's deadline, and by its progress where no job sets one" {
+    const hour: std.Io.Duration = .fromSeconds(3600);
+    const desk = watchdog.progressOf(null, null);
+    try std.testing.expectEqual(@as(?std.Io.Duration, watchdog.desk_limit), desk.limit);
+    // Over what twenty idle watchers inside it use, half a millisecond a second each.
+    try std.testing.expect(desk.floor.nanoseconds >= 20 * 500 * std.time.ns_per_us * @divExact(watchdog.desk_limit.nanoseconds, std.time.ns_per_s));
+    try std.testing.expectEqual(@as(?std.Io.Duration, null), watchdog.progressOf(null, 1_000).limit);
+    for ([_]?i64{ null, 1_000 }) |deadline| {
+        const own = watchdog.progressOf(hour, deadline);
+        try std.testing.expectEqual(@as(?std.Io.Duration, hour), own.limit);
+        try std.testing.expectEqual(watchdog.progress_floor, own.floor);
+    }
+}
+
 test "a supervisor ends its tests after their own watchdog had its turn, a worker's before the dispatcher's, and gives tests that start late a moment to be named" {
     const io = std.testing.io;
     try std.testing.expect(watchdog.naming_s > watchdog.worker_supervising_s);

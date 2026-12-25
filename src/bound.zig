@@ -1,10 +1,10 @@
 //! `<limit_ns> <step> [--path=DIR]... -- <program> <arg>...`: runs a run of preflight's steps
-//! that is no test under preflight's bound (`bounded.zig`), `limit_ns`, or the hosted job's
-//! deadline alone where it is 0, as the build puts it before the run's command (`runs.zig`),
-//! and ends as the program ended,
-//! its exit status or signal its own. Each `--path` directory joins `PATH` first: Windows finds
-//! the build's DLLs there, which Zig adds for the program it runs, and here that program is
-//! this one. Std alone, as the test runner.
+//! that is no test under preflight's bound (`bounded.zig`), as the build puts it before the
+//! run's command (`runs.zig`), and ends as the program ended, its exit status or signal its own.
+//! The bound is `limit_ns`; where that is 0 it is the hosted job's deadline alone, or at the desk,
+//! where no job sets one, no progress for 15 minutes. Each `--path` directory joins `PATH` first:
+//! Windows finds the build's DLLs there, which Zig adds for the program it runs, and here that
+//! program is this one. Std alone, as the test runner.
 const std = @import("std");
 const builtin = @import("builtin");
 const watchdog = @import("watchdog.zig");
@@ -14,7 +14,7 @@ const process_tree = @import("runner/tree.zig");
 const usage = "preflight-bound: usage: <limit_ns> <step> [--path=DIR]... -- <program> <arg>...";
 
 const Given = struct {
-    /// Null: the job's deadline alone.
+    /// Null: the job's deadline alone, or with no job, no progress for long (`watchdog.progressOf`).
     limit: ?std.Io.Duration,
     step: []const u8,
     paths: []const []const u8,
@@ -35,13 +35,16 @@ pub fn main(init: std.process.Init) !void {
         try environ.put("PATH", joined);
     }
     const deadline = watchdog.parseDeadline(environ.get("PREFLIGHT_DEADLINE")) catch fail("preflight-bound: PREFLIGHT_DEADLINE is no whole number of seconds\n", .{});
+    const progress = watchdog.progressOf(given.limit, deadline);
     const ended = bounded.run(io, .{
         .name = given.step,
         .argv = given.argv,
         .environ_map = environ,
-        .limit = given.limit,
+        .limit = progress.limit,
+        .floor = progress.floor,
         .deadline = watchdog.innerDeadline(deadline),
-        .hint = ". A run that needs longer names its bound, with its reason, in the build's `run_bounds`",
+        // Preflight's own runs have no bound a package names.
+        .hint = if (given.limit == null) "" else ". A run that needs longer names its bound, with its reason, in the build's `run_bounds`",
     }) catch |err| fail("preflight: `{s}` could not run {s}: {t}\n", .{ given.step, given.argv[0], err });
     switch (ended) {
         // The bound named the run and ended it.

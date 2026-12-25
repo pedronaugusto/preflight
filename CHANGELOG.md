@@ -52,6 +52,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   have started. It waited without end, so the host cancelled the job and its log named nothing.
 - The test runner's supervisor ends the tests' process as the job's time runs out where the process's own watchdog
   has not, and says so: one stopped whole, or stuck between its tests or as it exits, ran until the host's limit.
+- A run of preflight's own at the desk (a nested build, `ci-check` among them) is ended and named once it has made no
+  progress for 15 minutes. Only a hosted job's deadline bounded it, so one that hung stood for ten hours.
 - Tests whose turn comes once the job's time is up are not run, and the run fails for them in one line with their
   count. A process was started for each, 8 s on a virtual machine, and each was a failed test of its own.
 - A watchdog that names a stalled test ends its process at once. It exited through libc, which waits for the lock of

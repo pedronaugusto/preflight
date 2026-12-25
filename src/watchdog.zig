@@ -76,6 +76,24 @@ pub const Bound = struct {
     }
 };
 
+/// How long a run bounded by the job's deadline alone may make no progress where no job sets one, at
+/// the desk: a nested build that hung there stood for ten hours. Three times what a run with a
+/// bound of its own is given (`runs.default_limit`), so a run inside it ends first and is named.
+pub const desk_limit: std.Io.Duration = .fromSeconds(900);
+
+/// Less CPU time than this over `desk_limit` is no progress: a hundredth of it. Such a run holds
+/// nested builds, whose own watchers read their trees all the while: one uses half a millisecond a
+/// second (macOS, 1,450 processes), three times `progress_floor` over a limit, and would keep a
+/// hung run alive. A download that crawls, which uses next to none, has the whole limit.
+pub const desk_floor: std.Io.Duration = .fromNanoseconds(@divExact(desk_limit.nanoseconds, 100));
+
+/// How long a run that is no test may make no progress, and what it must use to make some, by the
+/// limit it was given and the job's deadline.
+pub fn progressOf(limit: ?std.Io.Duration, job_deadline: ?i64) struct { limit: ?std.Io.Duration, floor: std.Io.Duration } {
+    if (limit == null and job_deadline == null) return .{ .limit = desk_limit, .floor = desk_floor };
+    return .{ .limit = limit, .floor = progress_floor };
+}
+
 /// The CPU time a test may use, its processes' together, by how long it may make no progress:
 /// ten minutes for the default two. A test past it spins, or is too large to be one test.
 pub fn testWork(limit: std.Io.Duration) std.Io.Duration {

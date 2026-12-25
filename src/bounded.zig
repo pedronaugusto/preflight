@@ -29,6 +29,8 @@ pub const Command = struct {
     limit: ?std.Io.Duration,
     /// The hosted job's deadline, whole seconds of the real clock; null outside a hosted job.
     deadline: ?i64,
+    /// The CPU time its tree must use within `limit` to make progress.
+    floor: std.Io.Duration = watchdog.progress_floor,
     /// What the timeout's message says after the run is named: how to give it longer.
     hint: []const u8 = "",
     /// Whether to keep the peak of the memory the run's tree holds (`Tree.memory`), sampled
@@ -100,7 +102,8 @@ const forwarding = std.heap.smp_allocator;
 /// process, and what it holds with it. The tree ends with this process, however this one ends
 /// (`Lifeline`), and with a run that fails here once its program has started.
 pub fn run(io: std.Io, command: Command) !Ended {
-    const wait = watchdog.bound(io, command.limit, command.deadline);
+    var wait = watchdog.bound(io, command.limit, command.deadline);
+    wait.floor = command.floor;
     if (wait.job) |left| if (left.nanoseconds == 0) {
         try say(command, .not_started, wait, "");
         return .expired;

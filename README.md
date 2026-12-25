@@ -13,7 +13,7 @@ prove raw-pointer lifetimes.
 ## Install
 
 Requires Zig 0.17. Add preflight as a tool with bay (0.4.2 or newer) at a release tag,
-`bay add --tool git+https://github.com/pedronaugusto/preflight?ref=v0.24.0`, which pins the tag
+`bay add --tool git+https://github.com/pedronaugusto/preflight?ref=v0.24.1`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -816,7 +816,7 @@ tag and the hash of each toolchain the package's jobs take. A release without th
 whose file names no toolchain for a runner the package needs, stops it, named:
 
 ```json
-{"toolchain": {"tag": "v0.24.0", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
+{"toolchain": {"tag": "v0.24.1", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
 ```
 
 and copies the record into the caller. The toolchain job `zig fetch`es its runner's asset and

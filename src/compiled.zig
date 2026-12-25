@@ -816,8 +816,8 @@ fn rootsTarget(b: *std.Build) bool {
 }
 
 /// Whether `file` is one of `package`'s own files, as its build names it (`b.path`) or as a build
-/// that depends on it does (`dependency.path`).
-fn ownedBy(package: *const std.Build, file: std.Build.LazyPath) bool {
+/// that depends on it does (`dependency.path`): asked by the roots here and by `ci-check`'s walk.
+pub fn ownedBy(package: *const std.Build, file: std.Build.LazyPath) bool {
     return switch (file) {
         .src_path => |path| instance(package, path.owner),
         .dependency => |path| instance(package, path.dependency.builder),

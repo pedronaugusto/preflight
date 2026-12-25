@@ -1978,18 +1978,24 @@ test "ci-check compiles the package, a program only a step of its own runs among
     // A tool on a step of its own that no longer compiles fails `ci-check`, at its own file; one
     // for another system is that system's to compile.
     try edit(a, tmp.dir, "build.zig", "const tools = 64;", "const tools = 0;");
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/stale_tool.zig", .data = "pub fn main() void {\n    renamed_since();\n}\n" });
+    // So does one whose file the build names on the package's dependency, as a development build does.
+    for ([_][]const u8{ "ci/stale_tool.zig", "ci/stale_dependency_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "pub fn main() void {\n    renamed_since();\n}\n" });
     try edit(a, tmp.dir, "build.zig", consumer, consumer ++
         \\    for ([_][]const u8{ "stale-tool", "other-tool" }, [_]std.Build.ResolvedTarget{ b.graph.host, b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }) }) |name, tool_target| {
         \\        const tool = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{ .root_source_file = b.path("ci/stale_tool.zig"), .target = tool_target, .optimize = .fast }) });
         \\        b.step(name, "Run a tool").dependOn(&b.addRunArtifact(tool).step);
         \\    }
+        \\    const package = b.allocator.create(std.Build.Dependency) catch @panic("OOM");
+        \\    package.* = .{ .builder = b };
+        \\    const named = b.addExecutable(.{ .name = "dependency-tool", .root_module = b.createModule(.{ .root_source_file = package.path("ci/stale_dependency_tool.zig"), .target = b.graph.host, .optimize = .fast }) });
+        \\    b.step("dependency-tool", "Run a tool").dependOn(&b.addRunArtifact(named).step);
         \\
     );
     const stale = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "ci-check" }, .cwd = .{ .dir = tmp.dir } });
     errdefer std.debug.print("{s}\n", .{stale.stderr});
     try std.testing.expect(!command.succeeded(stale));
     try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_dependency_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "stale-tool") != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "other-tool") == null);
 }

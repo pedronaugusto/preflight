@@ -76,7 +76,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     projection.grantLibc();
     if (steps.semantic) if (steps.tool) |tool| for (package.modules.values()) |module| {
         const file = module.root_source_file orelse continue;
-        if (file != .src_path or file.src_path.owner != package) continue;
+        if (!compiled_roots.ownedBy(package, file)) continue;
         const target = module.resolved_target orelse continue;
         const projected = projection.module(module);
         const api = compiled_roots.apiModule(b, tool, &.{projected}, compiled_roots.reachedBy(b, projected), target, module.optimize orelse .debug, null);
@@ -94,7 +94,7 @@ fn declared(projection: *Projection, debug: *Projection, package: *std.Build, wa
     if ((walked.getOrPut(package.allocator, step) catch @panic("OOM")).found_existing) return;
     if (step.cast(std.Build.Step.Compile)) |compiled| {
         const root = compiled.root_module;
-        const own = if (root.root_source_file) |file| file == .src_path and file.src_path.owner == package else false;
+        const own = if (root.root_source_file) |file| compiled_roots.ownedBy(package, file) else false;
         if (own and here(package, root) and !projection.modules.contains(root) and !debug.modules.contains(root)) debug.compile(compiled);
     }
     for (step.dependencies.items) |dependency| declared(projection, debug, package, walked, dependency);

@@ -710,19 +710,21 @@ fn targetsAlike(x: ?std.Build.ResolvedTarget, y: ?std.Build.ResolvedTarget) bool
         left.os.tag == right.os.tag and left.abi == right.abi and left.ofmt == right.ofmt;
 }
 
-/// Whether two paths name one file: the same source file of the same package, or what two
-/// options steps generate alike.
+/// Whether two paths name one file: the same source file of the same package, whichever way and
+/// instance the build names it by, or what two options steps generate alike.
 fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPath, by: OptionsBy) bool {
+    if (packageFile(x)) |left| {
+        const right = packageFile(y) orelse return false;
+        return instance(left.owner, right.owner) and std.mem.eql(u8, left.sub_path, right.sub_path);
+    }
     return switch (x) {
-        .src_path => |left| y == .src_path and std.mem.eql(u8, left.sub_path, y.src_path.sub_path) and
-            left.owner.root.eql(y.src_path.owner.root),
+        .src_path, .dependency => unreachable, // each a `packageFile`
         .generated => |left| y == .generated and left.up == y.generated.up and std.mem.eql(u8, left.sub_path, y.generated.sub_path) and
             generatedAlike(graph, left.index, y.generated.index, by),
         .cwd_relative => |left| switch (y) {
             .cwd_relative => |right| std.mem.eql(u8, left, right),
             else => false,
         },
-        .dependency => |left| y == .dependency and left.dependency == y.dependency.dependency and std.mem.eql(u8, left.sub_path, y.dependency.sub_path),
         .relative => |left| y == .relative and left.eql(y.relative),
     };
 }
@@ -872,24 +874,25 @@ fn rootsTarget(b: *std.Build) bool {
 
 /// The root file of `compile` as the package's `build.zig` spells it, for a note.
 fn fileName(b: *std.Build, compile: *std.Build.Step.Compile) []const u8 {
-    const sub_path = switch (compile.root_module.root_source_file orelse return "no Zig source") {
-        .src_path => |path| path.sub_path,
-        .dependency => |path| path.sub_path,
-        else => return "a generated file",
-    };
-    const file = b.allocator.dupe(u8, sub_path) catch @panic("OOM");
+    const named = packageFile(compile.root_module.root_source_file orelse return "no Zig source") orelse return "a generated file";
+    const file = b.allocator.dupe(u8, named.sub_path) catch @panic("OOM");
     std.mem.replaceScalar(u8, file, '\\', '/');
     return file;
+}
+
+/// The package whose file `file` is and where in it, as `b.path` or `dependency.path` names it.
+fn packageFile(file: std.Build.LazyPath) ?struct { owner: *const std.Build, sub_path: []const u8 } {
+    return switch (file) {
+        .src_path => |path| .{ .owner = path.owner, .sub_path = path.sub_path },
+        .dependency => |path| .{ .owner = path.dependency.builder, .sub_path = path.sub_path },
+        else => null,
+    };
 }
 
 /// Whether `file` is one of `package`'s own files, as its build names it (`b.path`) or as a build
 /// that depends on it does (`dependency.path`): asked by the roots here and by `ci-check`'s walk.
 pub fn ownedBy(package: *const std.Build, file: std.Build.LazyPath) bool {
-    return switch (file) {
-        .src_path => |path| instance(package, path.owner),
-        .dependency => |path| instance(package, path.dependency.builder),
-        else => false,
-    };
+    return instance(package, (packageFile(file) orelse return false).owner);
 }
 
 /// Whether `owner` is `package`, as itself or as another instance of it: a development build makes

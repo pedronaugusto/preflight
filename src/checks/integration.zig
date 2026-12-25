@@ -617,7 +617,7 @@ test "the compiled roots hold a program of the package from another instance of 
     try fixture(a, tmp.dir);
     const program = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion });
     for ([_][]const u8{ "src/linux_tool.zig", "src/mac_tool.zig", "src/named_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/stray_test.zig", .data = try std.mem.concat(a, u8, &.{ "test \"stray\" {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/stray.zig", .data = try std.mem.concat(a, u8, &.{ "test \"stray\" {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // Another package, of the same name.
     try tmp.dir.createDirPath(io, "twin/src");
     try tmp.dir.writeFile(io, .{ .sub_path = "twin/src/tool.zig", .data = program });
@@ -655,7 +655,7 @@ test "the compiled roots hold a program of the package from another instance of 
         \\    const named = b.addOptions();
         \\    named.addOptionPath("program", tool(b, "named-tool", second.path("src/named_tool.zig"), linux.result).getEmittedBin());
         \\    tested.root_module.addOptions("named", named);
-        \\    built.dependOn(&b.addTest(.{ .name = "properties", .root_module = b.createModule(.{ .root_source_file = package.path("src/stray_test.zig"), .target = target, .optimize = optimize }) }).step);
+        \\    built.dependOn(&b.addTest(.{ .name = "properties", .root_module = b.createModule(.{ .root_source_file = package.path("src/stray.zig"), .target = target, .optimize = optimize }) }).step);
         \\    built.dependOn(&b.addTest(.{ .name = "release-tests", .root_module = b.createModule(.{ .root_source_file = package.path("src/sample.zig"), .target = target, .optimize = .fast }) }).step);
         \\    built.dependOn(&b.addExecutable(.{ .name = "wasm-tool", .root_module = b.createModule(.{ .root_source_file = package.path("src/linux_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .debug }) }).step);
         \\    tools.preflight.addCi(b, package.builder, .{ .tests = step });
@@ -687,7 +687,7 @@ test "the compiled roots hold a program of the package from another instance of 
     try std.testing.expect(std.mem.find(u8, types.stderr, "P007: src/linux_tool.zig:") != null);
     try std.testing.expect(std.mem.find(u8, types.stderr, "lint: 1 host-chosen tool root (mac-tool) is typed only on an x86_64-linux host") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, types.stderr, "P007: src/mac_tool.zig:"));
-    for ([_][]const u8{ "P007: src/named_tool.zig:", "P007: src/stray_test.zig:", "typed on no host: wasm-tool (src/linux_tool.zig, wasm32-wasi)", "other modules, options or filters: release-tests (src/sample.zig)" }) |said| try std.testing.expect(std.mem.find(u8, types.stderr, said) != null);
+    for ([_][]const u8{ "P007: src/named_tool.zig:", "P007: src/stray.zig:", "typed on no host: wasm-tool (src/linux_tool.zig, wasm32-wasi)", "other modules, options or filters: release-tests (src/sample.zig)" }) |said| try std.testing.expect(std.mem.find(u8, types.stderr, said) != null);
     try std.testing.expect(!command.succeeded(types));
 }
 

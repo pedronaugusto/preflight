@@ -58,6 +58,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   have started. It waited without end, so the host cancelled the job and its log named nothing.
 - The test runner's supervisor ends the tests' process as the job's time runs out where the process's own watchdog
   has not, and says so: one stopped whole, or stuck between its tests or as it exits, ran until the host's limit.
+- A test machine's kernel, image and Zig are kept from run to run, under a key of their own in the hosted cache. The
+  store was saved once for a system, by whichever job ended first, so they were in none and every nightly fetched
+  them again: a slow answer from ziglang.org took a job its whole time.
 - The lint reads the modules of the build for each system the package runs on, as it did for each target: a file only
   another system's build compiles was `no module of this build compiles it` for a package that named `systems` alone.
 - A run of preflight's own at the desk (a nested build, `ci-check` among them) is ended and named once it has made no

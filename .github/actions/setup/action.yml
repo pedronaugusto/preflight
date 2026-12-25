@@ -22,6 +22,9 @@ inputs:
   zig-version:
     description: The Zig the job installed, the package's, a verified release the job names, or master; cache keys carry it
     required: true
+  machine:
+    description: The test machine the job's suite runs on (`preflight machine`), whose kernel, image and Zig are packages no other job fetches; empty on the runner itself
+    default: ''
   toolchain:
     description: The artifact holding the checks built for this runner; empty builds them here, as the Zig master leg must with its own Zig
     default: ''
@@ -176,9 +179,13 @@ runs:
         # every package it finds here, asked for or not. The sources are not the Zig's that
         # fetched them, so the verified releases share them (a job building with 0.17.1 found
         # none of 0.17.0's under a key naming its Zig, nightly run 46286474880); the Zig
-        # master leg keeps its own and never meets a script written for another Zig.
-        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}
+        # master leg keeps its own and never meets a script written for another Zig. A test
+        # machine's jobs keep one too: an entry is saved once, by whichever job ends first, so
+        # under one key the machine's kernel, image and Zig were in none and each nightly fetched
+        # them anew. They take the others' where they have none.
+        key: zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}
         restore-keys: |
+          zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-
           zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-
     # The build runner every `zig build` compiles first, and the compiler's
     # runtime for each target, which Zig builds on first use. Each kind of job keeps

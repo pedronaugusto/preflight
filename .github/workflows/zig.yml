@@ -438,6 +438,8 @@ jobs:
           build-args: ${{ matrix.args }}
           build-key: ${{ matrix.step }}
           compile-key: ${{ matrix.compile_key }}
+          # The test machine's own packages are kept under a key of their own.
+          machine: ${{ matrix.machine != 'none' && matrix.machine || '' }}
           # The job's Zig: the hosted jobs' own, or the verified release a job of the package's
           # own names (`zig`), whose toolchain the planner names in its matrix entry.
           zig-version: ${{ matrix.zig }}

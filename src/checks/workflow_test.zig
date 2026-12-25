@@ -855,7 +855,7 @@ test "the setup restores the package, product, compile and tool caches, and the 
     // The packages are one entry for every kind of job on a system, falling back to an earlier
     // pin's, pruned to what the dependency tree names by the fetch, which is given the key a
     // fallback restored them under.
-    try contains(setup, "        key: zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
+    try contains(setup, "        key: zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
     try contains(setup, "        PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}\n");
     // What Zig builds for itself and the package's compile are each kind of job's own, weekly,
     // each machine's, falling back to another machine of the runner's kind: a suite builds for

@@ -1341,7 +1341,8 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    surface needs an entry in `[Unreleased]` or in a release made since, and a removed or
    changed public declaration of a module the package exports (`b.addModule`), or of its
    `build.zig`, which a build depending on it imports, a breaking one (`### Breaking` or
-   `### Removed`), each declaration named in code form with its container (`` `S.y` ``). A container moved or
+   `### Removed`), each declaration named in code form with its container (`` `S.y` ``). A container that is
+   gone is named alone (`` `S` ``), and what it held is gone with it. A container moved or
    renamed is named once, its old path and then its new one in one entry (`` `S` is now
    `new.S` ``): that covers what it holds unchanged there, and what changed elsewhere only by
    naming a type of it. The modules are read from `build.zig`'s

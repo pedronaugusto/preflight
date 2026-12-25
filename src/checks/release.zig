@@ -101,9 +101,9 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
     // Each one is named where it breaks, so the CHANGELOG tells a user every one: one entry
     // covered them all.
     var unnamed: std.ArrayList([]const u8) = .empty;
-    for (gone) |line| if (!namesCode(breaking, declarationPath(line, modules), modules)) try unnamed.append(c.a, line);
+    for (gone) |line| if (!told(breaking, line, change.containers, modules)) try unnamed.append(c.a, line);
     if (unnamed.items.len != 0) {
-        c.fail("CHANGELOG.md: since {s} the package removed or changed these public declarations, and no ### Breaking or ### Removed entry since names them; name each there in code form, with its container (`S.field`, `S.run`), or a container moved whole once, its old path and then its new one (`S`, now `new.S`):{s}", .{ tag, try listed(c.a, unnamed.items) });
+        c.fail("CHANGELOG.md: since {s} the package removed or changed these public declarations, and no ### Breaking or ### Removed entry since names them; name each there in code form, with its container (`S.field`, `S.run`), a container that is gone by its own name alone (`S`), or one moved whole once, its old path and then its new one (`S`, now `new.S`):{s}", .{ tag, try listed(c.a, unnamed.items) });
         return;
     }
     if (said != .none) return;
@@ -242,6 +242,28 @@ fn declarationPath(line: []const u8, modules: []const surface.Module) []const u8
     }
     // A module the package no longer exports: its name has no dot of its own.
     return path[if (std.mem.findScalar(u8, path, '.')) |dot| dot + 1 else 0..];
+}
+
+/// Whether `breaking` says that the declaration of the surface line `line` is gone or changed: it
+/// names it, or the container of `gone` that held it, whose every declaration went with it.
+fn told(breaking: []const u8, line: []const u8, gone: []const []const u8, modules: []const surface.Module) bool {
+    if (namesCode(breaking, declarationPath(line, modules), modules)) return true;
+    for (gone) |container| {
+        if (surface.heldBy(line, container) and namesCode(breaking, declarationPath(container, modules), modules)) return true;
+    }
+    return false;
+}
+
+test "an entry that names a container that is gone covers what it held, and one that names a container still there does not" {
+    const modules = [_]surface.Module{.{ .name = "pkg", .root = "src/root.zig" }};
+    const entry = "- `Sim.Digests` is gone.\n";
+    const gone = [_][]const u8{"pkg.Sim.Digests"};
+    try std.testing.expect(told(entry, "pkg.Sim.Digests.of fn ( ) void", &gone, &modules));
+    try std.testing.expect(told("- `Set(T)` is gone.\n", "pkg.Set().put fn ( ) void", &.{"pkg.Set()"}, &modules));
+    // Still there, its method alone gone; another container of a longer name; not named at all.
+    try std.testing.expect(!told(entry, "pkg.Sim.Digests.of fn ( ) void", &.{}, &modules));
+    try std.testing.expect(!told(entry, "pkg.Sim.DigestsHeld.of fn ( ) void", &.{ "pkg.Sim.Digests", "pkg.Sim.DigestsHeld" }, &modules));
+    try std.testing.expect(!told("- Digests are gone.\n", "pkg.Sim.Digests.of fn ( ) void", &gone, &modules));
 }
 
 /// Whether `text` names the declaration at `path` in code form: a code span holding the path

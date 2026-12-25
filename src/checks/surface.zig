@@ -500,7 +500,13 @@ pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Readi
         };
         try gone.append(a, line);
     }
-    return .{ .removed = gone.items, .added = try added(a, then.lines, now.lines) };
+    const still = try after.publicPaths();
+    var containers: std.ArrayList([]const u8) = .empty;
+    var each = before.paths.valueIterator();
+    while (each.next()) |paths| for (paths.items) |path| {
+        if (!still.contains(path) and !images.contains(path)) try containers.append(a, path);
+    };
+    return .{ .removed = gone.items, .added = try added(a, then.lines, now.lines), .containers = containers.items };
 }
 
 /// A container the package moved or renamed, by its public path before and now, with its module's
@@ -561,7 +567,16 @@ pub const Change = struct {
     /// The lines the later has that the earlier did not: declarations added, and constants
     /// whose value changed.
     added: []const []const u8,
+    /// The public paths of the earlier surface's containers that are no container's now, one the
+    /// package moved whole apart: what each held went with it.
+    containers: []const []const u8,
 };
+
+/// Whether `line`'s declaration is one the container at `container` held.
+pub fn heldBy(line: []const u8, container: []const u8) bool {
+    const rest = below(pathOf(line), container) orelse return false;
+    return rest.len != 0;
+}
 
 /// The lines of `before` that `after` does not hold, as a consumer's build sees them: a
 /// declaration removed or changed, a breaking change. A constant's value changed is not one
@@ -2056,6 +2071,21 @@ fn comparedWith(a: std.mem.Allocator, before: []const u8, after: []const u8, mov
     }
     defer for (&sides) |*side| side.deinit();
     return compare(a, &sides[0], &sides[1], moves);
+}
+
+test "a container that is gone is listed, those in it too; one moved whole, one still there and what was no container are not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const held = "pub const Digests = struct { gpa: u8 = 0, pub const Inner = struct { n: u8 = 0 }; pub fn of() void {} };\n";
+    const kept = "pub const Kept = struct { pub fn run() void {} };\npub fn plain() void {}\n";
+    const gone = (try compared(a, held ++ kept, "pub const Kept = struct {};\n")).containers;
+    try std.testing.expectEqual(@as(usize, 2), gone.len);
+    for (gone) |container| try std.testing.expect(std.mem.startsWith(u8, container, "pkg.Digests"));
+    try std.testing.expect(heldBy("pkg.Digests.of fn ( ) void", "pkg.Digests"));
+    try std.testing.expect(!heldBy("pkg.Digests const", "pkg.Digests"));
+    const moved = try comparedWith(a, held ++ kept, "pub const sim = struct {\n" ++ held ++ "};\n" ++ kept, &.{.{ .from = "Digests", .to = "sim.Digests" }});
+    try std.testing.expectEqual(@as(usize, 0), moved.containers.len);
 }
 
 test "a container named with its new path covers what it holds unchanged and what only names a type of it, and nothing that changed" {

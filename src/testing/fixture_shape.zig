@@ -1,7 +1,7 @@
 //! `<sample> <directory> <root>`: writes the sample as the integration tests' fixtures take it
-//! at `directory`, before the suite: its files, without the benchmarks and without the FreeBSD
-//! machine's tests (a test root of their own, and a host program), which only the sample's
-//! FreeBSD run reads; a manifest naming preflight at `root` and its shakedown; and `zig-pkg`
+//! at `directory`, before the suite: its files (`copy`), without the benchmarks and without the
+//! FreeBSD machine's tests, which only the sample's FreeBSD run reads; a consumer that names
+//! nothing of it; a manifest naming preflight at `root` and its shakedown; and `zig-pkg`
 //! linked to preflight's own. Each fixture copies its files from here (integration.zig's
 //! `fixture`), so a warm run of this directory compiles what a fixture's build compiles: the
 //! suite's ThreadSanitizer warm run builds it, where the TSan test compiled it again.
@@ -19,24 +19,52 @@ const Arguments = struct {
     };
 };
 
-/// The sample's files a fixture takes.
-pub const files = [_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "glint.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" };
+/// The sample's files no fixture takes: the FreeBSD machine's tests, a test root of their own, and
+/// their host's program; and what the sample's own hosted jobs run, which a fixture says itself.
+const left_out = [_][]const u8{ "src/testing/machine.zig", "ci/machine.zig", "ci/workflow.json", "ci/preflight.lock.json" };
+
+/// Copies a fixture's files from `from`, the sample or the sample as shaped, to `to`: those at its
+/// root, and `src` and `ci` whole but for `left_out`, so a file the sample gains is every
+/// fixture's.
+pub fn copy(io: std.Io, a: std.mem.Allocator, from: std.Io.Dir, to: std.Io.Dir) !void {
+    var beside = from.iterate();
+    while (try beside.next(io)) |entry| if (entry.kind == .file) try from.copyFile(entry.name, to, entry.name, io, .{});
+    for ([_][]const u8{ "src", "ci" }) |directory| {
+        var held = try from.openDir(io, directory, .{ .iterate = true });
+        defer held.close(io);
+        var walker = try held.walk(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| if (entry.kind == .file) {
+            const path = try std.Io.Dir.path.join(a, &.{ directory, entry.path });
+            defer a.free(path);
+            std.mem.replaceScalar(u8, path, '\\', '/');
+            for (left_out) |left| {
+                if (std.mem.eql(u8, path, left)) break;
+            } else {
+                if (std.Io.Dir.path.dirname(path)) |parent| try to.createDirPath(io, parent);
+                try from.copyFile(path, to, path, io, .{});
+            }
+        };
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
     const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
-    var sample = try cwd.openDir(io, args.sample, .{});
+    var sample = try cwd.openDir(io, args.sample, .{ .iterate = true });
     defer sample.close(io);
     var dir = try cwd.createDirPathOpen(io, args.directory, .{});
     defer dir.close(io);
-    for ([_][]const u8{ "src/testing", "ci" }) |path| try dir.createDirPath(io, path);
-    for (files) |path| {
-        const text = try sample.readFileAlloc(io, path, a, .limited(1 << 20));
-        const shaped = if (std.mem.eql(u8, path, "build.zig")) try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, text, ".bench = sampleBench(target, optimize),", ""), "    const handshake = machineSide(b, step, target, optimize);\n", "    const handshake: ?Handshake = null;\n") else text;
-        try dir.writeFile(io, .{ .sub_path = path, .data = shaped });
-    }
+    // What an earlier run shaped goes: a file the sample dropped is no fixture's.
+    for ([_][]const u8{ "src", "ci" }) |path| try dir.deleteTree(io, path);
+    try copy(io, a, sample, dir);
+    const text = try sample.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
+    try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, text, ".bench = sampleBench(target, optimize),", ""), "    const handshake = machineSide(b, step, target, optimize);\n", "    const handshake: ?Handshake = null;\n") });
+    // The sample's own consumer calls `sum`, which a fixture whose test writes the sample's source
+    // anew need not have: a fixture's names nothing of it.
+    try dir.writeFile(io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
     const root = try cwd.realPathFileAlloc(io, args.root, a);
     const at = try dir.realPathFileAlloc(io, ".", a);
     const relative = try std.Io.Dir.path.relativeAlloc(a, root, null, at, root);

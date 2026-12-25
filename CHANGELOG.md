@@ -101,6 +101,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them again: a slow answer from ziglang.org took a job its whole time.
 - The lint reads the modules of the build for each system the package runs on, as it did for each target: a file only
   another system's build compiles was `no module of this build compiles it` for a package that named `systems` alone.
+  One it cannot configure fails it, naming `built_on` for a system that alone can; a target that has `built_on` is
+  configured on its own system alone.
 - A run of preflight's own at the desk (a nested build, `ci-check` among them) is ended and named once it has made no
   progress for 15 minutes. Only a hosted job's deadline bounded it, so one that hung stood for ten hours.
 - Tests whose turn comes once the job's time is up are not run, and the run fails for them in one line with their
@@ -145,6 +147,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The nightly names a test block in a type function no test instantiates where another container of its file has a test of the same name: it took that one's run for the block's.
 - `generate` takes its own pages job away once `pages` is off: it refused, and asked for the job to be declared.
 - A property in `test @"name" {}` is fuzzed: its name was read with its quotes, which no compiled test has.
+- `check-consumer` runs where a directory of Zig's global cache is a link to another place: it failed with `NotDir`.
 - `check-consumer` run with another global cache than the last time compiles into that one: its links led to the earlier cache, and it failed once that was gone.
 - `check-consumer`'s project that gives the package no option imports the modules it exports so: it asked for one an option adds, where the development build turns that option on, and failed.
 - An archive entry whose name holds a `:` is refused as one that climbs out is: Windows reads `C:name` as a file of that drive, outside the directory it is unpacked into.

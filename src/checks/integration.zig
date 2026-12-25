@@ -14,22 +14,18 @@ const seam = @import("input.zig");
 const times = @import("times.zig");
 const strand = @import("strand");
 const linked_cache = @import("../testing/linked_cache.zig");
+const fixture_shape = @import("../testing/fixture_shape.zig");
 const paths = @import("paths.zig");
 const test_order = @import("preflight_order");
 
 fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     const io = std.testing.io;
-    for ([_][]const u8{ "src/testing", "ci" }) |path| try dir.createDirPath(io, path);
-    for ([_][]const u8{ "build.zig", "src/sample.zig", "src/testing/cases.zig", "src/testing/hardened.zig", "ci/layers.zig", "ci/preflight.json", "glint.json", "ci/consumer.zig", "LICENSE", "README.md", "CHANGELOG.md" }) |path| {
-        // The sample as the suite's warm run shaped it (src/testing/fixture_shape.zig): without
-        // the benchmarks and the FreeBSD machine's tests, and built there by a warm run, so a
-        // fixture's build finds what it compiles compiled.
-        const input = try std.Io.Dir.path.join(a, &.{ @import("test_options").fixture_shape, path });
-        defer a.free(input);
-        const text = try seam.packageFile(io, std.Io.Dir.cwd(), input, a);
-        defer a.free(text);
-        try dir.writeFile(io, .{ .sub_path = path, .data = text });
-    }
+    // The sample as the suite's warm run shaped it (src/testing/fixture_shape.zig): without the
+    // benchmarks and the FreeBSD machine's tests, and built there by a warm run, so a fixture's
+    // build finds what it compiles compiled.
+    var shaped = try std.Io.Dir.cwd().openDir(io, @import("test_options").fixture_shape, .{ .iterate = true });
+    defer shaped.close(io);
+    try fixture_shape.copy(io, a, shaped, dir);
     const fixture_root = try dir.realPathFileAlloc(io, ".", a);
     defer a.free(fixture_root);
     // `root` is the build's path to preflight, relative to where the tests run.
@@ -39,7 +35,7 @@ fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     defer a.free(relative);
     // The benchmarks take the package's own shakedown: preflight's pin, read from its manifest, so it never drifts.
     const shakedown = try shakedownPin(a);
-    const manifest = try a.print(".{{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x5460136369dcf618, .paths = .{{ \"build.zig\", \"build.zig.zon\", \"src\", \"LICENSE\", \"README.md\", \"CHANGELOG.md\" }}, .dependencies = .{{ .preflight = .{{ .path = \"{f}\" }}, .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\", .lazy = true }} }} }}", .{ std.zig.fmtString(relative), std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) });
+    const manifest = try fixture_shape.manifest(a, relative, shakedown.url, shakedown.hash);
     defer a.free(manifest);
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = manifest });
     try linkPackages(a, dir, package_root);
@@ -147,13 +143,6 @@ fn ownPackages(a: std.mem.Allocator, dir: std.Io.Dir, package_root: []const u8) 
             else => return err,
         };
     }
-}
-
-/// A consumer that names none of the sample's declarations, for a fixture whose test writes
-/// the sample's source anew: the sample's own consumer calls `sum`, which that source need not
-/// have, and a consumer program naming a declaration its package lacks is no program.
-fn bareConsumer(dir: std.Io.Dir) !void {
-    try dir.writeFile(std.testing.io, .{ .sub_path = "ci/consumer.zig", .data = "const sample = @import(\"preflight_sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
 }
 
 const Pin = struct { url: []const u8, hash: []const u8 };
@@ -326,7 +315,6 @@ test "format checks owned sources and ignores extracted dependency packages" {
     const valid = try buildFixture(a, tmp.dir, &.{"lint"});
     if (valid.term != .exited or valid.term.exited != 0) std.debug.print("{s}", .{valid.stderr});
     try std.testing.expect(valid.term == .exited and valid.term.exited == 0);
-    try bareConsumer(tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test {}\nconst value=1;\n" });
     const invalid = try buildFixture(a, tmp.dir, &.{"lint"});
     try std.testing.expect(invalid.term == .exited and invalid.term.exited != 0);
@@ -1221,6 +1209,22 @@ test "the lint reads each target's build with the options its entry gives: a mod
     }
 }
 
+test "the lint fails where the build for a system the package runs on cannot be configured, and names the key for one that system alone builds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\", \"x86_64-windows\", \"x86_64-macos\"]}\n" });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", refused_elsewhere ++ "    preflight.addCi(b, b, .{");
+    const linted = try lintFixture(a, tmp.dir);
+    errdefer std.debug.print("{s}\n", .{linted.stderr});
+    try std.testing.expect(!command.succeeded(linted));
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "lint: the build for " ++ elsewhere ++ ", a system the package runs on, could not be configured") != null);
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "{\"target\": \"" ++ elsewhere ++ "\", \"built_on\": \"" ++ elsewhere ++ "\"}") != null);
+}
+
 test "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1647,7 +1651,6 @@ test "the family's policy fails each gated finding at its site: a debug print (P
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try bareConsumer(tmp.dir);
     // Each finding on a line of its own, read by one lint: a lint each was a build and a run of
     // the checks apiece, on a fixture whose sources alone differed.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data =
@@ -2115,8 +2118,8 @@ fn withoutShakedown(a: std.mem.Allocator, dir: std.Io.Dir) !void {
 
 /// The fixture as a stranger's project: its configuration names no policy, its glint.json no
 /// profile.
-fn adapting(a: std.mem.Allocator, dir: std.Io.Dir) !void {
-    try edit(a, dir, "ci/preflight.json", "\"policy\": \"family\", ", "");
+fn adapting(dir: std.Io.Dir) !void {
+    try dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{}\n" });
     try dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{}\n" });
 }
 
@@ -2222,8 +2225,7 @@ test "without the family's policy a shipped ban reports and fails only the relea
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try adapting(a, tmp.dir);
-    try bareConsumer(tmp.dir);
+    try adapting(tmp.dir);
     // Each on one fixture, read by one lint, as the family's policy refuses each (the tests
     // before): a shipped ban, a pointer made of an integer (P007);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\ntest {}\n" });
@@ -2286,7 +2288,6 @@ test "compiled caches never skip a second CI execution" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try bareConsumer(tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\test "runs each time" {
         \\    const std = @import("std");
@@ -4099,9 +4100,9 @@ test "a run the tests' run waits for and reads nothing of, though it names an ou
         \\    step.dependOn(&checked.step);
         \\
     );
-    var carried = std.testing.tmpDir(.{});
-    defer carried.cleanup();
-    const recorded = try std.Io.Dir.path.join(a, &.{ try carried.dir.realPathFileAlloc(io, ".", a), "preflight-runs", "0" });
+    // In the build's cache, as a hosted job's: a run's paths are written from that place.
+    const recorded = try std.Io.Dir.path.join(a, &.{ try std.Io.Dir.cwd().realPathFileAlloc(io, try fixtureCache(a), a), "preflight-runs", &tmp.sub_path });
+    defer std.Io.Dir.cwd().deleteTree(io, recorded) catch |err| std.debug.panic("the fixtures' cache keeps a test's recorded runs: {t}", .{err});
     const argv: []const []const u8 = &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", try a.print("-Dci-recorded={s}", .{recorded}) };
     const passed = try buildFixture(a, tmp.dir, argv);
     if (!command.succeeded(passed)) std.debug.print("{s}", .{passed.stderr});
@@ -4892,6 +4893,7 @@ test "a run records no stack trace per allocation, still fails a leak, and runs 
     _ = env.swapRemove("PREFLIGHT_SHARD");
     // At the desk, where only the tests a filter names are traced as they run, then in a hosted
     // job, whose deadline is far off.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    const tests = b.addTest(.{ .root_module = module, .filters = b.option([]const []const u8, \"test-filter\", \"Select tests by name\") orelse &.{} });\n");
     const runs = [_]struct { hosted: bool, args: []const []const u8, rerun: bool }{
         .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false" }, .rerun = true },
         .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false", "-Dtest-filter=leaks" }, .rerun = false },
@@ -5717,7 +5719,7 @@ test "a module an option adds is the ordinary consumer's to import, not that of 
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
-        \\    if (b.option(bool, "more", "The module of more") orelse false) _ = b.addModule("sample_more", .{ .root_source_file = b.path("src/more.zig") });
+        \\    if (b.option(bool, "more", "The module of more") orelse false) _ = b.addModule("sample_more", .{ .root_source_file = b.path("src/more.zig"), .target = target, .optimize = optimize });
         \\    const tests = b.addTest(.{ .root_module = module });
         \\
     );
@@ -5903,7 +5905,6 @@ test "a test's pending cancel survives a stack capture under preflight's runner,
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = cancel_through_capture });
-    try bareConsumer(tmp.dir);
     const ours = try gate(a, tmp.dir, &.{});
     if (!command.succeeded(ours)) std.debug.print("{s}\n", .{ours.stderr});
     try std.testing.expect(command.succeeded(ours));
@@ -5914,7 +5915,6 @@ test "a test's pending cancel survives a stack capture under preflight's runner,
     try ownRunner(a, own.dir);
     try edit(a, own.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .off = \"the upstream runner\" }");
     try own.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = cancel_through_capture });
-    try bareConsumer(own.dir);
     const upstream = try gate(a, own.dir, &.{});
     if (std.mem.find(u8, upstream.stderr, "expected error.Canceled, found error.CancelLost") == null) std.debug.print("{s}\n", .{upstream.stderr});
     try std.testing.expect(!command.succeeded(upstream));
@@ -6009,7 +6009,7 @@ test "a package's step of a name preflight's gate runs fails, by that name, whoe
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    _ = b.step(\"check-consumer\", \"The package's own\");\n    preflight.addCi(b, b, .{");
+    try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(", "    _ = b.step(\"generate\", \"Write the package's own tables\");\n    _ = b.step(\"check-consumer\", \"The package's own\");\n    preflight.addConsumerCheck(");
     for ([_][2][]const u8{ .{ "generate", "generate" }, .{ "ci-test", "generate" }, .{ "check-consumer", "check-consumer" } }) |case| {
         const step, const named = case;
         const ran = try buildFixture(a, tmp.dir, &.{ step, "-Dci-lint=false", "-Dci-bench-smoke=false" });
@@ -7060,7 +7060,7 @@ test "without shakedown a stranger's benchmarks are built, smoke-run and run, wi
     const refused = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
     try std.testing.expect(!command.succeeded(refused));
     try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy benchmarks measure through shakedown.bench") != null);
-    try adapting(a, tmp.dir);
+    try adapting(tmp.dir);
     const tested = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
     if (!command.succeeded(tested)) std.debug.print("{s}\n", .{tested.stderr});
     try std.testing.expect(command.succeeded(tested));
@@ -7451,7 +7451,7 @@ test "without shakedown a stranger's hardened run is on std's allocator; the fam
     const refused = try buildFixture(a, tmp.dir, &.{"hardened"});
     try std.testing.expect(!command.succeeded(refused));
     try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy the hardened run backs std.testing.allocator with shakedown's quarantine") != null);
-    try adapting(a, tmp.dir);
+    try adapting(tmp.dir);
     const ran = try buildFixture(a, tmp.dir, &.{"hardened"});
     if (!command.succeeded(ran)) std.debug.print("{s}", .{ran.stderr});
     try std.testing.expect(command.succeeded(ran));

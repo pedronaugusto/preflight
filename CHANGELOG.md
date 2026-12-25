@@ -52,6 +52,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file moved. What changed besides is still named itself.
 - A breaking entry that names a container that is gone covers what the container held. Each of its fields and functions had
   to be named too, though nothing was left to hold them.
+- A breaking entry may name a type function's member without the function's parameters: `bounded.Ring.head`, where only
+  `bounded.Ring(T, N).head` was read.
 - A failed build of an MSVC target (`x86_64-windows-msvc`) on Linux or macOS says that C for it needs the Windows SDK, and names the `built_on` entry to write. It ended in the compiler's `'stdio.h' file not found` alone.
 
 ### Fixed

@@ -288,12 +288,14 @@ fn namesCode(text: []const u8, path: []const u8, modules: []const surface.Module
 }
 
 /// Whether a code span is `path`: the same names, each parameter list in the span standing for a
-/// type function's `()` in the path, and one after the last name (a function's) read as none.
+/// type function's `()` in the path, and one after the last name (a function's) read as none. The
+/// span may leave a type function's out: `Ring.head` is the surface's `Ring().head`.
 fn spanNames(span: []const u8, path: []const u8) bool {
     var i: usize = 0;
     var j: usize = 0;
     while (i < span.len) {
         if (span[i] != '(') {
+            if (span[i] == '.' and std.mem.startsWith(u8, path[j..], "()")) j += 2;
             if (j == path.len or span[i] != path[j]) return false;
             i += 1;
             j += 1;
@@ -341,6 +343,12 @@ test "a breaking entry names a declaration in code form, with its container" {
     try std.testing.expect(namesCode("- `int.Checked(Repr).shl(amount: u4)` takes a narrower amount.\n", "int.Checked().shl", &modules));
     try std.testing.expect(namesCode("- `Lent(T)` is gone.\n", "Lent", &modules));
     try std.testing.expect(namesCode("- `bounded.Budget` requires less.\n", "bounded.Budget()", &modules));
+    // Or without them, as a sentence names a member; a longer name is another container still.
+    try std.testing.expect(namesCode("- `bounded.Ring.head` is `aegis_head`.\n", "bounded.Ring().head", &modules));
+    try std.testing.expect(namesCode("- `pkg.flat.Flat.Builder.set(field, value)` can fail.\n", "flat.Flat().Builder.set", &modules));
+    try std.testing.expect(namesCode("- `a.Outer.Inner(T).x` is gone.\n", "a.Outer().Inner().x", &modules));
+    try std.testing.expect(!namesCode("- `bounded.Ring.head` is gone.\n", "bounded.RingBuffer().head", &modules));
+    try std.testing.expect(!namesCode("- `bounded.Ring.` is gone.\n", "bounded.Ring()", &modules));
     // Another container's field, or the container where its field is meant, is no name of it.
     try std.testing.expect(!namesCode("- `bounded.Ring(T, N)` is gone.\n", "bounded.Ring().head", &modules));
     try std.testing.expect(!namesCode("- `bounded.RingBuffer(T).head` is gone.\n", "bounded.Ring().head", &modules));

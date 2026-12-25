@@ -59,6 +59,18 @@ pub const Trees = struct {
     }
 };
 
+/// The step that holds every machine's trees.
+pub const trees_step = "vm-trees";
+
+/// Declares `vm-trees` on `b` over `trees`, where there is one. A machine is given them only under
+/// `-Dci-vm`; this step holds them in every build, as the lint and `ci-check` read the programs
+/// that the build's steps hold. Called before those walks.
+pub fn holdTrees(b: *std.Build, trees: Trees) void {
+    if (trees.riscv64.len == 0 and trees.freebsd.len == 0) return;
+    const step = configure.claim(b, trees_step, "Build the trees each test machine is given (vm_trees), as -Dci-vm puts them on it");
+    for ([_][]const std.Build.LazyPath{ trees.riscv64, trees.freebsd }) |given| for (given) |tree| tree.addStepDependencies(step);
+}
+
 test "each machine is given its own trees and no other's: a FreeBSD tree goes to the FreeBSD machine alone" {
     // relic's git-lfs, held to 3.8.0: one built for riscv64 Linux, one for FreeBSD, which its LFS
     // tests on the FreeBSD machine had no way to be given.

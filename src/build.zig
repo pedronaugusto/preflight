@@ -79,7 +79,8 @@ pub const Config = struct {
     /// package's to make for its machine's target, from a lazy dependency on the release's own
     /// build for it, so a build that runs nothing on the machine fetches nothing. A machine is
     /// given its own trees and no other's; one this type does not name is no machine of
-    /// preflight's.
+    /// preflight's. The step `vm-trees` builds them all, so the lint and `ci-check` read a
+    /// program of the package's own in one, whether or not a machine runs.
     vm_trees: vm.Trees = .{},
     /// Test binaries that run whole, on shard 1/n of a sharded job, and not at all on the others:
     /// tests that answer each other or a step of the host's beside the run, which a split would
@@ -372,6 +373,7 @@ const Steps = struct {
     /// `package` is the package checked; `pkg` is the preflight whose sources and tools the gate runs.
     fn install(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config) void {
         const host = ciTarget(b);
+        vm.holdTrees(b, config.vm_trees);
         const gantry = (configure.lazy(pkg, "gantry", .{ .target = host, .optimize = .debug }) orelse return).module("gantry");
         // The structure program reads its configuration through preflight's own aegis, its
         // command line with ensign, and runs what the checks' context runs with conduit.

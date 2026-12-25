@@ -49,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - glint reads types from a test that another step than the tests' holds (`check`, a step of properties), where no test it reads has the same root file. One that differs from the test read in its modules, options or filters is named by the lint, as is each program and test built only for another target than x86_64 Linux: neither is typed, and nothing said so.
 - `ci-check` compiles a program whose module a test compiles too: the test's object held none of its `main`.
 - glint reads types from, and `ci-check` compiles, a program that only a module needs: one that writes the module's source, or whose path an options module holds. Zig puts it under the programs that import the module once `build` has returned, so `addCi` saw none of them.
+- The step `vm-trees` builds what `vm_trees` gives each test machine, so glint reads types from, and `ci-check` compiles, a program of the package's own in a tree. No step held one but under `-Dci-vm`, and nothing named it.
 - `ci-check`, and `check` with it, compiles in Debug every program of the package that any of its steps holds for this
   machine. One that only a step of its own runs (a generator, a tool) was compiled by nothing, so it could stop
   compiling and every gate pass.

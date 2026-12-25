@@ -58,6 +58,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A release's `site.json` and API docs are of the package it releases where its jobs run in another directory
+  (`generate --working-directory`). 0.24.2's own files described the sample package its jobs run in: `site.json` named
+  `preflight_sample` 0.0.0, and `coverage.json` held the sample's coverage. Such a release now carries no `coverage.json`.
 - What the API roots leave unnamed is listed once for the roots that reach the same files. Each root ran the same command,
   and on Windows one of two could run again in a build where nothing had changed.
 - Every build preflight starts takes the `-j` of the build it is started in: `zig build check -j3` or `bay dev lint -j3`

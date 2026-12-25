@@ -567,21 +567,21 @@ test "generate records the toolchain of the release a tag pins, reads it again o
     // The caller carries it to the toolchain job, each runner's hash, which a commit pin's lacks.
     var with_record = inputs;
     with_record.lock.toolchain = recorded;
-    const tagged = try workflow.render(a, with_record, pin, ".", false, "ci.yml", 0);
+    const tagged = try workflow.render(a, with_record, pin, .{ .gate = "." }, false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, tagged, try a.print("      held-toolchain: '{{\"tag\":\"v9.9.9\",\"hashes\":{{\"{s}\":\"{s}\"", .{ runners[0], recorded.hashes[0].hash })) != null);
     // Recorded for the pin: read again with no release to fetch from.
     _ = try heldtoolchain.sync(&c, recorded, pin.tag, runners, "/nonexistent/preflight-releases");
     // A record that is not the pinned release's is refused where the caller is generated from it.
-    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, .{ .commit = commit, .tag = "v9.9.10" }, ".", false, "ci.yml", 0));
-    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, inputs, pin, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, .{ .commit = commit, .tag = "v9.9.10" }, .{ .gate = "." }, false, "ci.yml", 0));
+    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, inputs, pin, .{ .gate = "." }, false, "ci.yml", 0));
     // A commit pin: the record goes, and the caller hands the toolchain job nothing to fetch, so it builds.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .dev_dependencies = .{ .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#" ++ commit ++ "\" } } }" });
     const by_commit = try workflow.pinned(c, "build.zig.zon");
     try std.testing.expectEqual(@as(?[]const u8, null), by_commit.tag);
     try std.testing.expectEqual(@as(?heldtoolchain.Record, null), try heldtoolchain.sync(&c, recorded, by_commit.tag, runners, "/nonexistent/preflight-releases"));
-    const built = try workflow.render(a, inputs, by_commit, ".", false, "ci.yml", 0);
+    const built = try workflow.render(a, inputs, by_commit, .{ .gate = "." }, false, "ci.yml", 0);
     try std.testing.expect(std.mem.find(u8, built, "      held-toolchain: ''\n") != null);
-    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, ".", false, "ci.yml", 0));
+    try std.testing.expectError(error.StaleHeldToolchain, workflow.render(a, with_record, by_commit, .{ .gate = "." }, false, "ci.yml", 0));
 }
 
 test "generate makes a damaged toolchain record again under a release's tag, and lets it go under a commit pin" {

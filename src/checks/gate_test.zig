@@ -53,7 +53,7 @@ const Package = struct {
         try p.write("ci/workflow.json", config);
         // The plan is made from the manifest's Zig too, as `workflow.inputs` reads it.
         const inputs: matrix.Inputs = .{ .config = try src.parseValue(a, config), .facts = .{ .policy = .adapt, .zig = "0.17.0", .fuzzed = false, .sdk_targets = &.{} } };
-        try p.write(".github/workflows/ci.yml", try workflow.render(a, inputs, .{ .commit = pin }, ".", false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
+        try p.write(".github/workflows/ci.yml", try workflow.render(a, inputs, .{ .commit = pin }, .{ .gate = "." }, false, if (developed == .bay) "ci/workflow.json: bay generate" else "ci/workflow.json: zig build generate", 0));
         try p.write(plan_file.path, try plan_file.render(a, inputs, "ci.yml"));
         var problem: []const u8 = "";
         try p.write(attributes.path, try attributes.render(a, &.{}, &problem));
@@ -279,7 +279,7 @@ test "a package is not given the caller of one inside it whose gate runs in a di
     if (nested.term != .exited or nested.term.exited != 0) std.debug.print("{s}\n", .{nested.stderr});
     try std.testing.expect(nested.term == .exited and nested.term.exited == 0);
     const theirs = try p.text(".github/workflows/ci.yml");
-    try std.testing.expect(std.mem.find(u8, theirs, "      working-directory: \"b/sample\"\n") != null);
+    try std.testing.expect(std.mem.find(u8, theirs, "      working-directory: \"b/sample\"\n      package-directory: \"b\"\n") != null);
     const top = try p.preflight(&.{"generate"});
     if (top.term != .exited or top.term.exited != 0) std.debug.print("{s}\n", .{top.stderr});
     try std.testing.expect(top.term == .exited and top.term.exited == 0);

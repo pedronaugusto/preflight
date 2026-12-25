@@ -1305,7 +1305,9 @@ only once every job it holds is let go so, whatever its name. It refuses travers
 and validates all inputs before writing. Repeated generation is byte identical. There is no
 package-local planner or Python dependency. This is an offline regeneration write, not a
 crash-atomic or durable publication API. `--working-directory <relative-directory>` makes
-a caller whose jobs run in another directory, `--config <file>` names its configuration and
+a caller whose jobs run in another directory (its release's `site.json` and API docs stay the
+package's own, and it carries no `coverage.json`, which would be the other directory's),
+`--config <file>` names its configuration and
 `--manifest <file>` the manifest whose pin it names; the caller's first line records them,
 so generating it again needs none of them. Preflight alone uses `--self` to call its own
 reusable workflows at `github.sha`. Its self-caller gates the sample, made once with:

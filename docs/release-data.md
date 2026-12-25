@@ -21,6 +21,9 @@ nightly leaves `coverage.json`. `bay release` attaches each `release-<file>` art
 release's proving runs as `<file>`. So a release whose proofs include a nightly carries all
 three, and one proved by its release run alone carries `site.json` and the docs.
 
+A package whose jobs run in another directory (`generate --working-directory`) has its own
+`site.json` and docs, and no `coverage.json`: the tests measured are the other directory's.
+
 The schema is `src/checks/release/data.zig`'s types; this page describes them for readers.
 
 The package's GitHub Pages site holds the same files at its root: the `site.json` its docs

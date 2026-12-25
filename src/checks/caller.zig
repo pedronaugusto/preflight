@@ -382,7 +382,7 @@ fn generateCaller(c: *src.Context, found: Caller, build: ?Build, path: []const u
 fn followed(c: *src.Context, given: matrix.Inputs, build: ?Build, gate: []const u8, found: Caller, own: bool, manifest: []const u8, label: []const u8, existing: ?[]const u8, drops: []const []const u8, releases: ?[]const u8, reported: bool) !Made {
     var inputs = given;
     if (releases) |from| inputs.lock = try current(c, given, build, gate, own, manifest, from);
-    const text = try workflow.generate(c.*, inputs, manifest, found.gate, own, label, existing, drops);
+    const text = try workflow.generate(c.*, inputs, manifest, .{ .gate = found.gate, .package = if (std.mem.eql(u8, found.gate, found.directory)) null else found.directory }, own, label, existing, drops);
     // What each tier asks of the account's runners: `generate`'s to say, not a check's.
     if (reported) for ([_]matrix.Tier{ .ci, .release, .nightly }) |tier| c.report("generate: {s}\n", .{try matrix.report(c.a, inputs.config, tier, try matrix.plan(c.a, inputs, tier))});
     // Each option value a tier's job cannot hold alone, and where it compiles.

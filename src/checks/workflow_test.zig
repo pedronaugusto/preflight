@@ -14,6 +14,7 @@ const matrix = @import("matrix.zig");
 const lock = @import("lock.zig");
 const family = @import("../family.zig");
 const heldgit = @import("heldgit.zig");
+const data = @import("release/data.zig");
 
 /// The repository's file at `path`.
 pub fn read(a: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -132,7 +133,7 @@ test "a release run offers its API docs' archive alone, which bay release attach
     // Only where the step wrote docs: a package that exports no module has none to offer, and
     // its release attaches no archive (retrofit 0.1.0's release run 50476958558).
     try contains(step, "        if: steps.api_docs.outcome == 'success' && steps.api_docs.outputs.docs == 'true'\n");
-    try contains(step, "          path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/preflight-pages/api-docs.tar.gz\n");
+    try contains(step, "          path: " ++ released_directory ++ "/.zig-cache/preflight-pages/api-docs.tar.gz\n");
     try contains(step, "          if-no-files-found: error\n");
 }
 
@@ -149,7 +150,7 @@ test "a release's data is offered file by file: site.json by the source checks, 
         // Docs or none: a package that exports no module still says what it is.
         .{ .name = "release-site.json", .@"if" = "steps.api_docs.outcome == 'success'\n", .missing = "error" },
         // Only the nightly's coverage leg measures, and only it writes the file.
-        .{ .name = "release-coverage.json", .@"if" = "always() && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'\n", .missing = "ignore" },
+        .{ .name = "release-coverage.json", .@"if" = "always() && inputs.package-directory == '' && inputs.tier == 'nightly' && matrix.advisory != true && steps.setup.outcome == 'success'\n", .missing = "ignore" },
     }) |offer| {
         const start = std.mem.find(u8, body, try std.mem.concat(arena.allocator(), u8, &.{ "          name: ", offer.name, "\n" })) orelse return error.MissingDataOffer;
         const from = std.mem.findLast(u8, body[0..start], "      - ") orelse return error.MissingDataOffer;
@@ -158,6 +159,37 @@ test "a release's data is offered file by file: site.json by the source checks, 
         try contains(step, try std.mem.concat(arena.allocator(), u8, &.{ "/.zig-cache/preflight-pages/", offer.name["release-".len..], "\n" }));
         try contains(step, try std.mem.concat(arena.allocator(), u8, &.{ "          if-no-files-found: ", offer.missing, "\n" }));
     }
+}
+
+/// The directory a hosted job makes a release's files in: the released package's.
+const released_directory = "${{ inputs.package-directory || matrix.directory || inputs.working-directory }}";
+
+test "the files of a release are made in the released package's directory: preflight's site.json is preflight's, by name and version, and no sample's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try job(try read(a, ".github/workflows/zig.yml"), "gate");
+    // The docs and site.json are made in the package's own directory and taken from it, its
+    // packages fetched first where the setup fetched another's.
+    const docs = std.mem.find(u8, body, "      - name: API docs\n") orelse return error.MissingDocsStep;
+    try contains(body[docs .. std.mem.findPos(u8, body, docs + 1, "      - ") orelse body.len], "        working-directory: " ++ released_directory ++ "\n");
+    try contains(body, "          path: " ++ released_directory ++ "/.zig-cache/preflight-pages/site.json\n");
+    const fetch = std.mem.find(u8, body, "      - name: Fetch the released package's dependencies\n        if: inputs.package-directory != '' && ") orelse return error.MissingFetch;
+    try std.testing.expect(fetch < docs);
+    // preflight 0.24.2's release said preflight_sample 0.0.0: its jobs run in the sample, and
+    // its caller names the package they are of.
+    const caller = try read(a, ".github/workflows/ci.yml");
+    const key = "      package-directory: \"";
+    const start = (std.mem.find(u8, caller, key) orelse return error.MissingPackageDirectory) + key.len;
+    const directory = caller[start..std.mem.findScalarPos(u8, caller, start, '"').?]; // safe: the caller's line ends its string
+    const manifest = try read(a, try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" }));
+    const config = try src.parseValue(a, try read(a, try std.Io.Dir.path.join(a, &.{ directory, "ci/preflight.json" })));
+    const made = try data.site(a, manifest, config, try read(a, try std.Io.Dir.path.join(a, &.{ directory, "CHANGELOG.md" })), &.{}, &.{}, .{ .server = "https://github.com", .repository = "pedronaugusto/preflight", .commit = "abc" });
+    const released = try read(a, "build.zig.zon");
+    try std.testing.expectEqualStrings("preflight", made.name);
+    try contains(released, try a.print("    .version = \"{s}\",\n", .{made.version}));
+    try std.testing.expect(made.description != null and made.category != null);
+    try std.testing.expectEqualStrings("MIT", made.license);
 }
 
 test "the pages job uploads a site only where it assembled one" {

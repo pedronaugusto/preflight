@@ -1210,6 +1210,13 @@ test "the namespace layout leaves out a file the build roots a module at: a dire
     try std.testing.expect(!command.succeeded(members));
     if (std.mem.find(u8, members.stderr, "src/kernels: namespace has 2 files; give it one adjacent kernels.zig entry") == null) std.debug.print("{s}", .{members.stderr});
     try std.testing.expect(std.mem.find(u8, members.stderr, "src/kernels: namespace has 2 files; give it one adjacent kernels.zig entry") != null);
+    // Under the directory's own name the root is its entry.
+    try tmp.dir.rename("src/kernels/x86_wide.zig", tmp.dir, "src/kernels/kernels.zig", io);
+    try edit(a, tmp.dir, "build.zig", "src/kernels/x86_wide.zig", "src/kernels/kernels.zig");
+    const entry = try lintFixture(a, tmp.dir);
+    if (std.mem.find(u8, entry.stderr, "namespace has") != null) std.debug.print("{s}", .{entry.stderr});
+    try std.testing.expect(std.mem.find(u8, entry.stderr, "namespace has") == null);
+    try std.testing.expect(command.succeeded(entry));
 }
 
 test "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" {

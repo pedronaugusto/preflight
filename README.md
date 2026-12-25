@@ -356,7 +356,8 @@ and Z013) leave it out; the rules on what it does or whether it builds hold it.
 growth fails once P003 is gated. The normal limit is `max_function_lines`, 120.
 
 A namespace containing two or more implementation files has one adjacent entry:
-`src/parser.zig` beside `src/parser/`. Case-insensitive matching accommodates
+`src/parser.zig` beside `src/parser/`, or, where the directory is a module of its own,
+the module's root in it, `src/parser/parser.zig`. Case-insensitive matching accommodates
 existing Zig type namespaces; tests and configured test support do not count.
 
 Every test block of the package's sources runs. Zig puts a file's tests in a binary only where

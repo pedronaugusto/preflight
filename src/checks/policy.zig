@@ -8,7 +8,8 @@ const assembly = @import("glint/assembly.zig");
 /// configured modules) is no namespace's member: it is reached by its module's name, never
 /// through an entry file, so a directory of such roots (spectra's kernels, one module each for
 /// the CPU features its instructions need) needs no entry, and roots sharing a name's prefix
-/// belong in no directory of that name.
+/// belong in no directory of that name. A root that has its directory's name is that directory's
+/// entry: the files beside it are the module's (`src/markdown/markdown.zig`).
 pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, lint: *const Policy, modules: []const src.BuildModule) !void {
     var roots: std.StringHashMapUnmanaged(void) = .empty;
     for (modules) |module| {
@@ -19,6 +20,13 @@ pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, l
     for (sources) |s| {
         if (lint.kind(s.path) != .production or roots.contains(try assembly.normalize(c.a, s.path))) continue;
         try grouped.append(c.a, s);
+    }
+    var entered: std.StringHashMapUnmanaged(void) = .empty;
+    var each = roots.keyIterator();
+    while (each.next()) |root| {
+        const directory = std.Io.Dir.path.dirname(root.*) orelse continue;
+        const stem = std.Io.Dir.path.stem(root.*);
+        if (std.ascii.eqlIgnoreCase(stem, std.Io.Dir.path.basename(directory))) try entered.put(c.a, directory, {});
     }
     var directories: std.StringHashMap(std.ArrayList([]const u8)) = .init(c.a);
     for (grouped.items) |s| {
@@ -31,7 +39,7 @@ pub fn layout(c: *src.Context, sources: []const src.Source, config: src.Value, l
     while (iterator.next()) |entry| {
         const directory = entry.key_ptr.*;
         const members = entry.value_ptr.items;
-        if (members.len < 2 or rootDirectory(directory, lint)) continue;
+        if (members.len < 2 or rootDirectory(directory, lint) or entered.contains(try assembly.normalize(c.a, directory))) continue;
         const exception = src.get(src.get(config, "layout_exceptions"), directory);
         if (try layoutException(members, exception)) continue;
         const parent = std.Io.Dir.path.dirname(directory) orelse ".";

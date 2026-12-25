@@ -510,7 +510,11 @@ fn modulesSince(c: *src.Context, tag: []const u8, configured: []const surface.Mo
     // A tag whose `build.zig` names a module through other than a literal (strand-schema's
     // v0.1.0, through a helper) can never be read, and each release after it is compared with
     // it: failing here would refuse every one. Its callers say so (`unread_baseline`).
-    const then = try surface.declaredModules(c.a, text) orelse return error.BaselineUnreadable;
+    const then = try c.a.dupe(surface.Module, try surface.declaredModules(c.a, text) orelse return error.BaselineUnreadable);
+    // A module is the one of its name, wherever its root was.
+    for (then) |*module| for (now) |said| {
+        if (std.mem.eql(u8, said.name, module.name) and !std.mem.eql(u8, said.root, module.root)) module.built = said.root;
+    };
     return .{ .then = then, .now = now };
 }
 

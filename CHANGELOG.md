@@ -58,6 +58,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The namespace layout takes a module's root of its directory's name for the entry of the files beside it
+  (`src/markdown/markdown.zig`, a module, with `src/markdown/reader.zig`). It asked for a second entry, `src/markdown.zig`.
+- The changelog check compares a module whose root file moved with what it was. What the module imports by name was not
+  found at its old path, so every declaration that names an imported type was reported changed.
 - A breaking entry names a declaration of a module such as `pkg.http` from that module or from `pkg`, `Server.run` or
   `http.Server.run`. It was read below whichever of the two the build added first, so a build that added its modules in
   another order asked for the other name.

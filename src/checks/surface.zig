@@ -31,7 +31,13 @@ const assembly = @import("glint/assembly.zig");
 const Ast = std.zig.Ast;
 
 /// A module the package exports: its name and root file, relative to the package's root.
-pub const Module = struct { name: []const u8, root: []const u8 };
+pub const Module = struct {
+    name: []const u8,
+    root: []const u8,
+    /// Where the configured build has this module's root, when that is another file: a release read
+    /// from its own files has the module rooted where it was, and its imports bound as they are now.
+    built: ?[]const u8 = null,
+};
 
 /// Files read for one surface at most, and how deep an alias is followed.
 const max_files = 4096;
@@ -692,18 +698,20 @@ fn Cached(comptime Reader: type) type {
     };
 }
 
-/// The modules of `build` a surface can reach: those rooted where an exported module is, and
-/// every module they import, transitively. The others (tests, benchmarks, tools) bind nothing
+/// The modules of `build` a surface can reach: those rooted where an exported module is (each at
+/// `Module.root`, wherever the build has it now), and every module they import, transitively. The others (tests, benchmarks, tools) bind nothing
 /// the surface reads; each keeps its place, without its root, so that no file of theirs is read.
 fn reached(a: std.mem.Allocator, build: assembly.Build, modules: []const Module) !assembly.Build {
     const kept = try a.alloc(bool, build.modules.len);
     @memset(kept, false);
+    const out = try a.dupe(@TypeOf(build.modules[0]), build.modules);
     var pending: std.ArrayList(usize) = .empty;
     for (build.modules, 0..) |module, which| {
         const root = module.root orelse continue;
         const path = try assembly.normalize(a, root);
-        for (modules) |exported| if (std.mem.eql(u8, path, try normalize(a, "", exported.root))) {
+        for (modules) |exported| if (std.mem.eql(u8, path, try normalize(a, "", exported.built orelse exported.root))) {
             kept[which] = true;
+            if (exported.built != null) out[which].root = exported.root;
             try pending.append(a, which);
             break;
         };
@@ -713,7 +721,6 @@ fn reached(a: std.mem.Allocator, build: assembly.Build, modules: []const Module)
         kept[binding.module] = true;
         try pending.append(a, binding.module);
     };
-    const out = try a.dupe(@TypeOf(build.modules[0]), build.modules);
     for (out, kept) |*module, keep| if (!keep) {
         module.root = null;
         module.imports = &.{};
@@ -1649,6 +1656,19 @@ test "a re-export of a module of the package's own lists what it declares; anoth
     try std.testing.expectEqual(direct.len, exported.len - dep_lines);
     // The other package's struct is not listed member by member.
     for (exported) |line| try std.testing.expect(!std.mem.startsWith(u8, line, "pkg.Dep.x"));
+}
+
+test "a module read where a release had its root binds what the build binds in it where its root is now" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = "const core = @import(\"pkg_core\");\npub const archive = core.archive;\n";
+    const now = try surfaceIn(a, &(.{.{ "src/root.zig", root }} ++ core_files), facade_build);
+    const before: Files = .{ .entries = &(.{.{ "src/pkg/root.zig", root }} ++ core_files) };
+    const moved: Module = .{ .name = "pkg", .root = "src/pkg/root.zig", .built = "src/root.zig" };
+    const then = try list(a, std.testing.allocator, std.testing.io, &.{moved}, before, Known{ .build = facade_build });
+    try std.testing.expectEqual(now.len, then.len);
+    for (now, then) |one, other| try std.testing.expectEqualStrings(one, other);
 }
 
 test "a module a build step makes is no file: none is looked for, and a re-export of it stays a line" {

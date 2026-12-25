@@ -132,7 +132,18 @@ fn say(io: std.Io, comptime format: []const u8, args: anytype) !void {
     try writer.interface.flush();
 }
 
-fn fail(comptime format: []const u8, args: anytype) noreturn {
-    std.debug.print(format, args);
+/// Written to stderr.
+pub fn note(comptime format: []const u8, args: anytype) void {
+    var buffer: [256]u8 = undefined;
+    const stderr = std.debug.lockStderr(&buffer);
+    defer std.debug.unlockStderr();
+    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
+    stderr.file_writer.interface.print(format, args) catch return;
+    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
+    stderr.file_writer.interface.flush() catch return;
+}
+
+pub fn fail(comptime format: []const u8, args: anytype) noreturn {
+    note(format, args);
     std.process.exit(1);
 }

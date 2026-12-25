@@ -55,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
             const wait = waits.next(last) orelse break;
             // No try is left the time to be made once its wait is over.
             if (std.Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) break;
-            std.debug.print("packages-fetch: {s}\npackages-fetch: try {d} in {f}\n", .{ said, waits.failed() + 1, wait });
+            note("packages-fetch: {s}\npackages-fetch: try {d} in {f}\n", .{ said, waits.failed() + 1, wait });
             try std.Io.sleep(io, wait, .awake);
         }
         failure = .other;
@@ -87,7 +87,7 @@ fn compileMaker(a: std.mem.Allocator, io: std.Io, zig: []const u8, env: *const s
     const blank = ".zig-cache/packages-fetch-maker";
     cwd.deleteTree(io, blank) catch |err| fail("packages-fetch: {s} could not be cleared: {t}\n", .{ blank, err });
     cwd.createDirPath(io, blank) catch |err| fail("packages-fetch: {s} could not be made: {t}\n", .{ blank, err });
-    defer cwd.deleteTree(io, blank) catch |err| std.debug.print("packages-fetch: {s} left behind ({t})\n", .{ blank, err });
+    defer cwd.deleteTree(io, blank) catch |err| note("packages-fetch: {s} left behind ({t})\n", .{ blank, err });
     cwd.writeFile(io, .{ .sub_path = blank ++ "/build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" }) catch |err| fail("packages-fetch: {s}/build.zig could not be written: {t}\n", .{ blank, err });
     const ran = input.run(a, io, &.{ zig, "build", "--build-file", blank ++ "/build.zig", "--cache-dir", blank ++ "/.zig-cache", "--list-steps" }, .inherit, env, .configure, .none) catch |err| fail("packages-fetch: {s} could not be run to compile Zig's Maker: {t}\n", .{ zig, err });
     if (ran.term != .exited or ran.term.exited != 0) fail("packages-fetch: Zig's Maker could not be compiled, from a build that asks for nothing: {s}\n", .{std.mem.trim(u8, ran.stderr, " \t\r\n")});
@@ -118,7 +118,18 @@ fn parse(a: std.mem.Allocator, args: []const [:0]const u8) !Given {
     return error.MissingBuild;
 }
 
+/// Written to stderr.
+fn note(comptime format: []const u8, args: anytype) void {
+    var buffer: [256]u8 = undefined;
+    const stderr = std.debug.lockStderr(&buffer);
+    defer std.debug.unlockStderr();
+    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
+    stderr.file_writer.interface.print(format, args) catch return;
+    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
+    stderr.file_writer.interface.flush() catch return;
+}
+
 fn fail(comptime format: []const u8, args: anytype) noreturn {
-    std.debug.print(format, args);
+    note(format, args);
     std.process.exit(1);
 }

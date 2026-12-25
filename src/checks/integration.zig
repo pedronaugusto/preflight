@@ -48,7 +48,7 @@ fn fixture(a: std.mem.Allocator, dir: std.Io.Dir) !void {
 /// Writes `lines` at the end of the fixture's `build`, after its `addCi`: what reads or joins the
 /// steps preflight made. A program of the package belongs before that call.
 fn afterGate(a: std.mem.Allocator, dir: std.Io.Dir, lines: []const u8) !void {
-    const build = try dir.readFileAlloc(std.testing.io, "build.zig", a, .limited(1 << 20));
+    const build = try seam.packageFile(std.testing.io, dir, "build.zig", a);
     const call = std.mem.find(u8, build, "preflight.addCi(") orelse return error.TestExpectedGate;
     const end = (std.mem.findPos(u8, build, call, "\n}\n") orelse return error.TestExpectedGate) + 1;
     try dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{ build[0..end], lines, build[end..] }) });

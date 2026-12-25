@@ -13,6 +13,8 @@
 //! alone: run with `zig run` before any of preflight's programs exists.
 const std = @import("std");
 const carry = @import("carry.zig");
+const note = carry.note;
+const fail = carry.fail;
 
 const usage = "published-fetch: usage: <name> <commit> <into> [--api BASE] [--keep] [--limit SECONDS]";
 const repository = "pedronaugusto/preflight";
@@ -51,7 +53,7 @@ pub fn main(init: std.process.Init) !void {
     const token = init.environ_map.get("GH_TOKEN") orelse fail("published-fetch: GH_TOKEN names no token\n", .{});
     const otherwise = if (keep) "; the jobs compile their own" else "; building it";
     const found = take(io, a, .{ .base = api, .token = token, .limit = limit }, name, commit, into, otherwise) catch |err| blk: {
-        std.debug.print("published-fetch: {s} could not be taken ({t}){s}\n", .{ name, err, otherwise });
+        note("published-fetch: {s} could not be taken ({t}){s}\n", .{ name, err, otherwise });
         break :blk false;
     };
     if (!found and !keep) std.Io.Dir.cwd().deleteTree(io, into) catch |err| fail("published-fetch: {s} could not be cleared: {t}\n", .{ into, err });
@@ -94,7 +96,7 @@ fn take(io: std.Io, a: std.mem.Allocator, api: Api, name: []const u8, commit: []
     const id = for (listing.artifacts) |artifact| {
         if (!artifact.expired and artifact.own(commit)) break artifact.id;
     } else {
-        std.debug.print("published-fetch: no published {s}{s}\n", .{ name, otherwise });
+        note("published-fetch: no published {s}{s}\n", .{ name, otherwise });
         return false;
     };
     const zip = try get(&client, a, try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id }), authorization, api.limit);
@@ -102,19 +104,19 @@ fn take(io: std.Io, a: std.mem.Allocator, api: Api, name: []const u8, commit: []
     // Beside `into`, on its file system: what is in it moves there, and the rest goes.
     const partial = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(into) orelse ".", try a.print("{s}.partial", .{std.Io.Dir.path.basename(into)}) });
     try cwd.deleteTree(io, partial);
-    defer cwd.deleteTree(io, partial) catch |err| std.debug.print("published-fetch: {s} could not be cleared: {t}\n", .{ partial, err });
+    defer cwd.deleteTree(io, partial) catch |err| note("published-fetch: {s} could not be cleared: {t}\n", .{ partial, err });
     const downloaded = try std.Io.Dir.path.join(a, &.{ partial, "artifact" });
     try extract(io, downloaded, zip);
     const whole = try std.Io.Dir.path.join(a, &.{ partial, "whole" });
     switch (try carry.unpack(io, a, cwd, try std.Io.Dir.path.join(a, &.{ downloaded, archive }), whole)) {
         .written => {},
         .refused => |entry| {
-            std.debug.print("published-fetch: {s}'s {s} holds `{s}`, which is no plain file under {s}: refused{s}\n", .{ name, archive, entry, into, otherwise });
+            note("published-fetch: {s}'s {s} holds `{s}`, which is no plain file under {s}: refused{s}\n", .{ name, archive, entry, into, otherwise });
             return false;
         },
     }
     try join(io, a, whole, into);
-    std.debug.print("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
+    note("published-fetch: took preflight's {s} (artifact {d})\n", .{ name, id });
     return true;
 }
 
@@ -172,7 +174,7 @@ fn join(io: std.Io, a: std.mem.Allocator, whole: []const u8, into: []const u8) !
     }
     std.mem.sort(Move, moves.items, {}, Move.before);
     var made: usize = 0;
-    errdefer for (moves.items[0..made]) |move| cwd.deleteTree(io, move.to) catch |err| std.debug.print("published-fetch: {s} could not be taken back: {t}\n", .{ move.to, err });
+    errdefer for (moves.items[0..made]) |move| cwd.deleteTree(io, move.to) catch |err| note("published-fetch: {s} could not be taken back: {t}\n", .{ move.to, err });
     for (moves.items) |move| {
         try std.Io.Dir.rename(cwd, move.from, cwd, move.to, io);
         made += 1;
@@ -256,9 +258,4 @@ fn append(io: std.Io, path: []const u8, text: []const u8) !void {
     writer.pos = (try file.stat(io)).size;
     try writer.interface.writeAll(text);
     try writer.interface.flush();
-}
-
-fn fail(comptime format: []const u8, args: anytype) noreturn {
-    std.debug.print(format, args);
-    std.process.exit(1);
 }

@@ -7,6 +7,7 @@
 //! instrumentation wrote into the package's lines and arms, per file (`checks/coverage.zig`).
 //! The instrumentation is the source's, so the job runs on any host and backend.
 const std = @import("std");
+const compiled = @import("compiled.zig");
 const configure = @import("configure.zig");
 const hardened = @import("hardened.zig");
 const record = @import("record.zig");
@@ -123,15 +124,15 @@ fn walk(b: *std.Build, package: *std.Build, step: *std.Build.Step, seen: *std.Au
     for (step.dependencies.items) |dependency| walk(b, package, dependency, seen, found);
 }
 
-/// A module's root as a path under the package, where it is one of the package's files: the
-/// package's own, or this build's where it is the package's. Null for any other: a dependency's,
-/// a generated one.
+/// A module's root as a path under the package, spelled with `/`, where it is one of the package's
+/// files (`compiled.ownedBy`). Null for any other: a dependency's, a generated one.
 pub fn packageRoot(b: *std.Build, package: *std.Build, module: *std.Build.Module) ?[]const u8 {
     const root = module.root_source_file orelse return null;
+    if (!compiled.ownedBy(package, root)) return null;
     const sub_path = switch (root) {
-        .src_path => |path| if (path.owner == package or (path.owner == b and b == package)) path.sub_path else return null,
-        .dependency => |path| if (path.dependency.builder == package) path.sub_path else return null,
-        else => return null,
+        .src_path => |path| path.sub_path,
+        .dependency => |path| path.sub_path,
+        else => unreachable, // `ownedBy` holds no other
     };
     if (!std.mem.endsWith(u8, sub_path, ".zig")) return null;
     const name = b.allocator.dupe(u8, sub_path) catch @panic("OOM");

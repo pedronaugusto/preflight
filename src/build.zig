@@ -882,15 +882,8 @@ fn passOptions(b: *std.Build, run: *std.Build.Step.Run, which: enum { all, own }
 fn exported(b: *std.Build, package: *std.Build, run: *std.Build.Step.Run) void {
     run.addArgs(&.{ "--module", "build.zig=build.zig" });
     for (package.modules.keys(), package.modules.values()) |name, module| {
-        const root = module.root_source_file orelse continue;
-        switch (root) {
-            .src_path => |path| if (path.owner == package) {
-                const file = b.allocator.dupe(u8, path.sub_path) catch @panic("OOM");
-                if (std.Io.Dir.path.sep == '\\') std.mem.replaceScalar(u8, file, '\\', '/');
-                run.addArgs(&.{ "--module", b.fmt("{s}={s}", .{ name, file }) });
-            },
-            else => {},
-        }
+        const root = coverage.packageRoot(b, package, module) orelse continue;
+        run.addArgs(&.{ "--module", b.fmt("{s}={s}", .{ name, root }) });
     }
 }
 

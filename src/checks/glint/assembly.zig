@@ -479,12 +479,16 @@ const Loader = struct {
         const found = try self.map.bound(self.c.a, from, name, in);
         if (in == .build or found != .paths) return found;
         const package = toolPackage(from) orelse return found;
-        const paths = try self.c.a.dupe([]const u8, found.paths);
-        for (paths) |*path| {
-            const other = toolPackage(path.*) orelse continue;
-            if (!std.mem.eql(u8, other, package)) path.* = try externalPath(self.c.a, name);
+        // Several packages one name leads to, a file each, are one external name.
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (found.paths) |path| {
+            const other = toolPackage(path);
+            const lead_to = if (other == null or std.mem.eql(u8, other.?, package)) path else try externalPath(self.c.a, name);
+            for (paths.items) |earlier| {
+                if (std.mem.eql(u8, earlier, lead_to)) break;
+            } else try paths.append(self.c.a, lead_to);
         }
-        return .{ .paths = paths };
+        return .{ .paths = paths.items };
     }
 };
 
@@ -968,9 +972,11 @@ test "what a tool's package is built on is external, so a package it shares with
         try write(tmp.dir, copies ++ "/gantry-0.5.3/src/gantry.zig", "const aegis = @import(\"aegis\");\nconst names = @import(\"names\");\npub const Layer = struct { name: names.Name };\n");
         try write(tmp.dir, copies ++ "/gantry-0.5.3/src/names.zig", "pub const Name = []const u8;\n");
         try write(tmp.dir, copies ++ "/aegis-0.5.1/src/root.zig", rules);
+        try write(tmp.dir, copies ++ "/bay-0.4.3/src/aegis.zig", "pub const Name = []const u8;\n");
         const tool = if (whole) try join(a, try tmp.dir.realPathFileAlloc(std.testing.io, ".", a), copies) else copies;
         const layer_rules = try a.print("{s}/gantry-0.5.3/src/gantry.zig", .{tool});
         const names = try a.print("{s}/gantry-0.5.3/src/names.zig", .{tool});
+        // The last two: a second module compiles gantry's file and binds `aegis` to another package's.
         const modules = [_]src.BuildModule{
             .{ .root = "src/root.zig", .imports = &.{.{ .name = "aegis", .module = 1 }} },
             .{ .root = "zig-pkg/aegis-0.6.0/src/root.zig", .imports = &.{} },
@@ -978,6 +984,8 @@ test "what a tool's package is built on is external, so a package it shares with
             .{ .root = layer_rules, .imports = &.{ .{ .name = "aegis", .module = 4 }, .{ .name = "names", .module = 5 } } },
             .{ .root = try a.print("{s}/aegis-0.5.1/src/root.zig", .{tool}), .imports = &.{} },
             .{ .root = names, .imports = &.{} },
+            .{ .root = gantry, .imports = &.{ .{ .name = "aegis", .module = 7 }, .{ .name = "names", .module = 5 } } },
+            .{ .root = try a.print("{s}/bay-0.4.3/src/aegis.zig", .{tool}), .imports = &.{} },
         };
         var c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };
         const config: []const u8 = "{\"paths\":[\"src\"],\"test_support\":[]}";

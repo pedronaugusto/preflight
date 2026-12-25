@@ -431,8 +431,8 @@ A rule at `gate` fails the run on what it finds; one at `report` prints and neve
 the shipped bans, which the release tier fails on. glint leaves no site undecided: a site is a finding, a
 report or nothing, and a run error (a file it cannot parse, an import no mapping names, a
 budget run out, a configuration naming nothing) stops the run. The lint maps the modules of
-the build for every target `ci/workflow.json` names, so a module only one target adds is read
-on every run.
+the build for every target `ci/workflow.json` names and every system the package runs on, so a
+module only one of them adds is read on every run.
 
 **The shipped bans** (P007-P009, and every rule a package declares) hold what
 `build.zig.zon`'s `.paths` ships, `build.zig` among it, and no setting narrows them; tests and

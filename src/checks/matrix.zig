@@ -161,6 +161,23 @@ pub fn supportedSystems(a: std.mem.Allocator, config: src.Value) ![]const System
     return each.items;
 }
 
+/// The systems the package runs on whose builds the lint still has to configure: not the one of
+/// `os` and `arch`, whose own build it reads, and none whose CPU and system one of `triples`,
+/// target triples, names already.
+pub fn unmapped(a: std.mem.Allocator, config: src.Value, triples: []const []const u8, os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) ![]const System {
+    const here = try a.print("{t}-{t}", .{ arch, os });
+    var left: std.ArrayList(System) = .empty;
+    for (try supportedSystems(a, config)) |system| {
+        if (std.mem.eql(u8, system.name, here)) continue;
+        const known = for (triples) |triple| {
+            const rest = std.mem.cutPrefix(u8, triple, system.name) orelse continue;
+            if (rest.len == 0 or rest[0] == '-' or rest[0] == '.') break true;
+        } else false;
+        if (!known) try left.append(a, system);
+    }
+    return left.items;
+}
+
 /// The systems the package runs on, by name, in `systems`' order.
 pub fn supported(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
@@ -6718,6 +6735,25 @@ test "a package on no x86_64 Linux runs its landing's suite on the systems it na
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"aarch64-linux\",\"riscv64-linux\"]}"), .ci));
     try std.testing.expect(std.mem.find(u8, problem, "a landing runs the package's suite") != null);
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"systems\":[\"aarch64-macos\"],\"nightly_suites\":[\"macos\"]}"), .ci));
+}
+
+test "the lint configures the build of each system the package runs on that no target names, but this machine's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { config: []const u8, configured: []const []const u8, left: []const u8 }{
+        // No target at all: a module only the Windows build adds is still read, on a Mac.
+        .{ .config = "{\"systems\":[\"x86_64-linux\",\"aarch64-macos\",\"x86_64-windows\"]}", .configured = &.{}, .left = "x86_64-linux x86_64-windows" },
+        .{ .config = "{\"systems\":[\"x86_64-linux\",\"aarch64-macos\",\"x86_64-windows\"]}", .configured = &.{"x86_64-windows-gnu"}, .left = "x86_64-linux" },
+        // A version in the triple is the same system; another CPU's target is not.
+        .{ .config = "{\"systems\":[\"x86_64-linux\",\"x86_64-windows\"]}", .configured = &.{ "x86_64-linux.5.10-gnu", "aarch64-windows-gnu" }, .left = "x86_64-windows" },
+        .{ .config = "{}", .configured = &.{ "x86_64-linux-gnu", "aarch64-linux-gnu", "x86_64-windows-gnu", "aarch64-windows-gnu" }, .left = "riscv64-linux x86_64-freebsd" },
+    }) |case| {
+        const left = try unmapped(a, try parseJson(a, case.config), case.configured, .macos, .aarch64);
+        const names = try a.alloc([]const u8, left.len);
+        for (names, left) |*name, system| name.* = system.name;
+        try std.testing.expectEqualStrings(case.left, try std.mem.join(a, " ", names));
+    }
 }
 
 test "systems is a list of the systems preflight proves, each once" {

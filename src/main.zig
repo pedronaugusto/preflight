@@ -561,13 +561,15 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     if (args.half != .types) for (roots.unrun) |unrun| c.fail("{s}: its tests are compiled ({s}) and never run: no run under {s} runs a test binary of it; run it with the tests, or drop it", .{ unrun.root, try std.mem.join(a, ", ", unrun.artifacts), try std.mem.join(a, ", ", steps) });
     timer.end(c.*, log);
     c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
-    // The modules of the build for each target the CI runs, beside this machine's: a module only
-    // one target's build adds is linted on every run, and an import of it names a module.
+    // The modules of the build for each target the CI builds and each system it runs the suites
+    // on, beside this machine's: a module only one of them adds is linted on every run, and an
+    // import of it names a module.
     var per_target: std.ArrayList([]const src.BuildModule) = .empty;
     // Zig's library, where std is: `--zig-std` names its `std`.
     const zig_lib = if (args.zig_std) |dir| std.Io.Dir.path.dirname(dir) else null;
     try per_target.append(a, try facts.buildModules(a, snapshot, zig_lib));
     timer = .begin(c.*, "each target's configured build");
+    var configured_targets: std.ArrayList([]const u8) = .empty;
     for (try src.items(src.get(try c.options("ci/workflow.json"), "targets"))) |target| {
         const name = checks.matrix.targetName(target) catch |err| {
             c.fail("lint: a target in ci/workflow.json names no target ({t}), so its build's modules are not mapped", .{err});
@@ -585,7 +587,21 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
             continue;
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
+        try configured_targets.append(a, name);
     }
+    // A build with no target option is this machine's alone.
+    if (declares(snapshot, "-Dtarget")) for (try checks.matrix.unmapped(a, workflow.config, configured_targets.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
+        const options = try replaced(a, args.build_option, try checks.matrix.crossOptions(a, workflow.config, .{ .string = system.name }));
+        // Its suites configure it on a machine of its own, which may hold what this one does not.
+        const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                c.progress("lint: the build for {s} could not be configured on this host ({t}), so its modules are not read\n", .{ system.name, err });
+                continue;
+            },
+        };
+        try per_target.append(a, try facts.buildModules(a, built, zig_lib));
+    };
     timer.end(c.*, log);
     const configured = try facts.unionModules(a, per_target.items);
     const build_modules = if (args.build_scripts) |path| try facts.withBuildScripts(a, configured, try checks.input.document(c.io, std.Io.Dir.cwd(), path, a, .list)) else configured;

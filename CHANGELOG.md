@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-25
+
 ### Changed
 
 - A breaking entry that names a container that is gone covers what the container held. Each of its fields and functions had

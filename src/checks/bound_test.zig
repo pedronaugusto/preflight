@@ -214,6 +214,7 @@ test "every build a command of preflight's starts is held to the jobs it is give
     var environ = try jobsPackage(a, tmp.dir,
         \\const std = @import("std");
         \\pub fn build(b: *std.Build) void {
+        \\    _ = b.option(bool, "ci-lint", "every gate's own");
         \\    _ = b.option(bool, "feature", "an option whose values are compiled");
         \\    for ([_][]const u8{ "ci-test", "ci-check", "check-run" }) |name| _ = b.step(name, name);
         \\}
@@ -236,7 +237,7 @@ test "every build a command of preflight's starts is held to the jobs it is give
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
     const Case = struct { args: []const []const u8, step: ?[]const u8 = null, asked: []const []const u8 };
     // Each command, and what tells apart the builds it starts. Those a stand-in's silence then
-    // fails (the campaign finds no run, the options no measure) are held all the same.
+    // fails (the campaign finds no run) are held all the same.
     for ([_]Case{
         .{ .args = &.{"targets"}, .asked = &.{"build ci-check "} },
         .{ .args = &.{"options"}, .asked = &.{ "--listen=-", "build ci-check " } },

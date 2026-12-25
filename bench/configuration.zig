@@ -21,7 +21,7 @@ const Context = struct {
     }
     fn bounded(c: *Context, units: u64) WorkloadError!void {
         for (0..units) |_| {
-            const graph = try configuration.load(c.scratch.allocator(), c.bytes);
+            const graph = try configuration.load(c.scratch.allocator(), c.bytes, .{});
             std.mem.doNotOptimizeAway(graph);
             c.steps = graph.steps.len;
             _ = c.scratch.reset(.retain_capacity);

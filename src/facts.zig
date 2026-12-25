@@ -211,7 +211,7 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         // A poisoned configuration is deleted at clean exit. Read it while
         // the server is alive; never race a path notification against exit.
         const bytes = try seam.document(c.io, c.directory(), config_path, c.a, .whole);
-        const config = try configured_build.load(c.a, bytes, .{});
+        const config = try loaded(c, bytes);
         var buffer: [16]u8 = undefined;
         var writer = stdin.borrow().writerStreaming(c.io, &buffer);
         try writer.interface.writeStruct(std.zig.Client.Message.Header{ .tag = .exit, .bytes_len = 0 }, .little);
@@ -227,6 +227,15 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         if (multi.reader(0).bufferedLen() != 0) return error.UnexpectedBuildProtocolMessage;
         return .{ .config = config, .path = config_path, .bytes = bytes };
     }
+}
+/// The configuration a build wrote. One refused for what reading it takes is reported with what
+/// filled it, which the error does not say.
+fn loaded(c: src.Context, bytes: []const u8) !C {
+    var said: configured_build.LoadDiagnostics = .{};
+    return configured_build.load(c.a, bytes, .{ .diagnostics = &said }) catch |err| {
+        if (err == error.ConfigurationBudget) c.report("preflight: the build's configuration takes {f}\n", .{said});
+        return err;
+    };
 }
 /// Reads until `count` bytes of the protocol are there. A build that ends
 /// before it has said what it configured has failed, and what it wrote to
@@ -741,8 +750,8 @@ test "build protocol chunked transport cancellation child status and output faul
     var writer = Io.Writer.failing;
     const fixture = @import("facts_test.zig");
     const seed = try fixture.seed(a);
-    const loaded = try configured_build.load(a, seed, .{});
-    try std.testing.expectError(error.WriteFailed, write(a, .{ .config = loaded, .path = "path" }, &writer));
+    const config = try configured_build.load(a, seed, .{});
+    try std.testing.expectError(error.WriteFailed, write(a, .{ .config = config, .path = "path" }, &writer));
 }
 
 test "a build.zig that does not compile is named by its errors, which a build under --listen sends and does not write" {
@@ -762,6 +771,29 @@ test "a build.zig that does not compile is named by its errors, which a build un
         std.debug.print("expected the report to say {s}:\n{s}\n", .{ said, held.written() });
         return error.TestUnexpectedResult;
     };
+}
+
+test "a configuration that repeats itself is refused with what filled it" {
+    // The stand-in build is a shell script.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "configuration";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = try @import("facts_test.zig").overlaid(a, 100) });
+    var frames: Io.Writer.Allocating = .init(a);
+    try frames.writer.writeStruct(std.zig.Server.Message.Header{ .tag = .bsp_handshake, .bytes_len = @sizeOf(std.zig.Server.Message.Handshake) }, .little);
+    try frames.writer.writeStruct(std.zig.Server.Message.Handshake{ .version = std.zig.Server.build_system_version, .flags = .{ .file_system_watch_supported = false } }, .little);
+    try frames.writer.writeStruct(std.zig.Server.Message.Header{ .tag = .bsp_configuration, .bytes_len = path.len }, .little);
+    try frames.writer.writeAll(path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "frames", .data = frames.written() });
+    var held: Io.Writer.Allocating = .init(a);
+    const c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir), .held = &held };
+    try std.testing.expectError(error.ConfigurationBudget, capture(c, &.{ "sh", "-c", "cat frames; cat" }));
+    // It holds a word for each list and two for the description they share: 8 are read for each.
+    try std.testing.expectStringStartsWith(held.written(), "preflight: the build's configuration takes more than 816 words to read (it holds 102, in 100 steps); most: top_level ");
 }
 
 test "the configured build is waited for by what it writes, not by time: a configure past any clock still reads" {

@@ -1,7 +1,6 @@
 const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const jobs_given = @import("../jobs.zig");
 
 pub fn snippet(c: src.Context, generator: src.Value) ![]const u8 {
     const source = try src.string(src.get(generator, "source"), "");
@@ -62,7 +61,7 @@ fn dedent(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 pub fn generate(c: src.Context, generator: src.Value) ![]const u8 {
     const command = src.get(generator, "command");
     if (command == .null_value) return snippet(c, generator);
-    const argv = try jobs_given.held(c.a, try zigCommand(c.a, c.buildCommand(), command), c.jobs);
+    const argv = try c.buildOf(try zigWords(c.a, command));
     const result = try seam.runReport(c.a, c.io, .{ .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
     if (result.term != .exited or result.term.exited != 0) {
         c.report("docs: generator failed: {s}\n", .{result.stderr});
@@ -73,15 +72,14 @@ pub fn generate(c: src.Context, generator: src.Value) ![]const u8 {
     return c.a.print("{s}\n", .{std.mem.trimEnd(u8, normalized, "\n")});
 }
 
-/// A configured `zig build ...` command, run as the package builds: `build` is
-/// `zig build` with the Zig running the checks, or `bay` under bay.
-pub fn zigCommand(a: std.mem.Allocator, build: []const []const u8, command: src.Value) ![]const []const u8 {
+/// What a configured `zig build ...` command gives the build, which is run as the package builds
+/// (`Context.buildOf`): `zig build` with the Zig running the checks, or `bay dev` under bay.
+fn zigWords(a: std.mem.Allocator, command: src.Value) ![]const []const u8 {
     const values = try src.items(command);
     if (values.len < 2 or !std.mem.eql(u8, try src.string(values[0], ""), "zig") or !std.mem.eql(u8, try src.string(values[1], ""), "build")) return error.CheckMustUseZigBuild;
-    const argv = try a.alloc([]const u8, build.len + values.len - 2);
-    @memcpy(argv[0..build.len], build);
-    for (values[2..], argv[build.len..]) |value, *arg| arg.* = try src.string(value, "");
-    return argv;
+    const words = try a.alloc([]const u8, values.len - 2);
+    for (values[2..], words) |value, *word| word.* = try src.string(value, "");
+    return words;
 }
 
 /// The package's documentation, by its path from the package's directory: the Markdown at its
@@ -156,7 +154,7 @@ test "configured generators cannot call other runtimes" {
     const a = std.testing.allocator;
     var value = try src.parsedValue(a, "[\"python3\",\"ci/docs.py\"]");
     defer value.deinit();
-    try std.testing.expectError(error.CheckMustUseZigBuild, zigCommand(a, &.{ "zig", "build" }, value.value));
+    try std.testing.expectError(error.CheckMustUseZigBuild, zigWords(a, value.value));
 }
 
 test "documentation matches examples and refuses drift and missing markers" {

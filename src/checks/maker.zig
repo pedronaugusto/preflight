@@ -109,7 +109,10 @@ pub fn compile(c: src.Context, env: *const std.process.Environ.Map, zig: []const
     var child_env = try env.clone(c.a);
     try child_env.put("ZIG_GLOBAL_CACHE_DIR", global);
     const cache = try std.Io.Dir.path.join(c.a, &.{ blank, ".zig-cache" });
-    for ([_][]const []const u8{ &.{ zig, "init", "--minimal" }, &.{ zig, "build", "--cache-dir", cache, "--list-steps" } }) |argv| {
+    var at = c;
+    at.zig = zig;
+    at.bay = null;
+    for ([_][]const []const u8{ &.{ zig, "init", "--minimal" }, try at.buildOf(&.{ "--cache-dir", cache, "--list-steps" }) }) |argv| {
         const ran = try seam.runReport(c.a, c.io, .{ .argv = argv, .cwd = .{ .path = blank }, .environ_map = &child_env }, .text);
         if (ran.term != .exited or ran.term.exited != 0) {
             c.report("{s}", .{ran.stderr});

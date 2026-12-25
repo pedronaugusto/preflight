@@ -219,15 +219,15 @@ pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
 /// dependency declares (`-Dci-lint`) is unknown until it is fetched, and Zig
 /// refuses an unknown option before it fetches anything. The second takes
 /// the job's, for what they ask for besides.
-pub fn fetches(a: std.mem.Allocator, whole: []const []const u8, build_args: []const u8) ![]const []const []const u8 {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, whole);
-    try argv.append(a, "--list-steps");
-    const bare = argv.items.len;
+pub fn fetches(c: src.Context, build_args: []const u8) ![]const []const []const u8 {
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.append(c.a, "--list-steps");
+    const bare = words.items.len;
     var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
-    while (tokens.next()) |token| try argv.append(a, token);
-    if (argv.items.len == bare) return a.dupe([]const []const u8, &.{argv.items});
-    return a.dupe([]const []const u8, &.{ argv.items[0..bare], argv.items });
+    while (tokens.next()) |token| try words.append(c.a, token);
+    const first = try c.buildOf(words.items[0..bare]);
+    if (words.items.len == bare) return c.a.dupe([]const []const u8, &.{first});
+    return c.a.dupe([]const []const u8, &.{ first, try c.buildOf(words.items) });
 }
 
 test "builds side by side each run, never more at once than the workers; a failure fails the run once every build has ended, and a build the system kills runs again alone" {
@@ -365,13 +365,13 @@ test "a fetch the network refused waits longer than its short waits, on the cont
 test "the fetch configures the job's build, first with no options, then with its own" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const passes = try fetches(arena.allocator(), &.{ "zig", "build" }, " -Doptimize=debug\t-Dci-lint=false\n");
+    const passes = try fetches(.{ .a = arena.allocator(), .io = std.testing.io }, " -Doptimize=debug\t-Dci-lint=false\n");
     try std.testing.expectEqual(@as(usize, 2), passes.len);
     try std.testing.expectEqual(@as(usize, 3), passes[0].len);
     try std.testing.expectEqualStrings("--list-steps", passes[0][2]);
     try std.testing.expectEqual(@as(usize, 5), passes[1].len);
     try std.testing.expectEqualStrings("-Dci-lint=false", passes[1][4]);
-    try std.testing.expectEqual(@as(usize, 1), (try fetches(arena.allocator(), &.{ "zig", "build" }, "")).len);
+    try std.testing.expectEqual(@as(usize, 1), (try fetches(.{ .a = arena.allocator(), .io = std.testing.io }, "")).len);
 }
 
 test "each attempt of a fetch is bounded by the stall limit, and one that ends there is tried again" {

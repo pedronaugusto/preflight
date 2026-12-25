@@ -58,6 +58,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Every build preflight starts takes the `-j` of the build it is started in: `zig build check -j3` or `bay dev lint -j3`
+  holds the lint's compiled roots, each target's `ci-check`, the hardened, coverage and fuzzing runs, a consumer's build
+  and a nested one to three jobs. Each ran a job per CPU unless `PREFLIGHT_JOBS` was set too, and the hardened, coverage
+  and fuzzing runs even then: a lint given `-j3` on a machine of 20 passed 14 GB. Where both are given the fewer counts.
+  The held git's `make` takes them as well.
 - The namespace layout takes a module's root of its directory's name for the entry of the files beside it
   (`src/markdown/markdown.zig`, a module, with `src/markdown/reader.zig`). It asked for a second entry, `src/markdown.zig`.
 - The changelog check compares a module whose root file moved with what it was. What the module imports by name was not

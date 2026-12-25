@@ -141,6 +141,131 @@ test "a build a check starts takes the jobs PREFLIGHT_JOBS names, and a value th
     try std.testing.expectEqualStrings("dev check-run\ndev check-run -j2\n", try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
 }
 
+/// A package's directory for the tests of a build's jobs: a build of its own, which declares
+/// nothing of preflight's, with the environment of a build in it and no more.
+fn jobsPackage(a: std.mem.Allocator, dir: std.Io.Dir, build: []const u8) !std.process.Environ.Map {
+    const io = std.testing.io;
+    try dir.createDirPath(io, "ci");
+    try dir.writeFile(io, .{ .sub_path = "build.zig", .data = build });
+    try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .fingerprint = 0xfe6ff7d500000001,\n    .paths = .{\"\"},\n}\n" });
+    const inherited = try std.testing.environ.createMap(a);
+    var environ: std.process.Environ.Map = .init(a);
+    if (inherited.get("PATH")) |path| try environ.put("PATH", path);
+    try environ.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.zig_global_cache, a));
+    return environ;
+}
+
+test "a run is told the jobs of the build it is in, the fewer of its -j and PREFLIGHT_JOBS, under the bound and without it, and a build that is a run takes them" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Each run says what it was told: one under the bound, a build under it, and the fuzz step's
+    // fuzzer, which no bound is put before.
+    var environ = try jobsPackage(a, tmp.dir,
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const bound = b.option([]const u8, "bound", "the bound program").?;
+        \\    const preflight = b.option([]const u8, "preflight", "preflight's program").?;
+        \\    const run = b.addSystemCommand(&.{ bound, "0", "a run", "--", "/bin/sh", "-c", "echo \"run ${PREFLIGHT_JOBS-none}\" >> told" });
+        \\    const nested = b.addSystemCommand(&.{ bound, "0", "a build", "--", "./bay", "dev", "ci-test" });
+        \\    nested.step.dependOn(&run.step);
+        \\    const fuzz = b.addSystemCommand(&.{ preflight, "fuzz-budget", "--once", "--", "./bay", "fuzz" });
+        \\    fuzz.step.dependOn(&nested.step);
+        \\    b.step("tell", "each run's jobs").dependOn(&fuzz.step);
+        \\}
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = "#!/bin/sh\necho \"$*\" >> told\n" });
+    const cwd = std.Io.Dir.cwd();
+    const given = [_][]const u8{
+        test_options.zig,                                                                    "build",                                                                                     "tell",
+        try a.print("-Dbound={s}", .{try cwd.realPathFileAlloc(io, test_options.bound, a)}), try a.print("-Dpreflight={s}", .{try cwd.realPathFileAlloc(io, test_options.preflight, a)}),
+    };
+    const one = "run 1\ndev ci-test -j1\nfuzz --build-arg -j1\n";
+    for ([_]struct { args: []const []const u8 = &.{}, named: ?[]const u8 = null, told: []const u8 }{
+        .{ .told = "run none\ndev ci-test\nfuzz\n" },
+        .{ .args = &.{"-j1"}, .told = one },
+        .{ .named = "1", .told = one },
+        .{ .args = &.{"-j1"}, .named = "2", .told = one },
+        // No build's: the arguments of the step's own runs.
+        .{ .args = &.{ "--", "-j1" }, .told = "run none\ndev ci-test\nfuzz\n" },
+    }) |case| {
+        if (case.named) |jobs| try environ.put("PREFLIGHT_JOBS", jobs) else _ = environ.swapRemove("PREFLIGHT_JOBS");
+        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &given, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        errdefer std.debug.print("{s}", .{result.stderr});
+        try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
+        try std.testing.expectEqualStrings(case.told, try tmp.dir.readFileAlloc(io, "told", a, .limited(4096)));
+        try tmp.dir.deleteFile(io, "told");
+    }
+}
+
+test "every build a command of preflight's starts is held to the jobs it is given" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environ = try jobsPackage(a, tmp.dir,
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.option(bool, "feature", "an option whose values are compiled");
+        \\    for ([_][]const u8{ "ci-test", "ci-check", "check-run" }) |name| _ = b.step(name, name);
+        \\}
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-linux-gnu\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"checks\":[\"check-run\"],\"docs\":{\"zig build docs -- table\":{\"command\":[\"zig\",\"build\",\"docs\",\"--\",\"table\"]}}}\n" });
+    // A Zig that writes down what it is asked and configures as the real one, building nothing.
+    try tmp.dir.createDirPath(io, "bin");
+    const here = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/zig", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print(
+        \\#!/bin/sh
+        \\echo "$*" >> '{s}/asked'
+        \\case "$*" in build*--listen=-*) ;; build*) exit 0 ;; esac
+        \\exec '{s}' "$@"
+        \\
+    , .{ here, test_options.zig }) });
+    try environ.put("PATH", try a.print("{s}/bin:{s}", .{ here, environ.get("PATH") orelse "/usr/bin:/bin" }));
+    try environ.put("PREFLIGHT_JOBS", "1");
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
+    const Case = struct { args: []const []const u8, step: ?[]const u8 = null, asked: []const []const u8 };
+    // Each command, and what tells apart the builds it starts. Those a stand-in's silence then
+    // fails (the campaign finds no run, the options no measure) are held all the same.
+    for ([_]Case{
+        .{ .args = &.{"targets"}, .asked = &.{"build ci-check "} },
+        .{ .args = &.{"options"}, .asked = &.{ "--listen=-", "build ci-check " } },
+        .{ .args = &.{"extra-checks"}, .asked = &.{"build check-run "} },
+        .{ .args = &.{ "docs", "table" }, .asked = &.{"build docs "} },
+        .{ .args = &.{"fetch"}, .asked = &.{"--list-steps"} },
+        .{ .args = &.{"run"}, .step = "ci-test", .asked = &.{ "--listen=-", "build ci-test " } },
+        .{ .args = &.{"run"}, .step = "preflight-cross-release", .asked = &.{"build ci-check "} },
+        .{ .args = &.{ "coverage", "--package", ".", "--cache", ".zig-cache", "--", "zig", "build", "ci-test", "-Dci-compile-only=true" }, .asked = &.{"build ci-test "} },
+        .{ .args = &.{ "fuzz-campaign", "--step", "unit", "--cache", ".zig-cache", "--cwd", ".", "--", "zig", "build", "unit", "--fuzz=10" }, .asked = &.{"build unit "} },
+        .{ .args = &.{ "fuzz-budget", "--compile-only", "--", "shakedown-fuzz", "--package", ".", "--zig", "zig", "--step", "unit" }, .asked = &.{ "build unit ", "-Dci-fuzz-instrumented=true" } },
+    }) |case| {
+        try tmp.dir.createDirPath(io, ".zig-cache");
+        if (case.step) |step| try environ.put("STEP", step);
+        try environ.put("PREFLIGHT_TARGETS", "x86_64-linux-gnu");
+        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &.{program}, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        errdefer std.debug.print("{s} {s}:\n{s}", .{ case.args[0], case.step orelse "", result.stderr });
+        const asked = try tmp.dir.readFileAlloc(io, "asked", a, .limited(1 << 20));
+        try tmp.dir.deleteFile(io, "asked");
+        errdefer std.debug.print("asked:\n{s}", .{asked});
+        for (case.asked) |wanted| try std.testing.expect(std.mem.find(u8, asked, wanted) != null);
+        var lines = std.mem.tokenizeScalar(u8, asked, '\n');
+        while (lines.next()) |line| if (std.mem.startsWith(u8, line, "build ")) {
+            const words = line[0 .. std.mem.find(u8, line, " -- ") orelse line.len];
+            try std.testing.expect(std.mem.endsWith(u8, words, " -j1") or std.mem.find(u8, words, " -j1 ") != null);
+        };
+    }
+}
+
 /// `preflight fetch` in a package developed with bay, whose bay is `script`, naming a quiet
 /// run as `quiet` says (`PREFLIGHT_QUIET`, `<first>,<every>` in milliseconds): its stderr.
 fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam.Ran {

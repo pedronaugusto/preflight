@@ -4,12 +4,16 @@
 //! The bound is `limit_ns`; where that is 0 it is the hosted job's deadline alone, or at the desk,
 //! where no job sets one, no progress for 15 minutes. Each `--path` directory joins `PATH` first:
 //! Windows finds the build's DLLs there, which Zig adds for the program it runs, and here that
-//! program is this one. Std alone, as the test runner.
+//! program is this one. `PREFLIGHT_JOBS` is the jobs of the build the run is in (`outer.zig`), so
+//! that each build the run starts takes them, and a program that is itself a build, as a hardened
+//! run is, is given them as its `-j`. Std alone, as the test runner.
 const std = @import("std");
 const builtin = @import("builtin");
 const watchdog = @import("watchdog.zig");
 const bounded = @import("bounded.zig");
 const process_tree = @import("runner/tree.zig");
+const jobs = @import("jobs.zig");
+const outer = @import("outer.zig");
 
 const usage = "preflight-bound: usage: <limit_ns> <step> [--path=DIR]... -- <program> <arg>...";
 
@@ -34,11 +38,16 @@ pub fn main(init: std.process.Init) !void {
         const joined = if (environ.get("PATH")) |previous| try a.print("{s}{c}{s}", .{ dir, delimiter, previous }) else dir;
         try environ.put("PATH", joined);
     }
+    const count = outer.given(io, a, environ) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.InvalidJobs => fail("preflight-bound: {s} is a count of jobs, at least 1, not {s}\n", .{ jobs.variable, environ.get(jobs.variable).? }), // safe: only a value set and unreadable is refused
+    };
+    if (count) |n| try environ.put(jobs.variable, try a.print("{d}", .{n}));
     const deadline = watchdog.parseDeadline(environ.get("PREFLIGHT_DEADLINE")) catch fail("preflight-bound: PREFLIGHT_DEADLINE is no whole number of seconds\n", .{});
     const progress = watchdog.progressOf(given.limit, deadline);
     const ended = bounded.run(io, .{
         .name = given.step,
-        .argv = given.argv,
+        .argv = if (jobs.builds(given.argv)) try jobs.held(a, given.argv, count) else given.argv,
         .environ_map = environ,
         .limit = progress.limit,
         .floor = progress.floor,

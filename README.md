@@ -131,12 +131,13 @@ fuzzing, ThreadSanitizer and coverage runs run the build, which wire the tests' 
 plain build does not. A test module and the quarantine the hardened runner imports holding one
 file, as shakedown's did, fails `check` and not first the hardened job. Each costs seconds where
 the plain build is compiled (3 to 4 on preflight warm, 12 to 15 cold). One that defines `check` before `addCi` keeps its own, with these added, and one
-without gets preflight's. Each target is a build of its own, which takes every core unless
-`PREFLIGHT_JOBS=N` in the environment holds it to N jobs (`-jN`), and with it every build preflight
-starts: the lint's compiled roots and the package's own `checks`, a consumer's build, a nested one. `-j` given
-to the outer build reaches none of them, since Zig keeps it in the program that runs the steps
-and tells neither the build script nor a run, so a machine short of memory needs both. A planned job leaves them to the
-release tier's cross-compile jobs.
+without gets preflight's. Each target is a build of its own. It runs as many jobs at once as the build it is started in:
+`zig build check -j3` holds each to `-j3`, and with it every build preflight starts, the lint's compiled roots,
+the package's own `checks`, a consumer's build, a nested one, a hardened or fuzzing run. Zig tells neither the
+build script nor a run of its `-j`, so preflight reads it from the command line of the program that runs the
+steps, on Linux, macOS, FreeBSD and Windows. `PREFLIGHT_JOBS=N` in the environment holds them as well, on every
+system; where both are given, the fewer counts. A program of the package's own that starts a build finds the
+count in `PREFLIGHT_JOBS`. A planned job leaves the targets to the release tier's cross-compile jobs.
 
 `zig build lint` runs source checks, among them that a function of `build.zig` that calls `lazyImport` calls `@setEvalBranchQuota` first: std compares every package of the tree there at comptime, and a large tree passes the default 1000 branches. It also meets on the machine what a hosted run would refuse of each tier's jobs: the step each job runs, configured with the job's options, must be the build's, give preflight's runner every test it runs, and reach no step the build fails by name, nor may a step of the same build that it builds again, as the fuzz job builds the properties it fuzzes. The package's own checks run after it: `checks` in `ci/preflight.json` names steps of the package's build (`"checks": ["check-assets", "check-32-bit"]`), and `check-consumer` joins them wherever the build calls `addConsumerCheck`. They are one build, whose steps Zig's build runner runs side by side, and it runs only where the lint passed. A name the build has no step for is refused, and so is a step the lint itself sits under (`test`), which would run it again without end; a check that needs options or arguments of its own is a step that gives them. A passing lint prints each stage's phase (`preflight: phase glint: …`), and the checks' build its own, where a hosted job's log keeps them. `zig build ci` checks sources before running
 tests. A watchdog in the shared test runner fails a test that makes no progress for

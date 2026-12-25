@@ -335,6 +335,7 @@ pub const Budget = struct {
     minutes: ?u32 = null,
     store: []const u8 = ".zig-cache/preflight-fuzz",
     compile_only: bool = false,
+    once: bool = false,
     fuzzer: []const []const u8,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "The fuzz job: the package's properties fuzzed for a budget of minutes, in shakedown-fuzz sessions, the first finding failing it with its shrunk tape",
@@ -342,6 +343,7 @@ pub const Budget = struct {
             .minutes = .{ .value_name = "N", .help = "The minutes to fuzz for; else PREFLIGHT_FUZZ_MINUTES, else ci/workflow.json's fuzz_minutes, else 15" },
             .store = .{ .value_name = "DIR", .hint = .directory, .help = "Where the corpora and findings are kept, per package" },
             .compile_only = .{ .negatable = false, .help = "A compile apart of the fuzz job: build each session's build, plain and as --fuzz rebuilds it, compiling only, and fuzz nothing" },
+            .once = .{ .negatable = false, .help = "The fuzz step's, at the desk: run FUZZER as it is given, for as long as it runs, with no budget and no store of the job's" },
             .fuzzer = .{ .positional = true, .raw = true, .value_name = "FUZZER", .help = "shakedown-fuzz and its --package, --bay or --zig, and --step, after --" },
         },
     };

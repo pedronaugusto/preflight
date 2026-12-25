@@ -19,6 +19,7 @@ const seam = @import("input.zig");
 const budget = @import("budget.zig");
 const instrument = @import("instrument.zig");
 const matrix = @import("matrix.zig");
+const jobs_given = @import("../jobs.zig");
 const release_data = @import("release/data.zig");
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
@@ -353,7 +354,7 @@ pub fn run(c: *src.Context, package: []const u8, cache: []const u8, build: []con
     const dumps = try dumpsUnder(c, cache);
     var environ: std.process.Environ.Map = if (c.environ_map) |given| try given.clone(gpa) else .init(gpa);
     try environ.put(variable, dumps);
-    const passed = try c.runChild(.{ .name = "ci-coverage", .argv = build, .cwd = c.childCwd(), .environ_map = &environ });
+    const passed = try c.runChild(.{ .name = "ci-coverage", .argv = try jobs_given.held(gpa, build, c.jobs), .cwd = c.childCwd(), .environ_map = &environ });
     // A compile apart (`-Dci-compile-only`, matrix.zig's compiledApart): the tests built, none
     // run, so no counters and no report; the job that takes the compile reports, from the runs it
     // replays (`reportDumps`).

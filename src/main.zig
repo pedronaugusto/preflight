@@ -9,6 +9,7 @@ const checks = @import("checks.zig");
 const src = checks.source;
 const facts = @import("facts.zig");
 const jobs_given = @import("jobs.zig");
+const outer = @import("outer.zig");
 const watchdog = @import("watchdog.zig");
 const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
@@ -29,10 +30,12 @@ pub fn main(init: std.process.Init) !void {
     const a = arena.allocator();
     var c: src.Context = .{ .a = a, .io = init.io, .bound = runBounded };
     c.bay = c.bayFor(init.environ_map);
-    c.jobs = jobs_given.from(init.environ_map) catch |err| {
-        c.report("preflight: {s} is a count of jobs, at least 1, not {s}\n", .{ jobs_given.variable, init.environ_map.get(jobs_given.variable).? }); // safe: only a value set and unreadable is refused
+    c.jobs = outer.given(init.io, a, init.environ_map) catch |err| {
+        if (err == error.InvalidJobs) c.report("preflight: {s} is a count of jobs, at least 1, not {s}\n", .{ jobs_given.variable, init.environ_map.get(jobs_given.variable).? }); // safe: only a value set and unreadable is refused
         return err;
     };
+    // A run the bound is not put before (the fuzz job's) hands it on here.
+    if (c.jobs) |count| try init.environ_map.put(jobs_given.variable, try a.print("{d}", .{count}));
     switch (cli.command) {
         .facts => |args| try exportFacts(&c, args),
         .plan => |args| try planCommand(&c, init, args),
@@ -70,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
         .fuzz_budget => |args| {
             c.environ_map = init.environ_map;
             c.summary_path = init.environ_map.get("GITHUB_STEP_SUMMARY");
+            if (args.once) return checks.budget.once(&c, args.fuzzer);
             const store = try checks.budget.storeFor(c.a, init.environ_map, args.store);
             if (args.compile_only) return checks.budget.compile(&c, store, args.fuzzer);
             const minutes = try checks.budget.minutes(&c, args.minutes, try c.options("ci/workflow.json"));
@@ -976,7 +980,7 @@ fn extraChecksCommand(c: *src.Context, init: std.process.Init, args: @FieldType(
     if (args.bay) |path| try held.append(c.a, try c.a.print("-Dci-bay={s}", .{path}));
     const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ steps.keys(), held.items }));
     // Named by its steps, not by what it was given.
-    const label = try std.mem.join(c.a, " ", try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), steps.keys() }));
+    const label = try std.mem.join(c.a, " ", try c.buildWith(null, steps.keys()));
     const timer = checks.phases.Timer.begin(c.*, label);
     defer timer.end(c.*, checks.phases.Log.init(init.environ_map));
     try checks.command.runExtra(c.*, label, argv);
@@ -1087,7 +1091,7 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
     };
     const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
     const timer: checks.phases.Timer = .begin(c, "fetch");
-    const passes = try checks.command.fetches(c.a, c.buildCommand(), env.get("BUILD_ARGS") orelse "");
+    const passes = try checks.command.fetches(c, env.get("BUILD_ARGS") orelse "");
     for (passes) |argv| try checks.command.retry(c, "fetch", argv);
     const graph = if (try checks.graph.read(c, passes[passes.len - 1])) try fetchGraph(c, env) else 0;
     if (graph != 0) try summarize(c, summary, try c.a.print("- packages: {d} fetched that plain zig builds and bay selects another revision of, for {s}\n", .{ graph, checks.graph.step }));
@@ -1492,7 +1496,7 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     const label = each.name orelse if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else each.step;
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) label else try c.a.print("{s} in {s}", .{ label, each.directory }));
     defer timer.end(c, log);
-    const passes = try checks.command.fetches(c.a, at.buildCommand(), each.args);
+    const passes = try checks.command.fetches(at, each.args);
     for (passes) |argv| try checks.command.retry(at, "fetch", argv);
     if (try checks.graph.read(at, passes[passes.len - 1])) _ = try fetchGraph(at, env);
     // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
@@ -1562,7 +1566,6 @@ fn quietOf(given: ?[]const u8) !bounded.Quiet {
 /// Runs `zig build <step> <build_args>`, or `bay <step> ...` under bay, as the hosted gate does, timed.
 fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, step: []const u8, build_args: []const u8) !void {
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(c.a, c.buildCommand());
     try argv.append(c.a, step);
     // A hosted job's log shows each step's time and peak memory, every compile and every run
     // beside the tests: what a shard spends before its tests, which its record holds as one.
@@ -1655,7 +1658,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         // summary comes only at its end, which a job its deadline ends never reaches.
         var printer: checks.progress.Printer = .{ .c = c, .path = "", .started = .now(c.io, .awake) };
         const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
-        const command = try jobs_given.held(c.a, argv.items, c.jobs);
+        const command = try c.buildOf(argv.items);
         // The job's log says how to run it at the desk, its `-j` and the options added here too.
         if (hosted) c.report("preflight: runs {s}\n", .{try std.mem.join(c.a, " ", command)});
         if (hosted) try printer.start(env);
@@ -1735,11 +1738,11 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (kinds.items) |each| {
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, c.buildCommand(), config, each.target.target, "ci-check", each.kind.optimize, shares.jobs));
+        try argv.appendSlice(c.a, try checks.matrix.crossArgs(c.a, config, each.target.target, "ci-check", each.kind.optimize));
         try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
         if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
-        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = argv.items });
+        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = try c.buildWith(shares.jobs, argv.items) });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});
@@ -1806,7 +1809,7 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
             c.progress("targets: {s} is built on {s} alone, and not compiled on this host\n", .{ label, system.name });
             continue;
         };
-        try compileTarget(c, log, config, .{ .label = label, .target = target }, c.jobs);
+        try compileTarget(c, log, config, .{ .label = label, .target = target });
     }
 }
 
@@ -1877,7 +1880,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     for (values) |value| {
         // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
         const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
-        const argv = try std.mem.concat(c.a, []const u8, &.{ c.buildCommand(), &.{"ci-check"}, given, &.{try c.a.print("-j{d}", .{shares.jobs})} });
+        const argv = try c.buildWith(shares.jobs, try std.mem.concat(c.a, []const u8, &.{ &.{"ci-check"}, given }));
         try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
@@ -1889,15 +1892,15 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
 }
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
-fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget, jobs: ?u32) !void {
-    const argv = try checks.matrix.crossArgs(c.a, c.buildCommand(), config, target.target, "ci-check", "debug", jobs);
+fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget) !void {
+    const argv = try c.buildOf(try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", "debug"));
     // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
     // Zig's default is a job per CPU.
     var peak: ?src.Peak = null;
     var measured = c;
     measured.peak = &peak;
     const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{target.label}));
-    defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, jobs orelse checks.phases.cpus()) else null);
+    defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, c.jobs orelse checks.phases.cpus()) else null);
     checks.command.execute(measured, try c.a.print("compile {s}", .{target.label}), argv) catch |err| {
         if (try checks.matrix.sdkElsewhere(c.a, target.target, builtin.target.os.tag)) |line| c.report("preflight: {s}\n", .{line});
         return err;
@@ -1945,7 +1948,7 @@ fn heldGitCommand(c: *src.Context, environ: *const std.process.Environ.Map, args
         c.fail("held-git: the pinned sources are the build's to pass (--zlib, --libressl, --nghttp2, --curl): run `zig build ci-held-git`", .{});
         return error.CheckFailed;
     }
-    const out = try heldgit.build(c, environ, held, p, .{ .zig = c.zig, .zlib = args.zlib.?, .libressl = args.libressl.?, .nghttp2 = args.nghttp2.?, .curl = args.curl.?, .sdk = sdk, .jobs = std.Thread.getCpuCount() catch 4 }, store);
+    const out = try heldgit.build(c, environ, held, p, .{ .zig = c.zig, .zlib = args.zlib.?, .libressl = args.libressl.?, .nghttp2 = args.nghttp2.?, .curl = args.curl.?, .sdk = sdk, .jobs = c.jobs orelse checks.phases.cpus() }, store);
     if (args.copy_to) |to| {
         try std.Io.Dir.cwd().createDirPath(c.io, to);
         try checks.command.execute(c.*, "copy the held git", &.{ "cp", "-R", try c.a.print("{s}/.", .{out}), to });

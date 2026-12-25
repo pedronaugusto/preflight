@@ -3726,17 +3726,13 @@ fn buildArgs(a: std.mem.Allocator, value: src.Value) ![]const u8 {
     return text.toOwnedSlice();
 }
 
-/// The command that makes the objects of `target` in `optimize` (`debug`, or `small` for the
-/// release tier's ReleaseSmall compile): the build's `step`, `ci-check` in every plan.
-pub fn crossArgs(a: std.mem.Allocator, command: []const []const u8, config: src.Value, target: src.Value, step: []const u8, optimize: []const u8, jobs: ?u32) ![]const []const u8 {
+/// What the package's build is given to make the objects of `target` in `optimize` (`debug`, or
+/// `small` for the release tier's ReleaseSmall compile): its `step`, `ci-check` in every plan.
+pub fn crossArgs(a: std.mem.Allocator, config: src.Value, target: src.Value, step: []const u8, optimize: []const u8) ![]const []const u8 {
     var args: std.ArrayList([]const u8) = .empty;
-    try args.appendSlice(a, command);
     try args.append(a, step);
     try args.appendSlice(a, try crossOptions(a, config, target));
     try args.append(a, try a.print("-Doptimize={s}", .{optimize}));
-    // The build that runs this one may be held to fewer jobs than the machine has cores, and
-    // Zig reads `-j` after the build script, so it reaches no step: `PREFLIGHT_JOBS` carries it.
-    if (jobs) |count| try args.append(a, try a.print("-j{d}", .{count}));
     return args.toOwnedSlice(a);
 }
 
@@ -5285,14 +5281,14 @@ test "the cross bundle retains every target, CPU and caller compile step" {
     };
     try std.testing.expectEqual(@as(usize, 1), bundles);
     const targets = try src.items(src.get(inputs.config, "targets"));
-    const first = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "debug", null);
-    const second = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[1], "ci-check", "small", null);
-    try std.testing.expectEqualStrings("ci-check", first[2]);
-    try std.testing.expectEqualStrings("-Dtarget=x86_64-macos", first[4]);
-    try std.testing.expectEqualStrings("ci-check", second[2]);
-    try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[4]);
-    try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[5]);
-    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, &.{ "zig", "build" }, inputs.config, .null_value, "ci-check", "debug", null));
+    const first = try crossArgs(a, inputs.config, targets[0], "ci-check", "debug");
+    const second = try crossArgs(a, inputs.config, targets[1], "ci-check", "small");
+    try std.testing.expectEqualStrings("ci-check", first[0]);
+    try std.testing.expectEqualStrings("-Dtarget=x86_64-macos", first[2]);
+    try std.testing.expectEqualStrings("ci-check", second[0]);
+    try std.testing.expectEqualStrings("-Dtarget=aarch64-linux-gnu", second[2]);
+    try std.testing.expectEqualStrings("-Dcpu=cortex_a72", second[3]);
+    try std.testing.expectError(error.InvalidCrossTarget, crossArgs(a, inputs.config, .null_value, "ci-check", "debug"));
 }
 
 test "each entry of one triple is a target of its own: checked, linked and run with its own CPU and arguments" {
@@ -5373,12 +5369,12 @@ test "a cross-compile job names the configured targets and the macOS and Windows
     );
     const targets = try fastTargets(a, inputs.config);
     try std.testing.expectEqual(@as(usize, 3), targets.len);
-    const args = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "debug", null);
-    try std.testing.expectEqualStrings("ci-check", args[2]);
-    try std.testing.expectEqualStrings("-Dcpu=cortex_a72", args[5]);
-    try std.testing.expectEqualStrings("-Doptimize=debug", args[6]);
-    const small = try crossArgs(a, &.{ "zig", "build" }, inputs.config, targets[0], "ci-check", "small", null);
-    try std.testing.expectEqualStrings("-Doptimize=small", small[6]);
+    const args = try crossArgs(a, inputs.config, targets[0], "ci-check", "debug");
+    try std.testing.expectEqualStrings("ci-check", args[0]);
+    try std.testing.expectEqualStrings("-Dcpu=cortex_a72", args[3]);
+    try std.testing.expectEqualStrings("-Doptimize=debug", args[4]);
+    const small = try crossArgs(a, inputs.config, targets[0], "ci-check", "small");
+    try std.testing.expectEqualStrings("-Doptimize=small", small[4]);
 }
 
 test "the release tier's one cross job checks every target and builds one per CPU no suite of the tier builds; the ci tier none" {
@@ -5531,15 +5527,20 @@ test "the cross job shares its runner's cores and memory among its builds: never
     };
 }
 
-test "a cross compile's build runs with the jobs it is given, and with Zig's default without" {
+test "a cross compile's build runs with the jobs it is given, its share or the build's, and with Zig's default without" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}");
     const target = (try src.items(src.get(inputs.config, "targets")))[0];
-    for (try crossArgs(a, &.{ "zig", "build" }, inputs.config, target, "ci-check", "debug", null)) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
-    const held = try crossArgs(a, &.{ "zig", "build" }, inputs.config, target, "ci-check", "debug", 1);
-    try std.testing.expectEqualStrings("-j1", held[held.len - 1]);
+    const words = try crossArgs(a, inputs.config, target, "ci-check", "debug");
+    var c: src.Context = .{ .a = a, .io = std.testing.io };
+    for (try c.buildOf(words)) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-j"));
+    c.jobs = 3;
+    for ([_]struct { []const []const u8, []const u8 }{ .{ try c.buildOf(words), "-j3" }, .{ try c.buildWith(1, words), "-j1" } }) |held| {
+        try std.testing.expectEqualStrings("build", held[0][1]);
+        try std.testing.expectEqualStrings(held[1], held[0][held[0].len - 1]);
+    }
 }
 
 test "a configured target a runner executes, on an ABI not its own, runs its Debug suite there in the nightly tier" {
@@ -5704,11 +5705,11 @@ test "owner SDK link jobs retain configured targets CPUs and feature arguments" 
     );
     const cross = try fastTargets(a, inputs.config);
     try std.testing.expectEqual(@as(usize, 5), cross.len);
-    const argv = try crossArgs(a, &.{ "zig", "build" }, inputs.config, cross[0], "ci-check", "debug", null);
-    try std.testing.expectEqualStrings("ci-check", argv[2]);
-    try std.testing.expectEqualStrings("-Dcpu=baseline", argv[5]);
-    try std.testing.expectEqualStrings("-Dfeature=true", argv[6]);
-    try std.testing.expectEqualStrings("-Dtrust-store=true", argv[7]);
+    const argv = try crossArgs(a, inputs.config, cross[0], "ci-check", "debug");
+    try std.testing.expectEqualStrings("ci-check", argv[0]);
+    try std.testing.expectEqualStrings("-Dcpu=baseline", argv[3]);
+    try std.testing.expectEqualStrings("-Dfeature=true", argv[4]);
+    try std.testing.expectEqualStrings("-Dtrust-store=true", argv[5]);
     // One link job per target, as the plan has the runners for them; each link is configured for its target
     // (crossOptions, as main.zig's linkTargets builds it), its CPU and arguments with it.
     var linked: usize = 0;

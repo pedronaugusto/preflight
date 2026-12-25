@@ -469,8 +469,9 @@ const Steps = struct {
         // preflight's steps under its bound, the package's runs of the tests their own.
         run_bound.declare(b, pkg, steps.bound);
         var others: std.ArrayList(*std.Build.Step) = .empty;
-        // The fuzz steps' sessions end at their budget's end (`checks/budget.zig`).
-        for (configure.claimedSteps(b)) |step| if (std.mem.find(u8, step.name, "fuzz") == null) others.append(b.allocator, step) catch @panic("OOM");
+        // The fuzz steps' sessions end at their budget's end (`checks/budget.zig`); a compile apart
+        // of theirs is a build as any other.
+        for (configure.claimedSteps(b)) |step| if (steps.compile_only or std.mem.find(u8, step.name, "fuzz") == null) others.append(b.allocator, step) catch @panic("OOM");
         run_bound.add(b, config.tests, others.items, config.run_bounds, slowdown, executable);
         // Last of all, the runs as the build will run them.
         steps.recordRuns(b, package, executable, replayed, &arguments.step, kept);

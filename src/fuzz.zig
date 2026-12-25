@@ -13,8 +13,8 @@ const fuzz_calls = @import("fuzz/calls.zig");
 /// `named`: the package named the step, and so must declare shakedown; else a package that
 /// declares none has no `fuzz` step, as it has no properties, and no `ci-fuzz`, so the planner
 /// gives it no fuzz job; and where `step` is the package's tests, the steps fuzz its own
-/// property tests alone (`properties`). `tool` is preflight's program, which spends the fuzz
-/// job's budget.
+/// property tests alone (`properties`). `tool` is preflight's program, which runs the fuzzer and
+/// spends the fuzz job's budget.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []const u8, named: bool, tool: Tool, compile_only: bool) void {
     if (!configure.declares(b, "shakedown")) {
         if (!named) return;
@@ -25,7 +25,10 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
     // The package's own property tests, where it names no step and the hardened run fuzzes its tests.
     const fuzzed = if (named) step else properties(b, package, tests, step);
     const fuzzer = dep.artifact("shakedown-fuzz");
-    const run = b.addRunArtifact(fuzzer);
+    // Through preflight's program, which gives the fuzzer's builds this one's jobs (`outer.zig`).
+    const run = tool.run(b);
+    run.addArgs(&.{ "fuzz-budget", "--once", "--" });
+    run.addArtifactArg2(fuzzer, .{});
     run.addArg("--package");
     run.addDirectoryArg2(package.path("."), .{});
     // The runner builds the step itself, as this same build: `bay dev` under bay, else zig build.

@@ -86,7 +86,8 @@ fn fetchPin(c: src.Context, url: []const u8, hash: []const u8) !void {
     try build.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest(c.a, url, hash) });
     var at = c;
     at.dir = .of(build);
-    try command.retry(at, "fetch", &.{ c.zig, "build", "--fetch" });
+    at.bay = null;
+    try command.retry(at, "fetch", try at.buildOf(&.{"--fetch"}));
 }
 
 /// The scratch build's manifest: its one dependency `url` pinned as `hash`, and the fingerprint

@@ -151,7 +151,7 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
     var asked: u64 = 0;
     while (true) {
         const session_start: std.Io.Clock.Timestamp = .now(c.io, .awake);
-        const argv = try std.mem.concat(c.a, []const u8, &.{ fuzzer, &.{ "--store", root, "--sessions", "1", "--limit", try c.a.print("{d}", .{limit}) } });
+        const argv = try std.mem.concat(c.a, []const u8, &.{ try heldFuzzer(c.a, fuzzer, c.jobs), &.{ "--store", root, "--sessions", "1", "--limit", try c.a.print("{d}", .{limit}) } });
         const began: fuzzed.Began = try .ask(c.io, &environ, step, try std.Io.Dir.path.join(c.a, &.{ root, "began" }));
         defer began.forget(c.io) catch |err| c.report("ci-fuzz: {s} is left in the store ({t})\n", .{ began.path, err });
         const ended = try session(c, argv, &environ, whole.saturatingSub(elapsed(c, start)));
@@ -188,6 +188,19 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
         limit = nextLimit(limit, took, left);
     }
     c.report("ci-fuzz: {f}, {d} session(s), {d} runs asked: no finding\n", .{ whole, sessions, asked });
+}
+
+/// The `fuzz` step's (`fuzz-budget --once`): `fuzzer` as it is given, its own arguments after `--`
+/// among them, for as long as it runs.
+pub fn once(c: *src.Context, fuzzer: []const []const u8) !void {
+    if (!try c.runChild(.{ .name = "fuzz", .argv = try heldFuzzer(c.a, fuzzer, c.jobs), .cwd = .inherit })) c.fail("fuzz: the fuzzer failed", .{});
+}
+
+/// `fuzzer`'s command line, each build it makes held to `jobs`: shakedown-fuzz makes them, and is
+/// told what to give them by `--build-arg`.
+fn heldFuzzer(a: std.mem.Allocator, fuzzer: []const []const u8, jobs: ?u32) std.mem.Allocator.Error![]const []const u8 {
+    const count = jobs orelse return fuzzer;
+    return std.mem.concat(a, []const u8, &.{ fuzzer, &.{ "--build-arg", try a.print("-j{d}", .{count}) } });
 }
 
 /// A compile apart of the fuzz job (`fuzz-budget --compile-only`): the build each session makes,

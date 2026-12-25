@@ -986,8 +986,9 @@ const Supervisor = struct {
             // Before the line: a stderr nobody reads takes none, and the tests end all the same.
             overdue.tree.kill();
             var line: [256]u8 = undefined;
+            // glint-ignore: Z026 -- a duration prints in well under the 80 bytes left
             const text = std.mem.print(&line, "\npreflight test runner: the job's time is running out and the tests' process, {f} after it started, was not ended by its own watchdog: it is ended with every process it started\n", .{left}) catch unreachable; // unreachable: a duration prints in well under the 80 bytes left
-            // A stderr that takes no line loses only the line: the tests' ending says they were killed.
+            // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the tests' ending says they were killed
             std.Io.File.stderr().writeStreamingAll(sio, text) catch return;
         }
     };

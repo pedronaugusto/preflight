@@ -472,12 +472,11 @@ test "what a run's arguments name beneath a scratch directory is the host's, bou
 }
 
 fn expectMounts(want: []const Mounted, got: []const Mounted) !void {
-    errdefer for (got) |each| std.debug.print("{s}{s}\n", .{ each.path, if (each.memory) " (memory)" else "" });
-    try std.testing.expectEqual(want.len, got.len);
-    for (want, got) |w, g| {
-        try std.testing.expectEqualStrings(w.path, g.path);
-        try std.testing.expectEqual(w.memory, g.memory);
-    }
+    var listed: [2]std.ArrayList(u8) = @splat(.empty);
+    defer for (&listed) |*text| text.deinit(std.testing.allocator);
+    for (&listed, [_][]const Mounted{ want, got }) |*text, mounts| for (mounts) |each|
+        try text.print(std.testing.allocator, "{s}{s}\n", .{ each.path, if (each.memory) " (memory)" else "" });
+    try std.testing.expectEqualStrings(listed[0].items, listed[1].items);
 }
 
 test "what a run's arguments name from the directory it runs in is on the machine wherever it is, and a word that is no path binds nothing" {

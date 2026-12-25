@@ -82,12 +82,12 @@ pub const Tests = struct {
             const dotted = try a.dupe(u8, file);
             std.mem.replaceScalar(u8, dotted[from..], '/', '.');
             if (block.whole) {
-                if (t.names.get(try a.print("{s}.{s}", .{ dotted, block.name }))) |did| ran = did or ran orelse false;
+                if (t.names.get(try a.print("{s}.{s}", .{ dotted, block.name }))) |did| ran = did or (ran orelse false);
             } else for (t.names.keys(), t.names.values()) |name, did| {
                 if (!std.mem.startsWith(u8, name, dotted) or name.len == dotted.len or name[dotted.len] != '.') continue;
                 const own = name[dotted.len + 1 ..];
                 if (!block.matches(own) or whole.contains(try a.print("{s}:{s}", .{ block.path, own }))) continue;
-                ran = did or ran orelse false;
+                ran = did or (ran orelse false);
             }
             from = 1 + (std.mem.findScalarPos(u8, file, from, '/') orelse return ran);
         }

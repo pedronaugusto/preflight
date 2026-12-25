@@ -19,7 +19,7 @@ pub const Frames = struct {
     /// Takes `bytes` as the host sent them, the last ones all given (`next` said null). They
     /// stay the caller's, unchanged until all are given.
     pub fn arrived(f: *Frames, bytes: []const u8) void {
-        std.debug.assert(f.waiting.len == 0);
+        if (f.waiting.len != 0) @panic("the host's input was read on before what came was given");
         f.waiting = bytes;
     }
 

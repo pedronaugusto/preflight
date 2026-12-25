@@ -641,13 +641,13 @@ fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_pa
             consumers.symLink(io, target, name, .{ .is_directory = true }) catch |err| switch (err) {
                 error.PathAlreadyExists => {
                     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-                    const length = consumers.readLink(io, name, &buffer) catch |unread| switch (unread) {
+                    const led = input.link(io, consumers, name, &buffer) catch |unread| switch (unread) {
                         // A directory of an earlier preflight's.
                         error.NotLink => break,
                         error.FileNotFound => continue,
                         else => return unread,
                     };
-                    if (std.mem.eql(u8, buffer[0..length], target)) break;
+                    if (std.mem.eql(u8, led, target)) break;
                     consumers.deleteTree(io, name) catch |undeleted| switch (undeleted) {
                         error.AccessDenied, error.PermissionDenied => return .apart,
                         else => return undeleted,

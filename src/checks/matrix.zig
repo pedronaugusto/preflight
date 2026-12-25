@@ -3784,6 +3784,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
         var linking: std.ArrayList([]const u8) = .empty;
         try linking.append(a, macos_target);
         const targets = src.get(given, "targets");
+        // glint-ignore: Z026 -- a target that names none is refused where the plan reads the targets
         if (targets == .array) for (targets.array) |target| try linking.append(a, targetName(target) catch continue);
         inputs.facts.sdk_targets = linking.items;
     }

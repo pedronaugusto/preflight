@@ -21,7 +21,7 @@ fn keep(roots: []const []const u8, path: []const u8, kind: std.Io.File.Kind) boo
 }
 /// `path` is `dir`, `""` the package's own, or below it.
 fn within(path: []const u8, dir: []const u8) bool {
-    return dir.len == 0 or std.mem.startsWith(u8, path, dir) and (path.len == dir.len or path[dir.len] == '/');
+    return dir.len == 0 or (std.mem.startsWith(u8, path, dir) and (path.len == dir.len or path[dir.len] == '/'));
 }
 
 /// `ci/layers.zig`'s `reexports`, each a `.{ .from, .to }`, when it declares them.

@@ -187,10 +187,10 @@ const Linux = struct {
             // A process's directory is its number; the others (self, net) are the kernel's.
             if (entry.name.len == 0 or std.mem.findNone(u8, entry.name, "0123456789") != null) continue;
             const pid = std.fmt.parseInt(std.posix.pid_t, entry.name, 10) catch return error.ProcessNumberUnread;
-            const line = statLine(io, proc, entry.name, &buffer) catch |err| switch (err) {
+            const line = (statLine(io, proc, entry.name, &buffer) catch |err| switch (err) {
                 error.AccessDenied, error.PermissionDenied => if (pid == root) return err else continue,
                 else => return err,
-            } orelse continue;
+            }) orelse continue;
             const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
             const parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread;
             try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = stat.ticks *| (std.time.ns_per_s / hz) });

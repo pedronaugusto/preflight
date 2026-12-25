@@ -55,6 +55,11 @@ pub const Output = enum {
     }
 };
 
+/// The target of the link `path` under `dir`, in `buffer`.
+pub fn link(io: std.Io, dir: std.Io.Dir, path: []const u8, buffer: *[std.Io.Dir.max_path_bytes]u8) std.Io.Dir.ReadLinkError![]const u8 {
+    return buffer[0..try dir.readLink(io, path, buffer)];
+}
+
 /// `options`' program run to its end, its output and error output held to `output`'s
 /// limit; a program that writes more fails the run (`error.StreamTooLong`).
 pub fn run(gpa: std.mem.Allocator, io: std.Io, options: std.process.RunOptions, output: Output) std.process.RunError!std.process.RunResult {

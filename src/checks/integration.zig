@@ -2035,6 +2035,7 @@ test "ci-check compiles the package, a program only a step of its own runs among
     try edit(a, tmp.dir, "build.zig", "const tools = 64;", "const tools = 0;");
     // So does one whose file the build names on the package's dependency, as a development build does.
     // `std.renamed_since` is a name Zig looks for only where it analyzes `main`.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/other_tool.zig", .data = "pub fn main() void {}\n" });
     for ([_][]const u8{ "ci/stale_named_tool.zig", "ci/stale_shared_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "const std = @import(\"std\");\n\npub fn main() void {\n    std.renamed_since();\n}\n\ntest \"apart\" {}\n" });
     for ([_][]const u8{ "ci/stale_tool.zig", "ci/stale_dependency_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "pub fn main() void {\n    renamed_since();\n}\n" });
     try edit(a, tmp.dir, "build.zig", consumer, consumer ++
@@ -2046,10 +2047,13 @@ test "ci-check compiles the package, a program only a step of its own runs among
         \\    package.* = .{ .builder = b };
         \\    const named = b.addExecutable(.{ .name = "dependency-tool", .root_module = b.createModule(.{ .root_source_file = package.path("ci/stale_dependency_tool.zig"), .target = b.graph.host, .optimize = .fast }) });
         \\    b.step("dependency-tool", "Run a tool").dependOn(&b.addRunArtifact(named).step);
-        \\    // One only a module needs, and the program of a module whose tests the suite runs.
+        \\    // One only a module of another target's program needs, which no object here builds, and the
+        \\    // program of a module whose tests the suite runs.
         \\    const paths = b.addOptions();
         \\    paths.addOptionPath("program", b.addExecutable(.{ .name = "named-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/stale_named_tool.zig"), .target = b.graph.host, .optimize = .fast }) }).getEmittedBin());
-        \\    tests.root_module.addOptions("paths", paths);
+        \\    const other = b.addExecutable(.{ .name = "other-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/other_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .debug }) });
+        \\    other.root_module.addOptions("paths", paths);
+        \\    b.step("other-tool", "A program").dependOn(&other.step);
         \\    const shared = b.createModule(.{ .root_source_file = b.path("ci/stale_shared_tool.zig"), .target = b.graph.host, .optimize = .debug });
         \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "shared-tests", .root_module = shared })).step);
         \\    b.step("shared-tool", "Run a tool").dependOn(&b.addExecutable(.{ .name = "shared-tool", .root_module = shared }).step);

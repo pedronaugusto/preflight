@@ -282,7 +282,7 @@ package's tree keeps only the nested build's sources, so no copy of a pin exists
 works from the package's own build and from its development build. `lint` still checks any
 nested manifest it finds, which catches one kept by hand. `preflight.addCheck(b, package, name, source)` builds a
 repository check program, runs its tests, then runs it from the repository root
-as step `name`.
+as step `name`. It is built for `toolTarget(b)`; build the modules you add to its imports for that too.
 
 ## Design
 
@@ -1645,7 +1645,7 @@ but a one-element array literal is named, line by line, for a person.
 | `Config`, `TestTimeout`, `Bench`, `Hardened`, `Compiles` | The gate's paths, unsharded binaries, the order of a suite compiled apart, watchdog, test log level and benchmarks |
 | `addConsumerCheck(b, package, ConsumerOptions)` | Adds `check-consumer`, which the lint runs after itself, over the modules `.modules` names and those `.functions` make, which refuses a package whose `build` asks for a lazy dependency, and `fetch-consumer`, which fetches what it reads |
 | `addNestedBuild(b, package, NestedBuild)` | Returns the step that assembles a nested build under the cache, its manifest from the package's own pins, and runs it |
-| `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name` |
+| `addCheck(b, package, name, source)` | Builds, tests and runs a repository check program as step `name`, built for `toolTarget(b)`, so its sites are decided on every host |
 | `toolTarget(b)` | The target to build a tool the build runs for, in place of `b.graph.host`: the host's, and x86_64 Linux in the lint's compiled roots, so the tool's sites are decided on every host |
 
 A test runner of a package's own can import `preflight_order`. `preflight_order.init(io, process, args, tests, announce, unsharded)`

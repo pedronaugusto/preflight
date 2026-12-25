@@ -192,9 +192,11 @@ pub fn addConsumerCheck(b: *std.Build, package: *std.Build, options: consumer.Op
 }
 
 /// Builds and runs a repository check program of `package` and its tests as one
-/// step of `b`. The program runs from the repository root.
+/// step of `b`. The program runs from the repository root. It is built for
+/// `toolTarget(b)`, so the lint decides its sites on every host; what the caller
+/// adds to its imports is built for `toolTarget(b)` too.
 pub fn addCheck(b: *std.Build, package: *std.Build, name: []const u8, source: []const u8) *std.Build.Step.Compile {
-    const module = b.createModule(.{ .root_source_file = package.path(source), .target = b.graph.host, .optimize = .debug });
+    const module = b.createModule(.{ .root_source_file = package.path(source), .target = toolTarget(b), .optimize = .debug });
     const executable = b.addExecutable(.{ .name = name, .root_module = module });
     const tests = b.addTest(.{ .root_module = module });
     const run = b.addRunArtifact(executable);

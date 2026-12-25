@@ -538,7 +538,7 @@ test "lint-types decides a tool the host chooses the target of only where the ho
     try std.testing.expect(types.term != .exited or types.term.exited != 0);
 }
 
-test "lint-types decides a tool built for toolTarget on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" {
+test "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -547,6 +547,7 @@ test "lint-types decides a tool built for toolTarget on every host, through the 
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try kernelSources(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/check.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // Every configuring but the roots' (`zig build -h` here, the lint's own of the jobs) panics
     // where toolTarget is anything but the host's own value.
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
@@ -554,6 +555,7 @@ test "lint-types decides a tool built for toolTarget on every host, through the 
         \\    const tool_target = preflight.toolTarget(b);
         \\    if (!b.user_input_options.contains("ci-roots-target") and !(tool_target.query.eql(b.graph.host.query) and std.mem.eql(u8, std.mem.asBytes(&tool_target.result), std.mem.asBytes(&b.graph.host.result)))) @panic("toolTarget is not the host's without -Dci-roots-target");
         \\    b.step("tool", "A tool for toolTarget").dependOn(&kernelTool(b, "tool", "src/tool.zig", tool_target).step);
+        \\    _ = preflight.addCheck(b, b, "check-own", "src/check.zig");
         \\
     );
     try appendKernelTool(a, tmp.dir);
@@ -564,7 +566,8 @@ test "lint-types decides a tool built for toolTarget on every host, through the 
     try std.testing.expect(help.term == .exited and help.term.exited == 0);
     const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
     // The tool's graph is x86_64 Linux's on every host: kernel_x86's site decided, none left out.
-    const decided = std.mem.find(u8, types.stderr, "P007: src/kernel_x86.zig:") != null;
+    // So is the check program's, which addCheck builds.
+    const decided = std.mem.find(u8, types.stderr, "P007: src/kernel_x86.zig:") != null and std.mem.find(u8, types.stderr, "P007: src/check.zig:") != null;
     const left_out = std.mem.find(u8, types.stderr, "host-chosen tool root") != null or std.mem.find(u8, types.stderr, "no module named") != null;
     if (!decided or left_out) std.debug.print("{s}", .{types.stderr});
     try std.testing.expect(decided and !left_out);

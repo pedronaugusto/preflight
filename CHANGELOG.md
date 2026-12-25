@@ -54,6 +54,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to be named too, though nothing was left to hold them.
 - A breaking entry may name a type function's member without the function's parameters: `bounded.Ring.head`, where only
   `bounded.Ring(T, N).head` was read.
+- `addCheck` builds its program for `toolTarget(b)`, so the lint decides its sites on every host, as a hosted runner
+  does: they were decided only where the host is x86_64 Linux. Build the modules you add to its imports for
+  `toolTarget(b)` too, in place of `b.graph.host`.
 - A failed build of an MSVC target (`x86_64-windows-msvc`) on Linux or macOS says that C for it needs the Windows SDK, and names the `built_on` entry to write. It ended in the compiler's `'stdio.h' file not found` alone.
 
 ### Fixed

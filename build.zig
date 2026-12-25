@@ -112,7 +112,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
     .{ .part = 3, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" },
     .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },
-    .{ .part = 7, .name = "lint-types decides a tool built for toolTarget on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" },
+    .{ .part = 7, .name = "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" },
     .{ .part = 1, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
     .{ .part = 3, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" },
     .{ .part = 1, .name = "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" },

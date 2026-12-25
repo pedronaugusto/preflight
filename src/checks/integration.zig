@@ -2675,6 +2675,49 @@ test "the semantic check passes a freestanding target: the API root is an object
     try std.testing.expect(std.mem.find(u8, refused.stderr, "a test analyzed with no system") != null);
 }
 
+test "ci-check compiles an exported module that names no target for the tests' target, its C among it, and the lint reads it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As most libraries export theirs: a root file alone, whose target is its importer's.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const plain = b.addModule("sample_plain", .{ .root_source_file = b.path("src/plain.zig") });
+        \\    plain.addCSourceFiles(.{ .files = &.{ "src/one.c", "src/two.c" } });
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\
+    );
+    try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/plain.zig\" } }");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/one.c", .data = "int sample_one(void) { return 1; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/two.c", .data = "int sample_two(void) { return 2; }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/plain.zig", .data =
+        \\const builtin = @import("builtin");
+        \\
+        \\pub fn handle() u32 {
+        \\    if (builtin.os.tag == .windows) @compileError("no Windows handle in this module");
+        \\    return 1;
+        \\}
+        \\
+    });
+    const linted = try lintFixture(a, tmp.dir);
+    if (!command.succeeded(linted)) std.debug.print("{s}\n", .{linted.stderr});
+    try std.testing.expect(command.succeeded(linted));
+    for ([_]struct { args: []const []const u8, fails: bool }{
+        .{ .args = &.{"-Dtarget=x86_64-windows-gnu"}, .fails = false },
+        .{ .args = &.{ "-Dtarget=x86_64-linux-gnu", "-Dci-semantic=true" }, .fails = false },
+        // The target asked for, which the module never named: a public function nothing calls fails there.
+        .{ .args = &.{ "-Dtarget=x86_64-windows-gnu", "-Dci-semantic=true" }, .fails = true },
+    }) |case| {
+        const result = try buildFixture(a, tmp.dir, try std.mem.concat(a, []const u8, &.{ &.{ "ci-check", "-Doptimize=debug", "-Dci-lint=false" }, case.args }));
+        errdefer std.debug.print("{s}:\n{s}\n", .{ case.args[0], result.stderr });
+        try std.testing.expectEqual(case.fails, !command.succeeded(result));
+        try std.testing.expectEqual(case.fails, std.mem.find(u8, result.stderr, "no Windows handle in this module") != null);
+    }
+}
+
 test "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

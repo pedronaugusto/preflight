@@ -147,6 +147,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The nightly names a test block in a type function no test instantiates where another container of its file has a test of the same name: it took that one's run for the block's.
 - `generate` takes its own pages job away once `pages` is off: it refused, and asked for the job to be declared.
 - A property in `test @"name" {}` is fuzzed: its name was read with its quotes, which no compiled test has.
+- A package may export a module that names no target (`b.addModule` with a root file alone): `ci-check` compiles it for the target its tests are built for. The build ended in a panic as it configured, "the root Module of a Compile step must be created with a known 'target' field".
 - `check-consumer` runs where a directory of Zig's global cache is a link to another place: it failed with `NotDir`.
 - `check-consumer` run with another global cache than the last time compiles into that one: its links led to the earlier cache, and it failed once that was gone.
 - `check-consumer`'s project that gives the package no option imports the modules it exports so: it asked for one an option adds, where the development build turns that option on, and failed.

@@ -8,6 +8,7 @@
 const std = @import("std");
 const compiled = @import("compiled.zig");
 const coverage = @import("coverage.zig");
+const objects = @import("objects.zig");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -43,14 +44,7 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         const first = index.getOrPut(b.allocator, module) catch @panic("OOM");
         if (!first.found_existing) first.value_ptr.* = own.items.len;
         own.append(b.allocator, .{ .module = module, .root = root }) catch @panic("OOM");
-        const docs_root = if (module.resolved_target != null) module else hosted: {
-            const copy = b.allocator.create(std.Build.Module) catch @panic("OOM");
-            copy.init(module.owner, .{ .existing = module });
-            copy.resolved_target = b.graph.host;
-            copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
-            break :hosted copy;
-        };
-        const object = b.addObject(.{ .name = objectName(b, name), .root_module = docs_root });
+        const object = b.addObject(.{ .name = objectName(b, name), .root_module = objects.targeted(b, module, b.graph.host) });
         run.addArg("--module");
         run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });
     }

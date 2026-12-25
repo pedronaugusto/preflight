@@ -65,7 +65,11 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     read.appendSlice(b.allocator, debug.twins.items) catch @panic("OOM");
     var libc: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .libc = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
     libc.collect(tests, null);
-    for (package.modules.values()) |module| {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    const given = testsTarget(b, tests, &seen) orelse b.graph.host;
+    const exported = b.allocator.alloc(*std.Build.Module, package.modules.count()) catch @panic("OOM");
+    for (exported, package.modules.values()) |*each, module| each.* = targeted(b, module, given);
+    for (exported) |module| {
         // A module of C alone has no Zig to analyze: its sources compile once, here or as the
         // library's it is the root of.
         const c_alone = steps.semantic and module.root_source_file == null;
@@ -81,15 +85,35 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         objects.dependOn(&with_libc.step);
     }
     projection.grantLibc();
-    if (steps.semantic) if (steps.tool) |tool| for (package.modules.values()) |module| {
+    if (steps.semantic) if (steps.tool) |tool| for (exported) |module| {
         const file = module.root_source_file orelse continue;
         if (!compiled_roots.ownedBy(package, file)) continue;
-        const target = module.resolved_target orelse continue;
         const projected = projection.module(module);
-        const api = compiled_roots.apiModule(b, tool, &.{projected}, compiled_roots.reachedBy(b, projected), target, module.optimize orelse .debug, null);
+        const api = compiled_roots.apiModule(b, tool, &.{projected}, compiled_roots.reachedBy(b, projected), module.resolved_target.?, module.optimize orelse .debug, null); // safe: `targeted` gave it one
         const object = b.addObject(.{ .name = "ci-api", .root_module = api });
         objects.dependOn(&object.step);
     };
+}
+
+/// `module` as a compile's root: where it names no target (`b.addModule` with a root file alone,
+/// which takes its importer's), a copy of it for `target`. The package's own stays as it is, as
+/// importers for other targets hold it.
+pub fn targeted(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) *std.Build.Module {
+    if (module.resolved_target != null) return module;
+    const copy = b.allocator.create(std.Build.Module) catch @panic("OOM");
+    copy.init(module.owner, .{ .existing = module });
+    copy.resolved_target = target;
+    copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+    return copy;
+}
+
+/// The target of the first test `step` holds: the one this build is asked for.
+fn testsTarget(b: *std.Build, step: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) ?std.Build.ResolvedTarget {
+    if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) return null;
+    if (step.cast(std.Build.Step.Compile)) |compiled| if (compiled.kind.isTest()) return compiled.root_module.resolved_target;
+    return for (step.dependencies.items) |needed| {
+        if (testsTarget(b, needed, seen)) |target| break target;
+    } else null;
 }
 
 /// Has `debug` compile each program of `package` that `step` holds for this machine and neither

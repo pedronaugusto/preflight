@@ -616,7 +616,8 @@ test "the compiled roots hold a program of the package from another instance of 
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     const program = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion });
-    for ([_][]const u8{ "src/linux_tool.zig", "src/mac_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
+    for ([_][]const u8{ "src/linux_tool.zig", "src/mac_tool.zig", "src/named_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/stray_test.zig", .data = try std.mem.concat(a, u8, &.{ "test \"stray\" {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // Another package, of the same name.
     try tmp.dir.createDirPath(io, "twin/src");
     try tmp.dir.writeFile(io, .{ .sub_path = "twin/src/tool.zig", .data = program });
@@ -640,7 +641,8 @@ test "the compiled roots hold a program of the package from another instance of 
         \\    const optimize = b.standardOptimizeOption(.{});
         \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
         \\    const step = b.step("test", "Run the sample tests");
-        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = package.module("preflight_sample") })).step);
+        \\    const tested = b.addTest(.{ .root_module = package.module("preflight_sample") });
+        \\    step.dependOn(&b.addRunArtifact(tested).step);
         \\    const second = b.dependency("preflight_sample", .{ .target = target, .optimize = .small });
         \\    if (second.builder == package.builder) @panic("one instance of the package");
         \\    const linux = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
@@ -649,6 +651,13 @@ test "the compiled roots hold a program of the package from another instance of 
         \\    built.dependOn(&tool(b, "linux-tool", second.path("src/linux_tool.zig"), linux.result).step);
         \\    built.dependOn(&tool(b, "mac-tool", second.builder.path("src/mac_tool.zig"), mac.result).step);
         \\    built.dependOn(&tool(b, "twin-tool", b.dependency("twin", .{}).path("src/tool.zig"), mac.result).step);
+        \\    // A tool only a module needs, tests of steps other than the tests', and another target's.
+        \\    const named = b.addOptions();
+        \\    named.addOptionPath("program", tool(b, "named-tool", second.path("src/named_tool.zig"), linux.result).getEmittedBin());
+        \\    tested.root_module.addOptions("named", named);
+        \\    built.dependOn(&b.addTest(.{ .name = "properties", .root_module = b.createModule(.{ .root_source_file = package.path("src/stray_test.zig"), .target = target, .optimize = optimize }) }).step);
+        \\    built.dependOn(&b.addTest(.{ .name = "release-tests", .root_module = b.createModule(.{ .root_source_file = package.path("src/sample.zig"), .target = target, .optimize = .fast }) }).step);
+        \\    built.dependOn(&b.addExecutable(.{ .name = "wasm-tool", .root_module = b.createModule(.{ .root_source_file = package.path("src/linux_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .debug }) }).step);
         \\    tools.preflight.addCi(b, package.builder, .{ .tests = step });
         \\}
         \\
@@ -678,6 +687,7 @@ test "the compiled roots hold a program of the package from another instance of 
     try std.testing.expect(std.mem.find(u8, types.stderr, "P007: src/linux_tool.zig:") != null);
     try std.testing.expect(std.mem.find(u8, types.stderr, "lint: 1 host-chosen tool root (mac-tool) is typed only on an x86_64-linux host") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, types.stderr, "P007: src/mac_tool.zig:"));
+    for ([_][]const u8{ "P007: src/named_tool.zig:", "P007: src/stray_test.zig:", "typed on no host: wasm-tool (src/linux_tool.zig, wasm32-wasi)", "other modules, options or filters: release-tests (src/sample.zig)" }) |said| try std.testing.expect(std.mem.find(u8, types.stderr, said) != null);
     try std.testing.expect(!command.succeeded(types));
 }
 
@@ -2024,6 +2034,8 @@ test "ci-check compiles the package, a program only a step of its own runs among
     // for another system is that system's to compile.
     try edit(a, tmp.dir, "build.zig", "const tools = 64;", "const tools = 0;");
     // So does one whose file the build names on the package's dependency, as a development build does.
+    // `std.renamed_since` is a name Zig looks for only where it analyzes `main`.
+    for ([_][]const u8{ "ci/stale_named_tool.zig", "ci/stale_shared_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "const std = @import(\"std\");\n\npub fn main() void {\n    std.renamed_since();\n}\n\ntest \"apart\" {}\n" });
     for ([_][]const u8{ "ci/stale_tool.zig", "ci/stale_dependency_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "pub fn main() void {\n    renamed_since();\n}\n" });
     try edit(a, tmp.dir, "build.zig", consumer, consumer ++
         \\    for ([_][]const u8{ "stale-tool", "other-tool" }, [_]std.Build.ResolvedTarget{ b.graph.host, b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }) }) |name, tool_target| {
@@ -2034,6 +2046,13 @@ test "ci-check compiles the package, a program only a step of its own runs among
         \\    package.* = .{ .builder = b };
         \\    const named = b.addExecutable(.{ .name = "dependency-tool", .root_module = b.createModule(.{ .root_source_file = package.path("ci/stale_dependency_tool.zig"), .target = b.graph.host, .optimize = .fast }) });
         \\    b.step("dependency-tool", "Run a tool").dependOn(&b.addRunArtifact(named).step);
+        \\    // One only a module needs, and the program of a module whose tests the suite runs.
+        \\    const paths = b.addOptions();
+        \\    paths.addOptionPath("program", b.addExecutable(.{ .name = "named-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/stale_named_tool.zig"), .target = b.graph.host, .optimize = .fast }) }).getEmittedBin());
+        \\    tests.root_module.addOptions("paths", paths);
+        \\    const shared = b.createModule(.{ .root_source_file = b.path("ci/stale_shared_tool.zig"), .target = b.graph.host, .optimize = .debug });
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "shared-tests", .root_module = shared })).step);
+        \\    b.step("shared-tool", "Run a tool").dependOn(&b.addExecutable(.{ .name = "shared-tool", .root_module = shared }).step);
         \\
     );
     const stale = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "ci-check" }, .cwd = .{ .dir = tmp.dir } });
@@ -2041,6 +2060,7 @@ test "ci-check compiles the package, a program only a step of its own runs among
     try std.testing.expect(!command.succeeded(stale));
     try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_dependency_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
+    for ([_][]const u8{ "ci/stale_named_tool.zig:4:8: error:", "ci/stale_shared_tool.zig:4:8: error:" }) |at| try std.testing.expect(std.mem.find(u8, stale.stderr, at) != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "stale-tool") != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "other-tool") == null);
 }

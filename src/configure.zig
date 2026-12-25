@@ -229,15 +229,18 @@ pub fn claimedSteps(b: *std.Build) []const *std.Build.Step {
     return steps.items;
 }
 
-/// Fails `tests` naming each step of preflight's that the build, or the package's own build,
+/// Fails each of `tests`, the tests' step and `ci-test`, which holds what they hold and not the
+/// step itself, naming each step of preflight's that the build, or the package's own build,
 /// already had: the gate runs preflight's steps by name, so a package step of the same name
 /// would run in their place. One of the package's own build, which knows nothing of preflight,
 /// fails the tests alone: preflight's step of that name is `b`'s own and stays as it is.
-pub fn refuseTaken(b: *std.Build, package: *std.Build, tests: *std.Build.Step) void {
+pub fn refuseTaken(b: *std.Build, package: *std.Build, tests: []const *std.Build.Step) void {
     if (package != b) for (claimed.items) |name| {
-        if (package.top_level_steps.contains(name)) tests.dependOn(refused(b, name));
+        if (!package.top_level_steps.contains(name)) continue;
+        const refusal = refused(b, name);
+        for (tests) |step| step.dependOn(refusal);
     };
-    for (taken.items) |held| tests.dependOn(held.refusal);
+    for (taken.items) |held| for (tests) |step| step.dependOn(held.refusal);
     taken.clearRetainingCapacity();
     claimed.clearRetainingCapacity();
 }

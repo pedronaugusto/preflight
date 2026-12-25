@@ -168,7 +168,7 @@ pub fn ciTarget(b: *std.Build) std.Build.ResolvedTarget {
 pub fn addCi(b: *std.Build, package: *std.Build, config: Config) void {
     if (b.pkg_hash.len != 0) return;
     const steps: Steps = .create(b, config);
-    defer configure.refuseTaken(b, package, config.tests);
+    defer configure.refuseTaken(b, package, &.{ config.tests, steps.tests_only });
     configure.refuseUndeclaredOptions(b, package, &.{ config.tests, steps.lint });
     // The gate reruns its tests with its own options, which only `b` declares.
     if (config.tests.owner != b) config.tests.dependOn(&b.addFail("addCi .tests: the tests the gate runs are a step of the build that calls addCi; with bay, define them in dev").step);
@@ -613,7 +613,9 @@ const Steps = struct {
         fixing.setCwd(package.path("."));
         fixing.has_side_effects = true;
         // What glint takes its types from: the tests and the exported API, compiled for it.
-        compiled.add(b, package, config.tests, executable, .{ .together = steps.roots_together, .ci_check = steps.objects }, steps.read);
+        // The API docs' objects are preflight's own: a package cannot give one of them another target.
+        const made = [_]*std.Build.Step{ steps.objects, if (b.top_level_steps.get(apidocs.step_name)) |docs| &docs.step else steps.objects };
+        compiled.add(b, package, config.tests, executable, .{ .together = steps.roots_together, .made = &made }, steps.read);
         configure.claim(b, "fix", "Apply glint's deterministic fixes to the sources, then report what is left").dependOn(&fixing.step);
         // The documented snippets alone: a lint that fails, or refuses its configuration,
         // never hides a broken one, and the hosted plan runs them as a job of their own.

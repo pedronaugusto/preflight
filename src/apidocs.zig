@@ -12,7 +12,10 @@ const objects = @import("objects.zig");
 const configure = @import("configure.zig");
 const Tool = @import("tool.zig").Tool;
 
-/// The step, `ci-api-docs`. Each exported module is documented as its own root: the module
+/// The step's name.
+pub const step_name = "ci-api-docs";
+
+/// The step. Each exported module is documented as its own root: the module
 /// itself, with every flag and import it has, or where it names no target a copy of it for the
 /// host. A module made again over its file would drop what the package set on it (conduit's
 /// `link_libc`, which its root refuses to compile without; aegis's `sanitize_thread`), and be a
@@ -61,7 +64,7 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         }
     }
     run.has_side_effects = true;
-    const step = configure.claim(b, "ci-api-docs", "The package's API docs, Zig's autodoc of each module it exports, gathered with their archive for its site (.zig-cache/preflight-pages)");
+    const step = configure.claim(b, step_name, "The package's API docs, Zig's autodoc of each module it exports, gathered with their archive for its site (.zig-cache/preflight-pages)");
     step.dependOn(&run.step);
 }
 

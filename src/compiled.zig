@@ -68,8 +68,9 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
     const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
     var roots: Roots = .{ .b = b, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
     roots.collect(tests);
-    // What preflight compiles of the package again, for `ci-check` and here, is none of its own.
-    for ([_]*std.Build.Step{ options.ci_check, step }) |made| roots.visited_artifacts.put(b.allocator, made, {}) catch @panic("OOM");
+    // What preflight compiles of the package again, here and under `options.made`, is none of its own.
+    roots.visited_artifacts.put(b.allocator, step, {}) catch @panic("OOM");
+    for (options.made) |made| roots.visited_artifacts.put(b.allocator, made, {}) catch @panic("OOM");
     for (b.top_level_steps.values()) |top| roots.artifacts(package, &top.step);
     roots.api(package);
     roots.scripts(package);
@@ -79,8 +80,8 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
 }
 
 /// How the roots are made: whether the API roots share compiles (`together_option`), and
-/// `ci-check`'s step, whose objects are none of the package's own.
-pub const Options = struct { together: bool, ci_check: *std.Build.Step };
+/// the steps whose objects preflight made, `ci-check`'s and the API docs', none the package's own.
+pub const Options = struct { together: bool, made: []const *std.Build.Step };
 
 /// Where under the install prefix the roots' notes are: apart from the roots, which the lint
 /// reads every file of.

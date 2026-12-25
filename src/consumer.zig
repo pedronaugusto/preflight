@@ -634,7 +634,11 @@ const compiled_dirs = [_][]const u8{ "h", "o", "z", "b", "tmp" };
 /// refuses a link, the consumers keep directories of their own: `.apart`, which the check says.
 fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_path: []const u8, consumers: std.Io.Dir) !enum { shared, apart } {
     for (compiled_dirs) |name| {
-        try global.createDirPath(io, name);
+        // One there is kept whatever holds it: a link to a directory elsewhere is Zig's to follow.
+        global.createDir(io, name, .default_dir) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
         const target = try std.Io.Dir.path.join(a, &.{ global_path, name });
         // Again where a link is deleted for leading elsewhere: another configuration's check may
         // do as much at once.
@@ -1033,6 +1037,14 @@ test "the consumers' cache takes what the build's cache compiled and keeps its p
     try consumers.createDirPath(io, "o/def");
     try moved.access(io, "o/def", .{});
     try consumers.access(io, "z/kept", .{});
+    // One whose directories are links to another place, as a machine keeps what Zig compiled on
+    // another disk.
+    try tmp.dir.createDirPath(io, "elsewhere");
+    try tmp.dir.symLink(io, try std.Io.Dir.path.join(a, &.{ global_path, "h" }), "elsewhere/o", .{ .is_directory = true });
+    var elsewhere = try tmp.dir.openDir(io, "elsewhere", .{});
+    defer elsewhere.close(io);
+    try std.testing.expectEqual(.shared, try shareCompiled(io, a, elsewhere, try tmp.dir.realPathFileAlloc(io, "elsewhere", a), consumers));
+    try consumers.access(io, "o/manifest.txt", .{});
 }
 
 test "a package fetched by hash is copied for the consumer, one reached by path is not" {

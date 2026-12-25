@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A breaking entry that names a container that is gone covers what the container held. Each of its fields and functions had
+  to be named too, though nothing was left to hold them.
+
 ## [0.24.1] - 2026-12-25
 
 ### Added

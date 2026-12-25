@@ -468,7 +468,13 @@ pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Readi
         }
         try met.append(a, line);
     }
-    return .{ .removed = try removed(a, met.items, now.lines), .added = try added(a, then.lines, now.lines) };
+    var still: std.StringHashMapUnmanaged(void) = .empty;
+    var kept = after.paths.valueIterator();
+    while (kept.next()) |paths| for (paths.items) |path| try still.put(a, path, {});
+    var containers: std.ArrayList([]const u8) = .empty;
+    var held = before.paths.valueIterator();
+    while (held.next()) |paths| for (paths.items) |path| if (!still.contains(path)) try containers.append(a, path);
+    return .{ .removed = try removed(a, met.items, now.lines), .added = try added(a, then.lines, now.lines), .containers = containers.items };
 }
 
 /// A comparison's outcome.
@@ -479,7 +485,16 @@ pub const Change = struct {
     /// The lines the later has that the earlier did not: declarations added, and constants
     /// whose value changed.
     added: []const []const u8,
+    /// The public paths of the earlier surface's containers that are no container's now: what each held went with it.
+    containers: []const []const u8,
 };
+
+/// Whether `line`'s declaration is one the container at `container` held.
+pub fn heldBy(line: []const u8, container: []const u8) bool {
+    const path = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len];
+    const rest = std.mem.cutPrefix(u8, path, container) orelse return false;
+    return rest.len != 0 and rest[0] == '.';
+}
 
 /// The lines of `before` that `after` does not hold, as a consumer's build sees them: a
 /// declaration removed or changed, a breaking change. A constant's value changed is not one
@@ -1798,6 +1813,29 @@ fn compared(a: std.mem.Allocator, before: []const u8, after: []const u8) !Change
     }
     defer for (&sides) |*side| side.deinit();
     return compare(a, &sides[0], &sides[1]);
+}
+
+test "a container that is gone is listed, those in it too, a type function's and one at a new path; one still there and what was no container are not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const held = "pub const Digests = struct { gpa: u8 = 0, pub const Inner = struct { n: u8 = 0 }; pub fn of() void {} };\npub fn Set(comptime T: type) type { return struct { item: T, pub fn put() void {} }; }\n";
+    const kept = "pub const Kept = struct { pub fn run() void {} };\npub fn plain() void {}\n";
+    const change = try compared(a, held ++ kept, "pub const Kept = struct {};\n");
+    const names = try a.dupe([]const u8, change.containers);
+    std.mem.sort([]const u8, names, {}, lessThan);
+    try std.testing.expectEqualStrings("pkg.Digests\npkg.Digests.Inner\npkg.Set()", try std.mem.join(a, "\n", names));
+    for (change.removed) |line| {
+        const outside = std.mem.startsWith(u8, line, "pkg.Kept") or std.mem.startsWith(u8, line, "pkg.plain");
+        const itself = std.mem.startsWith(u8, line, "pkg.Digests ") or std.mem.startsWith(u8, line, "pkg.Set ");
+        var in = false;
+        for (names) |container| in = in or heldBy(line, container);
+        if (outside or itself) try std.testing.expect(!in);
+        if (std.mem.startsWith(u8, line, "pkg.Digests.of ") or std.mem.startsWith(u8, line, "pkg.Set().")) try std.testing.expect(in);
+    }
+    try std.testing.expect(!heldBy("pkg.DigestsHeld.of fn ( ) void", "pkg.Digests"));
+    const moved = (try compared(a, held ++ kept, "pub const sim = struct {\n" ++ held ++ "};\n" ++ kept)).containers;
+    try std.testing.expectEqual(@as(usize, 3), moved.len);
 }
 
 test "a tag or a field an exhaustive switch names, added or taken away, is a removed line; a non-exhaustive enum's is not" {

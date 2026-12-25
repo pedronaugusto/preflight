@@ -56,7 +56,7 @@ pub fn render(a: std.mem.Allocator, inputs: matrix.Inputs, workflow: []const u8)
         const parts = try matrix.split(a, jobs);
         var listed: std.ArrayList(File.Job) = .empty;
         inline for (@typeInfo(matrix.Split).@"struct".field_names) |kind| for (@field(parts, kind)) |job| {
-            try listed.append(a, .{ .name = job.name, .os = job.os, .work = try work(a, kind, job) });
+            try listed.append(a, .{ .name = job.name, .os = job.label(), .work = try work(a, kind, job) });
         };
         out.* = .{
             .name = @tagName(tier),

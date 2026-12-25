@@ -17,7 +17,7 @@ pub const workflow = [_][]const u8{
     "hardened",                "compile_step",   "setup_step",     "before_tests_step",
     "git",                     "fuzz_minutes",   "configurations", "suite_args",
     "compile_timeout_minutes", "nightly_suites", "compile_jobs",   "links_in_one_job",
-    "pages",                   "systems",        "at_most",
+    "macos_image",             "pages",          "systems",        "at_most",
 };
 
 /// What `ci/preflight.lock.json` holds, of which only `shards` is a choice of the package's too.

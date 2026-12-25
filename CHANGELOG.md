@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The lint refuses each of `checks` that is no step of the build, or that the lint sits under, wherever the build adds the step.
 - A build that gives glint its own roots (`addCompiledRoots`) and calls `addCi` has them in one step, each root its own file.
 - `ci/plan.json`: what the hosted workflow runs, in a versioned format described in docs/plan.md. Each tier's jobs with their runners, `work`, which is equal for two jobs that do the same thing in any tier, the runners a run holds at once, and the artifact a green run leaves. bay reads it at a commit in place of the workflow's text.
+- `macos_image` in `ci/workflow.json` names the GitHub image a package's Apple Silicon jobs run on, as `xcode-27` for one that needs a newer SDK than `macos-latest` has.
 - `at_most` in `ci/workflow.json`: the most jobs a run of each tier may hold at once, and the most on macOS. `plan` and `generate` print what a tier asks for beside it.
 - `generate` lists the values of the build's options in the lock, each unmeasured until `measured` has its seconds, and drops one the build no longer declares. A person listed them in `ci/workflow.json`, as the lint asked.
 

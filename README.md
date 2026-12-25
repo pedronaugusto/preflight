@@ -1159,6 +1159,10 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   caches whatever its `shards`. It runs there in the mode and shards the ci tier gave it, in a
   nightly job's 20 minutes, and `at_most` counts it there.
   Linux's suite always runs in the ci tier; a package that names none runs all three there.
+- `macos_image`: the GitHub image the package's Apple Silicon jobs run on, by its label, its
+  own `jobs` on `macos-latest` among them; `macos-latest` otherwise. A package that needs an SDK
+  newer than that image's names one that holds it (`xcode-27`). A job's name still says
+  `macos-latest`: it is what the measured seconds and `within` know the job by.
 - `links_in_one_job`: the systems, `macos` and `windows`, whose links share one job, as
   `["macos"]`; each target's link is a job of its own otherwise, as a link to a system's SDK
   takes minutes (relic's two Windows links ran 12 each, and out of time in one job).

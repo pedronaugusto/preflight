@@ -154,10 +154,18 @@ pub fn supports(config: src.Value, leg: []const u8) bool {
     return true;
 }
 
-/// The systems the package runs on, in `systems`' order.
+/// The systems the package runs on, in `systems`' order, each with the runner the package's
+/// suites take (`macos_image`).
 pub fn supportedSystems(a: std.mem.Allocator, config: src.Value) ![]const System {
+    const image = try macosImage(a, config);
     var each: std.ArrayList(System) = .empty;
-    for (systems) |system| if (supports(config, system.leg)) try each.append(a, system);
+    for (systems) |system| if (supports(config, system.leg)) {
+        var own = system;
+        if (image) |label| if (std.mem.eql(u8, system.runner, hosts[1])) {
+            own.runner = label;
+        };
+        try each.append(a, own);
+    };
     return each.items;
 }
 
@@ -383,6 +391,9 @@ pub const Job = struct {
     /// The `shards` entry the job's suite is sized by: its host's key and mode. Null for a job
     /// `shards` does not size. The plan's alone: the matrix holds none (`planless`).
     sharded: ?Sharded = null,
+    /// The label of the image the job runs on where the package names one (`macos_image`), `os`
+    /// being the runner the plan knows it by. The plan's alone: the matrix holds it as its `os`.
+    image: ?[]const u8 = null,
 
     /// A job of the package's own run inside another (`within`): its build's step and options,
     /// where it builds, and whether it installs its external tools first, by the step `prepare`
@@ -392,6 +403,11 @@ pub const Job = struct {
     /// target; its step where that is null. `sharded` is a leg's `shards` entry, as a job's own
     /// (`Job.sharded`), the plan's alone too.
     pub const Folded = struct { directory: []const u8, step: []const u8, args: []const u8 = "", setup: bool = true, prepare: ?[]const u8 = null, name: ?[]const u8 = null, leg: ?[]const u8 = null, sharded: ?Sharded = null };
+
+    /// The runner's label, as the workflow asks for it (`runs-on`).
+    pub fn label(job: Job) []const u8 {
+        return job.image orelse job.os;
+    }
 
     /// A `shards` entry: the host's key (`shards.<host>`) and the mode its count is given for.
     pub const Sharded = struct { host: []const u8, mode: Mode };
@@ -403,6 +419,7 @@ fn planless(a: std.mem.Allocator, job: Job) !Job {
     var plain = job;
     plain.leg = null;
     plain.sharded = null;
+    plain.image = null;
     if (job.then) |then| {
         const folded = try a.dupe(Job.Folded, then);
         for (folded) |*each| {
@@ -579,6 +596,7 @@ pub fn include(a: std.mem.Allocator, jobs: []const Job) ![]const u8 {
 pub fn matrixEntry(a: std.mem.Allocator, job: Job) !Job {
     var each = try planless(a, job);
     each.toolchain = try toolchainName(a, each);
+    each.os = job.label();
     return each;
 }
 
@@ -759,6 +777,9 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
             return error.AdvisoryJobName;
         }
     }
+    if (try macosImage(a, inputs.config)) |image| for (jobs.items) |*job| {
+        if (std.mem.eql(u8, job.os, hosts[1])) job.image = image;
+    };
     // After the keys, which it leaves as they were: the store is cached apart from Zig's caches.
     if (src.get(inputs.config, "git") != .null_value) for (jobs.items) |*job| {
         if (job.machine != .none and job.replay != true) job.guest_git = true;
@@ -1315,6 +1336,17 @@ pub fn publishesPages(config: src.Value) !bool {
     if (value == .boolean) return value.boolean;
     problem = "pages: true where the package publishes its site on GitHub Pages, false or left out where it does not";
     return error.InvalidPages;
+}
+
+/// The image the package's Apple Silicon jobs run on (`macos_image` in ci/workflow.json), by
+/// GitHub's label; null for `macos-latest`. A package built against an SDK newer than that image's
+/// names one that holds it: `xcode-27`, the macOS 26 runner with Xcode 27's.
+fn macosImage(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
+    const value = src.get(config, "macos_image");
+    if (value == .null_value) return null;
+    if (value == .string and runsOn(value.string, .macos, .aarch64)) return value.string;
+    problem = try a.print("macos_image: the label of a GitHub image for Apple Silicon, as `xcode-27` or `macos-26`{s}", .{if (value == .string) try a.print("; `{s}` is none", .{value.string}) else ""});
+    return error.InvalidMacosImage;
 }
 
 /// The systems whose links share one job (`links_in_one_job` in ci/workflow.json, `macos`,
@@ -2607,7 +2639,7 @@ pub fn runnerSystem(host: []const u8) ?struct { os: std.Target.Os.Tag, arch: std
     for (runners) |runner| if (std.mem.eql(u8, runner.host, host)) return .{ .os = runner.os, .arch = runner.arch };
     const os: std.Target.Os.Tag = if (std.mem.startsWith(u8, host, "ubuntu-"))
         .linux
-    else if (std.mem.startsWith(u8, host, "macos-"))
+    else if (std.mem.startsWith(u8, host, "macos-") or std.mem.startsWith(u8, host, "xcode-"))
         .macos
     else if (std.mem.startsWith(u8, host, "windows-"))
         .windows
@@ -2638,6 +2670,38 @@ pub fn optionsOn(a: std.mem.Allocator, options: []const []const u8, os: []const 
     var kept: std.ArrayList([]const u8) = .empty;
     for (options) |option| if (!std.mem.startsWith(u8, option, "-Dcpu=")) try kept.append(a, option);
     return kept.items;
+}
+
+test "the image a package names is the runner of each of its Apple Silicon jobs, and of nothing else in the plan" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "\"systems\":[\"x86_64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\"],\"targets\":[\"aarch64-macos\"],\"jobs\":[{\"name\":\"on a Mac\",\"step\":\"check\",\"os\":[\"macos-latest\"],\"tiers\":[\"nightly\"]}]";
+    const named = try parseJson(a, "{" ++ body ++ ",\"macos_image\":\"xcode-27\"}");
+    const usual = try parseJson(a, "{" ++ body ++ "}");
+    var macs: usize = 0;
+    for ([_]Tier{ .ci, .release, .nightly }) |tier| {
+        const with = try plan(a, named, tier);
+        const without = try plan(a, usual, tier);
+        try std.testing.expectEqual(heldAtOnce(without, .macos), heldAtOnce(with, .macos));
+        for (with, without) |given, was| {
+            const mac = std.mem.eql(u8, was.os, hosts[1]);
+            macs += @intFromBool(mac);
+            // The same job, its caches' key and its toolchain with it, on another image.
+            var entry = try matrixEntry(a, given);
+            try std.testing.expectEqualStrings(if (mac) "xcode-27" else was.os, entry.os);
+            entry.os = was.os;
+            try std.testing.expectEqualDeep(try matrixEntry(a, was), entry);
+        }
+    }
+    try std.testing.expect(macs > 3);
+    // A release's data names it too.
+    for (try supportedSystems(a, named), try supportedSystems(a, usual)) |given, was| try std.testing.expectEqualStrings(if (std.mem.eql(u8, was.runner, hosts[1])) "xcode-27" else was.runner, given.runner);
+    // No image of a Mac, and one of an Intel Mac, which the package's own leg runs on.
+    for ([_][]const u8{ "\"ubuntu-latest\"", "\"macos-26-intel\"", "27", "\"\"" }) |value| {
+        try std.testing.expectError(error.InvalidMacosImage, plan(a, try parseJson(a, try a.print("{{\"macos_image\":{s}}}", .{value})), .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "macos_image: the label of a GitHub image for Apple Silicon"));
+    }
 }
 
 test "a job's CPU is its runner's: a machine of another architecture reads the job's build without it, and keeps one given with a target" {

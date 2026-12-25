@@ -54,10 +54,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A breaking entry that names a container's old path and then its new one covers every declaration the container holds
   unchanged there, and every one elsewhere that only names a type of it. Each had to be named: 370 of relic's for one
   file moved. What changed besides is still named itself.
-- A breaking entry that names a container that is gone covers what the container held. Each of its fields and functions had
-  to be named too, though nothing was left to hold them.
-- A breaking entry may name a type function's member without the function's parameters: `bounded.Ring.head`, where only
-  `bounded.Ring(T, N).head` was read.
 - `addCheck` builds its program for `toolTarget(b)`, so the lint decides its sites on every host, as a hosted runner
   does: they were decided only where the host is x86_64 Linux. Build the modules you add to its imports for
   `toolTarget(b)` too, in place of `b.graph.host`.
@@ -159,6 +155,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A generated block in a page under `docs` is held to its generator, as one in the Markdown at the package's top is. It was never read, so a stale one passed the lint.
 - On Windows, C's `stdout` in a test that links libc is the test's output, as on every other system. It was the build's protocol: C that printed wrote into it, and a test that redirected it could end the run with `WriteFailed`.
 - The lint reads the build for each entry of `targets` with the entry's `cpu` and `args` and the `build_args`, as its cross job builds it. It gave the target alone, so a file only those options compile was refused as no build's.
+
+## [0.24.2] - 2026-12-25
+
+### Changed
+
+- A breaking entry that names a container that is gone covers what the container held. Each of its fields and functions had
+  to be named too, though nothing was left to hold them.
+- A breaking entry may name a type function's member without the function's parameters: `bounded.Ring.head`, where only
+  `bounded.Ring(T, N).head` was read.
 
 ## [0.24.1] - 2026-12-25
 

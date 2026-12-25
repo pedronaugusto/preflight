@@ -598,6 +598,80 @@ test "lint-types decides a tool built for toolTarget, and a check program of add
     try std.testing.expect(generating.term != .exited or generating.term.exited != 0);
 }
 
+test "the compiled roots hold a program of the package from another instance of it than the lint's: decided where it is built for x86_64 Linux, named where another host chose its target; a package of the same name at another root is none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const program = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion });
+    for ([_][]const u8{ "src/linux_tool.zig", "src/mac_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
+    // Another package, of the same name.
+    try tmp.dir.createDirPath(io, "twin/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "twin/src/tool.zig", .data = program });
+    try tmp.dir.writeFile(io, .{ .sub_path = "twin/build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "twin/build.zig.zon", .data = ".{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x546013632b7c91e4, .paths = .{\"\"} }\n" });
+    // Developed with bay, as riverrun is: its development build asks for the package twice, and
+    // takes the tools' files from the second, one as `dependency.path` names it and one as the
+    // package's own build does. Each tool is the host's, one as an x86_64 Linux host resolves it
+    // and one as an arm64 Mac's, so every host here sees both.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
+        \\const std = @import("std");
+        \\
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    _ = b.addModule("preflight_sample", .{ .root_source_file = b.path("src/sample.zig"), .target = target, .optimize = optimize });
+        \\}
+        \\
+        \\pub fn dev(b: *std.Build, tools: type) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
+        \\    const step = b.step("test", "Run the sample tests");
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = package.module("preflight_sample") })).step);
+        \\    const second = b.dependency("preflight_sample", .{ .target = target, .optimize = .small });
+        \\    if (second.builder == package.builder) @panic("one instance of the package");
+        \\    const linux = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
+        \\    const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+        \\    const built = b.step("tools", "The package's tools");
+        \\    built.dependOn(&tool(b, "linux-tool", second.path("src/linux_tool.zig"), linux.result).step);
+        \\    built.dependOn(&tool(b, "mac-tool", second.builder.path("src/mac_tool.zig"), mac.result).step);
+        \\    built.dependOn(&tool(b, "twin-tool", b.dependency("twin", .{}).path("src/tool.zig"), mac.result).step);
+        \\    tools.preflight.addCi(b, package.builder, .{ .tests = step });
+        \\}
+        \\
+        \\fn tool(b: *std.Build, name: []const u8, root: std.Build.LazyPath, host: std.Target) *std.Build.Step.Compile {
+        \\    return b.addExecutable(.{ .name = name, .root_module = b.createModule(.{ .root_source_file = root, .target = .{ .query = .{}, .result = host }, .optimize = .debug }) });
+        \\}
+        \\
+    });
+    const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
+    // bay builds with the Zig the manifest names, which is to be the one preflight was built with.
+    const current = try std.mem.replaceOwned(u8, a, manifest, ".minimum_zig_version = \"0.17.0\"", ".minimum_zig_version = \"" ++ builtin.zig_version_string ++ "\"");
+    try std.testing.expect(!std.mem.eql(u8, manifest, current));
+    const wired = try std.mem.replaceOwned(u8, a, current, ".dependencies = .{", ".dependencies = .{}, .dev_dependencies = .{ .twin = .{ .path = \"twin\" },");
+    try std.testing.expect(!std.mem.eql(u8, current, wired));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try std.mem.replaceOwned(u8, a, wired, ", .lazy = true", "") });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(command.succeeded(formatted));
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ try std.Io.Dir.cwd().realPathFileAlloc(io, root, a), ".zig-cache", "fixtures" }));
+    const bay = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a);
+    // The preflight this run built, so the development build compiles none of its own.
+    const checks = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const types = try seam.build(a, io, .{ .argv = &.{ bay, "dev", "lint-types", try a.print("-Dci-checks={s}", .{checks}) }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    errdefer std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(std.mem.find(u8, types.stderr, "P007: src/linux_tool.zig:") != null);
+    try std.testing.expect(std.mem.find(u8, types.stderr, "lint: 1 host-chosen tool root (mac-tool) is typed only on an x86_64-linux host") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, types.stderr, "P007: src/mac_tool.zig:"));
+    try std.testing.expect(!command.succeeded(types));
+}
+
 /// A pointer conversion glint's P007 decides from a compiled root's types.
 const conversion = "\nfn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
 

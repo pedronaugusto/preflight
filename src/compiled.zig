@@ -190,7 +190,8 @@ const Roots = struct {
     }
 
     /// Every executable, library or object `step` reaches that the package itself declares
-    /// (its root file is the package's: a dependency's artifact is that package's to lint) and
+    /// (its root file is the package's, whichever instance of it the build took the file from:
+    /// a dependency's artifact is that package's to lint) and
     /// that is built for x86_64 Linux (a tool for another host is left out, and named:
     /// `leaveOut`): its root module is an API root's, so its `main`, its exports and what they
     /// call are compiled.
@@ -199,7 +200,7 @@ const Roots = struct {
         if (entry.found_existing) return;
         if (step.cast(std.Build.Step.Compile)) |compile| {
             const file = compile.root_module.root_source_file;
-            const own = file != null and file.? == .src_path and file.?.src_path.owner == package;
+            const own = file != null and ownedBy(package, file.?);
             // A compile that expects its errors (a negative fixture) makes no object to read.
             if (own and !compile.kind.isTest() and compile.expect_errors == null) {
                 if (readable(compile.rootModuleTarget())) {
@@ -307,7 +308,7 @@ const Roots = struct {
         var modules: std.ArrayList(*std.Build.Module) = .empty;
         for (package.modules.values()) |exported| {
             const file = exported.root_source_file orelse continue;
-            if (file != .src_path or file.src_path.owner != package) continue;
+            if (!ownedBy(package, file)) continue;
             once(r.b, &modules, exported);
         }
         for (r.test_modules.items) |module| once(r.b, &modules, module);
@@ -812,6 +813,27 @@ fn rootsTarget(b: *std.Build) bool {
         .scalar => |text| std.mem.eql(u8, text, "true"),
         else => false,
     };
+}
+
+/// Whether `file` is one of `package`'s own files, as its build names it (`b.path`) or as a build
+/// that depends on it does (`dependency.path`).
+fn ownedBy(package: *const std.Build, file: std.Build.LazyPath) bool {
+    return switch (file) {
+        .src_path => |path| instance(package, path.owner),
+        .dependency => |path| instance(package, path.dependency.builder),
+        else => false,
+    };
+}
+
+/// Whether `owner` is `package`, as itself or as another instance of it: a development build makes
+/// one per set of arguments it asks the package with (`b.dependency(name, args)`), each with the
+/// package's root. A package of the same name at another root is none. The roots are compared by
+/// their paths: each instance opens the directory again, and `Path.eql` compares the handles.
+fn instance(package: *const std.Build, owner: *const std.Build) bool {
+    if (owner == package) return true;
+    const root = package.root.root_dir.path orelse return false;
+    const other = owner.root.root_dir.path orelse return false;
+    return std.mem.eql(u8, root, other) and std.mem.eql(u8, package.root.sub_path, owner.root.sub_path);
 }
 
 /// Whether `query` is x86_64 Linux on some host: it leaves the CPU's architecture or the OS to

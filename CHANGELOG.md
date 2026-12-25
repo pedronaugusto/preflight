@@ -57,6 +57,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `addCheck` builds its program for `toolTarget(b)`, so the lint decides its sites on every host, as a hosted runner
   does: they were decided only where the host is x86_64 Linux. Build the modules you add to its imports for
   `toolTarget(b)` too, in place of `b.graph.host`.
+- The compiled roots hold a program whose source a development build names on the package's dependency
+  (`package.path("src/main.zig")`), or takes from another instance of the package (`b.dependency(name, args)` with other
+  arguments), as they hold the package's others. It was neither read nor named as left out, so its sites were decided on
+  no host and nothing said so: a lint may now report findings in one.
 - A failed build of an MSVC target (`x86_64-windows-msvc`) on Linux or macOS says that C for it needs the Windows SDK, and names the `built_on` entry to write. It ended in the compiler's `'stdio.h' file not found` alone.
 
 ### Fixed

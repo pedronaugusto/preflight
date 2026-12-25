@@ -1067,18 +1067,25 @@ test "a prebuilt preflight lists what the API roots leave unnamed in one cached 
     const given: []const []const u8 = if (held_checks == null) &.{try a.print("-Dci-checks={s}", .{program})} else &.{};
     const argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots", "--summary", "all" }, given }));
     const job: seam.Command = .{ .argv = argv, .cwd = .{ .dir = tmp.dir } };
-    // A declaration no other fixture has, so this fixture's listing is its own.
-    const sample = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    // Two modules over one file, in two modes: two API roots that reach the same files.
+    const made_first = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made_first, made_first ++
+        \\    for ([_]std.lang.Optimize{ .debug, .safe }) |mode| _ = b.addModule(b.fmt("twin_{t}", .{mode}), .{ .root_source_file = b.path("src/twin.zig"), .target = target, .optimize = mode });
+        \\
+    );
+    var first = true;
     for ([_][]const u8{ "first_poisoned", "second_poisoned" }) |name| {
-        try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print("{s}\n/// Gone.\npub const {s} = @compileError(\"gone\");\n", .{ sample, name }) });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/twin.zig", .data = try a.print("/// Gone.\npub const {s} = @compileError(\"gone\");\n", .{name}) });
         // Listed anew, or the API root would name the declaration and not compile.
         const made = try seam.build(a, io, job);
         errdefer std.debug.print("{s}", .{made.stderr});
         try std.testing.expect(command.succeeded(made));
-        // Two API roots, and one listing between them.
-        try std.testing.expect(std.mem.find(u8, made.stderr, "api1") != null);
-        try std.testing.expectEqual(1, std.mem.count(u8, made.stderr, "(poisoned.zig) success"));
-        try std.testing.expectEqual(0, std.mem.count(u8, made.stderr, "(poisoned.zig) cached"));
+        // One listing between the two, which the summary names again at the second; every other
+        // root's files are its own, and once made its listing is cached.
+        try std.testing.expectEqual(1, std.mem.count(u8, made.stderr, "(poisoned.zig) ("));
+        const listed = std.mem.count(u8, made.stderr, "(poisoned.zig) success");
+        try std.testing.expect(if (first) listed >= 1 else listed == 1);
+        first = false;
         const again = try seam.build(a, io, job);
         errdefer std.debug.print("{s}", .{again.stderr});
         try std.testing.expect(command.succeeded(again));
@@ -1086,7 +1093,7 @@ test "a prebuilt preflight lists what the API roots leave unnamed in one cached 
         // whether each file it names is there.
         if (std.mem.find(u8, again.stderr, "(poisoned.zig) success") != null) std.debug.print("{s}", .{try listings(a, io, try tmp.dir.realPathFileAlloc(io, ".", a))});
         try std.testing.expectEqual(0, std.mem.count(u8, again.stderr, "(poisoned.zig) success"));
-        try std.testing.expectEqual(1, std.mem.count(u8, again.stderr, "(poisoned.zig) cached"));
+        try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) cached") != null);
     }
 }
 
@@ -1195,6 +1202,8 @@ test "the lint reads each target's build with the options its entry gives: a mod
     try tmp.dir.writeFile(io, .{ .sub_path = "src/extra.zig", .data = "const sample = @import(\"preflight_sample\");\n\npub fn twice(n: u32) u32 {\n    return sample.sum(n, n);\n}\n" });
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/extra.zig\" } }");
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"preflight_sample\" }");
+    // Every option value the build declares is listed, measured or not, as the lint requires.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"extra=true\": null, \"extra=false\": null}}}" });
     // With no target that asks for it, the file is no build's; with one, it is that build's.
     for ([_]struct { []const u8, usize }{
         .{ "{\"targets\": [\"x86_64-linux-musl\"]}\n", 1 },
@@ -1875,7 +1884,8 @@ test "the build of the lint's checks takes the preflight the lint's was given, a
     try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n",
         \\    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
         \\    const holds = b.step("holds-preflight", "Fail where check-consumer compiles preflight");
-        \\    if (compilesPreflight(&b.top_level_steps.get("check-consumer").?.step)) holds.dependOn(&b.addFail("check-consumer compiles preflight").step);
+        \\    // None in the consumer's build of the package, which has none of preflight's steps.
+        \\    if (b.top_level_steps.get("check-consumer")) |checked| if (compilesPreflight(&checked.step)) holds.dependOn(&b.addFail("check-consumer compiles preflight").step);
         \\
     );
     const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
@@ -2060,9 +2070,9 @@ test "ci-check compiles the package, a program only a step of its own runs among
         \\    // program of a module whose tests the suite runs.
         \\    const paths = b.addOptions();
         \\    paths.addOptionPath("program", b.addExecutable(.{ .name = "named-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/stale_named_tool.zig"), .target = b.graph.host, .optimize = .fast }) }).getEmittedBin());
-        \\    const other = b.addExecutable(.{ .name = "other-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/other_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .debug }) });
+        \\    const other = b.addExecutable(.{ .name = "path-tool", .root_module = b.createModule(.{ .root_source_file = b.path("ci/other_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }), .optimize = .debug }) });
         \\    other.root_module.addOptions("paths", paths);
-        \\    b.step("other-tool", "A program").dependOn(&other.step);
+        \\    b.step("path-tool", "A program").dependOn(&other.step);
         \\    const shared = b.createModule(.{ .root_source_file = b.path("ci/stale_shared_tool.zig"), .target = b.graph.host, .optimize = .debug });
         \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "shared-tests", .root_module = shared })).step);
         \\    b.step("shared-tool", "Run a tool").dependOn(&b.addExecutable(.{ .name = "shared-tool", .root_module = shared }).step);
@@ -2149,7 +2159,8 @@ test "a test the default build compiles ReleaseFast passes the lint, and a progr
     const installed = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(installed));
     try std.testing.expect(std.mem.find(u8, installed.stderr, "release: sample-tool is installed fast although no mode was chosen") != null);
-    try std.testing.expect(std.mem.find(u8, installed.stderr, "sample-fast") == null);
+    // The suite again in another mode is named as read once, which refuses nothing.
+    try std.testing.expect(std.mem.find(u8, installed.stderr, "release: sample-fast") == null);
 }
 
 test "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" {
@@ -2697,7 +2708,7 @@ test "ci-check compiles an exported module that names no target for the tests' t
         \\const builtin = @import("builtin");
         \\
         \\pub fn handle() u32 {
-        \\    if (builtin.os.tag == .windows) @compileError("no Windows handle in this module");
+        \\    if (builtin.target.os.tag == .windows) @compileError("no Windows handle in this module");
         \\    return 1;
         \\}
         \\
@@ -2705,6 +2716,8 @@ test "ci-check compiles an exported module that names no target for the tests' t
     const linted = try lintFixture(a, tmp.dir);
     if (!command.succeeded(linted)) std.debug.print("{s}\n", .{linted.stderr});
     try std.testing.expect(command.succeeded(linted));
+    // Its docs are preflight's own program, whose target the package has no say in.
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "docs_sample_plain") == null);
     for ([_]struct { args: []const []const u8, fails: bool }{
         .{ .args = &.{"-Dtarget=x86_64-windows-gnu"}, .fails = false },
         .{ .args = &.{ "-Dtarget=x86_64-linux-gnu", "-Dci-semantic=true" }, .fails = false },

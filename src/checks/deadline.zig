@@ -15,10 +15,7 @@ pub fn left(io: std.Io, text: ?[]const u8) !?budget.Span {
     const seconds = std.fmt.parseInt(i64, text orelse return null, 10) catch return error.InvalidDeadline;
     const end = Deadline.fromRaw(seconds).convert(.nanosecond, i96, .exact);
     const now = try Now.fromIoTimestamp(.now(io, .real), .exact);
-    const remaining = now.saturatingDurationTo(end);
-    if (remaining.compare(.fromRaw(0)) != .gt) return .fromRaw(0);
-    // Longer than a span holds is the longest one.
-    return budget.Span.fromIoDuration(remaining.toIoDuration(), .down) catch .fromRaw(std.math.maxInt(u64));
+    return budget.spanOf(now.saturatingDurationTo(end).toIoDuration());
 }
 
 test "a job's time left is none once its deadline has passed, unbounded where none is set, and refused where it is no whole seconds" {

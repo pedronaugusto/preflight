@@ -1354,7 +1354,7 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    Compared with a tag, a type is written by a path both sides have, so a second, shorter name
    for it, or a private type made public, is an addition alone.
    Layout, comments and parameter names are not part of it (a type that names a parameter is
-   written with its place, `#1`); an addition is no break, nor is a
+   written with its place, `#1`), nor is the way an error set is written: it is compared by what it holds; an addition is no break, nor is a
    field given a default, and a constant's new value, or a tag's new number, needs an entry, not a breaking one. `zig
    build surface` lists the surface, `zig build surface -- --since <tag>` what changed (`-`
    removed or changed, `+` added). A shallow clone, or git failing, fails the check rather than

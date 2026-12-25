@@ -54,6 +54,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   has not, and says so: one stopped whole, or stuck between its tests or as it exits, ran until the host's limit.
 - A watchdog that names a stalled test ends its process at once. It exited through libc, which waits for the lock of
   each of its streams, so a test stalled holding stdout's kept the process running with the watchdog's line written.
+- `surface --since` compares an error set by what it holds: one merged with `||` in another order, split, named or put in
+  parentheses is the same set, and so is `Allocator.Error` beside `std.mem.Allocator.Error`. Each was a removed
+  declaration, which asked for a breaking entry where nothing broke.
+- A fuzz session's time read as negative, a clock read out of order, counts as none. It counted as the longest there is,
+  which ended the budget at once.
 - A line a test's task logs while its cancel is pending is written. It was lost, and counted as an error the test
   logged, which failed a test that had passed.
 - `zig build fix` writes each source whole or not at all, and leaves one that changed since the run read it, naming it. A write that failed part way left a source cut short, and an edit saved while the run was on was lost.

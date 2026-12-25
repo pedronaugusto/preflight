@@ -10,7 +10,8 @@
 //! which every exhaustive switch names. A type is written as what it names: a container by the
 //! public path it is listed under, one with none by its name, its members listed under
 //! `private.<name>` where a caller meets it (`Walk.Met`), an alias by what it comes to, a
-//! function's parameter by its place (`#1`, `Walk.parameter`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
+//! function's parameter by its place (`#1`, `Walk.parameter`), an error set by what it holds,
+//! however it is written (`Walk.setText`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
 //! changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
 //!
@@ -687,6 +688,8 @@ const Walk = struct {
     parts: []const Part = &.{},
     /// Each file's identifiers and field accesses by their last token (`chainNode`).
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
+    /// Each file's error sets by their first token (`errorSet`).
+    sets: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
 
     /// How a caller meets a type.
     const Met = enum(u2) {
@@ -1050,9 +1053,9 @@ const Walk = struct {
                 w.met = part.met;
             };
             if (out.written().len != 0) try out.writer.writeByte(' ');
-            if (try w.errorSet(t, token)) |set| {
-                try out.writer.writeAll(set.text);
-                token = set.last;
+            if (try w.errorSet(file, t, token, last)) |set| {
+                try out.writer.writeAll(try w.setText(file, set, depth));
+                token = t.lastToken(set);
                 continue;
             }
             const resolving = w.names != null and depth <= max_depth;
@@ -1065,15 +1068,69 @@ const Walk = struct {
         return out.written();
     }
 
-    /// The error set written at `token`, its names in order, as a set has none of its own; null
-    /// where none is written there.
-    fn errorSet(w: *Walk, t: *const Ast, token: Ast.TokenIndex) !?struct { text: []const u8, last: Ast.TokenIndex } {
-        if (t.tokenTag(token) != .keyword_error or t.tokenTag(token + 1) != .l_brace) return null;
-        var names: std.ArrayList([]const u8) = .empty;
-        var last = token + 2;
-        while (t.tokenTag(last) != .r_brace) : (last += 1) if (t.tokenTag(last) == .identifier) try names.append(w.a, t.tokenSlice(last));
-        std.mem.sort([]const u8, names.items, {}, lessThan);
-        return .{ .text = try w.a.print("error {{ {s} }}", .{try std.mem.join(w.a, " , ", names.items)}), .last = last };
+    /// The error set `file` writes from `token`, the whole of it: `error{...}`, sets merged by
+    /// `||`, or either in parentheses, ending by `last`. Null where none starts there.
+    fn errorSet(w: *Walk, file: glint.Project.FileId, t: *const Ast, token: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
+        const starts = w.sets.get(file) orelse made: {
+            const index = try w.a.alloc(Ast.Node.OptionalIndex, t.tokens.len);
+            @memset(index, .none);
+            for (0..t.nodes.len) |n| {
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(n)); // safe: under the tree's nodes
+                if (!isErrorSet(t, node)) continue;
+                const first = t.firstToken(node);
+                // `A || B || C` starts where `A || B` does: the longest is the whole.
+                if (index[first].unwrap()) |known| if (t.lastToken(known) >= t.lastToken(node)) continue;
+                index[first] = node.toOptional();
+            }
+            try w.sets.put(w.a, file, index);
+            break :made index;
+        };
+        const node = starts[token].unwrap() orelse return null;
+        return if (t.lastToken(node) <= last) node else null;
+    }
+
+    /// The error set at `node` of `file` as what it holds, however it is written: the names it
+    /// lists itself or through the package's sets it merges, each once and in order, then the sets
+    /// it takes from elsewhere (`std.fs.File.OpenError`), whose members the project does not show.
+    fn setText(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ![]const u8 {
+        var members: std.array_hash_map.String(void) = .empty;
+        var others: std.array_hash_map.String(void) = .empty;
+        try w.gather(file, node, &members, &others, depth);
+        // It holds every other.
+        if (others.contains("anyerror")) return "anyerror";
+        std.mem.sort([]const u8, members.keys(), {}, lessThan);
+        std.mem.sort([]const u8, others.keys(), {}, lessThan);
+        const elsewhere = try std.mem.join(w.a, " || ", others.keys());
+        if (members.count() == 0 and others.count() != 0) return elsewhere;
+        const own_names = try w.a.print("error {{ {s} }}", .{try std.mem.join(w.a, " , ", members.keys())});
+        return if (others.count() == 0) own_names else w.a.print("{s} || {s}", .{ own_names, elsewhere });
+    }
+
+    /// Adds what the error set at `node` holds: the names written out to `members`, a set the
+    /// project does not show to `others`, as it is spelled.
+    fn gather(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, members: *std.array_hash_map.String(void), others: *std.array_hash_map.String(void), depth: usize) anyerror!void {
+        const t = try w.tree(file);
+        switch (t.nodeTag(node)) {
+            .error_set_decl => {
+                for (t.firstToken(node)..t.lastToken(node)) |n| {
+                    const token: Ast.TokenIndex = @intCast(n); // safe: a token of the tree
+                    if (t.tokenTag(token) == .identifier) try members.put(w.a, t.tokenSlice(token), {});
+                }
+                return;
+            },
+            .merge_error_sets => {
+                const left, const right = t.nodeData(node).node_and_node;
+                try w.gather(file, left, members, others, depth);
+                return w.gather(file, right, members, others, depth);
+            },
+            .grouped_expression => return w.gather(file, t.nodeData(node).node_and_token[0], members, others, depth),
+            .identifier, .field_access => if (w.names != null and depth <= max_depth) switch (w.resolve(file, node, depth)) {
+                .container => {},
+                .expression => |place| if (isErrorSet(try w.tree(place.file), place.node)) return w.gather(place.file, place.node, members, others, depth + 1),
+            },
+            else => {},
+        }
+        try others.put(w.a, try w.span(file, t, t.firstToken(node), t.lastToken(node), &.{}, depth), {});
     }
 
     /// The name `first..last` of `file` spells (`a`, `a.b.C`, `@This()`), as a signature
@@ -1101,11 +1158,27 @@ const Walk = struct {
                 return written;
             },
             .expression => |place| {
-                if (place.file == file and place.node == node) return spelled;
+                if (place.file == file and place.node == node) return try w.aliased(file, t, first, last, depth) orelse spelled;
                 const target = try w.tree(place.file);
                 return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
             },
         }
+    }
+
+    /// The name `first..last` of `file`, `Allocator.Error`, spelled from what its first word stands
+    /// for where that is a longer name of another package's (`std.mem.Allocator`); null where it
+    /// stands for none.
+    fn aliased(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) !?[]const u8 {
+        if (first == last) return null;
+        const word = try w.chainNode(file, t, first, first) orelse return null;
+        const place = switch (w.resolve(file, word, depth)) {
+            .container => return null,
+            .expression => |place| place,
+        };
+        const target = try w.tree(place.file);
+        if (target.nodeTag(place.node) != .field_access) return null;
+        const whole = try w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
+        return try w.a.print("{s} {s}", .{ whole, try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
     }
 
     /// Keeps the container at `place`, which a type a caller meets names `written`, where that is
@@ -1276,6 +1349,15 @@ fn containerKeyword(t: *const Ast, node: Ast.Node.Index) ?std.zig.Token.Tag {
     var buffer: [2]Ast.Node.Index = undefined;
     const decl = t.fullContainerDecl(&buffer, node) orelse return null;
     return t.tokenTag(decl.ast.main_token);
+}
+
+/// Whether `node` writes an error set out: its names, sets merged, or either in parentheses.
+fn isErrorSet(t: *const Ast, node: Ast.Node.Index) bool {
+    return switch (t.nodeTag(node)) {
+        .error_set_decl, .merge_error_sets => true,
+        .grouped_expression => isErrorSet(t, t.nodeData(node).node_and_token[0]),
+        else => false,
+    };
 }
 
 fn isEnum(t: *const Ast, node: Ast.Node.Index) bool {
@@ -1769,6 +1851,33 @@ test "a declaration reflowed over lines, an error set in another order and a com
     // An expression that is no value is what the constant is, a type's say.
     const other = try compared(a, "pub const Id = @Int(.unsigned, 8);\n", "pub const Id = @Int(.unsigned, 16);\n");
     try std.testing.expectEqual(1, other.removed.len);
+}
+
+test "an error set is compared by what it holds: merged, named, split or grouped another way it is the same set, and one member more or less is a change" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = "const std = @import(\"std\");\n";
+    const whole = io ++ "pub const ReadError = std.Io.File.OpenError || std.mem.Allocator.Error || error{ TooLong, Late };\npub fn read() ReadError!void {}\npub fn none() error{}!void {}\n";
+    const split_up = io ++
+        \\const Allocator = std.mem.Allocator;
+        \\const OpenedError = error{TooLong} || Allocator.Error;
+        \\pub const ReadError = (OpenedError || error{ Late, TooLong }) || std.Io.File.OpenError || Allocator.Error;
+        \\pub fn read() (error{Late} || std.Io.File.OpenError || OpenedError)!void {}
+        \\pub fn none() (error{} || error{})!void {}
+        \\
+    ;
+    const same = try compared(a, whole, split_up);
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", same.removed));
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", same.added));
+    // A member gained, or lost, is a change of every declaration that has the set.
+    const more = try compared(a, whole, io ++ "pub const ReadError = std.Io.File.OpenError || std.mem.Allocator.Error || error{ TooLong, Late, Torn };\npub fn read() ReadError!void {}\npub fn none() error{}!void {}\n");
+    try std.testing.expectEqualStrings("pkg.ReadError const = error { Late , TooLong } || std . Io . File . OpenError || std . mem . Allocator . Error\npkg.read fn ( ) error { Late , TooLong } || std . Io . File . OpenError || std . mem . Allocator . Error ! void", try std.mem.join(a, "\n", more.removed));
+    const fewer = try compared(a, whole, io ++ "pub const ReadError = std.mem.Allocator.Error || error{ TooLong, Late };\npub fn read() ReadError!void {}\npub fn none() error{}!void {}\n");
+    try std.testing.expectEqual(2, fewer.removed.len);
+    // Every error there is holds each set merged with it, and a set a parameter gives is the parameter's.
+    const any = try compared(a, "pub const E = anyerror;\npub fn of(comptime T: type) (T.Error || error{Late})!void {}\n", "pub const E = anyerror || error{Late};\npub fn of(comptime Kind: type) (error{Late} || Kind.Error)!void {}\n");
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", any.removed));
 }
 
 test "a switch between files lists what each prong names; a tag's number needs an entry, and the order of a packed or an extern struct's fields is its layout" {

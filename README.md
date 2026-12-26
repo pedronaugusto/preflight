@@ -994,6 +994,12 @@ releases` find it. No release
 waits for a nightly: what the nightly alone runs is read after the next scheduled one, unless it
 is dispatched on the release's head.
 
+A release pins each package at a release: on the commit that makes one (the CHANGELOG's newest
+release is the manifest's version and nothing waits under Unreleased), the release tier refuses a
+git pin that is not at a tag, `?ref=<tag>#<commit>`. On any other commit it names such a pin and
+passes, so work built on a package's unreleased commit is proved before that package is released.
+A pin that no branch or tag of its remote holds is refused in every tier.
+
 The matrix is fixed: each job is the one this list names, each suite in the jobs `shards` gives
 its host. How many of them a run may hold at once is the package's to say, as only it knows the
 account's runners and what else asks for them:

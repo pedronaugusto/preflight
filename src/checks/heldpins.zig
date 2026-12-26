@@ -9,11 +9,14 @@
 //! ref there contains, is not held. git is never let fetch the commit itself (`--no-lazy-fetch`):
 //! a host serves it whether or not a ref holds it.
 //!
-//! A release (`preflight pin --release`, the release tier's) pins each package at a release:
-//! by a tag, `git+<remote>?ref=<tag>#<commit>`, whose commit is the tag's. A commit no tag names
+//! A release (`preflight pin --release`, the release tier's, on a commit that releases the
+//! package: `release.isReleasing`) pins each package at a release: by a tag,
+//! `git+<remote>?ref=<tag>#<commit>`, whose commit is the tag's. A commit no tag names
 //! is no release of its package, and a release that pins one ships what its dependency never
 //! released (relic 0.30.0's head pinned parallax and shakedown by bare commits, each with a
-//! released tag to take). An archive's pin is judged by its hash, as every build judges it.
+//! released tag to take). On any other commit the release tier names each such pin and passes: a
+//! base built on a package's unreleased work is proved there before that package is released, and
+//! its own release is judged when it comes. An archive's pin is judged by its hash, as every build judges it.
 //!
 //! A fetch is bounded (`Patience`) and tried again, naming the remote each time: an unbounded one
 //! waited curl's 300 s on a connection that never came, then failed the job on its first try
@@ -23,6 +26,7 @@ const aegis = @import("aegis");
 const gantry = @import("gantry");
 const zon = @import("../zon.zig");
 const src = @import("source.zig");
+const release = @import("release.zig");
 const seam = @import("input.zig");
 const command = @import("command.zig");
 const tries = @import("../held/tries.zig");
@@ -97,22 +101,52 @@ fn isCommit(fragment: []const u8) bool {
 /// Fails, by name, on each pin of the manifest at `manifest_path` that no branch or tag of its
 /// remote holds; `work`, under the package's directory, is where each remote is fetched, removed
 /// after.
-/// A release's (`released`) also fails on each git pin that is not at a tag it names.
+/// The release tier's (`released`) also names each git pin that is not at a tag it names, and
+/// fails on it where the commit releases the package (`Bar`).
 pub fn check(c: *src.Context, manifest_path: []const u8, work: []const u8, released: bool) !void {
     return checkWith(c, manifest_path, work, released, .{});
+}
+
+/// What a pin at no release of its package is to the commit checked: `held`, not looked at;
+/// `named`, said and passed, as the package is not released from this commit; `released`, refused.
+const Bar = enum {
+    held,
+    named,
+    released,
+
+    fn say(bar: Bar, c: *src.Context, comptime fmt: []const u8, args: anytype) void {
+        if (bar == .released) c.fail(fmt, args) else c.report(fmt ++ "\n", args);
+    }
+
+    /// The end of a check that found `unreleased` pins at no release.
+    fn end(bar: Bar, c: *src.Context, unreleased: usize) error{UnreleasedPin}!void {
+        if (unreleased == 0) return;
+        if (bar == .released) return error.UnreleasedPin;
+        c.report("pin: {d} at no release, which this commit may pin and the package's own release may not\n", .{unreleased});
+    }
+};
+
+/// The bar of the package whose manifest is `text`.
+fn barOf(c: *src.Context, text: []const u8, released: bool) !Bar {
+    if (!released) return .held;
+    var said: []const u8 = "";
+    const manifest: zon.Manifest = try .init(c.a, text, &said);
+    const version = try manifest.string("version") orelse return .released;
+    return if (try release.isReleasing(c, version)) .released else .named;
 }
 
 /// `check`, each remote fetched with `patience`.
 pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, released: bool, patience: Patience) !void {
     const text = try c.read(manifest_path);
+    const bar = try barOf(c, text, released);
     var unreleased: usize = 0;
-    if (released) for (try gitDependencies(c.a, text)) |pin| {
+    if (bar != .held) for (try gitDependencies(c.a, text)) |pin| {
         if (isCommit(pin.commit)) continue;
-        c.fail("pin: {s} pins {s} at {s}, no commit: a release pins each package at a tag and its commit, `git+{s}?ref=<tag>#<commit>`", .{ pin.name, pin.remote, pin.commit, pin.remote });
+        bar.say(c, "pin: {s} pins {s} at {s}, no commit: a release pins each package at a tag and its commit, `git+{s}?ref=<tag>#<commit>`", .{ pin.name, pin.remote, pin.commit, pin.remote });
         unreleased += 1;
     };
     const found = try pins(c.a, text);
-    if (found.len == 0) return if (unreleased != 0) error.UnreleasedPin;
+    if (found.len == 0) return bar.end(c, unreleased);
     const dir = c.directory();
     try dir.createDirPath(c.io, work);
     defer dir.deleteTree(c.io, work) catch |err| c.report("pin: {s} is left in the package ({t})\n", .{ work, err });
@@ -136,35 +170,35 @@ pub fn checkWith(c: *src.Context, manifest_path: []const u8, work: []const u8, r
             unheld += 1;
             continue;
         }
-        if (released and !try atTag(c, pin, bare)) unreleased += 1;
+        if (bar != .held and !try atTag(c, bar, pin, bare)) unreleased += 1;
     }
     if (unheld != 0) return error.UnheldPin;
-    if (unreleased != 0) return error.UnreleasedPin;
-    c.report("pin: {d} git pins of {s}, each held by a branch or tag of its remote{s} ({d} fetched)\n", .{ found.len, manifest_path, if (released) " and at the tag it names" else "", fetched.count() });
+    try bar.end(c, unreleased);
+    c.report("pin: {d} git pins of {s}, each held by a branch or tag of its remote{s} ({d} fetched)\n", .{ found.len, manifest_path, if (bar != .held and unreleased == 0) " and at the tag it names" else "", fetched.count() });
 }
 
 /// Whether `pin` names a tag of its remote (`?ref=<tag>`), fetched into `bare`, whose commit is
-/// the pin's; fails by name otherwise, naming a tag at the pinned commit where there is one.
-fn atTag(c: *src.Context, pin: Pin, bare: []const u8) !bool {
+/// the pin's; says so by name otherwise, naming a tag at the pinned commit where there is one.
+fn atTag(c: *src.Context, bar: Bar, pin: Pin, bare: []const u8) !bool {
     const ref = pin.ref orelse {
         const tags = try git(c, &.{ "-C", bare, "tag", "--points-at", pin.commit });
         if (!tags.ok) return unread(c, pin, tags);
         const first = std.mem.sliceTo(tags.out, '\n');
         if (first.len != 0) {
-            c.fail("pin: {s} pins {s} by commit alone; a release pins each package at a tag: {s} is at it, `git+{s}?ref={s}#{s}`", .{ pin.name, pin.commit, first, pin.remote, first, pin.commit });
+            bar.say(c, "pin: {s} pins {s} by commit alone; a release pins each package at a tag: {s} is at it, `git+{s}?ref={s}#{s}`", .{ pin.name, pin.commit, first, pin.remote, first, pin.commit });
         } else {
-            c.fail("pin: {s} pins {s} by commit alone, which no tag of {s} is at; a release pins each package at a released tag", .{ pin.name, pin.commit, pin.remote });
+            bar.say(c, "pin: {s} pins {s} by commit alone, which no tag of {s} is at; a release pins each package at a released tag", .{ pin.name, pin.commit, pin.remote });
         }
         return false;
     };
     const tagged = try git(c, &.{ "-C", bare, "rev-parse", "--verify", "--quiet", try c.a.print("refs/tags/{s}^{{commit}}", .{ref}) });
     if (!tagged.ok and tagged.code != 1) return unread(c, pin, tagged);
     if (!tagged.ok) {
-        c.fail("pin: {s} pins {s} at {s}, which is no tag of {s}; a release pins each package at a released tag", .{ pin.name, pin.commit, ref, pin.remote });
+        bar.say(c, "pin: {s} pins {s} at {s}, which is no tag of {s}; a release pins each package at a released tag", .{ pin.name, pin.commit, ref, pin.remote });
         return false;
     }
     if (std.mem.eql(u8, tagged.out, pin.commit)) return true;
-    c.fail("pin: {s} pins {s} at tag {s}, which is at {s}: the pinned commit is not the release's", .{ pin.name, pin.commit, ref, tagged.out });
+    bar.say(c, "pin: {s} pins {s} at tag {s}, which is at {s}: the pinned commit is not the release's", .{ pin.name, pin.commit, ref, tagged.out });
     return false;
 }
 
@@ -398,6 +432,59 @@ test "a release pins each package at a tag whose commit is the pin's, naming eac
     c.errors = 0;
     try std.testing.expectError(error.UnreleasedPin, check(&c, "build.zig.zon", ".zig-cache/preflight-pins", true));
     try std.testing.expect(std.mem.find(u8, said.written(), try a.print("v1.0.0 is at it, `git+{s}?ref=v1.0.0#{s}`", .{ remote, released })) != null);
+}
+
+test "the release tier refuses a pin at no release on a commit that releases the package, names it on any other, and refuses one nobody holds on both" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const identity: []const []const u8 = &.{ "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false" };
+    for ([_][]const u8{ "remote", "package" }) |name| try tmp.dir.createDirPath(io, name);
+    var said: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .dir = .of(try tmp.dir.openDir(io, "remote", .{})), .held = &said };
+    for ([_][]const []const u8{ &.{"init"}, &.{ "commit", "--allow-empty", "-m", "unreleased" } }) |args| try std.testing.expect((try git(&c, try std.mem.concat(a, []const u8, &.{ identity, args }))).ok);
+    const commit = (try git(&c, &.{ "rev-parse", "HEAD" })).out;
+    c.dir = .of(try tmp.dir.openDir(io, "package", .{}));
+    for ([_][]const []const u8{ &.{"init"}, &.{ "commit", "--allow-empty", "-m", "first" } }) |args| try std.testing.expect((try git(&c, try std.mem.concat(a, []const u8, &.{ identity, args }))).ok);
+    const release_1 = "## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n";
+    const release_2 = "## [0.2.0] - 2026-02-01\n\n### Added\n\n- Second.\n\n" ++ release_1;
+    const Case = struct { version: []const u8, changelog: []const u8, tag: enum { none, before, here } = .none, refused: bool };
+    for ([_]Case{
+        // The commit that releases 0.2.0, and the same once its tag is made.
+        .{ .version = "0.2.0", .changelog = "\n" ++ release_2, .refused = true },
+        .{ .version = "0.2.0", .changelog = "\n" ++ release_2, .tag = .here, .refused = true },
+        // Work since: with an entry, and with none, past the tag.
+        .{ .version = "0.2.0", .changelog = "\n### Fixed\n\n- A fault.\n\n" ++ release_2, .refused = false },
+        .{ .version = "0.2.0", .changelog = "\n" ++ release_2, .tag = .before, .refused = false },
+        // Before the first release, and a version no release has yet.
+        .{ .version = "0.1.0", .changelog = "", .refused = false },
+        .{ .version = "0.2.0", .changelog = "\n" ++ release_1, .refused = false },
+    }) |case| {
+        errdefer std.debug.print("{s}, tag {t}, changelog:\n{s}\nsaid:\n{s}\n", .{ case.version, case.tag, case.changelog, said.written() });
+        try tmp.dir.writeFile(io, .{ .sub_path = "package/CHANGELOG.md", .data = try a.print("# Changelog\n\n## [Unreleased]\n{s}", .{case.changelog}) });
+        if (case.tag != .none) try std.testing.expect((try git(&c, try std.mem.concat(a, []const u8, &.{ identity, &.{ "tag", "-f", "v0.2.0", "HEAD" } }))).ok);
+        if (case.tag == .before) try std.testing.expect((try git(&c, try std.mem.concat(a, []const u8, &.{ identity, &.{ "commit", "--allow-empty", "-m", "since" } }))).ok);
+        defer if (case.tag != .none) std.debug.assert((git(&c, &.{ "tag", "-d", "v0.2.0" }) catch unreachable).ok);
+        for ([_]struct { commit: []const u8, held: bool }{ .{ .commit = commit, .held = true }, .{ .commit = "0123456789abcdef0123456789abcdef01234567", .held = false } }) |pinned| {
+            try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = try a.print(".{{ .name = .sample, .version = \"{s}\", .dependencies = .{{ .fixture = .{{ .url = \"git+file://{s}/remote#{s}\", .hash = \"h\" }} }} }}", .{ case.version, top, pinned.commit }) });
+            said.clearRetainingCapacity();
+            c.errors = 0;
+            const checked = check(&c, "build.zig.zon", ".zig-cache/preflight-pins", true);
+            if (!pinned.held) {
+                try std.testing.expectError(error.UnheldPin, checked);
+                continue;
+            }
+            if (case.refused) try std.testing.expectError(error.UnreleasedPin, checked) else try checked;
+            try std.testing.expectEqual(@as(usize, @intFromBool(case.refused)), c.errors);
+            // Named on both.
+            try std.testing.expect(std.mem.find(u8, said.written(), "pin: fixture pins") != null);
+        }
+    }
 }
 
 test "a remote that accepts and never answers fails its pin by name in seconds: each try bounded, each retry naming the remote" {

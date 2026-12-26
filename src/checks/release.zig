@@ -501,6 +501,29 @@ pub fn lastTag(c: *src.Context, text: []const u8) !?[]const u8 {
     return error.ReleaseUnnamed;
 }
 
+/// Whether the commit is a release of the package, or a fix on one before its tag: the CHANGELOG's
+/// newest release is `version`, the manifest's, nothing waits under [Unreleased], and no commit
+/// before this one has the tag. Any other commit is on its way to a release. A CHANGELOG missing
+/// or malformed, or a version that is none, answers true: what a release is held to holds there.
+pub fn isReleasing(c: *src.Context, version: []const u8) !bool {
+    if (!try c.exists("CHANGELOG.md")) return true;
+    const text = try c.read("CHANGELOG.md");
+    const named = changelog.parseVersion(version) orelse return true;
+    var problem: changelog.Problem = .{ .line = 0, .what = "" };
+    const waiting = changelog.unreleased(c.a, text, &problem) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoUnreleased, error.Malformed => return true,
+    };
+    var releases = releasesOf(text);
+    const newest = releases.next() orelse return false;
+    if (!waiting.empty() or newest.order(named) != .eq) return false;
+    // A package below the repository's top has no tag of its own (`lastTag`).
+    if ((try must(c, &.{ "git", "rev-parse", "--show-prefix" })).len != 0) return true;
+    const tag = try c.a.print("v{f}", .{named});
+    if ((try must(c, &.{ "git", "tag", "--list", tag })).len == 0) return true;
+    return (try must(c, &.{ "git", "tag", "--list", "--points-at", "HEAD", tag })).len != 0;
+}
+
 /// The releases `CHANGELOG.md` records, newest first: its `## [X.Y.Z]` headings.
 fn releasesOf(text: []const u8) Releases {
     return .{ .lines = std.mem.splitScalar(u8, text, '\n') };

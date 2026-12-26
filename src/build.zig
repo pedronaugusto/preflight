@@ -96,8 +96,8 @@ pub const Config = struct {
     /// `pub const rules: []const glint.ProjectRule`, given preflight's glint as its `glint`
     /// import. The lint and `fix` run them in the same glint run as glint's rules and those
     /// the packages declare, each at `gate` by default, named in `glint.json`'s `rules` to set it
-    /// otherwise. They are compiled into preflight's program, so a build that gives
-    /// them compiles that program for its lint, where a hosted job holds one prebuilt
+    /// otherwise. They are compiled into a program of preflight's lint alone, so a build that gives
+    /// them compiles that program for its lint, where a hosted job holds a whole preflight prebuilt
     /// (`-Dci-checks`) that has none.
     lint_rules: ?*std.Build.Module = null,
 };
@@ -114,7 +114,9 @@ pub const RunBound = run_bound.RunBound;
 
 /// The preflight program's root module from `pkg`'s sources, built in `b` for `target`:
 /// ReleaseSafe with gantry and glint, and ensign for its command line. `project_rules` is a
-/// project's compiled glint rules (`Config.lint_rules`), given this glint; null compiles in none.
+/// project's compiled glint rules (`Config.lint_rules`), given this glint, and the program is then
+/// the lint alone (`lint_alone`, src/main.zig), about two thirds of the whole one to compile; null
+/// compiles in none, and every command.
 /// Null while a lazy dependency is still to be fetched.
 pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedTarget, project_rules: ?*std.Build.Module) ?*std.Build.Module {
     const gantry = (pkg.dependencyLazy("gantry", .{ .target = target, .optimize = .safe }) catch return null).module("gantry");
@@ -133,6 +135,9 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
     // A project's rules are written against the glint that runs them: this one.
     const rules = project_rules orelse b.createModule(.{ .root_source_file = pkg.path("src/project_rules.zig") });
     rules.addImport("glint", glint.module("glint"));
+    // What the program leaves out follows from this alone.
+    const options = b.addOptions();
+    options.addOption(bool, "lint_alone", project_rules != null);
     return b.createModule(.{
         .root_source_file = pkg.path("src/main.zig"),
         .target = target,
@@ -142,7 +147,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         // release run 47731935188, `api-docs` on Linux).
         .error_tracing = true,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
-        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules } },
+        .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules }, .{ .name = "preflight_program_options", .module = options.createModule() } },
     });
 }
 
@@ -364,7 +369,7 @@ const Steps = struct {
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules
-    /// (`Config.lint_rules`), preflight's program compiled with them, prebuilt checks or not.
+    /// (`Config.lint_rules`), the lint alone compiled with them, prebuilt checks or not.
     fn lintTool(b: *std.Build, pkg: *std.Build, host: std.Build.ResolvedTarget, checks: Tool, project_rules: ?*std.Build.Module) ?Tool {
         const given = project_rules orelse return checks;
         return .{ .compiled = b.addExecutable(.{ .name = "preflight-lint", .root_module = programModule(b, pkg, host, given) orelse return null }) };

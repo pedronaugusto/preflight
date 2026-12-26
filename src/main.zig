@@ -15,6 +15,9 @@ const watchdog = @import("watchdog.zig");
 const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
 const Command = @FieldType(Cli, "command");
+/// Whether this program is the lint alone: one compiled with a project's own rules, which no other
+/// command reads (`programModule`, src/build.zig).
+const lint_alone = @import("preflight_program_options").lint_alone;
 
 /// A system call's error no std mapping names is printed with its number and where it came
 /// from, as a Debug build prints it; its error alone is `Unexpected` (warp's release run
@@ -37,6 +40,8 @@ pub fn main(init: std.process.Init) !void {
     };
     // A run the bound is not put before (the fuzz job's) hands it on here.
     if (c.jobs) |count| try init.environ_map.put(jobs_given.variable, try a.print("{d}", .{count}));
+    // The rest of this function is then no part of the program.
+    if (comptime lint_alone) return lintAlone(&c, init, cli.command);
     switch (cli.command) {
         .facts => |args| try exportFacts(&c, args),
         .plan => |args| try planCommand(&c, init, args),
@@ -116,23 +121,39 @@ pub fn main(init: std.process.Init) !void {
             try checks.docs.check(&c, try c.options(args.config));
         },
         .poisoned => |args| try poisonedCommand(&c, args),
-        .lint => |args| {
-            // A passing lint prints nothing; a failing one prints all it found, and a
-            // hosted job keeps it in the summary either way.
-            var held: std.Io.Writer.Allocating = .init(a);
-            c.held = &held;
-            const outcome = lintCommand(&c, init, args);
-            c.held = null;
-            if (c.summary_path) |path| if (held.written().len != 0) {
-                // The summary is a copy for the hosted job; the outcome below is the check's.
-                append(c, path, try a.print("<details><summary>lint</summary>\n\n```\n{s}```\n</details>\n", .{held.written()})) catch |err| c.report("preflight: lint: the job's summary {s} was not written ({t})\n", .{ path, err });
-            };
-            // A finding reported without failing is shown: it is there to be seen.
-            if (std.meta.isError(outcome) or c.errors != 0 or c.notes != 0) c.report("{s}", .{held.written()});
-            try outcome;
+        .lint => |args| try lintReported(&c, init, args),
+    }
+    if (c.errors != 0) return error.CheckFailed;
+}
+
+/// The lint and nothing else: the program compiled with a project's own rules (`lint_alone`).
+/// Its build asks the whole preflight for every other command, which this one refuses by name.
+fn lintAlone(c: *src.Context, init: std.process.Init, command: Command) !void {
+    switch (command) {
+        .lint => |args| try lintReported(c, init, args),
+        else => {
+            const name = try c.a.dupe(u8, @tagName(command));
+            std.mem.replaceScalar(u8, name, '_', '-');
+            c.fail("preflight: `{s}` is no command of this program, which is the lint alone, compiled with the project's own rules (Config.lint_rules): run it with preflight itself", .{name});
         },
     }
     if (c.errors != 0) return error.CheckFailed;
+}
+
+/// `lint`, in either program. A passing lint prints nothing; a failing one prints all it found, and
+/// a hosted job keeps it in the summary either way.
+fn lintReported(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
+    var held: std.Io.Writer.Allocating = .init(c.a);
+    c.held = &held;
+    const outcome = lintCommand(c, init, args);
+    c.held = null;
+    if (c.summary_path) |path| if (held.written().len != 0) {
+        // The summary is a copy for the hosted job; the outcome below is the check's.
+        append(c.*, path, try c.a.print("<details><summary>lint</summary>\n\n```\n{s}```\n</details>\n", .{held.written()})) catch |err| c.report("preflight: lint: the job's summary {s} was not written ({t})\n", .{ path, err });
+    };
+    // A finding reported without failing is shown: it is there to be seen.
+    if (std.meta.isError(outcome) or c.errors != 0 or c.notes != 0) c.report("{s}", .{held.written()});
+    try outcome;
 }
 
 /// `prepare`: the job's git and the package's setup step. The hosted workflow owns the attempt

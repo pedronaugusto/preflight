@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The program the lint of a project with rules of its own (`Config.lint_rules`) compiles holds the lint alone, no other command of preflight's: about two thirds of the CPU time and of the memory to compile. What the lint checks and says is the same.
 - The line of a run that has printed nothing for a while names the run's processes on Windows too, where it named only the run's own command. A long command line is cut in its middle, keeping its start and its end, and the line says how many processes it leaves out.
 
 ## [0.25.1] - 2026-12-26

@@ -57,6 +57,7 @@ const package_references = [_]gantry.rules.ReferenceRule{.{ .name = "named depen
     "layers",
     "test_options",
     "suite_options",
+    "preflight_program_options",
     "preflight_default_test_runner",
     "preflight_runner_options",
     "preflight_coverage",

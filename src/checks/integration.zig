@@ -1771,6 +1771,33 @@ test "a project's compiled glint rules run in its lint beside glint's, at the le
     try std.testing.expect(!command.succeeded(misspelt));
     if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") == null) std.debug.print("{s}\n", .{misspelt.stderr});
     try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") != null);
+    // The program that ran them is the lint alone: what every other command needs is not in it, and
+    // one asked for is refused by its name, before any of its work.
+    try afterGate(a, tmp.dir, "    if (lintProgram(&b.top_level_steps.get(\"lint-types\").?.step)) |program| b.step(\"lint-program\", \"Install the program of the lint\").dependOn(&b.addInstallArtifact(program, .{}).step);\n");
+    const script = try tmp.dir.readFileAlloc(io, "build.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        script,
+        \\
+        \\fn lintProgram(step: *std.Build.Step) ?*std.Build.Step.Compile {
+        \\    if (step.cast(std.Build.Step.Compile)) |compile| if (std.mem.eql(u8, compile.name, "preflight-lint")) return compile;
+        \\    for (step.dependencies.items) |needed| if (lintProgram(needed)) |program| return program;
+        \\    return null;
+        \\}
+        \\
+    }) });
+    const installed = try buildFixture(a, tmp.dir, &.{"lint-program"});
+    if (!command.succeeded(installed)) std.debug.print("{s}\n", .{installed.stderr});
+    try std.testing.expect(command.succeeded(installed));
+    const program = try tmp.dir.realPathFileAlloc(io, "zig-out/bin/preflight-lint" ++ comptime builtin.target.exeFileExt(), a);
+    for ([_][]const u8{ "test-arguments", "unsharded", "runners" }) |name| {
+        const refused = try seam.build(a, io, .{ .argv = &.{ program, name }, .cwd = .{ .dir = tmp.dir } });
+        errdefer std.debug.print("{s}: {s}\n", .{ name, refused.stderr });
+        try std.testing.expect(!command.succeeded(refused));
+        try std.testing.expect(std.mem.find(u8, refused.stderr, try a.print("preflight: `{s}` is no command of this program, which is the lint alone", .{name})) != null);
+    }
+    // A sentence of the API docs' command.
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, program, a, .limited(1 << 28));
+    try std.testing.expectEqual(null, std.mem.find(u8, bytes, "no API docs to publish"));
 }
 
 test "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" {

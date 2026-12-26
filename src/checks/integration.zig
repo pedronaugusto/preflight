@@ -674,7 +674,7 @@ test "the compiled roots hold a program of the package from another instance of 
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
-    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ try std.Io.Dir.cwd().realPathFileAlloc(io, root, a), ".zig-cache", "fixtures" }));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ try std.Io.Dir.cwd().realPathFileAlloc(io, root, a), ".zig-cache", @import("suite_options").fixture_cache }));
     const bay = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a);
     // The preflight this run built, so the development build compiles none of its own.
     const checks = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
@@ -1516,12 +1516,13 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     try std.testing.expect(std.mem.find(u8, linted.stderr, "preflight: phase the hosted jobs' configured builds") != null);
 }
 
-/// The one Zig cache every fixture's build shares: each fixture is a fresh directory, and a
+/// The one Zig cache the fixtures' builds of this binary share (build.zig's `fixtures_cache` or
+/// `beside_cache`): each fixture is a fresh directory, and a
 /// cache of its own would build preflight's checks, its runner and its tools from cold, about
 /// a minute each time. Zig's cache is content-addressed and safe to share; what a fixture
 /// writes for itself (its timing records) stays in its own directory.
 fn fixtureCache(a: std.mem.Allocator) ![]const u8 {
-    return std.Io.Dir.path.join(a, &.{ root, ".zig-cache", "fixtures" });
+    return std.Io.Dir.path.join(a, &.{ root, ".zig-cache", @import("suite_options").fixture_cache });
 }
 
 /// A fixture's build command: Zig's `build` in the fixtures' cache with `args`, handed the
@@ -7546,7 +7547,7 @@ test "a package developed with bay runs the gate from dev, and its consumers fet
     // cache outside the package, where `ZIG_LOCAL_CACHE_DIR` names the workspace's.
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ package_root, ".zig-cache", "fixtures" }));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ package_root, ".zig-cache", @import("suite_options").fixture_cache }));
     // As the warm run built it: with the run's preflight, where it holds one.
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ bay, "dev", "ci-test", "bench-build", "-Dci-lint=false" });
@@ -8119,7 +8120,7 @@ test "toolchain hosted runner prints the tests counted per root" {
     try env.put("PREFLIGHT_SETUP", "false");
     // The fixture's build keeps its cache outside the fixture, as a hosted job's does
     // (`ZIG_LOCAL_CACHE_DIR` names the workspace's), and the counts are still printed.
-    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ owner, ".zig-cache", "fixtures" }));
+    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ owner, ".zig-cache", @import("suite_options").fixture_cache }));
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "--build-file", build, try a.print("-Drepo-root={s}", .{fixture_root}), "run" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});

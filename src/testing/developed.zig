@@ -80,6 +80,8 @@ pub fn main(init: std.process.Init) !u8 {
     try put(io, a, dir, "build.zig.zon", try a.print(".{{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x5460136369dcf618, .paths = .{{ \"build.zig\", \"build.zig.zon\", \"src\", \"LICENSE\", \"README.md\", \"CHANGELOG.md\" }}, .dependencies = .{{}}, .tools = .{{ .preflight = .{{ .path = \"{f}\" }} }}, .dev_dependencies = .{{ .shakedown = .{{ .url = \"{f}\", .hash = \"{f}\" }} }} }}", .{ std.zig.fmtString(relative), std.zig.fmtString(shakedown.url), std.zig.fmtString(shakedown.hash) }));
     // One development build runs the gate and the benchmarks, as a runner would: with the
     // cache outside the package, where `ZIG_LOCAL_CACHE_DIR` names the workspace's.
+    // This run may be the first in that cache.
+    try cwd.createDirPath(io, args.cache);
     var env = try init.environ_map.clone(a);
     try env.put("ZIG_LOCAL_CACHE_DIR", try cwd.realPathFileAlloc(io, args.cache, a));
     // `checks`, where the run holds one, is the preflight its gate runs (`-Dci-checks`), as the

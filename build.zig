@@ -70,7 +70,8 @@ pub fn build(b: *std.Build) void {
 ///
 /// A part's tests run one after another, each with every core its builds can use. One that waits
 /// minutes for a single compile, or for a warm run no other test needs, is `beside`: in a binary of
-/// its own, which runs beside the part's others. Its compile leaves them the other cores.
+/// its own, which runs beside the part's others. Its compile leaves them the other cores. Its
+/// fixtures' builds are in a cache of its own (`beside_cache`).
 ///
 /// A test added to integration.zig joins a part here, which a test in checks.zig holds every one of
 /// them to. A warm run that serves one test runs only in the part that holds it.
@@ -316,15 +317,15 @@ pub fn dev(b: *std.Build, _: type) void {
     // that part's names, and the units in a binary of their own beside the first part.
     const part = b.option(Part, "suite-part", "Run fixed parts of the integration tests, one of seven (1/7 to 7/7), the fourth and fifth or the last two (4-5/7, 6-7/7) or the first two (1-2/7), or about half of them (1-3/7, 4-7/7), and the units with the first");
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = if (part) |given| partNames(b, given, false) else test_filters });
-    tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures));
+    tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures, fixtures_cache));
     // The part's tests that run beside its others (`SuitePart.beside`).
     const beside_names: []const []const u8 = if (part) |given| partNames(b, given, true) else &.{};
     const beside: ?*std.Build.Step.Compile = if (beside_names.len != 0) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = beside_names }) else null;
-    if (beside) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, fixtures));
+    if (beside) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, fixtures, beside_cache));
     // The units and the runner's own tests run once: with every test, or with the first part.
     const with_units = if (part) |given| given.holds(1) else true;
     const units: ?*std.Build.Step.Compile = if (part != null and with_units) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = test_filters }) else null;
-    if (units) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, false));
+    if (units) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, false, fixtures_cache));
     // What the integration tests read of the build, and with it the programs only the units run,
     // which a part without the units compiles none of.
     const fixture_options = b.addOptions();
@@ -396,21 +397,16 @@ pub fn dev(b: *std.Build, _: type) void {
     // in it compiles preflight's checks, runner and tools from cold: here, before any test's
     // watchdog, by the sample's own lint, where it was the cost of whichever test met it first
     // (preflight's own suite on Windows, release run 44384954419, past its 300 s).
-    const warm = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
     // Named for its bound (`run_bounds` below): Zig names a command's run by its path.
-    warm.step.name = "warm the fixtures' cache";
-    warm.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
-    warm.addArg("lint");
-    if (held_checks) |path| warm.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
-    // The builds the lint starts are in that cache too, as the tests' are (`buildFixture`).
-    const fixture_cache = b.pathJoin(&.{ package_root, ".zig-cache", "fixtures" });
-    warm.setEnvironmentVariable("ZIG_LOCAL_CACHE_DIR", fixture_cache);
-    warm.setCwd(package.path("sample"));
-    warm.expectExitCode(0);
-    if (fixtures) for ([_]?*std.Build.Step.Run{ suite_run, beside_run }) |run| if (run) |tested| {
-        tested.step.dependOn(&warm.step);
-        tested.step.dependOn(&shape.step);
-    };
+    const warm = warmLint(b, package, package_root, fixtures_cache, "warm the fixtures' cache", held_checks);
+    if (fixtures) {
+        suite_run.step.dependOn(&warm.step);
+        suite_run.step.dependOn(&shape.step);
+        if (beside_run) |run| {
+            run.step.dependOn(&warmLint(b, package, package_root, beside_cache, warm_beside, held_checks).step);
+            run.step.dependOn(&shape.step);
+        }
+    }
     // And the consumers' global cache (consumer.zig's), where a cold consumer build spends most of
     // its time, by the sample's own consumer check: an integration test's consumer builds then
     // compile their own programs alone. Beside the tests, most of which build no consumer: one
@@ -420,7 +416,7 @@ pub fn dev(b: *std.Build, _: type) void {
     warm_consumer.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
     warm_consumer.addArg("check-consumer");
     if (held_checks) |path| warm_consumer.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
-    warm_consumer.setEnvironmentVariable("ZIG_LOCAL_CACHE_DIR", fixture_cache);
+    warm_consumer.setEnvironmentVariable("ZIG_LOCAL_CACHE_DIR", b.pathJoin(&.{ package_root, ".zig-cache", fixtures_cache }));
     warm_consumer.setCwd(package.path("sample"));
     warm_consumer.expectExitCode(0);
     warm_consumer.step.dependOn(&warm.step);
@@ -453,7 +449,8 @@ pub fn dev(b: *std.Build, _: type) void {
     warm_developed.addDirectoryArg2(developed, .{});
     warm_developed.addDirectoryArg2(package.path("."), .{});
     warm_developed.addFileArg2(bay_program, .{});
-    warm_developed.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
+    // In the cache of the binary that holds its test.
+    warm_developed.addDirectoryArg2(package.path(if (beside_run != null) ".zig-cache/" ++ beside_cache else ".zig-cache/" ++ fixtures_cache), .{});
     warm_developed.addArg(held_checks orelse "");
     warm_developed.has_side_effects = true;
     warm_developed.expectExitCode(0);
@@ -532,6 +529,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // A bound for each warm run this build has: a bound naming a run it lacks is refused.
     var warm_bounds: std.ArrayList(ci.RunBound) = .empty;
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache", .limit = .fromSeconds(1800), .reason = "the sample's whole lint, which compiles preflight's checks, runner and tools from cold" }) catch @panic("OOM");
+    if (fixtures and beside_run != null) warm_bounds.append(b.allocator, .{ .step = warm_beside, .limit = .fromSeconds(1800), .reason = "the sample's whole lint, as the fixtures' cache's" }) catch @panic("OOM");
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the consumers' cache", .limit = .fromSeconds(1800), .reason = "the sample's consumer check, which compiles the consumers' global cache from cold" }) catch @panic("OOM");
     if (fixtures and partHolds(part, developed_test)) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with a package developed with bay", .limit = .fromSeconds(1800), .reason = "a development build's checks, build runner and benchmarks, compiled from cold: 200 to 290 s at rest" }) catch @panic("OOM");
     if (program_warmed) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with the program", .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
@@ -604,10 +602,38 @@ fn partNames(b: *std.Build, part: Part, beside: bool) []const []const u8 {
     return names.items;
 }
 
-/// What the suite's binary is compiled with: whether it holds the integration tests, and the
-/// parts `suite_parts` writes, `<part>\t<name>`, which checks.zig's test holds to them.
-fn suiteOptions(b: *std.Build, fixture_tests: bool) *std.Build.Step.Options {
+/// The Zig cache the integration tests' builds share, under the package's own.
+const fixtures_cache = "fixtures";
+
+/// The one those of `SuitePart.beside` share. Zig records a compiled build script by its path from
+/// the build's root, `build.zig` in every fixture, so one cache holds the record of one script at a
+/// time: two fixtures configured in turn each compile theirs again at every configure, and a lint
+/// configures its build many times. Tests that run at once are therefore apart.
+const beside_cache = "fixtures-beside";
+
+/// The run that warms `beside_cache`, by the name its bound gives.
+const warm_beside = "warm the fixtures' cache of the tests beside";
+
+/// The sample's own lint, as the run `name`, in `cache` under the package's cache.
+fn warmLint(b: *std.Build, package: *std.Build, package_root: []const u8, cache: []const u8, name: []const u8, held_checks: ?[]const u8) *std.Build.Step.Run {
+    const warm = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
+    warm.step.name = name;
+    warm.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{cache})), .{});
+    warm.addArg("lint");
+    if (held_checks) |path| warm.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
+    // The builds the lint starts are in that cache too, as the tests' are (`buildFixture`).
+    warm.setEnvironmentVariable("ZIG_LOCAL_CACHE_DIR", b.pathJoin(&.{ package_root, ".zig-cache", cache }));
+    warm.setCwd(package.path("sample"));
+    warm.expectExitCode(0);
+    return warm;
+}
+
+/// What the suite's binary is compiled with: whether it holds the integration tests, the cache
+/// under the package's own their fixtures' builds share, and the parts `suite_parts` writes,
+/// `<part>\t<name>`, which checks.zig's test holds to them.
+fn suiteOptions(b: *std.Build, fixture_tests: bool, fixture_cache: []const u8) *std.Build.Step.Options {
     const options = b.addOptions();
+    options.addOption([]const u8, "fixture_cache", fixture_cache);
     options.addOption(bool, "fixture_tests", fixture_tests);
     var entries: std.ArrayList([]const u8) = .empty;
     for (suite_parts) |entry| entries.append(b.allocator, b.fmt("{d}\t{s}", .{ entry.part, entry.name })) catch @panic("OOM");

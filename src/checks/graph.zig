@@ -69,17 +69,15 @@ pub fn fetch(c: src.Context, global: std.Io.Dir) !usize {
     }
 }
 
-/// Where a pin's scratch build is made, under the package's directory, and removed after.
-pub const scratch = ".zig-cache/preflight-fetch";
 const scratch_name = "preflight_fetch";
 
 /// `url`, pinned as `hash`, fetched by a build whose one dependency it is: Zig checks the bytes
 /// against the hash and keeps them in its store as hashed.
 fn fetchPin(c: src.Context, url: []const u8, hash: []const u8) !void {
     const dir = c.directory();
-    try dir.deleteTree(c.io, scratch);
-    try dir.createDirPath(c.io, scratch);
-    defer dir.deleteTree(c.io, scratch) catch |err| c.report("preflight: {s} is left in the package ({t})\n", .{ scratch, err });
+    var made = try c.makeScratch("preflight-fetch");
+    defer c.removeScratch(&made);
+    const scratch = made.path;
     var build = try dir.openDir(c.io, scratch, .{});
     defer build.close(c.io);
     try build.writeFile(c.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });

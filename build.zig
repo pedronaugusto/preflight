@@ -76,6 +76,7 @@ pub fn build(b: *std.Build) void {
 /// them to. A warm run that serves one test runs only in the part that holds it.
 const SuitePart = struct { name: []const u8, part: u8, beside: bool = false };
 const suite_parts = [_]SuitePart{
+    .{ .part = 6, .name = "two lints of one package at once each read compiled roots of their own", .beside = true },
     .{ .part = 4, .name = "a fixture's cleanup removes its link to the packages and leaves the packages", .beside = true },
     .{ .part = 1, .name = "structure runner rejects undeclared imports, production reaching tests and duplicate layer owners" },
     .{ .part = 7, .name = "an option the build passes a dependency that the dependency does not declare fails the tests' step by name", .beside = true },

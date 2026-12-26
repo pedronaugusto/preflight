@@ -419,6 +419,19 @@ const Arguments = struct {
     };
 };
 
+/// The file at `path`, locked until it is closed or this process ends: where another check of
+/// `package` holds it, once that one has ended.
+fn hold(io: std.Io, cwd: std.Io.Dir, path: []const u8, package: []const u8) !std.Io.File {
+    if (std.Io.Dir.path.dirname(path)) |parent| try cwd.createDirPath(io, parent);
+    return cwd.createFile(io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+        error.WouldBlock => {
+            try say(io, "check-consumer: another check of {s} runs in this package; this one starts when it ends\n", .{package});
+            return cwd.createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+        },
+        else => err,
+    };
+}
+
 /// Checks the graph plain `zig build` fetches for the package, then writes the project and
 /// builds it (`Arguments`). The consumer's build takes the packages from `packages`, which
 /// this gathers anew.
@@ -429,6 +442,9 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = ensign.parseOrExit(Arguments, init);
     const cwd = std.Io.Dir.cwd();
+    // One check of the package at a time: the project and its packages are at one path, written anew.
+    const alone = try hold(io, cwd, try a.print("{s}.lock", .{args.project}), args.package);
+    defer alone.close(io);
     var dir = try cwd.createDirPathOpen(io, args.project, .{});
     defer dir.close(io);
     try dir.createDirPath(io, "src");
@@ -1100,6 +1116,20 @@ test "a consumers' cache whose links lead to a cache that is gone is linked anew
             }
         }
     }
+}
+
+test "a check of a package holds its project until it ends, and the next then takes it" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = ".zig-cache/preflight-consumer.lock";
+    {
+        const first = try hold(io, tmp.dir, path, "pkg");
+        defer first.close(io);
+        try std.testing.expectError(error.WouldBlock, tmp.dir.createFile(io, path, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }));
+    }
+    const next = try hold(io, tmp.dir, path, "pkg");
+    next.close(io);
 }
 
 test "a package fetched by hash is copied for the consumer, one reached by path is not" {

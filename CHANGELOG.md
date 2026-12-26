@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The line of a run that has printed nothing for a while names the run's processes on Windows too, where it named only the run's own command. A long command line is cut in its middle, keeping its start and its end, and the line says how many processes it leaves out.
 - The lint and the gate refuse a README that says to install another release of the package than the manifest's `.version`: each `?ref=vX.Y.Z` of the repository with the package's name is that version. Another repository's ref, a branch, a prerelease and a ref with its commit after it (`#`) are left alone; a fork's README gives its upstream's release so. As the CHANGELOG's check, it is for a package that releases with bay or is under the family's policy.
 
+### Fixed
+
+- Two lints of one package at once, in two terminals or with two Zig caches, no longer take each other's compiled roots away ("not read (FileNotFound)"). The pin check and `preflight fetch` too work in a directory of their own each, and a second `check-consumer` of a package waits for the first.
+
 ## [0.25.1] - 2026-12-26
 
 ### Fixed

@@ -984,6 +984,103 @@ test "the compiled roots join the step a build gives glint its own roots by, non
     try std.testing.expectEqual(alone + 1, try compiledRoots(a, tmp.dir));
 }
 
+test "two lints of one package at once each read compiled roots of their own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The step of the roots waits, in the lint told to, until the other lint has ended.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/wait.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const io = init.io;
+        \\    if (init.environ_map.get("SAMPLE_WAITS") == null) return;
+        \\    const cwd = std.Io.Dir.cwd();
+        \\    try cwd.writeFile(io, .{ .sub_path = "started", .data = "" });
+        \\    for (0..12000) |_| {
+        \\        if (cwd.access(io, "go", .{})) |_| return else |_| try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+        \\    }
+        \\    return error.NeverTold;
+        \\}
+        \\
+    });
+    // As glint's `addCompiledRoots` leaves the step, before the gate joins it.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\    const waits = b.addRunArtifact(b.addExecutable(.{ .name = "wait", .root_module = b.createModule(.{ .root_source_file = b.path("ci/wait.zig"), .target = b.graph.host }) }));
+        \\    waits.setCwd(b.path("."));
+        \\    waits.has_side_effects = true;
+        \\    b.step("compiled-roots", "The package's own roots").dependOn(&waits.step);
+        \\
+    );
+    const format = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(command.succeeded(format));
+    var second_env = try std.testing.environ.createMap(a);
+    defer second_env.deinit();
+    _ = second_env.swapRemove("GITHUB_STEP_SUMMARY");
+    try second_env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+    var first_env = try second_env.clone(a);
+    defer first_env.deinit();
+    try first_env.put("SAMPLE_WAITS", "true");
+    const argv = try fixtureBuild(a, &.{"lint-types"});
+    // The waiting lint allocates on its own thread, so not from this test's arena.
+    var apart = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer apart.deinit();
+    var waiting = try io.concurrent(buildThenTell, .{ apart.allocator(), io, seam.Command{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &first_env }, tmp.dir });
+    defer if (waiting.cancel(io)) |_| {} else |_| {};
+    const deadline = std.Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(240), .clock = .awake });
+    while (true) {
+        if (tmp.dir.access(io, "started", .{})) |_| break else |err| if (err != error.FileNotFound) return err;
+        if (tmp.dir.access(io, "ended", .{})) |_| {
+            std.debug.print("{s}\n", .{(try waiting.await(io)).stderr});
+            return error.FirstNeverReachedItsRoots;
+        } else |err| if (err != error.FileNotFound) return err;
+        if (std.Io.Clock.Timestamp.compare(.now(io, .awake), .gte, deadline)) return error.FirstNeverStarted;
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    }
+    // A file beside the waiting lint's roots: there while they are.
+    const roots = try rootsOf(a, tmp.dir);
+    try std.testing.expectEqual(1, roots.len);
+    const beside = try std.Io.Dir.path.join(a, &.{ roots[0], "beside" });
+    try tmp.dir.writeFile(io, .{ .sub_path = beside, .data = "" });
+    const second = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &second_env });
+    const kept = tmp.dir.access(io, beside, .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "go", .data = "" });
+    const first = try waiting.await(io);
+    for ([_]seam.Ran{ first, second }) |result| {
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+    }
+    try kept;
+    // Each removed its own.
+    try std.testing.expectEqual(0, (try rootsOf(a, tmp.dir)).len);
+}
+
+/// `seam.build`, and the file `ended` in `dir` once it has.
+fn buildThenTell(a: std.mem.Allocator, io: std.Io, build: seam.Command, dir: std.Io.Dir) !seam.Ran {
+    const ran = seam.build(a, io, build);
+    try dir.writeFile(io, .{ .sub_path = "ended", .data = "" });
+    return ran;
+}
+
+/// The directories in the cache of the package `dir` that a lint installs its compiled roots in.
+fn rootsOf(a: std.mem.Allocator, dir: std.Io.Dir) ![]const []const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ ".zig-cache", ".zig-cache/tmp" }) |parent| {
+        var held = dir.openDir(std.testing.io, parent, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer held.close(std.testing.io);
+        var listed = held.iterate();
+        while (try listed.next(std.testing.io)) |entry| if (entry.kind == .directory and std.mem.startsWith(u8, entry.name, "compiled-roots")) try found.append(a, try std.Io.Dir.path.join(a, &.{ parent, entry.name }));
+    }
+    return found.items;
+}
+
 test "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

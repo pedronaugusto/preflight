@@ -228,6 +228,72 @@ pub const Context = struct {
         c.errors += 1;
     }
 
+    /// A directory of one run's own (`makeScratch`): its path, relative to the package, and the
+    /// lock beside it that says the run lives, which the system gives back however it ends.
+    pub const Scratch = struct { path: []const u8, lock: aegis.own.File };
+
+    const scratch_parent = ".zig-cache/tmp";
+    const lock_suffix = ".lock";
+
+    /// A directory made in the package's cache under a name no other run has. Two runs in one
+    /// package at once, whatever cache each builds in, so never take each other's files. Its
+    /// maker removes it (`removeScratch`); one a run that was killed left, of the same `name`,
+    /// goes here.
+    pub fn makeScratch(c: Context, name: []const u8) !Scratch {
+        const dir = c.directory();
+        try dir.createDirPath(c.io, scratch_parent);
+        try c.sweepScratch(name);
+        var random: [8]u8 = undefined;
+        c.io.random(&random);
+        const path = try c.a.print("{s}/{s}-{x}", .{ scratch_parent, name, &random });
+        var lock: aegis.own.File = .init(try dir.createFile(c.io, try c.a.print("{s}{s}", .{ path, lock_suffix }), .{ .truncate = false, .lock = .exclusive }));
+        errdefer lock.deinit(c.io);
+        try dir.createDirPath(c.io, path);
+        return .{ .path = path, .lock = lock };
+    }
+
+    /// Removes what `makeScratch` made; what it cannot remove is named and left.
+    pub fn removeScratch(c: Context, scratch: *Scratch) void {
+        c.dropScratch(scratch) catch |err| c.report("preflight: {s} is left in the package ({t})\n", .{ scratch.path, err });
+    }
+
+    /// The directory first and its lock last, so that one half removed is still found.
+    fn dropScratch(c: Context, scratch: *Scratch) !void {
+        {
+            defer scratch.lock.deinit(c.io);
+            try c.directory().deleteTree(c.io, scratch.path);
+        }
+        c.directory().deleteFile(c.io, try c.a.print("{s}{s}", .{ scratch.path, lock_suffix })) catch |err| switch (err) {
+            // Another run's sweep had it first.
+            error.FileNotFound => {},
+            else => return err,
+        };
+    }
+
+    /// Removes the directories of `name` whose run has ended without removing its own: their lock
+    /// is free.
+    fn sweepScratch(c: Context, name: []const u8) !void {
+        var parent = try c.directory().openDir(c.io, scratch_parent, .{ .iterate = true });
+        defer parent.close(c.io);
+        const prefix = try c.a.print("{s}-", .{name});
+        var left: std.ArrayList([]const u8) = .empty;
+        var listed = parent.iterate();
+        while (try listed.next(c.io)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, prefix) or !std.mem.endsWith(u8, entry.name, lock_suffix)) continue;
+            try left.append(c.a, try c.a.dupe(u8, entry.name[0 .. entry.name.len - lock_suffix.len]));
+        }
+        for (left.items) |each| {
+            const path = try c.a.print("{s}/{s}", .{ scratch_parent, each });
+            const lock = c.directory().openFile(c.io, try c.a.print("{s}{s}", .{ path, lock_suffix }), .{ .mode = .read_write, .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+                // Its run lives, or has just removed it.
+                error.WouldBlock, error.FileNotFound => continue,
+                else => return err,
+            };
+            var ended: Scratch = .{ .path = path, .lock = .init(lock) };
+            c.removeScratch(&ended);
+        }
+    }
+
     pub fn read(c: Context, path: []const u8) ![]const u8 {
         return seam.packageFile(c.io, c.directory(), path, c.a);
     }
@@ -571,4 +637,28 @@ test "a configuration that is there and cannot be read is the error, not every d
     try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .dirAccess, .n = 1 } }, .fault = .{ .fail = error.AccessDenied } }});
     // Before, this was an empty configuration: every option at its default.
     try std.testing.expectError(error.AccessDenied, c.options("preflight.json"));
+}
+
+test "a run's own directory outlives another run's start, and one a killed run left goes at the next" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c: Context = .{ .a = arena.allocator(), .io = io, .dir = .of(tmp.dir) };
+    var killed = try c.makeScratch("roots");
+    var living = try c.makeScratch("roots");
+    try tmp.dir.access(io, killed.path, .{});
+    // As the system leaves a killed run's: its directory there, its lock given back.
+    killed.lock.deinit(io);
+    var other = try c.makeScratch("other");
+    try tmp.dir.access(io, killed.path, .{});
+    var next = try c.makeScratch("roots");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, killed.path, .{}));
+    try tmp.dir.access(io, living.path, .{});
+    for ([_]*Context.Scratch{ &living, &other, &next }) |each| c.removeScratch(each);
+    var parent = try tmp.dir.openDir(io, ".zig-cache/tmp", .{ .iterate = true });
+    defer parent.close(io);
+    var listed = parent.iterate();
+    try std.testing.expectEqual(null, try listed.next(io));
 }

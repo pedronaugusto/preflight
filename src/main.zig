@@ -100,7 +100,9 @@ pub fn main(init: std.process.Init) !void {
         .pin => |args| {
             try checks.workflow.checkPin(&c, args.manifest, args.config, args.ref);
             // And each git pin is one its remote keeps: a branch or a tag holds it.
-            try checks.heldpins.check(&c, args.manifest, ".zig-cache/preflight-pins", args.release);
+            var work = try c.makeScratch("preflight-pins");
+            defer c.removeScratch(&work);
+            try checks.heldpins.check(&c, args.manifest, work.path, args.release);
         },
         .measured => |args| try measuredCommand(&c, args),
         .run => try runGate(c, init.environ_map),
@@ -649,10 +651,12 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     const exported = try modules(a, args.module);
     const exported_roots = try a.alloc([]const u8, exported.len);
     for (exported_roots, exported) |*root, module| root.* = module.root;
-    const compiled = if (args.half == .source) args.compiled else built: {
+    var roots_at: ?src.Context.Scratch = if (args.half == .source) null else try c.makeScratch(compiled_roots.step);
+    defer if (roots_at) |*made| c.removeScratch(made);
+    const compiled = if (roots_at == null) args.compiled else built: {
         timer = .begin(c.*, "compiled roots");
         defer timer.end(c.*, log);
-        break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option), args.compiled });
+        break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option, roots_at.?.path), args.compiled });
     };
     try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
@@ -691,16 +695,14 @@ const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.C
 /// (`-Dci-roots-target`). A tool built for the host is a root only where the host is x86_64
 /// Linux: on another host the roots name each one left out, and the lint says so in one line
 /// (`leftOut`). A build that declares no target option is refused: its graph is this machine's
-/// only.
-fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8) ![]const []const u8 {
+/// only. They are installed at `scratch`, empty and this run's own: a test since removed leaves
+/// no object there, and a lint of the package beside this one takes none away.
+fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8, scratch: []const u8) ![]const []const u8 {
     if (!declares(snapshot, "-Dtarget")) {
         c.fail("lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
         return &.{};
     }
-    const package = try c.directory().realPathFileAlloc(c.io, ".", c.a);
-    const prefix = try std.Io.Dir.path.join(c.a, &.{ package, ".zig-cache", compiled_roots.step });
-    // This run's roots alone: a test since removed leaves no object behind.
-    try std.Io.Dir.cwd().deleteTree(c.io, prefix);
+    const prefix = try c.directory().realPathFileAlloc(c.io, scratch, c.a);
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(c.a, compiled_roots.step);
     // The API roots share compiles where their files are apart: one analysis of what they

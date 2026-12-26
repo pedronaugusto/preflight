@@ -62,211 +62,210 @@ pub fn build(b: *std.Build) void {
 /// with the project developed with bay after it; Linux in four jobs (`1-2/7` in hardened-tsan,
 /// `3/7` in hardened-fuzz, `4-5/7` in the release legs' job, `6-7/7` in the musl Debug suite).
 ///
-/// Dealt by hand, by each test's time on the slowest runner the jobs meet, a znver3, in nightly
-/// 51895531739: by those times every Windows part is about 14 minutes with its warm runs, and no Linux job's
-/// tests pass 11. The runners' processors take the same tests in different times (Windows, about
-/// 600 tests in four nightlies): znver5 1.00, graniterapids 1.12, znver4 1.20, emeraldrapids 1.23,
-/// znver3 1.41, icelake_server 1.45.
+/// Dealt by each test's time on Windows in nightly 51940020055, brought to the slowest runner the
+/// jobs met there, a znver3. The runners' processors take the same tests in different times
+/// (Windows, about 600 tests in four nightlies): znver5 1.00, graniterapids 1.12, znver4 1.20,
+/// emeraldrapids 1.23, znver3 1.41, icelake_server 1.45.
 ///
-/// A part's tests run one after another, each with every core its builds can use. One that waits
-/// minutes for a single compile, or for a warm run no other test needs, is `beside`: in a binary of
-/// its own, which runs beside the part's others. Its compile leaves them the other cores. Its
-/// fixtures' builds are in a cache of its own (`beside_cache`).
+/// A part's tests are in two binaries that run at once, each its tests one after another: `beside`
+/// is the second. A test alone keeps about one core busy of a runner's four. By those times no
+/// binary's tests are over 7.5 minutes. Each has a cache of its own for its fixtures' builds
+/// (`beside_cache`).
 ///
 /// A test added to integration.zig joins a part here, which a test in checks.zig holds every one of
 /// them to. A warm run that serves one test runs only in the part that holds it.
 const SuitePart = struct { name: []const u8, part: u8, beside: bool = false };
 const suite_parts = [_]SuitePart{
-    .{ .part = 4, .name = "a fixture's cleanup removes its link to the packages and leaves the packages" },
+    .{ .part = 4, .name = "a fixture's cleanup removes its link to the packages and leaves the packages", .beside = true },
     .{ .part = 1, .name = "structure runner rejects undeclared imports, production reaching tests and duplicate layer owners" },
-    .{ .part = 7, .name = "an option the build passes a dependency that the dependency does not declare fails the tests' step by name" },
-    .{ .part = 3, .name = "-Dci-lint=false leaves out glint's lint alone: an import of the tests from production still fails the tests' step" },
-    .{ .part = 4, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place" },
+    .{ .part = 7, .name = "an option the build passes a dependency that the dependency does not declare fails the tests' step by name", .beside = true },
+    .{ .part = 3, .name = "-Dci-lint=false leaves out glint's lint alone: an import of the tests from production still fails the tests' step", .beside = true },
+    .{ .part = 4, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place", .beside = true },
     .{ .part = 3, .name = "structure runner walks every configured source root" },
-    .{ .part = 3, .name = "format checks owned sources and ignores extracted dependency packages" },
+    .{ .part = 3, .name = "format checks owned sources and ignores extracted dependency packages", .beside = true },
     .{ .part = 3, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
-    .{ .part = 6, .name = "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it" },
-    .{ .part = 4, .name = "lint names once a selected file no module of the build compiles, where it imports a module" },
+    .{ .part = 6, .name = "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it", .beside = true },
+    .{ .part = 4, .name = "lint names once a selected file no module of the build compiles, where it imports a module", .beside = true },
     .{ .part = 4, .name = "the lint judges the package and not a run's selection: under -Dsuite=quick it reads the build at the package's defaults and reports as it does without" },
-    .{ .part = 1, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do" },
-    .{ .part = 1, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" },
-    .{ .part = 7, .name = "a test run another run of the tests waits for takes preflight's runner, on each of a job's shards" },
+    .{ .part = 1, .name = "the namespace layout leaves out a file the build roots a module at: a directory of module roots needs no entry, files it imports still do", .beside = true },
+    .{ .part = 1, .name = "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused", .beside = true },
+    .{ .part = 7, .name = "a test run another run of the tests waits for takes preflight's runner, on each of a job's shards", .beside = true },
     .{ .part = 5, .name = "the lint takes a bound that names a run of the tests, in the graph read with no bound program in it" },
     .{ .part = 5, .name = "lint reads the configured graph as the build wrote it: identical to the graph with the bound off, the bound program in none of it" },
     .{ .part = 6, .name = "the cross job's checks take the preflight that runs them, and compile none" },
     .{ .part = 6, .name = "the semantic check compiles each C source of a target once, in Debug, and none beside a check that does" },
-    .{ .part = 3, .name = "the cross check gives a module's C libc where every compile of the module links it: a public module's own compile does only where the module says so" },
+    .{ .part = 3, .name = "the cross check gives a module's C libc where every compile of the module links it: a public module's own compile does only where the module says so", .beside = true },
     .{ .part = 6, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 3, .name = "the count after a run names each test that skipped itself, in one process and from workers" },
-    .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached" },
-    .{ .part = 6, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root" },
+    .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached", .beside = true },
+    .{ .part = 6, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root", .beside = true },
     .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },
-    .{ .part = 2, .name = "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option" },
+    .{ .part = 2, .name = "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option", .beside = true },
     .{ .part = 5, .name = "the compiled roots hold a program of the package from another instance of it than the lint's: decided where it is built for x86_64 Linux, named where another host chose its target; a package of the same name at another root is none" },
     .{ .part = 3, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
-    .{ .part = 3, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" },
+    .{ .part = 3, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder", .beside = true },
     .{ .part = 1, .name = "the compiled API roots reach a type function's instance as a type: its methods compile where called, as some refuse its arguments" },
-    .{ .part = 6, .name = "the compiled API roots share a compile where their files are apart: programs that each make their own copy of a module compile it once" },
-    .{ .part = 1, .name = "the compiled roots reach the package's own module as it is: a module an import reaches back, with a flag of its own, is never made again over its file" },
-    .{ .part = 2, .name = "the compiled roots join the step a build gives glint its own roots by, none in another's place" },
+    .{ .part = 6, .name = "the compiled API roots share a compile where their files are apart: programs that each make their own copy of a module compile it once", .beside = true },
+    .{ .part = 1, .name = "the compiled roots reach the package's own module as it is: a module an import reaches back, with a flag of its own, is never made again over its file", .beside = true },
+    .{ .part = 2, .name = "the compiled roots join the step a build gives glint its own roots by, none in another's place", .beside = true },
     .{ .part = 7, .name = "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" },
-    .{ .part = 2, .name = "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile" },
-    .{ .part = 2, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux" },
-    .{ .part = 2, .name = "the sample's tests shuffle reproducibly with an explicit seed" },
+    .{ .part = 2, .name = "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile", .beside = true },
+    .{ .part = 2, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux", .beside = true },
+    .{ .part = 1, .name = "the sample's tests shuffle reproducibly with an explicit seed", .beside = true },
     .{ .part = 4, .name = "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" },
-    .{ .part = 3, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" },
-    .{ .part = 2, .name = "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" },
+    .{ .part = 3, .name = "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused", .beside = true },
+    .{ .part = 2, .name = "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)", .beside = true },
     .{ .part = 6, .name = "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" },
-    .{ .part = 2, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names", .beside = true },
+    .{ .part = 2, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
     .{ .part = 6, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
     .{ .part = 5, .name = "a check that runs a step the lint sits under, or that the build has no step for, is refused by name before any runs" },
     .{ .part = 5, .name = "the steps `checks` names and the consumer check are one build after the lint" },
-    .{ .part = 1, .name = "the lint fails on each program and test a build declares after addCi, by name, and on none declared before it" },
-    .{ .part = 6, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, an option it does not declare, and one it takes once given twice" },
+    .{ .part = 1, .name = "the lint fails on each program and test a build declares after addCi, by name, and on none declared before it", .beside = true },
+    .{ .part = 6, .name = "the lint refuses what a tier's hosted job would refuse: a step the build fails by name, a step it has none of, an option it does not declare, and one it takes once given twice", .beside = true },
     .{ .part = 6, .name = "a program for this machine that imports the package's modules is no part of ci-check for another target, and the consumer's program is built for the target its modules are" },
-    .{ .part = 6, .name = "a manifest whose version is not the changelog's newest release fails the lint by name" },
-    .{ .part = 2, .name = "a package with a release behind it passes the lint: the module its build exports is the one its build.zig names, on every host" },
-    .{ .part = 4, .name = "ci-check compiles the package, a program only a step of its own runs among it, and none of preflight's own program, which the steps its check holds run" },
+    .{ .part = 6, .name = "a manifest whose version is not the changelog's newest release fails the lint by name", .beside = true },
+    .{ .part = 2, .name = "a package with a release behind it passes the lint: the module its build exports is the one its build.zig names, on every host", .beside = true },
+    .{ .part = 4, .name = "ci-check compiles the package, a program only a step of its own runs among it, and none of preflight's own program, which the steps its check holds run", .beside = true },
     .{ .part = 2, .name = "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" },
-    .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned" },
+    .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned", .beside = true },
     .{ .part = 1, .name = "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" },
-    .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name" },
+    .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name", .beside = true },
     .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },
     .{ .part = 7, .name = "hosted output appends to existing records" },
-    .{ .part = 4, .name = "the lint reads each target's build with the options its entry gives: a module only those add is read" },
+    .{ .part = 4, .name = "the lint reads each target's build with the options its entry gives: a module only those add is read", .beside = true },
     .{ .part = 7, .name = "compiled caches never skip a second CI execution" },
-    .{ .part = 2, .name = "the lint holds the build to the jobs generate plans: a macOS job of the package's own in ci fits beside its macOS suite, its links on Linux where its build links no framework" },
+    .{ .part = 2, .name = "the lint holds the build to the jobs generate plans: a macOS job of the package's own in ci fits beside its macOS suite, its links on Linux where its build links no framework", .beside = true },
     .{ .part = 2, .name = "compile-only test graph builds foreign binaries without executing failing tests" },
     .{ .part = 7, .name = "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" },
-    .{ .part = 5, .name = "the compile check compiles a module's assembly sources for COFF, each to an object of its own" },
-    .{ .part = 3, .name = "the compile check compiles a C library of several sources and no Zig root for COFF, its first source its own object's" },
+    .{ .part = 5, .name = "the compile check compiles a module's assembly sources for COFF, each to an object of its own", .beside = true },
+    .{ .part = 3, .name = "the compile check compiles a C library of several sources and no Zig root for COFF, its first source its own object's", .beside = true },
     .{ .part = 4, .name = "the compile check compiles an installed C library of several sources and no Zig root for COFF, which the tests step depends on" },
     .{ .part = 1, .name = "check compiles the tests for every target of the ci tier, where a test behind another system's branch fails" },
-    .{ .part = 4, .name = "shards split the tests once between them by name" },
-    .{ .part = 3, .name = "a sharded job runs each run that holds no test on one shard, and its other shards leave it out" },
-    .{ .part = 7, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end, and every test's time to its timings" },
+    .{ .part = 4, .name = "shards split the tests once between them by name", .beside = true },
+    .{ .part = 3, .name = "a sharded job runs each run that holds no test on one shard, and its other shards leave it out", .beside = true },
+    .{ .part = 7, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end, and every test's time to its timings", .beside = true },
     .{ .part = 5, .name = "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" },
-    .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" },
+    .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process", .beside = true },
     .{ .part = 6, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 3, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
     .{ .part = 2, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
     .{ .part = 3, .name = "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" },
-    .{ .part = 4, .name = "the fuzz job's sessions run on the store a compile apart carried, packed and unpacked as a hosted run carries it, though no archive holds a cache's scratch directory" },
+    .{ .part = 4, .name = "the fuzz job's sessions run on the store a compile apart carried, packed and unpacked as a hosted run carries it, though no archive holds a cache's scratch directory", .beside = true },
     .{ .part = 3, .name = "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" },
     .{ .part = 3, .name = "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },
-    .{ .part = 3, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker" },
+    .{ .part = 3, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker", .beside = true },
     .{ .part = 6, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
     .{ .part = 3, .name = "a step other than the tests step that runs the tests' run runs every test in a hosted job" },
-    .{ .part = 3, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names" },
-    .{ .part = 1, .name = "a task that logs with its cancel pending has its line written and its cancel kept, and its test passes" },
-    .{ .part = 6, .name = "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them" },
-    .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
+    .{ .part = 3, .name = "a hosted job's campaign finds the fuzz test of the tests' run its step names", .beside = true },
+    .{ .part = 1, .name = "a task that logs with its cancel pending has its line written and its cancel kept, and its test passes", .beside = true },
+    .{ .part = 6, .name = "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them", .beside = true },
+    .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it", .beside = true },
     .{ .part = 7, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 1, .name = "the watchdog fails a stalled test by name and phase" },
     .{ .part = 7, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does, and ends its process though an exit would hang" },
-    .{ .part = 2, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },
+    .{ .part = 1, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },
     .{ .part = 6, .name = "a test's process holds the same descriptors while the watchdog reads its tree, and a child it starts holds none of the runner's" },
     .{ .part = 4, .name = "the watchdog names the Io teardown of a test that leaves a task running" },
     .{ .part = 3, .name = "a process a test leaves holding the tests' output is named at once, and a crash's report still reaches the build" },
     .{ .part = 1, .name = "a test the watchdog ends leaves no process it started running" },
     .{ .part = 4, .name = "the watchdog ends a test that deadlocks, by name, and lets a test a throttle slows run on far past its limit" },
-    .{ .part = 5, .name = "the watchdog ends a test that spins, by name, once it has used its CPU time" },
+    .{ .part = 5, .name = "the watchdog ends a test that spins, by name, once it has used its CPU time", .beside = true },
     .{ .part = 6, .name = "the tests' process ends with the runner the build kills" },
     .{ .part = 5, .name = "the consumer check builds the package as a dependency with nothing fetched" },
-    .{ .part = 2, .name = "the consumer check calls the functions of the package's build.zig that make a module, and names one that makes none", .beside = true },
-    .{ .part = 2, .name = "a package whose build asks for a lazy dependency is refused by the consumer check, by name, and one that asks in its function passes" },
-    .{ .part = 1, .name = "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names" },
-    .{ .part = 6, .name = "a package wired without bay, as sample/zero is, asks its consumers to fetch no preflight" },
-    .{ .part = 4, .name = "a test runner of its own fails by name while the watchdog is on" },
-    .{ .part = 4, .name = "a test runner of its own runs with the watchdog off, and fails by name when the tests are sharded" },
+    .{ .part = 1, .name = "the consumer check calls the functions of the package's build.zig that make a module, and names one that makes none" },
+    .{ .part = 1, .name = "a package whose build asks for a lazy dependency is refused by the consumer check, by name, and one that asks in its function passes", .beside = true },
+    .{ .part = 1, .name = "the consumer check gives the consumer's build every package the package's manifest depends on, which no list names", .beside = true },
+    .{ .part = 6, .name = "a package wired without bay, as sample/zero is, asks its consumers to fetch no preflight", .beside = true },
+    .{ .part = 4, .name = "a test runner of its own fails by name while the watchdog is on", .beside = true },
+    .{ .part = 4, .name = "a test runner of its own runs with the watchdog off, and fails by name when the tests are sharded", .beside = true },
     .{ .part = 6, .name = "a test's pending cancel survives a stack capture under preflight's runner, and is lost under std's" },
     .{ .part = 3, .name = "a single-threaded build fails by name while the watchdog is on" },
-    .{ .part = 6, .name = "a test run with an environment of the build's fails by name" },
-    .{ .part = 6, .name = "the test log level is a preflight option" },
+    .{ .part = 6, .name = "a test run with an environment of the build's fails by name", .beside = true },
+    .{ .part = 6, .name = "the test log level is a preflight option", .beside = true },
     .{ .part = 3, .name = "an error one test logs fails that test alone, and a fuzz test after it runs" },
-    .{ .part = 4, .name = "a fuzz test that skips in the fuzzing build fails the campaign by name instead of being selected forever" },
-    .{ .part = 5, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus" },
+    .{ .part = 4, .name = "a fuzz test that skips in the fuzzing build fails the campaign by name instead of being selected forever", .beside = true },
+    .{ .part = 5, .name = "a fuzz test two test runs of one campaign hold is named before the fuzzers contend for its corpus", .beside = true },
     .{ .part = 3, .name = "a fuzz input's group tasks on std.testing.io are freed before its leaks are counted" },
     .{ .part = 2, .name = "a fuzzing build refuses a test binary its fuzzed step runs more than once, by name, before Zig's fuzzer races on it" },
     .{ .part = 5, .name = "the semantic check analyzes each public module's API: a public function nothing calls, refused on one target, fails that target's check alone" },
-    .{ .part = 4, .name = "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes" },
-    .{ .part = 3, .name = "the semantic check passes a freestanding target: the API root is an object and the tests are named by a runner that needs no system, both analyzed" },
-    .{ .part = 2, .name = "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and coverage runs make: a file two modules of the hardened build hold fails it, where the plain build passes" },
+    .{ .part = 4, .name = "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes", .beside = true },
+    .{ .part = 3, .name = "the semantic check passes a freestanding target: the API root is an object and the tests are named by a runner that needs no system, both analyzed", .beside = true },
+    .{ .part = 2, .name = "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and coverage runs make: a file two modules of the hardened build hold fails it, where the plain build passes", .beside = true },
     .{ .part = 4, .name = "the hardened campaign on the tests fuzzes the package's property tests alone, as the fuzz job does, and runs no other test of the suite, not even one beside a property" },
     .{ .part = 4, .name = "a fuzzing build compiles only the property tests the configure-time scan names, in place of a binary's own filters: a test beside them, a binary of none and a second part alike are never analysed" },
-    .{ .part = 5, .name = "a fuzzing build runs each binary that compiles otherwise than another of its root: one whose options differ below what the root imports is no copy, and one alike all through is" },
+    .{ .part = 5, .name = "a fuzzing build runs each binary that compiles otherwise than another of its root: one whose options differ below what the root imports is no copy, and one alike all through is", .beside = true },
     .{ .part = 3, .name = "the fuzz job fails on an input the fuzzer finds failing, and keeps it" },
     .{ .part = 4, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
     .{ .part = 7, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },
-    .{ .part = 7, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
-    .{ .part = 7, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
-    .{ .part = 2, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
-    .{ .part = 6, .name = "structure runner reads the namespaces' re-exports from ci/layers.zig" },
+    .{ .part = 7, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration", .beside = true },
+    .{ .part = 7, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer", .beside = true },
+    .{ .part = 1, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
+    .{ .part = 6, .name = "structure runner reads the namespaces' re-exports from ci/layers.zig", .beside = true },
     .{ .part = 5, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 7, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
-    .{ .part = 7, .name = "on Windows C's stdout is no part of the build's protocol, and a test that redirects it leaves the run whole" },
-    .{ .part = 7, .name = "owner cross objects retain SDK declarations and validate every artifact" },
+    .{ .part = 7, .name = "on Windows C's stdout is no part of the build's protocol, and a test that redirects it leaves the run whole", .beside = true },
+    .{ .part = 7, .name = "owner cross objects retain SDK declarations and validate every artifact", .beside = true },
     .{ .part = 6, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
     .{ .part = 4, .name = "owner caller regeneration replaces stale pin without a consumer planner" },
-    .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework" },
+    .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework", .beside = true },
     .{ .part = 6, .name = "toolchain measuring builds without executing and injects shakedown for a consumer" },
     .{ .part = 2, .name = "a package developed with bay runs the gate from dev, and its consumers fetch none of it", .beside = true },
-    .{ .part = 4, .name = "toolchain hardened preserves test allocator ownership and detects write after free" },
+    .{ .part = 4, .name = "toolchain hardened preserves test allocator ownership and detects write after free", .beside = true },
     .{ .part = 2, .name = "the hardened run backs the test allocator with shakedown's quarantine: a read after free faults at the line" },
-    .{ .part = 7, .name = "without shakedown a stranger's hardened run is on std's allocator; the family's policy refuses it" },
-    .{ .part = 2, .name = "toolchain facts come from the configured build including options and generated test roots" },
+    .{ .part = 7, .name = "without shakedown a stranger's hardened run is on std's allocator; the family's policy refuses it", .beside = true },
+    .{ .part = 2, .name = "toolchain facts come from the configured build including options and generated test roots", .beside = true },
     .{ .part = 3, .name = "toolchain TSan executes a native consumer and detects an intentional race" },
     .{ .part = 3, .name = "toolchain hosted runner forwards its benchmark control exactly once" },
     .{ .part = 2, .name = "toolchain hosted runner passes the SDK only to a build that declares it" },
-    .{ .part = 1, .name = "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory" },
-    .{ .part = 4, .name = "a campaign longer than its budget ends before the job's deadline and passes with its run count" },
+    .{ .part = 1, .name = "toolchain hosted runner runs a job folded into the job after its step, in the folded job's directory", .beside = true },
+    .{ .part = 4, .name = "a campaign longer than its budget ends before the job's deadline and passes with its run count", .beside = true },
     .{ .part = 4, .name = "toolchain hosted runner refuses a test that joined the tests after addCi read them" },
-    .{ .part = 2, .name = "lint fails a test artifact compiled and never run, and passes a root compiled again beside the run that runs it" },
+    .{ .part = 2, .name = "lint fails a test artifact compiled and never run, and passes a root compiled again beside the run that runs it", .beside = true },
     .{ .part = 5, .name = "lint counts the tests a job runs within another as run" },
-    .{ .part = 6, .name = "lint takes a test root kept beside the package, in ci, without shipping it" },
-    .{ .part = 5, .name = "the tests step fails a run root that holds no test" },
-    .{ .part = 7, .name = "a test artifact two runs run takes preflight's runner in both" },
+    .{ .part = 6, .name = "lint takes a test root kept beside the package, in ci, without shipping it", .beside = true },
+    .{ .part = 5, .name = "the tests step fails a run root that holds no test", .beside = true },
+    .{ .part = 7, .name = "a test artifact two runs run takes preflight's runner in both", .beside = true },
     .{ .part = 3, .name = "toolchain hosted runner prints the tests counted per root" },
     .{ .part = 5, .name = "toolchain canonical sample declares its benchmark artifacts" },
-    .{ .part = 1, .name = "toolchain hardened selects LLVM for the native fuzz rebuild" },
+    .{ .part = 1, .name = "toolchain hardened selects LLVM for the native fuzz rebuild", .beside = true },
     .{ .part = 6, .name = "toolchain a fuzzing build builds the fuzz step's tests with LLVM, and only a fuzzing build" },
-    .{ .part = 2, .name = "toolchain hardened leaves a module that takes its artifact's mode taking it" },
-    .{ .part = 2, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too" },
+    .{ .part = 2, .name = "toolchain hardened leaves a module that takes its artifact's mode taking it", .beside = true },
+    .{ .part = 2, .name = "every option preflight's build declares, a runner's first configure on an empty cache declares too", .beside = true },
     .{ .part = 6, .name = "owner cross objects preserve expected compile failure diagnostics without an emitted binary" },
-    .{ .part = 7, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" },
-    .{ .part = 1, .name = "a coverage build runs the tests the package gives preflight alone: no other test of its `test` step, and no source check" },
+    .{ .part = 7, .name = "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file", .beside = true },
+    .{ .part = 1, .name = "a coverage build runs the tests the package gives preflight alone: no other test of its `test` step, and no source check", .beside = true },
     .{ .part = 1, .name = "a coverage build compiles a test its coverage leg never runs with the plain runner: a ThreadSanitizer step's binary that `check` compiles" },
-    .{ .part = 6, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step" },
+    .{ .part = 6, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step", .beside = true },
     .{ .part = 7, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
-    .{ .part = 7, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it" },
-    .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too" },
+    .{ .part = 7, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it", .beside = true },
+    .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too", .beside = true },
     .{ .part = 3, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
-    .{ .part = 4, .name = "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran" },
+    .{ .part = 4, .name = "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran", .beside = true },
     .{ .part = 3, .name = "the ThreadSanitizer job replays the runs its compile recorded, with no Zig, as a suite job does, where its step is the tests and where it is a step of the package's own" },
-    .{ .part = 4, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built" },
-    .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one" },
-    .{ .part = 5, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm" },
-    .{ .part = 5, .name = "a module's API docs open on its own root and hold the package's committed files it reaches, though a module of it is rooted at the repository's top" },
-    .{ .part = 5, .name = "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer" },
+    .{ .part = 4, .name = "a compile for a machine's target records its run on the runner that boots it: the machine's host side for the runner, the image made in the compile, the tests as built", .beside = true },
+    .{ .part = 1, .name = "a compile for another machine records the setup step's program and the tests of it built for the machine its tests run on, not the compiling one", .beside = true },
+    .{ .part = 5, .name = "a compile for a machine's target records its run through the runner's prebuilt host side, by its path, as the toolchain carries preflight-vm", .beside = true },
+    .{ .part = 5, .name = "a module's API docs open on its own root and hold the package's committed files it reaches, though a module of it is rooted at the repository's top", .beside = true },
+    .{ .part = 5, .name = "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer", .beside = true },
     .{ .part = 1, .name = "a module the package exports that is another package's is named and left out of its API docs, and one whose root its own build makes is refused" },
     .{ .part = 2, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
     .{ .part = 4, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },
     .{ .part = 6, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
-    .{ .part = 3, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path" },
+    .{ .part = 3, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path", .beside = true },
     .{ .part = 1, .name = "the build of the lint's checks takes the preflight the lint's was given, and compiles none" },
     .{ .part = 1, .name = "a prebuilt preflight lists what the API roots leave unnamed in one cached run for the roots that reach the same files, and again when a source changes" },
     .{ .part = 2, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
-    .{ .part = 4, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own" },
-    .{ .part = 1, .name = "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it" },
-    .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it" },
-    .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches" },
+    .{ .part = 4, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own", .beside = true },
+    .{ .part = 1, .name = "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it", .beside = true },
+    .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it", .beside = true },
+    .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches", .beside = true },
     .{ .part = 5, .name = "a process a crashed test leaves writing to the tests' output is named two seconds later, however often it writes" },
-    .{ .part = 5, .name = "a module an option adds is the ordinary consumer's to import, not that of the project that gives no option" },
-    .{ .part = 4, .name = "the lint fails where the build for a system the package runs on cannot be configured, and names the key for one that system alone builds" },
-    .{ .part = 2, .name = "ci-check compiles an exported module that names no target for the tests' target, its C among it, and the lint reads it" },
+    .{ .part = 5, .name = "a module an option adds is the ordinary consumer's to import, not that of the project that gives no option", .beside = true },
+    .{ .part = 4, .name = "the lint fails where the build for a system the package runs on cannot be configured, and names the key for one that system alone builds", .beside = true },
+    .{ .part = 1, .name = "ci-check compiles an exported module that names no target for the tests' target, its C among it, and the lint reads it" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test
@@ -318,7 +317,7 @@ pub fn dev(b: *std.Build, _: type) void {
     const part = b.option(Part, "suite-part", "Run fixed parts of the integration tests, one of seven (1/7 to 7/7), the fourth and fifth or the last two (4-5/7, 6-7/7) or the first two (1-2/7), or about half of them (1-3/7, 4-7/7), and the units with the first");
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = if (part) |given| partNames(b, given, false) else test_filters });
     tests.root_module.addOptions("suite_options", suiteOptions(b, fixtures, fixtures_cache));
-    // The part's tests that run beside its others (`SuitePart.beside`).
+    // The part's second binary (`SuitePart.beside`).
     const beside_names: []const []const u8 = if (part) |given| partNames(b, given, true) else &.{};
     const beside: ?*std.Build.Step.Compile = if (beside_names.len != 0) b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/checks.zig"), .target = target, .optimize = .debug, .imports = suite_imports }), .filters = beside_names }) else null;
     if (beside) |compiled| compiled.root_module.addOptions("suite_options", suiteOptions(b, fixtures, beside_cache));
@@ -399,12 +398,16 @@ pub fn dev(b: *std.Build, _: type) void {
     // (preflight's own suite on Windows, release run 44384954419, past its 300 s).
     // Named for its bound (`run_bounds` below): Zig names a command's run by its path.
     const warm = warmLint(b, package, package_root, fixtures_cache, "warm the fixtures' cache", held_checks);
+    // A run that holds the program builds none: the tests that build the package take it.
+    const program_warmed = fixtures and held_checks == null;
     if (fixtures) {
         suite_run.step.dependOn(&warm.step);
         suite_run.step.dependOn(&shape.step);
+        if (program_warmed) suite_run.step.dependOn(&warmProgram(b, package, fixtures_cache, warm_program).step);
         if (beside_run) |run| {
             run.step.dependOn(&warmLint(b, package, package_root, beside_cache, warm_beside, held_checks).step);
             run.step.dependOn(&shape.step);
+            if (program_warmed) run.step.dependOn(&warmProgram(b, package, beside_cache, warm_program_beside).step);
         }
     }
     // And the consumers' global cache (consumer.zig's), where a cold consumer build spends most of
@@ -421,23 +424,6 @@ pub fn dev(b: *std.Build, _: type) void {
     warm_consumer.expectExitCode(0);
     warm_consumer.step.dependOn(&warm.step);
     if (fixtures) test_step.dependOn(&warm_consumer.step);
-    // And the package build's program, which the hosted runner's tests build (`--build-file`
-    // this build.zig, as the runner does): another executable than the gate's
-    // `preflight-checks`, so the sample's lint leaves it cold, and its compile (3.5 min at load
-    // 51) fell inside the bound of whichever test met it first while the others waited on it.
-    // Installed under the cache, where nothing reads it.
-    const warm_program = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
-    warm_program.step.name = "warm the fixtures' cache with the program";
-    warm_program.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
-    warm_program.addArg("--build-file");
-    warm_program.addFileArg2(package.path("build.zig"), .{});
-    warm_program.addArg("--prefix");
-    warm_program.addDirectoryArg2(package.path(".zig-cache/fixtures/program"), .{});
-    warm_program.setCwd(package.path("sample"));
-    warm_program.expectExitCode(0);
-    // A run that holds the program builds none: the tests that build the package take it.
-    const program_warmed = fixtures and held_checks == null;
-    if (program_warmed) suite_run.step.dependOn(&warm_program.step);
     // And a package developed with bay (`src/testing/developed.zig`), which its integration test
     // runs: a development build compiles from a root of its own, where Zig keys the packages
     // unpacked beside the package by their full paths, so the test's package, made afresh in a
@@ -450,21 +436,22 @@ pub fn dev(b: *std.Build, _: type) void {
     warm_developed.addDirectoryArg2(package.path("."), .{});
     warm_developed.addFileArg2(bay_program, .{});
     // In the cache of the binary that holds its test.
-    warm_developed.addDirectoryArg2(package.path(if (beside_run != null) ".zig-cache/" ++ beside_cache else ".zig-cache/" ++ fixtures_cache), .{});
+    const with_developed = holding(part, developed_test, suite_run, beside_run);
+    warm_developed.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{if (with_developed) |held| held.cache else fixtures_cache})), .{});
     warm_developed.addArg(held_checks orelse "");
     warm_developed.has_side_effects = true;
     warm_developed.expectExitCode(0);
-    if (fixtures and partHolds(part, developed_test)) (beside_run orelse suite_run).step.dependOn(&warm_developed.step);
+    if (fixtures) if (with_developed) |held| held.run.step.dependOn(&warm_developed.step);
     // And ThreadSanitizer's runtime, which a TSan test compiles from cold (C++ the size of a
     // package: 17 s of the consumer test's 33 s on a Mac at rest, most of its 149 s on a hosted
     // macOS runner, nightly run 46172530602), by the sample's own hardened ThreadSanitizer run:
     // here, beside the compile of the suite, where it was the test's own time. On the hosts
     // whose TSan the test runs.
     const host = b.graph.host.result;
-    if (fixtures and partHolds(part, tsan_test) and (host.os.tag == .linux or host.os.tag == .macos) and (host.cpu.arch == .x86_64 or host.cpu.arch == .aarch64)) {
+    if (holding(part, tsan_test, suite_run, beside_run)) |held| if (fixtures and (host.os.tag == .linux or host.os.tag == .macos) and (host.cpu.arch == .x86_64 or host.cpu.arch == .aarch64)) {
         const warm_tsan = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
         warm_tsan.step.name = "warm the fixtures' cache with ThreadSanitizer";
-        warm_tsan.addDirectoryArg2(package.path(".zig-cache/fixtures"), .{});
+        warm_tsan.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{held.cache})), .{});
         warm_tsan.addArg("hardened-tsan");
         if (held_checks) |path| warm_tsan.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
         // In the fixtures' own shape, whose build the test's is: the sample's own build is
@@ -472,8 +459,8 @@ pub fn dev(b: *std.Build, _: type) void {
         warm_tsan.setCwd(fixture_shape);
         warm_tsan.step.dependOn(&shape.step);
         warm_tsan.expectExitCode(0);
-        suite_run.step.dependOn(&warm_tsan.step);
-    }
+        held.run.step.dependOn(&warm_tsan.step);
+    };
     const suite = &suite_run.step;
     const order = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("src/order_test.zig"), .target = target, .optimize = .debug }), .filters = test_filters });
     const order_run = b.addRunArtifact(order);
@@ -531,14 +518,15 @@ pub fn dev(b: *std.Build, _: type) void {
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache", .limit = .fromSeconds(1800), .reason = "the sample's whole lint, which compiles preflight's checks, runner and tools from cold" }) catch @panic("OOM");
     if (fixtures and beside_run != null) warm_bounds.append(b.allocator, .{ .step = warm_beside, .limit = .fromSeconds(1800), .reason = "the sample's whole lint, as the fixtures' cache's" }) catch @panic("OOM");
     if (fixtures) warm_bounds.append(b.allocator, .{ .step = "warm the consumers' cache", .limit = .fromSeconds(1800), .reason = "the sample's consumer check, which compiles the consumers' global cache from cold" }) catch @panic("OOM");
-    if (fixtures and partHolds(part, developed_test)) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with a package developed with bay", .limit = .fromSeconds(1800), .reason = "a development build's checks, build runner and benchmarks, compiled from cold: 200 to 290 s at rest" }) catch @panic("OOM");
-    if (program_warmed) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with the program", .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
-    // The suite's binary runs in one process in a hosted job, never on the job's workers
-    // (`parts.zig`): its integration tests each build a fixture with every core, and four at once
-    // took 16 to 22 times each one's time alone, fewer of them ending a minute than one at a
-    // time (Windows' "lint takes a test root kept beside the package" 24 s alone, 549 s among
-    // four, nightly runs 49762848675 and 49798527437; Linux's 7 s and 117 s). The units of a
-    // part's job, a binary of their own, still take the workers.
+    if (fixtures and with_developed != null) warm_bounds.append(b.allocator, .{ .step = "warm the fixtures' cache with a package developed with bay", .limit = .fromSeconds(1800), .reason = "a development build's checks, build runner and benchmarks, compiled from cold: 200 to 290 s at rest" }) catch @panic("OOM");
+    if (program_warmed) warm_bounds.append(b.allocator, .{ .step = warm_program, .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
+    if (program_warmed and beside_run != null) warm_bounds.append(b.allocator, .{ .step = warm_program_beside, .limit = .fromSeconds(1800), .reason = "the package build's preflight program, as the fixtures' cache's" }) catch @panic("OOM");
+    // Each of the suite's binaries runs in one process in a hosted job, never on the job's workers
+    // (`parts.zig`): a binary's tests share one fixtures' cache, and in one cache four at once took
+    // 16 to 22 times each one's time alone (Windows' "lint takes a test root kept beside the
+    // package" 24 s alone, 549 s among four, nightly runs 49762848675 and 49798527437; Linux's 7 s
+    // and 117 s): `beside_cache` says why. The units of a part's job, a binary of their own, still
+    // take the workers.
     const unsharded: []const *std.Build.Step.Compile = if (beside) |compiled| b.allocator.dupe(*std.Build.Step.Compile, &.{ tests, compiled }) catch @panic("OOM") else &.{tests};
     ci.addCi(b, package, .{ .tests = test_step, .unsharded = unsharded, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(300), .reason = "an integration test may compile the checks a fixture's gate runs from cold, before the shared fixture cache is warm" } }, .run_bounds = warm_bounds.items, .hardened = .{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }, .bench = .{
         .programs = &.{ .{ .name = "source", .source = "bench/source.zig" }, .{ .name = "workflow", .source = "bench/workflow.zig" }, .{ .name = "configuration", .source = "bench/configuration.zig" } },
@@ -587,10 +575,18 @@ const Part = enum {
 const developed_test = "a package developed with bay runs the gate from dev, and its consumers fetch none of it";
 const tsan_test = "toolchain TSan executes a native consumer and detects an intentional race";
 
-/// Whether `part` runs the integration test `name`; every part does with no part asked for.
-fn partHolds(part: ?Part, name: []const u8) bool {
-    const given = part orelse return true;
-    for (suite_parts) |entry| if (std.mem.eql(u8, entry.name, name)) return given.holds(entry.part);
+/// The run of a binary of the suite, and the cache its fixtures' builds share.
+const Held = struct { run: *std.Build.Step.Run, cache: []const u8 };
+
+/// The binary of `part` that holds the integration test `name`, `suite` or the one beside it; with
+/// no part asked for, `suite` holds every one. Null where another part does.
+fn holding(part: ?Part, name: []const u8, suite: *std.Build.Step.Run, beside: ?*std.Build.Step.Run) ?Held {
+    const first: Held = .{ .run = suite, .cache = fixtures_cache };
+    const given = part orelse return first;
+    for (suite_parts) |entry| if (std.mem.eql(u8, entry.name, name)) {
+        if (!given.holds(entry.part)) return null;
+        return if (entry.beside) .{ .run = beside.?, .cache = beside_cache } else first; // safe: a part that holds a test beside has that binary (`partNames`)
+    };
     @panic("a warm run names a test suite_parts does not hold");
 }
 
@@ -605,7 +601,7 @@ fn partNames(b: *std.Build, part: Part, beside: bool) []const []const u8 {
 /// The Zig cache the integration tests' builds share, under the package's own.
 const fixtures_cache = "fixtures";
 
-/// The one those of `SuitePart.beside` share. Zig records a compiled build script by its path from
+/// The one those of the second binary share (`SuitePart.beside`). Zig records a compiled build script by its path from
 /// the build's root, `build.zig` in every fixture, so one cache holds the record of one script at a
 /// time: two fixtures configured in turn each compile theirs again at every configure, and a lint
 /// configures its build many times. Tests that run at once are therefore apart.
@@ -613,6 +609,10 @@ const beside_cache = "fixtures-beside";
 
 /// The run that warms `beside_cache`, by the name its bound gives.
 const warm_beside = "warm the fixtures' cache of the tests beside";
+
+/// The runs that warm each cache with the package build's program (`warmProgram`).
+const warm_program = "warm the fixtures' cache with the program";
+const warm_program_beside = "warm the fixtures' cache of the tests beside with the program";
 
 /// The sample's own lint, as the run `name`, in `cache` under the package's cache.
 fn warmLint(b: *std.Build, package: *std.Build, package_root: []const u8, cache: []const u8, name: []const u8, held_checks: ?[]const u8) *std.Build.Step.Run {
@@ -623,6 +623,24 @@ fn warmLint(b: *std.Build, package: *std.Build, package_root: []const u8, cache:
     if (held_checks) |path| warm.addArg(b.fmt("-D{s}={s}", .{ ci.prebuilt_checks, path }));
     // The builds the lint starts are in that cache too, as the tests' are (`buildFixture`).
     warm.setEnvironmentVariable("ZIG_LOCAL_CACHE_DIR", b.pathJoin(&.{ package_root, ".zig-cache", cache }));
+    warm.setCwd(package.path("sample"));
+    warm.expectExitCode(0);
+    return warm;
+}
+
+/// The package build's program, as the run `name`, in `cache` under the package's cache: the hosted
+/// runner's tests build it (`--build-file` this build.zig, as the runner does). It is another
+/// executable than the gate's `preflight-checks`, so the sample's lint leaves it cold, and its
+/// compile (3.5 min at load 51) fell inside the bound of whichever test met it first while the
+/// others waited on it. Installed under the cache, where nothing reads it.
+fn warmProgram(b: *std.Build, package: *std.Build, cache: []const u8, name: []const u8) *std.Build.Step.Run {
+    const warm = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "--cache-dir" });
+    warm.step.name = name;
+    warm.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}", .{cache})), .{});
+    warm.addArg("--build-file");
+    warm.addFileArg2(package.path("build.zig"), .{});
+    warm.addArg("--prefix");
+    warm.addDirectoryArg2(package.path(b.fmt(".zig-cache/{s}/program", .{cache})), .{});
     warm.setCwd(package.path("sample"));
     warm.expectExitCode(0);
     return warm;

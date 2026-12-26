@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-26
+
 ### Breaking
 
 - What preflight records is in `ci/preflight.lock.json`, which `generate` and `measured` write and no person does. `toolchain`, `setup_seconds`, `legs_seconds` and `options_seconds` of `ci/workflow.json` are refused by name: move them there, the first at the top level beside `"schema_version": 1`, the sizes under `measured`, or take them out and run `generate` and `measured`. `shards` stays in `ci/workflow.json` where it is the package's choice, and wins over a measured one.
@@ -38,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins aegis 0.6.0, almanac 0.2.0, bay 0.5.0, conduit 0.13.0, ensign 0.5.0, gantry 0.6.0, glint 0.11.0, hold 0.3.0, strand 0.18.0 and warp 0.6.0.
 - A run of all the tests at the desk records no stack trace per allocation, as a hosted one does not: on macOS that was most of a Debug run, and memory it never gave back (probe's: 12 minutes and 5.5 GB, where ReleaseSafe took 23 seconds and 83 MB). A test that leaks still runs again at once with the traces, and a run of the tests `-Dtest-filter` names records them from the start, so a double free there says where the block was allocated and first freed.
 - The release tier links every configured target its own suites do not link, those the ci tier or the nightly runs the suite of among them (`aarch64-linux-gnu`, `x86_64-linux-musl`, `x86_64-freebsd`, a target one system alone builds). They were left to those tiers, which a release does not wait for, so a release could be tagged with no link of them made on its commit. The links on Linux are steps of the documented snippets' and the source checks' jobs, in turn, and the job `link (targets with no job of their own)` is gone: run `generate`.
 - A manifest's `.overrides` is read as bay means it, the root's word on which copy of a package is built. A git revision one names is held to a branch or tag of its remote, and at a release to a tag, as every pin is. A nested build's override is no pin it must share with the package, one that takes the package by path makes the nested build one built on the package, and `site.json` lists none as a dependency. A package that declares only `.overrides` is developed with bay.

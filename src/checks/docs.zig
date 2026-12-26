@@ -107,7 +107,7 @@ fn zigWords(a: std.mem.Allocator, command: src.Value) ![]const []const u8 {
 
 /// The package's documentation, by its path from the package's directory: the Markdown at its
 /// top and every one under `docs`.
-fn documents(c: src.Context) ![]const []const u8 {
+pub fn documents(c: src.Context) ![]const []const u8 {
     var found: std.ArrayList([]const u8) = .empty;
     var top = try c.directory().openDir(c.io, ".", .{ .iterate = true });
     defer top.close(c.io);

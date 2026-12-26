@@ -13,8 +13,8 @@ prove raw-pointer lifetimes.
 
 ## Install
 
-Requires Zig 0.17. Add preflight as a tool with bay (0.4.2 or newer) at a release tag,
-`bay add --tool git+https://github.com/pedronaugusto/preflight?ref=v0.26.0`, which pins the tag
+Requires Zig 0.17. Add preflight as a tool with bay (0.5.2 or newer) at a release tag,
+`bay add --tool git+https://github.com/pedronaugusto/preflight#v0.26.0`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -1339,9 +1339,12 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    the ci tier before a push, not first at a release). A workflow that calls `zig.yml` and is
    not one `generate` makes, its first line or its gate's directory changed by hand, is
    refused by name; a package with no caller passes, and the gate says it has none;
-2. the manifest's `.version` is the CHANGELOG's newest release, and the release the README says to
-   install: each `?ref=vX.Y.Z` in it of the repository with the manifest's name. One with its
-   commit after it (`#`) is left alone, as another repository's is. Each release the last
+2. the manifest's `.version` is the CHANGELOG's newest release, and the release README.md and every
+   Markdown page below `docs/` say to install: each `<repository>#vX.Y.Z` of the repository with the
+   manifest's name, another repository's left alone. A command that names a release as
+   `?ref=vX.Y.Z` is refused: `zig fetch` takes the head of the default branch for it, under the
+   tag's name, and with bay (`bay add`, `bay install`) it is a form of the package's own release
+   that `bay release` does not move. Each release the last
    `v*` tag recorded is as the tag recorded it: every `## [X.Y.Z]` section of the CHANGELOG at
    that tag, heading and body, is the one now, so an entry written after a release goes under
    `[Unreleased]`, never into a section a Release already says (a rebase across a release's cut

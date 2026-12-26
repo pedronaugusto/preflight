@@ -23,6 +23,7 @@ pub const heldtoolchain = @import("checks/heldtoolchain.zig");
 pub const runners = @import("checks/runners.zig");
 pub const paths = @import("checks/paths.zig");
 pub const manifest = @import("checks/manifest.zig");
+pub const installs = @import("checks/installs.zig");
 pub const lazy_import = @import("checks/lazy_import.zig");
 pub const release = @import("checks/release.zig");
 pub const surface = @import("checks/surface.zig");
@@ -146,6 +147,7 @@ test {
     _ = @import("whole.zig");
     _ = @import("checks/fetch_test.zig");
     _ = @import("checks/packages_fetch_test.zig");
+    _ = installs;
     _ = lazy_import;
     _ = command;
     _ = paths;

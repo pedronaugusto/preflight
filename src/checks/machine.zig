@@ -26,7 +26,6 @@ const ubuntu_alone = [_][]const u8{ "-o", "Dir::Etc::sourcelist=/" ++ ubuntu_sou
 
 /// apt's own deadlines end a stalled download and retry it.
 const apt_options = [_][]const u8{ "-q", "-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=60", "-o", "Acquire::https::Timeout=60" } ++ ubuntu_alone;
-const apt_cache = [_][]const u8{"apt-cache"} ++ ubuntu_alone;
 
 /// The package that holds `kind`'s emulator. Ubuntu 26.04 ships qemu-system-riscv64 in a
 /// package of its own, which `riscv_listed` says the runner's apt knows; 24.04 has it in
@@ -69,6 +68,8 @@ const System = struct {
     as: []const []const u8 = &.{"sudo"},
     /// What installs from the repositories.
     apt_get: []const []const u8 = &.{"apt-get"},
+    /// What says whether the repositories have a package.
+    apt_cache: []const []const u8 = &.{"apt-cache"},
     /// What installs archives as they are.
     dpkg: []const []const u8 = &.{"dpkg"},
     /// What lists the packages that are installed.
@@ -141,7 +142,7 @@ fn install(c: src.Context, system: System, kind: Kind, packages: []const u8) !In
     const updated = try system.apt(c, "machine: apt reading the repositories' index", &.{"update"});
     if (!succeeded(updated)) return .{ .refused = try c.a.print("machine: apt could not read the index of the repositories {s} comes from, {s} ({s}):\n{s}", .{ program(kind), from, path, updated.stderr }) };
     // apt knows the package by name only after its index is read.
-    const listed = kind == .riscv64 and succeeded(try system.run(c, "machine: apt looking for qemu-system-riscv", &(apt_cache ++ .{ "show", "qemu-system-riscv" })));
+    const listed = kind == .riscv64 and succeeded(try system.run(c, "machine: apt looking for qemu-system-riscv", try std.mem.concat(c.a, []const u8, &.{ system.apt_cache, &ubuntu_alone, &.{ "show", "qemu-system-riscv" } })));
     const package = emulator(kind, listed);
     const into = try installing(c, packages);
     if (half_installed) {
@@ -160,7 +161,9 @@ fn installing(c: src.Context, packages: []const u8) ![7][]const u8 {
 }
 
 /// What has apt install the packages a half installed one waits for. Alone: given a package's name
-/// too, apt looks for no other and refuses.
+/// too, apt looks for no other and refuses. What it leaves in the packages' directory is only what
+/// was still missing, a short set: right because a run that restored a set never saves one (the
+/// save step's condition in zig.yml).
 const completing = [_][]const u8{"--fix-broken"};
 
 /// The packages' archives in `packages`, each its path, in the order of their names; none where
@@ -439,12 +442,11 @@ test "a set of packages that lacks some this runner needs is completed from the 
     try tmp.dir.createDirPath(io, "packages");
     try tmp.dir.createDirPath(io, "etc/apt/sources.list.d");
     try tmp.dir.writeFile(io, .{ .sub_path = ubuntu_sources, .data = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: resolute\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "packages/qemu-system-x86_8_amd64.deb", .data = "" });
     // dpkg leaves the emulator half installed, and apt answers by its own rule, which the test
     // above holds the real one to.
     try tmp.dir.writeFile(io, .{ .sub_path = "dpkg", .data =
         \\: > "$1/half"
-        \\echo 'qemu-system-x86 depends on libpmem1' >&2
+        \\echo 'the emulator depends on libpmem1' >&2
         \\exit 1
         \\
     });
@@ -458,17 +460,23 @@ test "a set of packages that lacks some this runner needs is completed from the 
         \\esac
         \\
     });
-    const system: System = .{ .root = root, .as = &.{"/bin/sh"}, .apt_get = &.{ try a.print("{s}/apt-get", .{root}), root }, .dpkg = &.{ try a.print("{s}/dpkg", .{root}), root } };
-    const installed = try install(c, system, .freebsd, "/packages");
-    errdefer if (installed == .refused) std.debug.print("{s}\n", .{installed.refused});
-    try std.testing.expect(installed == .package);
-    try std.testing.expectEqualStrings("--fix-broken\nqemu-system-x86\n", try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
-    try std.testing.expect(std.mem.find(u8, held.written(), "libpmem1") != null);
+    const system: System = .{ .root = root, .as = &.{"/bin/sh"}, .apt_get = &.{ try a.print("{s}/apt-get", .{root}), root }, .apt_cache = &.{ "/bin/sh", "-c", ":" }, .dpkg = &.{ try a.print("{s}/dpkg", .{root}), root } };
+    for ([_]Kind{ .freebsd, .riscv64 }) |kind| {
+        const package = emulator(kind, true);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("packages/{s}_8_amd64.deb", .{package}), .data = "" });
+        const installed = try install(c, system, kind, "/packages");
+        errdefer if (installed == .refused) std.debug.print("{t}: {s}\n", .{ kind, installed.refused });
+        try std.testing.expect(installed == .package);
+        try std.testing.expectEqualStrings(try a.print("--fix-broken\n{s}\n", .{package}), try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
+        try std.testing.expect(std.mem.find(u8, held.written(), "libpmem1") != null);
 
-    // With nothing kept there is nothing to complete.
-    try tmp.dir.deleteFile(io, "asked");
-    try std.testing.expect(try install(c, system, .freebsd, "/packages") == .package);
-    try std.testing.expectEqualStrings("qemu-system-x86\n", try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
+        // With nothing kept there is nothing to complete.
+        try tmp.dir.deleteFile(io, "asked");
+        try std.testing.expect(try install(c, system, kind, "/packages") == .package);
+        try std.testing.expectEqualStrings(try a.print("{s}\n", .{package}), try tmp.dir.readFileAlloc(io, "asked", a, .limited(4096)));
+        try tmp.dir.deleteFile(io, "asked");
+        held.clearRetainingCapacity();
+    }
 }
 
 test "two runners' packages have one name where each package and its version are the same" {

@@ -643,22 +643,25 @@ fn shareCompiled(io: std.Io, a: std.mem.Allocator, global: std.Io.Dir, global_pa
         // Again where a link is deleted for leading elsewhere: another configuration's check may
         // do as much at once.
         for (0..3) |_| {
+            // What is there is looked at before a link is made: Windows makes one by opening its
+            // name, which follows a link already there. Where that one's target is gone the open
+            // fails with `FileNotFound`, or makes the target anew and turns it into the link, in
+            // the cache the old link led to.
+            var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            if (input.link(io, consumers, name, &buffer)) |led| {
+                if (std.mem.eql(u8, led, target)) break;
+                consumers.deleteTree(io, name) catch |undeleted| switch (undeleted) {
+                    error.AccessDenied, error.PermissionDenied => return .apart,
+                    else => return undeleted,
+                };
+            } else |unread| switch (unread) {
+                // A directory of an earlier preflight's.
+                error.NotLink => break,
+                error.FileNotFound => {},
+                else => return unread,
+            }
             consumers.symLink(io, target, name, .{ .is_directory = true }) catch |err| switch (err) {
-                error.PathAlreadyExists => {
-                    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-                    const led = input.link(io, consumers, name, &buffer) catch |unread| switch (unread) {
-                        // A directory of an earlier preflight's.
-                        error.NotLink => break,
-                        error.FileNotFound => continue,
-                        else => return unread,
-                    };
-                    if (std.mem.eql(u8, led, target)) break;
-                    consumers.deleteTree(io, name) catch |undeleted| switch (undeleted) {
-                        error.AccessDenied, error.PermissionDenied => return .apart,
-                        else => return undeleted,
-                    };
-                    continue;
-                },
+                error.PathAlreadyExists => continue,
                 error.AccessDenied, error.PermissionDenied => return .apart,
                 else => return err,
             };
@@ -1045,6 +1048,53 @@ test "the consumers' cache takes what the build's cache compiled and keeps its p
     defer elsewhere.close(io);
     try std.testing.expectEqual(.shared, try shareCompiled(io, a, elsewhere, try tmp.dir.realPathFileAlloc(io, "elsewhere", a), consumers));
     try consumers.access(io, "o/manifest.txt", .{});
+}
+
+/// An Io that makes a link as Windows does, on every system: by opening its name, which follows
+/// a link already there.
+const opening = struct {
+    fn symLink(userdata: ?*anyopaque, dir: std.Io.Dir, target: []const u8, name: []const u8, flags: std.Io.Dir.SymLinkFlags) std.Io.Dir.SymLinkError!void {
+        const io = std.testing.io;
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const led = input.link(io, dir, name, &buffer) catch return io.vtable.dirSymLink(userdata, dir, target, name, flags); // safe: no link there, so nothing to follow
+        return io.vtable.dirSymLink(userdata, dir, target, led, flags);
+    }
+};
+
+test "a consumers' cache whose links lead to a cache that is gone is linked anew, and nothing is made where they led" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var vtable = std.testing.io.vtable.*;
+    vtable.dirSymLink = opening.symLink;
+    const as_windows: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
+    for ([_]std.Io{ std.testing.io, as_windows }) |io| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io, "consumers");
+        var consumers = try tmp.dir.openDir(io, "consumers", .{});
+        defer consumers.close(io);
+        // The whole cache is gone, then only what it compiled.
+        for ([_][]const []const u8{ &.{"whole"}, &.{ "part/h", "part/o", "part/z", "part/b", "part/tmp" } }, [_][]const u8{ "whole", "part" }) |deleted, name| {
+            try tmp.dir.createDirPath(io, name);
+            {
+                var gone = try tmp.dir.openDir(io, name, .{});
+                defer gone.close(io);
+                if (try shareCompiled(io, a, gone, try tmp.dir.realPathFileAlloc(io, name, a), consumers) == .apart) return error.SkipZigTest;
+            }
+            for (deleted) |path| try tmp.dir.deleteTree(io, path);
+            try tmp.dir.createDirPath(io, "global");
+            var global = try tmp.dir.openDir(io, "global", .{});
+            defer global.close(io);
+            try std.testing.expectEqual(.shared, try shareCompiled(io, a, global, try tmp.dir.realPathFileAlloc(io, "global", a), consumers));
+            for (compiled_dirs) |held| {
+                const file = try std.Io.Dir.path.join(a, &.{ held, name });
+                try consumers.writeFile(io, .{ .sub_path = file, .data = "" });
+                try global.access(io, file, .{});
+                try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try std.Io.Dir.path.join(a, &.{ name, held }), .{}));
+            }
+        }
+    }
 }
 
 test "a package fetched by hash is copied for the consumer, one reached by path is not" {

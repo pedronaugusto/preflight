@@ -194,7 +194,7 @@
         {
           "name": "preflight's own suite on Windows, part 4 of 7",
           "os": "windows-latest",
-          "work": "3f091df2986281ee76c13786aa595c2871ea7d1051b2febb579c7a4a7c4871a8"
+          "work": "a8b3937f8ae3589fec653b170be0ab2bcce1c9322440de3c68fec6707bd58d30"
         },
         {
           "name": "preflight's own suite on Windows, part 5 of 7",
@@ -204,7 +204,7 @@
         {
           "name": "preflight's own suite on Windows, part 7 of 7",
           "os": "windows-latest",
-          "work": "f8d4a4aebea70aa5a17f5366b981f9a8439417cc59c5d47876cddc42836bfc38"
+          "work": "84d8c45b90bfc392c0816e1035c3d29e88693bddd50e90968674b9745a2ecf73"
         }
       ]
     }

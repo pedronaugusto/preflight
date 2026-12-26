@@ -317,7 +317,8 @@ test "format checks owned sources and ignores extracted dependency packages" {
     if (valid.term != .exited or valid.term.exited != 0) std.debug.print("{s}", .{valid.stderr});
     try std.testing.expect(valid.term == .exited and valid.term.exited == 0);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "test {}\nconst value=1;\n" });
-    const invalid = try buildFixture(a, tmp.dir, &.{"lint"});
+    // Without glint, which the format check runs before.
+    const invalid = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
     try std.testing.expect(invalid.term == .exited and invalid.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, invalid.stderr, "non-conforming formatting") != null);
 }
@@ -1087,13 +1088,22 @@ test "a prebuilt preflight lists what the API roots leave unnamed in one cached 
         const listed = std.mem.count(u8, made.stderr, "(poisoned.zig) success");
         try std.testing.expect(if (first) listed >= 1 else listed == 1);
         first = false;
-        const again = try seam.build(a, io, job);
+        // Zig's cache trusts no time as new as its own entry, and compares the file's contents
+        // instead; for a file given as an argument Zig 0.17.1 compares them with nothing
+        // (`checkInputPath`, lib/std/Build/Cache.zig) and runs the step again. So a listing given
+        // the options file this build wrote may run once more, to the same names, and the build
+        // after that finds every listing done.
+        const listed_again = "(poisoned.zig) success";
+        const after = try seam.build(a, io, job);
+        errdefer std.debug.print("{s}", .{after.stderr});
+        try std.testing.expect(command.succeeded(after));
+        const again = if (std.mem.find(u8, after.stderr, listed_again) == null) after else try seam.build(a, io, job);
         errdefer std.debug.print("{s}", .{again.stderr});
         try std.testing.expect(command.succeeded(again));
-        // A listing run again where nothing changed: what its depfile told Zig's cache, and
-        // whether each file it names is there.
-        if (std.mem.find(u8, again.stderr, "(poisoned.zig) success") != null) std.debug.print("{s}", .{try listings(a, io, try tmp.dir.realPathFileAlloc(io, ".", a))});
-        try std.testing.expectEqual(0, std.mem.count(u8, again.stderr, "(poisoned.zig) success"));
+        // Where one runs even so: what its depfile told Zig's cache, and whether each file it
+        // names is there.
+        if (std.mem.find(u8, again.stderr, listed_again) != null) std.debug.print("{s}", .{try listings(a, io, try tmp.dir.realPathFileAlloc(io, ".", a))});
+        try std.testing.expectEqual(0, std.mem.count(u8, again.stderr, listed_again));
         try std.testing.expect(std.mem.find(u8, again.stderr, "(poisoned.zig) cached") != null);
     }
 }
@@ -1638,6 +1648,8 @@ test "a red lint and a failing unit test are each reported: the suite runs whate
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    // The builds the lint starts are in the fixtures' cache (`buildFixture`).
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{"test"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (std.mem.find(u8, result.stderr, "P005") == null or std.mem.find(u8, result.stderr, "the sample's own check") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
@@ -2118,7 +2130,8 @@ test "a package with a release behind it passes the lint: the module its build e
     try fixtureGit(a, tmp.dir, &.{ "add", "build.zig", "build.zig.zon", "src", "ci", "LICENSE", "README.md", "CHANGELOG.md" });
     try fixtureGit(a, tmp.dir, &.{ "commit", "--quiet", "-m", "Release v0.1.0" });
     try fixtureGit(a, tmp.dir, &.{ "tag", "v0.1.0" });
-    const result = try lintFixture(a, tmp.dir);
+    // Without glint: the release check compares the surface with the last tag's.
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
 }
@@ -2150,7 +2163,8 @@ test "a test the default build compiles ReleaseFast passes the lint, and a progr
         \\    b.getInstallStep().dependOn(&fast.step);
         \\
     );
-    const compiled = try lintFixture(a, tmp.dir);
+    // Without glint, here and below: the build's own check refuses the artifact.
+    const compiled = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (!command.succeeded(compiled)) std.debug.print("{s}\n", .{compiled.stderr});
     try std.testing.expect(command.succeeded(compiled));
     try tmp.dir.createDirPath(std.testing.io, "tool");
@@ -2159,7 +2173,7 @@ test "a test the default build compiles ReleaseFast passes the lint, and a progr
         \\    b.installArtifact(b.addExecutable(.{ .name = "sample-tool", .root_module = b.createModule(.{ .root_source_file = b.path("tool/main.zig"), .target = target, .optimize = .fast }) }));
         \\
     );
-    const installed = try lintFixture(a, tmp.dir);
+    const installed = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     try std.testing.expect(!command.succeeded(installed));
     try std.testing.expect(std.mem.find(u8, installed.stderr, "release: sample-tool is installed fast although no mode was chosen") != null);
     // The suite again in another mode is named as read once, which refuses nothing.
@@ -2319,7 +2333,7 @@ test "compiled caches never skip a second CI execution" {
     const format = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(format.term == .exited and format.term.exited == 0);
     for (0..2) |_| {
-        const result = try buildFixture(a, tmp.dir, &.{"ci"});
+        const result = try buildFixture(a, tmp.dir, &.{ "ci", "-Dci-lint=false" });
         if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
         try std.testing.expect(result.term == .exited and result.term.exited == 0);
         if (tmp.dir.access(io, "executions", .{})) |_| {} else |_| std.debug.print("{s}", .{result.stderr});
@@ -7352,6 +7366,8 @@ test "the plan links the macOS targets on a Mac when one of their builds links a
     // A hosted run sets GITHUB_OUTPUT, where the plan would write in place of stdout.
     var env = try std.testing.environ.createMap(a);
     _ = env.swapRemove("GITHUB_OUTPUT");
+    // The builds the plan reads are in the fixtures' cache (`buildFixture`).
+    try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
     const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "plan", "--", "--tier", "release" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
@@ -7880,7 +7896,8 @@ test "lint fails a test artifact compiled and never run, and passes a root compi
         .{ "src/run.zig", "test \"run\" {}\n" },
         .{ "src/compiled.zig", "test \"compiled\" {}\n" },
     });
-    const result = try lintFixture(a, tmp.dir);
+    // Without glint: which tests run is read from the configured build.
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "src/compiled.zig: its tests are compiled (compiled-tests) and never run") != null);
@@ -7898,7 +7915,8 @@ test "lint counts the tests a job runs within another as run" {
     const build = try std.mem.replaceOwned(u8, a, roots_build, "    preflight.addCi(", "    b.step(\"soundness\", \"run the compiled tests\").dependOn(&b.addRunArtifact(b.addTest(.{ .name = \"soundness-tests\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/compiled.zig\"), .target = target, .optimize = optimize }) })).step);\n    preflight.addCi(");
     try rootsFixture(a, tmp.dir, build, &.{ .{ "src/run.zig", "test \"run\" {}\n" }, .{ "src/compiled.zig", "test \"compiled\" {}\n" } });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/workflow.json", .data = "{\"jobs\": [{\"name\": \"soundness\", \"step\": \"soundness\", \"tiers\": [\"release\"], \"within\": \"documented snippets\"}]}\n" });
-    const result = try lintFixture(a, tmp.dir);
+    // Without glint: which tests run is read from the configured build.
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (std.mem.find(u8, result.stderr, "and never run") != null) std.debug.print("{s}\n", .{result.stderr});
     // The roots were read, which the lint says of the same package without the job.
     try std.testing.expect(std.mem.find(u8, result.stderr, "preflight: phase the sources") != null);

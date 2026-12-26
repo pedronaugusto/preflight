@@ -951,8 +951,7 @@ const Listing = struct { b: *std.Build, files: []const std.Build.LazyPath, impor
 threadlocal var listings: std.ArrayList(Listing) = .empty;
 
 /// The listing of what an API root leaves unnamed of `reached`'s files, one run for every root
-/// that reaches the same: two of one command ask Zig's cache for one entry at one moment, and on
-/// Windows one of them ran again in a build where nothing had changed (nightly 50294546865).
+/// that reaches the same: two of one command would be one entry of Zig's cache, asked for twice.
 fn unnamed(b: *std.Build, tool: Tool, reached: []const *std.Build.Module) std.Build.LazyPath {
     // Each reached module with a root file is a ROOT, counted in order; each import of one by
     // another, by the name the importer's table gives it, an `--import`, so an alias through a

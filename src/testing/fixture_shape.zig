@@ -7,6 +7,7 @@
 //! suite's ThreadSanitizer warm run builds it, where the TSan test compiled it again.
 const std = @import("std");
 const ensign = @import("ensign");
+const linked_cache = @import("linked_cache.zig");
 
 const Arguments = struct {
     sample: []const u8,
@@ -48,6 +49,15 @@ pub fn copy(io: std.Io, a: std.mem.Allocator, from: std.Io.Dir, to: std.Io.Dir) 
     }
 }
 
+/// What `path` itself is, a link not followed; `unknown` where nothing is.
+fn kindOf(io: std.Io, dir: std.Io.Dir, path: []const u8) !std.Io.File.Kind {
+    const stat = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return .unknown,
+        else => return err,
+    };
+    return stat.kind;
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
@@ -78,6 +88,10 @@ pub fn main(init: std.process.Init) !void {
     // Linked to preflight's packages, as a fixture's are (integration.zig's `linkPackages`).
     const packages = try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" });
     try cwd.createDirPath(io, packages);
+    // An earlier run's link goes first: it leads elsewhere once the tree is moved, and Windows,
+    // which makes a link by opening its name, would follow it. A directory there is the copy of a
+    // system without links, and stays.
+    if (try kindOf(io, dir, "zig-pkg") == .sym_link) try linked_cache.unlink(io, dir, "zig-pkg");
     dir.symLink(io, packages, "zig-pkg", .{ .is_directory = true }) catch |err| switch (err) {
         error.PathAlreadyExists, error.AccessDenied, error.PermissionDenied => {},
         else => return err,
@@ -85,11 +99,7 @@ pub fn main(init: std.process.Init) !void {
     // Said in the run's log before any test, on every system: whether each fixture's build
     // reads preflight's packages through a link or copies them (1.1 GB a fixture), which the
     // cleanup test also says, where a shard's deadline may come first.
-    const kind = if (dir.statFile(io, "zig-pkg", .{ .follow_symlinks = false })) |stat| stat.kind else |err| switch (err) {
-        error.FileNotFound => .unknown,
-        else => return err,
-    };
-    std.log.info("the fixtures' zig-pkg on {t}: {s}", .{ @import("builtin").target.os.tag, if (kind == .sym_link) "a link to preflight's packages" else "no link, which this system refused: each fixture's build copies preflight's packages" });
+    std.log.info("the fixtures' zig-pkg on {t}: {s}", .{ @import("builtin").target.os.tag, if (try kindOf(io, dir, "zig-pkg") == .sym_link) "a link to preflight's packages" else "no link, which this system refused: each fixture's build copies preflight's packages" });
 }
 
 /// A fixture's manifest: the sample's package, preflight at `relative`, and its shakedown.

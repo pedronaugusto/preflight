@@ -196,7 +196,7 @@ test "a run is told the jobs of the build it is in, the fewer of its -j and PREF
     }) |case| {
         if (case.named) |jobs| try environ.put("PREFLIGHT_JOBS", jobs) else _ = environ.swapRemove("PREFLIGHT_JOBS");
         const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &given, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
-        errdefer std.debug.print("{s}", .{result.stderr});
+        errdefer std.debug.print("given {s}, PREFLIGHT_JOBS {s}:\n{s}", .{ if (case.args.len == 0) "nothing" else case.args[case.args.len - 1], case.named orelse "unset", result.stderr });
         try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
         try std.testing.expectEqualStrings(case.told, try tmp.dir.readFileAlloc(io, "told", a, .limited(4096)));
         try tmp.dir.deleteFile(io, "told");

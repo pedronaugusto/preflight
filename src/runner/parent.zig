@@ -4,6 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const cpu_time = @import("cputime.zig");
+const pseudo_file = @import("pseudo_file.zig");
 
 const os = builtin.target.os.tag;
 
@@ -17,7 +18,7 @@ pub const Line = []const if (os == .windows) u16 else u8;
 /// (NetBSD, OpenBSD, DragonFly), or does not give it: a parent that ended, or another user's.
 pub fn commandLine(io: std.Io, a: std.mem.Allocator) error{OutOfMemory}!?Line {
     return switch (os) {
-        .linux => std.Io.Dir.cwd().readFileAlloc(io, try a.print("/proc/{d}/cmdline", .{std.posix.getppid()}), a, .limited(longest)) catch |err| switch (err) {
+        .linux => pseudo_file.read(io, .cwd(), try a.print("/proc/{d}/cmdline", .{std.posix.getppid()}), a, longest) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             else => null,
         },

@@ -231,7 +231,7 @@ fn one(c: src.Context, environ: *const std.process.Environ.Map, recorded: format
     return switch (recorded.spec.stdio) {
         .zig_test => tests(c, &env, recorded, tally, until),
         .check => checked(c, &env, recorded, until),
-        .inherit => plain(c, &env, recorded),
+        .inherit => plain(c, &env, recorded, until),
     };
 }
 
@@ -247,9 +247,14 @@ fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map, re
     return env;
 }
 
-/// A run that must exit 0, its output the job's.
-fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded) !bool {
-    if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
+/// A run that must exit 0, its output the job's; one that reads an input is held as a checked run
+/// is, its output shown where it fails.
+fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, until: std.Io.Timeout) !bool {
+    if (recorded.stdin_file != null or recorded.spec.stdin != null) {
+        var held = recorded;
+        held.spec.exit = 0;
+        return checked(c, env, held, until);
+    }
     return c.runChild(.{ .name = recorded.spec.name, .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env });
 }
 
@@ -257,8 +262,7 @@ fn plain(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
 /// wrote is held for them, so where one fails all of it is shown: the error it failed with, a
 /// panic's message and trace, is nowhere else. One still running at `until` is ended, and shown so.
 fn checked(c: src.Context, env: *const std.process.Environ.Map, recorded: format.Recorded, until: std.Io.Timeout) !bool {
-    if (recorded.stdin_file != null or recorded.spec.stdin != null) return refuseInput(c, recorded);
-    const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env, .timeout = until }, .checked);
+    const ran = try input.run(c.a, c.io, .{ .argv = recorded.argv, .cwd = cwdOf(recorded), .environ_map = env, .input = try inputOf(c, recorded), .timeout = until }, .checked);
     const spec = recorded.spec;
     if (ran.timed_out) {
         c.report("preflight: {s} still ran when the job's time ran out: it is ended, with every process it started\n", .{spec.name});
@@ -297,9 +301,10 @@ fn wrote(c: src.Context, name: []const u8, ran: input.Ran) void {
     }
 }
 
-fn refuseInput(c: src.Context, recorded: format.Recorded) bool {
-    c.report("preflight: {s}: a replayed run is given no input; run it with none, or in a step of its own outside the tests\n", .{recorded.spec.name});
-    return false;
+/// What the run reads from its standard input, bytes the build gave it or a file's; null for none.
+fn inputOf(c: src.Context, recorded: format.Recorded) !?[]const u8 {
+    const path = recorded.stdin_file orelse return recorded.spec.stdin;
+    return try input.file(c.io, std.Io.Dir.cwd(), path, c.a, .input);
 }
 
 /// Makes the run's directory where it is gone: one in Zig's scratch directories (`tmp`), which
@@ -672,6 +677,35 @@ test "a replayed run that fails its checks shows what it wrote, its error output
         errdefer std.debug.print("lacks {s}: {s}\n", .{ piece, failed.said });
         try std.testing.expect(std.mem.find(u8, failed.said, piece) != null);
     }
+}
+
+test "a replayed run reads the input it was recorded with, bytes or a file, and a failing one fails" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // Past what a pipe holds, and echoed: the input is written while the output is read.
+    const long = try a.alloc(u8, 256 * 1024);
+    @memset(long, 'x');
+    try tmp.dir.writeFile(io, .{ .sub_path = "input", .data = long });
+    const file = try std.Io.Dir.path.join(a, &.{ root, "input" });
+    const passed = try replayOf(a, tmp.dir, &.{
+        .{ .spec = .{ .name = "run bytes", .stdio = .check, .once = false, .exit = 0, .stdin = "one\ntwo\n", .stdout_exact = &.{"one\ntwo\n"} }, .argv = &.{"/bin/cat"} },
+        .{ .spec = .{ .name = "run file", .stdio = .check, .once = false, .exit = 0, .stdout_exact = &.{long} }, .argv = &.{"/bin/cat"}, .stdin_file = file },
+        // One that ends before it has read it all is no failure of the run's.
+        .{ .spec = .{ .name = "run first", .stdio = .check, .once = false, .exit = 0 }, .argv = &.{ "/bin/sh", "-c", "exit 0" }, .stdin_file = file },
+        .{ .spec = .{ .name = "run unchecked", .stdio = .inherit, .once = false, .stdin = "yes\n" }, .argv = &.{ "/bin/sh", "-c", "read answer; test \"$answer\" = yes" } },
+    });
+    errdefer std.debug.print("{s}\n", .{passed.said});
+    try std.testing.expect(passed.tally != null);
+    const failed = try replayOf(a, tmp.dir, &.{.{ .spec = .{ .name = "run unchecked", .stdio = .inherit, .once = false, .stdin = "no\n" }, .argv = &.{ "/bin/sh", "-c", "read answer; echo \"$answer\"; exit 4" } }});
+    try std.testing.expect(failed.tally == null);
+    try std.testing.expect(std.mem.find(u8, failed.said, "preflight: run unchecked: expected exit 0, got ") != null);
+    try std.testing.expect(std.mem.find(u8, failed.said, "its output:\nno\n") != null);
 }
 
 test "a recorded run that cannot be run is named and fails the replay, once the runs after it ran" {

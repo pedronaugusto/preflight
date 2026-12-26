@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.
+- A run of the tests that is given an input (`setStdIn`, bytes or a file) has it where a hosted job replays it. The macOS and Windows jobs refused such a run, which passed everywhere else.
 
 ## [0.26.0] - 2026-12-26
 

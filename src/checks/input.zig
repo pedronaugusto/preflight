@@ -12,6 +12,8 @@ pub const Command = struct {
     argv: []const []const u8,
     cwd: std.process.Child.Cwd = .inherit,
     environ_map: ?*const std.process.Environ.Map = null,
+    /// What its standard input gives it, then its end; null leaves it none to read.
+    input: ?[]const u8 = null,
     /// When the program is ended, with every process it started, where it has not ended by then
     /// (`Ran.timed_out`); `.none` waits as long as it takes.
     timeout: std.Io.Timeout = .none,
@@ -26,7 +28,7 @@ pub const Ran = struct {
     timed_out: bool,
 };
 
-pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || std.Io.Dir.RealPathFileAllocError || error{StreamTooLong};
+pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || conduit.Child.ExchangeError || std.Io.Dir.RealPathFileAllocError || error{StreamTooLong};
 
 /// `command` run to its end through conduit, which kills what it started if the run is
 /// abandoned, each stream held to `limit`; a program that writes more fails the run
@@ -39,10 +41,14 @@ fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) R
         .path => |path| path,
         .dir => |dir| try dir.realPathFileAlloc(io, ".", gpa),
     };
-    var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = cwd, .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = .ignore, .stdout = .pipe, .stderr = .pipe } } });
+    var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = cwd, .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = if (command.input == null) .ignore else .pipe, .stdout = .pipe, .stderr = .pipe } } });
     defer child.deinit(io);
     // One byte past the limit says whether a stream wrote more than it.
-    var output = try child.output(gpa, io, .{ .max_bytes = .fromRaw(limit + 1), .timeout = command.timeout });
+    const most: aegis.units.Bytes(usize) = .fromRaw(limit + 1);
+    var output = if (command.input) |given|
+        try child.exchange(gpa, io, given, .{ .max_bytes = most, .timeout = command.timeout })
+    else
+        try child.output(gpa, io, .{ .max_bytes = most, .timeout = command.timeout });
     defer output.deinit();
     if (output.stdout().len > limit or output.stderr().len > limit or output.stdoutTruncated() or output.stderrTruncated()) return error.StreamTooLong;
     return .{ .term = output.term(), .timed_out = output.timedOut(), .stdout = output.takeStdout(), .stderr = output.takeStderr() };
@@ -70,12 +76,14 @@ pub const Limit = enum {
     /// One test process's times, a line per test (`times.zig`): relic's largest binary
     /// holds a few thousand tests, a couple of hundred bytes each.
     timings,
+    /// What a replayed run of the tests reads (`replay.zig`): an example's input, in the package.
+    input,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
             .record, .settings => 1024 * 1024,
             .program => 512 * 1024 * 1024,
-            .coverage, .manifest, .timings => 64 * 1024 * 1024,
+            .coverage, .manifest, .timings, .input => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,
         });
     }

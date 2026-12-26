@@ -2244,6 +2244,40 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     };
 }
 
+test "the lint refuses on every host a test run that a suite compiled apart cannot replay, and none where no suite is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const captured = b.addSystemCommand(&.{"true"});
+        \\    captured.setName("the run captured");
+        \\    _ = captured.captureStdOut(.{});
+        \\    step.dependOn(&captured.step);
+        \\    const stopped = b.addSystemCommand(&.{"true"});
+        \\    stopped.setName("the run stopped");
+        \\    stopped.addCheck(.{ .expect_term = .{ .signal = .ABRT } });
+        \\    step.dependOn(&stopped.step);
+        \\
+    );
+    const refused = [_][]const u8{
+        "the run captured: a suite compiled apart replays its runs with no Zig, and this one captures its output for another step",
+        "the run stopped: a suite compiled apart replays its runs with no Zig, and this one expects a signal, which no replay checks",
+    };
+    for ([_]struct { []const u8, bool }{ .{ "{\"compile_timeout_minutes\": 19}\n", true }, .{ "{}\n", false } }) |case| {
+        const config, const apart = case;
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = config });
+        const linted = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
+        errdefer std.debug.print("{s}: {s}\n", .{ config, linted.stderr });
+        for (refused) |said| try std.testing.expectEqual(apart, std.mem.find(u8, linted.stderr, said) != null);
+        if (apart) try std.testing.expect(!command.succeeded(linted));
+    }
+}
+
 test "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

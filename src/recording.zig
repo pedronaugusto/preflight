@@ -43,6 +43,7 @@ const Module = std.Build.Module;
 const Tool = @import("tool.zig").Tool;
 const dealt = @import("dealt.zig");
 const vm = @import("vm.zig");
+const configure = @import("configure.zig");
 
 const format = @import("recorded.zig");
 const Spec = format.Spec;
@@ -153,8 +154,17 @@ const Walk = struct {
     }
 
     fn refuse(walk: *Walk, name: []const u8, why: []const u8) void {
-        const b = walk.b;
-        walk.step.dependOn(&b.addFail(b.fmt("{s}: a suite compiled apart replays its runs with no Zig, and this one {s}: run it in a step of its own, outside the tests", .{ name, why })).step);
+        walk.step.dependOn(&walk.b.addFail(walk.refusal(name, why)).step);
+    }
+
+    /// `refuse`, for what turns on the machine that compiles: another host's build of the same
+    /// job may record the run, so the lint counts it only where the job runs (`configure.hostRefusal`).
+    fn refuseHere(walk: *Walk, name: []const u8, why: []const u8) void {
+        walk.step.dependOn(configure.hostRefusal(walk.b, walk.refusal(name, why)));
+    }
+
+    fn refusal(walk: *const Walk, name: []const u8, why: []const u8) []const u8 {
+        return walk.b.fmt("{s}: a suite compiled apart replays its runs with no Zig, and this one {s}: run it in a step of its own, outside the tests", .{ name, why });
     }
 
     fn record(walk: *Walk, run: *Run, order: usize) void {
@@ -324,7 +334,7 @@ const Walk = struct {
         if (walk.remade.get(compile)) |known| return known;
         const b = walk.b;
         if (compile.kind != .exe and compile.kind != .@"test") {
-            walk.refuse(compile.step.name, "is built for the compiling machine, not the one its run replays on, and only a program or a test is made again for it");
+            walk.refuseHere(compile.step.name, "is built for the compiling machine, not the one its run replays on, and only a program or a test is made again for it");
             return null;
         }
         const module = walk.moduleForMachine(compile.step.name, compile.rootModuleTarget(), compile.root_module) orelse return null;
@@ -345,7 +355,7 @@ const Walk = struct {
         if (walk.modules.get(module)) |known| return known;
         const b = walk.b;
         if (module.link_objects.items.len != 0) {
-            walk.refuse(name, "links objects built for the compiling machine into a program its run replays on another");
+            walk.refuseHere(name, "links objects built for the compiling machine into a program its run replays on another");
             return null;
         }
         const moved = b.allocator.create(Module) catch @panic("OOM");
@@ -377,7 +387,7 @@ const Walk = struct {
             const again = walk.forMachine(compile) orelse return null;
             return again.getEmittedBin();
         }
-        walk.refuse(run.step.name, "names a file other than a program that a compile for the compiling machine makes");
+        walk.refuseHere(run.step.name, "names a file other than a program that a compile for the compiling machine makes");
         return null;
     }
 };

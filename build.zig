@@ -258,6 +258,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "a program's package, which exports no module, passes the release tier's API docs step with none to publish and no archive to offer", .beside = true },
     .{ .part = 1, .name = "a module the package exports that is another package's is named and left out of its API docs, and one whose root its own build makes is refused" },
     .{ .part = 2, .name = "a compile for its runner kind's CPU records the setup step's program built for that CPU, not the compiling machine's" },
+    .{ .part = 4, .name = "the lint refuses on every host a test run that a suite compiled apart cannot replay, and none where no suite is" },
     .{ .part = 4, .name = "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" },
     .{ .part = 6, .name = "a job that builds the held git says why before it starts, and times the build in its summary" },
     .{ .part = 3, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path", .beside = true },

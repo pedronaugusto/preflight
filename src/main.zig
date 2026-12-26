@@ -878,6 +878,15 @@ fn hostedSteps(a: std.mem.Allocator, base: facts.Snapshot, workflow: checks.matr
             };
             try declared.append(a, token);
         }
+        // A compile apart records its runs, as `preflight run` has it do (`recording`): the build
+        // refuses there each run its suite's jobs could not replay (`recording.zig`).
+        if (job.records orelse false) {
+            const tools = src.get(workflow.config, "setup_step");
+            for ([_]?[]const u8{ "-Dci-recorded=.zig-cache/" ++ recorded_runs.directory, if (tools == .string) try a.print("-Dci-recorded-setup={s}", .{tools.string}) else null }) |given| {
+                const option = given orelse continue;
+                if (declares(base, option)) try declared.append(a, option);
+            }
+        }
         // One system alone configures it (`built_on`): elsewhere its options are all that is read.
         const elsewhere = if (try checks.matrix.soleTarget(a, workflow.config, each.args)) |target| !runsHere(checks.matrix.builtOn(target).?.runner) else false; // safe: soleTarget gives one built on one system
         try steps.append(a, .{

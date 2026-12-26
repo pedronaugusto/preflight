@@ -592,9 +592,11 @@ of each module the package exports (`b.addModule`), gathered into
 reaches in the package and no others ([docs/release-data.md](docs/release-data.md)), with the
 tree's archive, `api-docs.tar.gz`, its size in the job's summary,
 kept as the run's artifact `preflight-api-docs-<commit>` for the pages job where there is one, and the archive alone
-as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. A
-package that exports no module, a program's, has no API docs: the step says so and passes,
-leaving `api-docs.none` in their place, and its release attaches no archive. The nightly's
+as `release-api-docs.tar.gz`, which `bay release` attaches to the tag's GitHub Release. A module
+that is another package's, handed on (`b.modules.put`), is that package's to document: the step
+names it and leaves it out. A package that exports no module of its own, a program's, has no API
+docs: the step says so and passes, leaving `api-docs.none` in their place, and its release attaches
+no archive. The nightly's
 coverage leg leaves its summary as the artifact `preflight-coverage`, again where there is a pages job.
 The pages job publishes its tier's part with the other's last: a nightly takes the docs from the
 latest release's `api-docs.tar.gz` and `site.json`, a release takes the coverage from the last
@@ -1474,7 +1476,7 @@ tier's alone, one job. Static jobs explicitly distinguish `execute`, `objects` a
 
 `ci-check` emits objects for the configured test graph, installed artifacts,
 the `check` graph and public modules, the benchmarks and every program another step holds
-for this machine in Debug,
+for this machine in Debug, where every module it imports is built for this machine too,
 helpers, generated inputs and transitive native libraries. The benchmarks as
 they are built to run, in ReleaseFast, are the release tier's Linux ReleaseFast
 suite's, which compiles them and runs each once (`--smoke`): that optimizing

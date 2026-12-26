@@ -2103,6 +2103,83 @@ test "ci-check compiles the package, a program only a step of its own runs among
     try std.testing.expect(std.mem.find(u8, stale.stderr, "other-tool") == null);
 }
 
+test "a program for this machine that imports the package's modules is no part of ci-check for another target, and the consumer's program is built for the target its modules are" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // visor's shape, on its release run 51909153821: the consumer's program reaches a call into
+    // Windows' ntdll, which a root for another system cannot import. The call alone goes unnoticed
+    // where the machine's code is position independent, and another processor's shows in std alone
+    // (parley's run 51909564926), so each root compares its system and processor with its module's.
+    const sample = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{
+        sample,
+        \\
+        \\/// The system this module is built for, and the processor.
+        \\pub const system = @import("builtin").target.os.tag;
+        \\pub const processor = @import("builtin").target.cpu.arch;
+        \\
+        \\/// Closes nothing, by Windows' own library.
+        \\pub fn close() void {
+        \\    if (system == .windows) @import("std").os.windows.CloseHandle(@import("std").os.windows.INVALID_HANDLE_VALUE);
+        \\}
+        \\
+    }) });
+    const program =
+        \\const sample = @import("preflight_sample");
+        \\
+        \\comptime {
+        \\    if (@import("builtin").target.os.tag != sample.system) @compileError("a root for one system over a module for another");
+        \\    if (@import("builtin").target.cpu.arch != sample.processor) @compileError("a root for one processor over a module for another");
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    sample.close();
+        \\}
+        \\
+    ;
+    for ([_][]const u8{ "ci/consumer.zig", "ci/sample_tool.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = program });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+        \\    const tool = b.createModule(.{ .root_source_file = b.path("ci/sample_tool.zig"), .target = b.graph.host, .optimize = .debug });
+        \\    tool.addImport("preflight_sample", module);
+        \\    b.step("sample-tool", "Run a tool over the package").dependOn(&b.addExecutable(.{ .name = "sample-tool", .root_module = tool }).step);
+        \\    preflight.addCi(b, b, .{
+    );
+    try afterGate(a, tmp.dir,
+        \\    // The program as `check-consumer` compiles it, without the consumers' builds beside it.
+        \\    const alone = b.step("consumer-alone", "Compile the consumer's program");
+        \\    if (b.top_level_steps.get("check-consumer")) |check| for (check.step.dependencies.items) |held| if (held.cast(std.Build.Step.Compile) != null) alone.dependOn(held);
+        \\    // How many of the two `ci-check` compiles.
+        \\    var compiled: usize = 0;
+        \\    if (b.top_level_steps.get("ci-check")) |check| for (check.step.dependencies.items) |held| if (held.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.root_source_file) |file| if (file == .src_path) for ([_][]const u8{ "ci/consumer.zig", "ci/sample_tool.zig" }) |path| {
+        \\        if (std.mem.eql(u8, file.src_path.sub_path, b.graph.dupePath(path))) compiled += 1;
+        \\    };
+        \\    b.step("compiled-programs", "Fail, saying how many").dependOn(&b.addFail(b.fmt("ci-check compiles {d} programs", .{compiled})).step);
+        \\
+    );
+    // This system on another processor, and another system, whichever this machine is.
+    const processor = if (builtin.target.cpu.arch == .x86_64) "aarch64" else "x86_64";
+    const same_system = switch (builtin.target.os.tag) {
+        .macos => "macos",
+        .windows => "windows-gnu",
+        else => "linux-gnu",
+    };
+    const other_system = if (builtin.target.os.tag == .windows) "-Dtarget=x86_64-linux-gnu" else "-Dtarget=x86_64-windows-gnu";
+    for ([_][]const u8{ "-Dtarget=" ++ processor ++ "-" ++ same_system, other_system }) |other| {
+        const checked = try buildFixture(a, tmp.dir, &.{ "ci-check", "consumer-alone", other });
+        if (!command.succeeded(checked)) std.debug.print("{s}: {s}\n", .{ other, checked.stderr });
+        try std.testing.expect(command.succeeded(checked));
+    }
+    // This machine's own check still compiles both.
+    const here = try buildFixture(a, tmp.dir, &.{"compiled-programs"});
+    if (std.mem.find(u8, here.stderr, "ci-check compiles 2 programs") == null) std.debug.print("{s}\n", .{here.stderr});
+    try std.testing.expect(std.mem.find(u8, here.stderr, "ci-check compiles 2 programs") != null);
+}
+
 test "a manifest whose version is not the changelog's newest release fails the lint by name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -8359,6 +8436,52 @@ test "a module's API docs open on its own root and hold the package's committed 
     try std.testing.expect(std.mem.find(u8, summary, " MB, 1 modules\n") != null);
 }
 
+test "a module the package exports that is another package's is named and left out of its API docs, and one whose root its own build makes is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // visor's shape: it hands its users morse's own module (release run 51909153821). Here the
+    // package is one beside the fixture, whose module's root is a file and whose build makes another's.
+    try tmp.dir.createDirPath(io, "handed/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "handed/build.zig.zon", .data = ".{ .name = .handed, .version = \"0.1.0\", .fingerprint = 0x3745ab065d2c3b4a, .minimum_zig_version = \"0.17.0\", .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "handed/build.zig", .data =
+        \\const std = @import("std");
+        \\
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.addModule("handed", .{ .root_source_file = b.path("src/handed.zig") });
+        \\    _ = b.addModule("handed_table", .{ .root_source_file = b.addWriteFiles().add("table.zig", "pub const rows = 3;\n") });
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "handed/src/handed.zig", .data = "pub const handed = 1;\n" });
+    try edit(a, tmp.dir, "build.zig.zon", ".dependencies = .{", ".dependencies = .{\n        .handed = .{ .path = \"handed\" },");
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    for ([_][]const u8{ "handed", "handed_table" }) |name| b.modules.put(b.allocator, name, b.dependency("handed", .{}).module(name)) catch @panic("OOM");
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\
+    );
+    try fixtureGit(a, tmp.dir, &.{ "init", "-q" });
+    try fixtureGit(a, tmp.dir, &.{ "add", "build.zig", "build.zig.zon", "src", "handed" });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-api-docs"}), .cwd = .{ .dir = tmp.dir } });
+    errdefer std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    const said = try std.mem.concat(a, u8, &.{ result.stdout, result.stderr });
+    for ([_][]const u8{ "handed", "handed_table" }) |name| try std.testing.expect(std.mem.find(u8, said, try a.print("api-docs: module `{s}` is the package handed's, which documents it: left out\n", .{name})) != null);
+    const archive = try seam.file(io, tmp.dir, ".zig-cache/preflight-pages/api-docs.tar.gz", a, .site);
+    try std.testing.expect(try unpackedFile(a, archive, "preflight_sample/index.html") != null);
+    try std.testing.expectEqual(null, try unpackedFile(a, archive, "handed/index.html"));
+    // What the package's own build writes, no commit holds.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    _ = b.addModule(\"made\", .{ .root_source_file = b.addWriteFiles().add(\"made.zig\", \"\"), .target = target });\n    const tests = b.addTest(.{ .root_module = module });\n");
+    const refused = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-api-docs"}), .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(!command.succeeded(refused));
+    if (std.mem.find(u8, refused.stderr, "ci-api-docs: module `made`: its root is no Zig file of the package") == null) std.debug.print("{s}\n", .{refused.stderr});
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "ci-api-docs: module `made`: its root is no Zig file of the package") != null);
+}
+
 /// The bytes of the file `name` in the gzip'd tar `archive`; null where it holds none.
 fn unpackedFile(a: std.mem.Allocator, archive: []const u8, name: []const u8) !?[]const u8 {
     var input: std.Io.Reader = .fixed(archive);
@@ -8410,7 +8533,7 @@ test "a program's package, which exports no module, passes the release tier's AP
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     const said = try std.mem.concat(a, u8, &.{ result.stdout, result.stderr });
-    try std.testing.expect(std.mem.find(u8, said, "api-docs: the package exports no module (b.addModule): no API docs to publish") != null);
+    try std.testing.expect(std.mem.find(u8, said, "api-docs: the package exports no module of its own (b.addModule): no API docs to publish") != null);
     // The workflow's offer of the archive reads this, and skips: there is none.
     try std.testing.expectEqualStrings("docs=false\n", try tmp.dir.readFileAlloc(io, "github-output", a, .limited(1024)));
     try tmp.dir.access(io, ".zig-cache/preflight-pages/api-docs.none", .{});

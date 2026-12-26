@@ -225,6 +225,13 @@ fn apiDocsCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldTy
         c.fail("api-docs: --import={s} is not I:J:NAME, two of the {d} roots' indices and the name the first imports the second as", .{ text, args.root.len });
         return;
     };
+    for (args.left_out) |each| {
+        const equals = std.mem.findScalar(u8, each, '=') orelse {
+            c.fail("api-docs: --left-out={s} is not NAME=DEPENDENCY", .{each});
+            return;
+        };
+        c.report("api-docs: module `{s}` is the package {s}'s, which documents it: left out\n", .{ each[0..equals], each[equals + 1 ..] });
+    }
     const written = try checks.pages.apiDocs(c, args.out, .{ .documented = args.module, .roots = args.root, .imports = imports });
     if (c.errors != 0) return;
     if (env.get("GITHUB_OUTPUT")) |outputs| try append(c.*, outputs, if (written != null) "docs=true\n" else "docs=false\n");

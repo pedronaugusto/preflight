@@ -20,9 +20,10 @@ pub const step_name = "ci-api-docs";
 /// host. A module made again over its file would drop what the package set on it (conduit's
 /// `link_libc`, which its root refuses to compile without; aegis's `sanitize_thread`), and be a
 /// second module over one file wherever an import reaches the first back ("file exists in
-/// modules"). A package that exports none, a program's, has no docs to publish: the step says so
-/// and passes, recording none in their place (`pages.no_docs`), and its release attaches no
-/// archive (retrofit 0.1.0's release run 50476958558 failed here).
+/// modules"). A module that is another package's (`compiled.dependencyOf`) is left out and named:
+/// that package documents it. A package that exports none of its own, a program's, has no docs to
+/// publish: the step says so and passes, recording none in their place (`pages.no_docs`), and its
+/// release attaches no archive (retrofit 0.1.0's release run 50476958558 failed here).
 pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     const run = tool.run(b);
     // In the package's directory, where the site's parts go.
@@ -41,6 +42,12 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         const module = package.modules.get(name).?;
         if (module.root_source_file == null) continue;
         const root = coverage.packageRoot(b, package, module) orelse {
+            // Another package's module, handed on (visor's `morse`): its own release documents it,
+            // from the commit its files are of.
+            if (compiled.dependencyOf(package, module)) |dependency| {
+                run.addArg(b.fmt("--left-out={s}={s}", .{ name, dependency }));
+                continue;
+            }
             run.step.dependOn(&b.addFail(b.fmt("ci-api-docs: module `{s}`: its root is no Zig file of the package, so its docs would publish what no commit holds", .{name})).step);
             continue;
         };

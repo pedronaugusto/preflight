@@ -384,6 +384,7 @@ pub const ApiDocs = struct {
     module: []const []const u8 = &.{},
     root: []const []const u8 = &.{},
     import: []const []const u8 = &.{},
+    left_out: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Gather each exported module's autodoc into the site's api-docs tree, with its archive; with no module, record that the package exports none",
         .options = .{
@@ -391,6 +392,7 @@ pub const ApiDocs = struct {
             .module = .{ .value_name = "NAME=DIR", .help = "A module's name and the directory autodoc wrote for it, repeated; none for a package that exports no module" },
             .root = .{ .value_name = "FILE", .hint = .file, .help = "The root file of a module of the package's own, repeated: each --module's, in their order, then those they import" },
             .import = .{ .value_name = "I:J:NAME", .help = "The module of --root I imports the one of --root J as NAME (each counted from 0), repeated" },
+            .left_out = .{ .value_name = "NAME=DEPENDENCY", .help = "A module the package exports that is another package's, which documents it, repeated: named and left out" },
         },
     };
 };

@@ -896,6 +896,19 @@ pub fn ownedBy(package: *const std.Build, file: std.Build.LazyPath) bool {
     return instance(package, (packageFile(file) orelse return false).owner);
 }
 
+/// The name of the dependency `module` is of, where it is another package's and not `package`'s: its
+/// root is that package's file, or made by that package's build. Null for the package's own, one
+/// whose root its build makes included.
+pub fn dependencyOf(package: *const std.Build, module: *const std.Build.Module) ?[]const u8 {
+    const file = module.root_source_file orelse return null;
+    const owner = if (packageFile(file)) |named| named.owner else if (file == .generated) @as(*const std.Build, module.owner) else return null;
+    if (owner.pkg_hash.len == 0 or instance(package, owner)) return null;
+    // A dependency's prefix is the names that lead to it, each ending in a dot.
+    const names = std.mem.trimEnd(u8, owner.dep_prefix, ".");
+    const start = if (std.mem.findScalarLast(u8, names, '.')) |dot| dot + 1 else 0;
+    return names[start..];
+}
+
 /// Whether `owner` is `package`, as itself or as another instance of it: a development build makes
 /// one per set of arguments it asks the package with (`b.dependency(name, args)`), each with the
 /// package's root. A package of the same name at another root is none. The roots are compared by

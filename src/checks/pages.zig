@@ -102,8 +102,8 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: Modules) !?Archived {
     };
     if (modules.documented.len == 0) {
         try cwd.createDirPath(c.io, out);
-        try cwd.writeFile(c.io, .{ .sub_path = none_path, .data = "the package exports no module (b.addModule): no API docs to publish\n" });
-        c.report("api-docs: the package exports no module (b.addModule): no API docs to publish\n", .{});
+        try cwd.writeFile(c.io, .{ .sub_path = none_path, .data = "the package exports no module of its own (b.addModule): no API docs to publish\n" });
+        c.report("api-docs: the package exports no module of its own (b.addModule): no API docs to publish\n", .{});
         // A release of it still says what the package is, with no module to name.
         try release_data.writeSiteFile(c, out, &.{});
         return null;
@@ -961,7 +961,7 @@ test "api-docs of a package that exports no module writes no docs and says so in
     try std.testing.expect(try apiDocs(&c, out, .{}) == null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     // Off GitHub, no run names the repository and the commit `site.json` gives.
-    try std.testing.expectEqualStrings("api-docs: the package exports no module (b.addModule): no API docs to publish\n" ++
+    try std.testing.expectEqualStrings("api-docs: the package exports no module of its own (b.addModule): no API docs to publish\n" ++
         "api-docs: site.json not written: no run on GitHub names the repository and the commit\n", held.written());
     try tmp.dir.access(c.io, "pages/" ++ no_docs, .{});
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(c.io, "pages/" ++ docs_archive, .{}));

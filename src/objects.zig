@@ -136,11 +136,18 @@ fn declared(projection: *Projection, debug: *Projection, package: *std.Build, wa
     for (reach.from(projection.b, step)) |needed| declared(projection, debug, package, walked, needed);
 }
 
-/// Whether `module` is compiled for this machine's system.
+/// Whether `module` and each module it reaches are compiled for this machine's system, one that names
+/// no target as its importer is. A tool for this machine that imports a module the build makes for
+/// its `-Dtarget` is whole only where the two are one: in another target's build its object would
+/// hold two systems' code.
 fn here(b: *std.Build, module: *std.Build.Module) bool {
-    const target = (module.resolved_target orelse return false).result;
+    if (module.resolved_target == null) return false;
     const host = b.graph.host.result;
-    return target.cpu.arch == host.cpu.arch and target.os.tag == host.os.tag and target.abi == host.abi;
+    for (compiled_roots.reachedBy(b, module)) |each| {
+        const target = (each.resolved_target orelse continue).result;
+        if (target.cpu.arch != host.cpu.arch or target.os.tag != host.os.tag or target.abi != host.abi) return false;
+    }
+    return true;
 }
 
 /// A module as a compile's root: a test's object holds its tests, a program's its `main`.

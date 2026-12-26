@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-26
+
 ### Added
 
 - In a hosted job, the line of a test that is still running is followed by the test's processes: each live one's number, CPU time, resident memory and command line, and the CPU time of those that have ended. It reads them on Linux, macOS and Windows; on the BSDs the line has the CPU time alone.

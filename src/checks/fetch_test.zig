@@ -7,6 +7,7 @@ const seam = @import("input.zig");
 const graph = @import("graph.zig");
 const plain = @import("../plain.zig");
 const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
+const offline = @import("../testing/offline.zig");
 
 const digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const outer = "outer-0.1.0-" ++ digest;
@@ -123,7 +124,7 @@ test "a pin whose archive holds one top directory is fetched as a build fetches 
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     const zig = test_options.zig;
     var env = try std.testing.environ.createMap(a);
-    for ([_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PREFLIGHT_JOB_TIMEOUT" }) |name| _ = env.swapRemove(name);
+    for (offline.proxies ++ .{"PREFLIGHT_JOB_TIMEOUT"}) |name| _ = env.swapRemove(name);
     // The archive: its one file under one top directory, as a release's tarball holds its tree;
     // the file this run's own, so no store holds the package yet.
     try tmp.dir.createDirPath(io, "top/dep-1");

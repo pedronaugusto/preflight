@@ -14,6 +14,7 @@ const seam = @import("input.zig");
 const times = @import("times.zig");
 const strand = @import("strand");
 const linked_cache = @import("../testing/linked_cache.zig");
+const offline = @import("../testing/offline.zig");
 const fixture_shape = @import("../testing/fixture_shape.zig");
 const paths = @import("paths.zig");
 const test_order = @import("preflight_order");
@@ -1493,8 +1494,8 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     try std.testing.expect(command.succeeded(formatted));
     // And no network: a build that asks for a machine's package fails.
     var env = try std.testing.environ.createMap(a);
-    for ([_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }) |name| try env.put(name, "http://127.0.0.1:9");
-    for ([_][]const u8{ "no_proxy", "NO_PROXY", "GITHUB_STEP_SUMMARY" }) |name| _ = env.swapRemove(name);
+    try offline.refuse(&env);
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
     try env.put("ZIG_GLOBAL_CACHE_DIR", cache.path);
     try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
     const linted = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });

@@ -7,6 +7,7 @@ const tries = @import("../held/tries.zig");
 const seam = @import("input.zig");
 const Fake = @import("carry_test.zig").Fake;
 const LinkedCache = @import("../testing/linked_cache.zig").LinkedCache;
+const offline = @import("../testing/offline.zig");
 
 fn program(a: std.mem.Allocator, built: []const u8) ![]const u8 {
     return std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, built, a);
@@ -22,11 +23,10 @@ fn manifest(a: std.mem.Allocator, name: []const u8, dependencies: []const u8) ![
 /// runs compiles no build runner of its own.
 fn environment(a: std.mem.Allocator) !std.process.Environ.Map {
     var env = try std.testing.environ.createMap(a);
-    for (proxies ++ .{"PREFLIGHT_JOB_TIMEOUT"}) |name| _ = env.swapRemove(name);
+    for (offline.proxies ++ .{"PREFLIGHT_JOB_TIMEOUT"}) |name| _ = env.swapRemove(name);
     try env.put("ZIG_GLOBAL_CACHE_DIR", try program(a, test_options.zig_global_cache));
     return env;
 }
-const proxies = [_][]const u8{ "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" };
 
 test "the packages a build asks for are fetched before it, a failed try made again, and the build then runs with the network refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -88,7 +88,7 @@ test "the packages a build asks for are fetched before it, a failed try made aga
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "app/zig-out", .{}));
 
     // The server is gone, and whatever else is asked for is refused.
-    for (proxies) |name| try env.put(name, "http://127.0.0.1:9");
+    try offline.refuse(&env);
     const ran = try seam.build(a, io, .{ .argv = &([_][]const u8{ zig, "build" } ++ build), .cwd = .{ .path = root }, .environ_map = &env });
     if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
     try std.testing.expect(ran.term == .exited and ran.term.exited == 0);

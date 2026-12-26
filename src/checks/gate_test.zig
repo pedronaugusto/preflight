@@ -2,8 +2,8 @@
 //! program run as `bay gate` runs it, refusing what a release must not carry (a caller
 //! other than `generate` makes, a manifest and a CHANGELOG at different releases, a public
 //! declaration changed with no breaking entry). The program
-//! gets PATH (on Windows, PATHEXT and SystemRoot beside it) and what the test sets, nothing
-//! else of the user's.
+//! gets PATH (on Windows, PATHEXT and SystemRoot beside it), a network that refuses it and what
+//! the test sets, nothing else of the user's.
 const std = @import("std");
 const seam = @import("input.zig");
 const src = @import("source.zig");
@@ -12,6 +12,7 @@ const matrix = @import("matrix.zig");
 const test_options = @import("test_options");
 const workflow = @import("workflow.zig");
 const attributes = @import("attributes.zig");
+const offline = @import("../testing/offline.zig");
 
 const pin = "0000000000000000000000000000000000000000";
 
@@ -40,6 +41,10 @@ const Package = struct {
         // lint configures compiled what Zig keeps there (its build runner's) from nothing, inside
         // the test's bound.
         try p.env.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.zig_global_cache, a));
+        // The lint and `generate` configure the package's build, and bay under this `HOME`, new for
+        // each test, asks the network for the manifest's Zig and then for the pin, a commit no
+        // repository holds: refused here, where a stalled server would hold the test past its bound.
+        try offline.refuse(&p.env);
         try p.env.put("GIT_CONFIG_NOSYSTEM", "1");
         try p.env.put("GIT_CONFIG_GLOBAL", "/dev/null");
         try p.git(&.{ "init", "-q", "-b", "main" });

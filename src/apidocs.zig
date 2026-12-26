@@ -38,6 +38,9 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     const Own = struct { module: *std.Build.Module, root: []const u8 };
     var own: std.ArrayList(Own) = .empty;
     var index: std.AutoHashMapUnmanaged(*std.Build.Module, usize) = .empty;
+    // autodoc reads Zig alone, so what a module links is no part of its docs: for Windows, Zig
+    // makes no object at all of a module that links two libraries.
+    var bare: compiled.Bare = .{ .b = b };
     for (names.items) |name| {
         const module = package.modules.get(name).?;
         if (module.root_source_file == null) continue;
@@ -54,7 +57,7 @@ pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
         const first = index.getOrPut(b.allocator, module) catch @panic("OOM");
         if (!first.found_existing) first.value_ptr.* = own.items.len;
         own.append(b.allocator, .{ .module = module, .root = root }) catch @panic("OOM");
-        const object = b.addObject(.{ .name = objectName(b, name), .root_module = objects.targeted(b, module, b.graph.host) });
+        const object = b.addObject(.{ .name = objectName(b, name), .root_module = bare.of(objects.targeted(b, module, b.graph.host)) });
         run.addArg("--module");
         run.addDirectoryArg2(object.getEmittedDocs(), .{ .prefix = b.fmt("{s}=", .{name}) });
     }

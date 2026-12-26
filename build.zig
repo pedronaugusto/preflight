@@ -261,7 +261,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a compile refuses a run that names a path no suite's job is sure to have, by the run and the path", .beside = true },
     .{ .part = 1, .name = "the build of the lint's checks takes the preflight the lint's was given, and compiles none" },
     .{ .part = 1, .name = "a prebuilt preflight lists what the API roots leave unnamed in one cached run for the roots that reach the same files, and again when a source changes" },
-    .{ .part = 2, .name = "the compiled roots take no library or object their modules link, and wait for none to be built: a module's own C still finds a library's headers" },
+    .{ .part = 2, .name = "a compiled root and an API doc hold their modules' Zig alone: no library, object, C or framework they link is built or looked for" },
     .{ .part = 4, .name = "the lint configures the nightly machines' jobs and asks for none of a machine's packages: no kernel, image or Zig of its own", .beside = true },
     .{ .part = 1, .name = "toolchain hosted runner runs a job folded into a sharded suite's job whole, on whichever shard holds it", .beside = true },
     .{ .part = 3, .name = "a run the tests' run waits for and reads nothing of, though it names an output, runs in the compile job and fails it", .beside = true },

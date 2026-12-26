@@ -17,8 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.
+- `ci-api-docs` documents a module that links libraries on a Windows host, where Zig refused one that links two ("coff does not support linking multiple objects into one"): autodoc is given the module's Zig alone. The lint's compiled roots hold no C, assembly or framework either, so they compile no C and look for no SDK.
 - A run of the tests that is given an input (`setStdIn`, bytes or a file) has it where a hosted job replays it. The macOS and Windows jobs refused such a run, which passed everywhere else.
+- A documentation block with `"imports": []` has no empty line above its example. A block that differs from its example is reported with the line, what the document has there and what the example gives, where only the block was named.
 
 ## [0.26.0] - 2026-12-26
 

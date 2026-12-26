@@ -1581,7 +1581,7 @@ the model's, falling back to the newest earlier entry of its kind from any model
 builds for a CPU each runner of its kind has (`-Dcpu`: x86_64_v3 on the x86_64 runners, the
 baseline on ARM and the Mac), so what one model compiled the next finds; before its save the job deletes what no run made in 14 days and saves nothing past
 2 GiB, named in its summary. These, the held git, a test
-machine's packages (its emulator's, by the runner's image) and the package's external tools are saved
+machine's packages (its emulator's, by the packages the runner has) and the package's external tools are saved
 by runs on main alone, the scheduled nightly and a dispatched release, whose jobs build the
 ci tier's kinds on each system, and every branch restores main's: a `land/` branch's and a
 pull request's jobs restore the runner instead of compiling it, and the tools instead of

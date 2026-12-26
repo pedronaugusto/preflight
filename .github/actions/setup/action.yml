@@ -46,9 +46,6 @@ outputs:
   tools-hit:
     description: "'true' when the external tools came from the cache; on a miss the setup step builds them, which a tools attempt's limit must leave room for"
     value: ${{ steps.tools.outputs.cache-hit }}
-  image:
-    description: "The runner's image and its version, which name the packages it lacks; empty on a runner that names neither"
-    value: ${{ steps.global.outputs.image }}
   # Each cache's key and whether it came back whole, for the save action after the gate.
   packages-key:
     description: The key the fetched packages are restored and saved under
@@ -127,8 +124,6 @@ runs:
         echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
         echo "PREFLIGHT_SAVES=$SAVES" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-        # GitHub's images name themselves in the environment alone, which no expression reads.
-        echo "image=${ImageOS:+${ImageVersion:+$ImageOS-$ImageVersion}}" >> "$GITHUB_OUTPUT"
       env:
         CACHE_ROOT: ${{ inputs.cache-root }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}

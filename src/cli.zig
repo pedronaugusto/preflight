@@ -684,10 +684,12 @@ test "the build's helper commands" {
 
 pub const Machine = struct {
     kind: @import("checks/machine.zig").Kind,
+    packages: bool = false,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "A hosted job's test machine made ready on its x86_64 Linux runner: QEMU's system emulation for it, the one package installed and named in the job's summary, and for freebsd /dev/kvm opened to the job by a udev rule",
         .options = .{
             .kind = .{ .positional = true, .value_name = "MACHINE", .help = "riscv64 or freebsd, as the job's matrix names it" },
+            .packages = .{ .negatable = false, .help = "Make nothing ready: write the name of the packages the runner has (GITHUB_OUTPUT's packages), which the job keeps the machine's own under" },
         },
     };
 };

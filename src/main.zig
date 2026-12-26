@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, .fromRaw(args.cap)),
         .maker => |args| try makerCommand(c, init.environ_map, args),
-        .machine => |args| try machineCommand(c, init.environ_map, args.kind),
+        .machine => |args| try machineCommand(c, init.environ_map, args),
         .compiled => |args| try compiledCommand(c, args),
         .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
         .save => |args| try saveCommand(c, init.environ_map, args),
@@ -1308,8 +1308,13 @@ fn setupStep(c: src.Context, env: *const std.process.Environ.Map) !?[]const u8 {
 
 /// Makes the job's test machine ready, named in its summary, and gives what it took to the job's
 /// later steps (`checks.machine.seconds_variable`).
-fn machineCommand(c: src.Context, env: *const std.process.Environ.Map, kind: checks.machine.Kind) !void {
-    const ready = try checks.machine.prepare(c, env, kind);
+fn machineCommand(c: src.Context, env: *const std.process.Environ.Map, args: @FieldType(Command, "machine")) !void {
+    if (args.packages) {
+        const line = try c.a.print("packages={s}\n", .{try checks.machine.hasPackages(c)});
+        if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, line);
+        return stdout(c, line);
+    }
+    const ready = try checks.machine.prepare(c, env, args.kind);
     if (env.get("GITHUB_ENV")) |path| try append(c, path, try c.a.print("{s}={d}\n", .{ checks.machine.seconds_variable, ready.seconds }));
     try summarize(c, env.get("GITHUB_STEP_SUMMARY"), ready.said);
 }

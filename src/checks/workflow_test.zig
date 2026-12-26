@@ -84,7 +84,7 @@ test "hosted tool setup retries failures and step timeouts at most three times" 
     }
 }
 
-test "a guest leg's machine is made ready by preflight, one step with room for a slow mirror, from the packages kept by the runner's image, and the probe has no workflow of its own" {
+test "a guest leg's machine is made ready by preflight, one step with room for a slow mirror, from the packages kept by those the runner has, and the probe has no workflow of its own" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const body = try job(try read(arena.allocator(), ".github/workflows/zig.yml"), "gate");
@@ -95,8 +95,9 @@ test "a guest leg's machine is made ready by preflight, one step with room for a
     try contains(step, "        run: preflight machine ${{ matrix.machine }}\n");
     try contains(body, "steps.machine.outcome != 'failure'");
     // What the install downloaded is restored before it and, on main, saved after it, before any
-    // test: a job that then runs out of its minutes warms the next. By the runner's image, whose
-    // packages these are the rest of, and with no other image's to fall back to.
+    // test: a job that then runs out of its minutes warms the next. By the packages the runner
+    // has, which these are the rest of, named before the install adds to them, and with no other
+    // runner's to fall back to.
     const named = struct {
         fn of(text: []const u8, name: []const u8) !struct { at: usize, body: []const u8 } {
             const at = std.mem.find(u8, text, name) orelse return error.MissingStep;
@@ -105,18 +106,19 @@ test "a guest leg's machine is made ready by preflight, one step with room for a
     }.of;
     const restore = try named(body, "      - name: Restore the test machine's packages\n");
     const save = try named(body, "      - name: Save the test machine's packages\n");
-    try std.testing.expect(restore.at < start and start < save.at and save.at < (try named(body, "      - name: Run the gate\n")).at);
+    const has = try named(body, "      - name: Name the packages the runner has\n");
+    try contains(has.body, "        id: machine_has\n");
+    try contains(has.body, "        if: matrix.machine != 'none' && ");
+    try contains(has.body, "        run: preflight machine ${{ matrix.machine }} --packages\n");
+    try std.testing.expect(has.at < restore.at and restore.at < start and start < save.at and save.at < (try named(body, "      - name: Run the gate\n")).at);
     for ([_][]const u8{ restore.body, save.body }) |each| {
         try contains(each, "          path: ${{ runner.temp }}/" ++ @import("machine.zig").packages_directory ++ "/*.deb\n");
-        try contains(each, "          key: preflight-machine-r1-${{ matrix.machine }}-${{ runner.arch }}-${{ steps.setup.outputs.image }}\n");
-        try contains(each, "steps.setup.outputs.image != ''");
+        try contains(each, "          key: preflight-machine-r2-${{ matrix.machine }}-${{ runner.arch }}-${{ steps.machine_has.outputs.packages }}\n");
+        try contains(each, "steps.machine_has.outcome == 'success'");
         try std.testing.expect(std.mem.find(u8, each, "restore-keys") == null);
     }
     try contains(save.body, "        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.machine.outcome == 'success' && ");
     try contains(save.body, "steps.machine_packages.outputs.cache-hit != 'true'\n");
-    const setup = try read(arena.allocator(), ".github/actions/setup/action.yml");
-    try contains(setup, "    value: ${{ steps.global.outputs.image }}\n");
-    try contains(setup, "        echo \"image=${ImageOS:+${ImageVersion:+$ImageOS-$ImageVersion}}\" >> \"$GITHUB_OUTPUT\"\n");
     // The machine's own tests are in the suite the nightly FreeBSD job runs: nothing else boots it.
     try std.testing.expectError(error.FileNotFound, read(arena.allocator(), ".github/workflows/freebsd-boot.yml"));
 }

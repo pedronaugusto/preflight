@@ -19,6 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A test machine is made ready on every runner. What its emulator's install downloads is kept by the packages the runner has, each with its version. It was kept by the runner image's name and version, and runners of one version differ: a set kept on one that had `libpmem1` lacked it for the next, whose job ended in `MachineNotReady`.
+- Kept packages that do not install no longer end the job: apt first completes what they left half installed, then installs the emulator. It was asked for both at once, which it refuses ("Unmet dependencies").
 - Two lints of one package at once, in two terminals or with two Zig caches, no longer take each other's compiled roots away ("not read (FileNotFound)"). The pin check and `preflight fetch` too work in a directory of their own each, and a second `check-consumer` of a package waits for the first.
 
 ## [0.25.1] - 2026-12-26

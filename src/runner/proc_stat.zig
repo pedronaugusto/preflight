@@ -37,23 +37,26 @@ pub fn runDelay(line: []const u8) ?u64 {
     return std.fmt.parseUnsigned(u64, fields.next() orelse return null, 10) catch null;
 }
 
-/// A process's parent and the CPU time it and the children it has waited for have used, in
-/// clock ticks, from its `/proc/<pid>/stat` line: fields 4 and 14 to 17 (user, system, and the
-/// waited-for children's user and system), counted after the command's closing parenthesis.
-pub fn cpuTicks(line: []const u8) ?struct { parent: i64, ticks: u64 } {
+/// A process's parent, the CPU time it and the children it has waited for have used, `own` its
+/// part alone, in clock ticks, and its resident pages, from its `/proc/<pid>/stat` line: fields 4,
+/// 14 to 17 (user, system, and the waited-for children's user and system) and 24, counted after
+/// the command's closing parenthesis.
+pub fn cpuTicks(line: []const u8) ?struct { parent: i64, ticks: u64, own: u64, pages: u64 } {
     const close = std.mem.findScalarLast(u8, line, ')') orelse return null;
-    var fields = std.mem.tokenizeScalar(u8, line[close + 1 ..], ' ');
+    var fields = std.mem.tokenizeAny(u8, line[close + 1 ..], " \n");
     var index: usize = 3;
     var parent: ?i64 = null;
     var ticks: u64 = 0;
+    var own: u64 = 0;
     while (fields.next()) |field| : (index += 1) {
         if (index == 4) parent = std.fmt.parseInt(i64, field, 10) catch return null;
         if (index >= 14 and index <= 17) {
             // The children's are signed in the kernel's own type; never negative in fact.
             const count = std.fmt.parseInt(i64, field, 10) catch return null;
             ticks +|= std.math.cast(u64, count) orelse return null;
+            if (index == 15) own = ticks;
         }
-        if (index == 17) return .{ .parent = parent orelse return null, .ticks = ticks };
+        if (index == 24) return .{ .parent = parent orelse return null, .ticks = ticks, .own = own, .pages = std.fmt.parseUnsigned(u64, field, 10) catch return null };
     }
     return null;
 }

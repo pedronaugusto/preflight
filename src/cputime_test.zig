@@ -193,6 +193,8 @@ test "a process's parent and CPU ticks, its waited-for children's among them, ar
     const read = cpu_time.proc_stat.cpuTicks(line).?;
     try std.testing.expectEqual(@as(i64, 4200), read.parent);
     try std.testing.expectEqual(@as(u64, 5 + 1 + 7 + 3), read.ticks);
+    try std.testing.expectEqual(@as(u64, 5 + 1), read.own);
+    try std.testing.expectEqual(@as(u64, 2048), read.pages);
     try std.testing.expectEqual(null, cpu_time.proc_stat.cpuTicks("4242 (cut) S 1 2 3"));
     try std.testing.expectEqual(null, cpu_time.proc_stat.cpuTicks("4242 (neg) S 1 2 3 0 -1 0 0 0 0 0 5 1 -7 3"));
 }
@@ -271,27 +273,113 @@ test "a command line kept with NULs between its words reads as its words with sp
     try std.testing.expectEqualStrings("zig build --fetch", line);
 }
 
-test "a tree's command lines are its live processes', the root's first" {
+test "a tree's live processes are named, the root's first, each with its own time, its memory and its command line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (os == .windows) return liveInJob(a, io);
+    if (os != .linux and os != .macos) return error.SkipZigTest;
+    // A shell that spins until its limit of CPU time ends it (`spin`), and the shell that waits on it.
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "/bin/sh -c '" ++ spin ++ "'; :" }, .stdout = .ignore, .stderr = .ignore });
+    defer child.kill(io);
+    var processes: []const cpu_time.Live = &.{};
+    // The second may not have started yet, or not be the shell it executes: read until it has worked.
+    for (0..200) |_| {
+        processes = try cpu_time.live(io, a, child.id.?);
+        if (processes.len == 2 and processes[1].cpu >= floor_ns) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expectEqual(@as(usize, 2), processes.len);
+    try std.testing.expectEqual(@as(u64, @intCast(child.id.?)), processes[0].pid);
+    try std.testing.expectEqualStrings("/bin/sh -c /bin/sh -c '" ++ spin ++ "'; :", processes[0].line);
+    try std.testing.expectEqualStrings("/bin/sh -c " ++ spin, processes[1].line);
+    // The work is the second's, not the one's that waits for it.
+    try std.testing.expect(processes[1].cpu >= floor_ns);
+    try std.testing.expect(processes[0].cpu < processes[1].cpu);
+    for (processes) |process| try std.testing.expect(process.memory != 0);
+}
+
+/// The same of a job that holds a `cmd` waiting on a `ping`: Windows lists a job's processes.
+fn liveInJob(a: std.mem.Allocator, io: std.Io) !void {
+    if (os != .windows) unreachable; // unreachable: the caller asks on Windows alone
+    const windows = std.os.windows;
+    const job = Job.CreateJobObjectW(null, null) orelse return error.JobUncreated;
+    defer windows.CloseHandle(job);
+    var child = try std.process.spawn(io, .{ .argv = &.{ "cmd.exe", "/c", "ping -n 30 127.0.0.1" }, .stdout = .ignore, .stderr = .ignore, .start_suspended = true });
+    defer {
+        _ = Job.TerminateJobObject(job, 1);
+        child.kill(io);
+    }
+    if (Job.AssignProcessToJobObject(job, child.id.?) == .FALSE) return error.JobUnassigned;
+    if (Job.ResumeThread(child.thread_handle) == std.math.maxInt(windows.DWORD)) return error.ChildUnresumed;
+    var processes: []const cpu_time.Live = &.{};
+    // A console host may be among them: the ping is found by its name.
+    const ping = found: for (0..200) |_| {
+        processes = try cpu_time.live(io, a, job);
+        for (processes) |process| if (std.ascii.findIgnoreCase(process.line, "cmd") == null and std.ascii.findIgnoreCase(process.line, "ping") != null) break :found process;
+        try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    } else return error.PingUnlisted;
+    try std.testing.expect(std.mem.endsWith(u8, processes[0].line, "/c \"ping -n 30 127.0.0.1\""));
+    try std.testing.expect(std.mem.find(u8, ping.line, "-n 30 127.0.0.1") != null);
+    try std.testing.expect(ping.pid != processes[0].pid);
+    for (processes) |process| try std.testing.expect(process.memory != 0);
+}
+
+const Job = struct {
+    const windows = std.os.windows;
+    extern "kernel32" fn CreateJobObjectW(security: ?*windows.SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(job: windows.HANDLE, process: windows.HANDLE) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn TerminateJobObject(job: windows.HANDLE, code: windows.UINT) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn ResumeThread(thread: windows.HANDLE) callconv(.winapi) windows.DWORD;
+};
+
+test "a tree described says what it used, what of it ended processes did, and names each live one" {
     if (os != .linux and os != .macos) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    // A shell that waits on a sleep it started: two processes, the sleep the shell's child.
-    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "sleep 30; :" }, .stdout = .ignore, .stderr = .ignore });
+    // A second's work by a process that has ended and been waited for, then a wait.
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", "/bin/sh -c '" ++ spin ++ "'; sleep 30; :" }, .stdout = .ignore, .stderr = .ignore });
     defer child.kill(io);
-    var lines: []const []const u8 = &.{};
-    // The sleep may not have started yet: read until it has, a few seconds at most. The shell's
-    // child is the shell's command line until it executes the sleep (nightly 50679133023 read
-    // it forked and not yet the sleep), so two processes are not yet the sleep started.
-    for (0..100) |_| {
-        lines = try cpu_time.commandLines(io, a, child.id.?, 8);
-        if (lines.len >= 2 and std.mem.eql(u8, lines[1], "sleep 30")) break;
-        try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    for (0..1200) |_| {
+        const processes = try cpu_time.live(io, a, child.id.?);
+        if (processes.len == 2 and std.mem.eql(u8, processes[1].line, "sleep 30")) break;
+        try std.Io.sleep(io, .fromMilliseconds(25), .awake);
     }
-    try std.testing.expect(lines.len >= 2);
-    try std.testing.expectEqualStrings("/bin/sh -c sleep 30; :", lines[0]);
-    try std.testing.expectEqualStrings("sleep 30", lines[1]);
+    var text: std.Io.Writer.Allocating = .init(a);
+    try cpu_time.describe(io, a, child.id.?, &text.writer);
+    errdefer std.debug.print("{s}", .{text.written()});
+    var lines = std.mem.tokenizeScalar(u8, text.written(), '\n');
+    const whole = lines.next().?;
+    var words = std.mem.tokenizeScalar(u8, whole["its processes used ".len..], ' ');
+    const used = try std.fmt.parseFloat(f64, words.next().?);
+    try std.testing.expect(used >= 0.9);
+    const after = whole[std.mem.find(u8, whole, "CPU time, ").? + "CPU time, ".len ..];
+    try std.testing.expect(try std.fmt.parseFloat(f64, after[0..std.mem.findScalar(u8, after, ' ').?]) >= 0.9);
+    try std.testing.expect(std.mem.endsWith(u8, whole, " in ones that have ended; 2 run:"));
+    try std.testing.expect(std.mem.startsWith(u8, lines.next().?, try a.print("  pid {d}, 0.", .{child.id.?})));
+    const waiting = lines.next().?;
+    try std.testing.expect(std.mem.startsWith(u8, waiting, "  pid "));
+    try std.testing.expect(std.mem.endsWith(u8, waiting, " MiB: sleep 30"));
+    try std.testing.expectEqual(null, lines.next());
+}
+
+fn repeated(comptime byte: u8, comptime count: usize) *const [count]u8 {
+    return comptime &@as([count]u8, @splat(byte));
+}
+
+test "a long command line is named by its start and its end, on one line" {
+    var buffer: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    const start = "zig build-exe" ++ repeated('x', 187);
+    const end = repeated('z', 84);
+    try cpu_time.writeShort(&w, start ++ repeated('y', 900) ++ end ++ " --name\nchecks!!");
+    try std.testing.expectEqualStrings(start ++ " ... " ++ end ++ " --name checks!!", w.buffered());
+    w.end = 0;
+    try cpu_time.writeShort(&w, "sleep 30");
+    try std.testing.expectEqualStrings("sleep 30", w.buffered());
 }
 
 test "a command line is read whole and alone, however large the environment beside it" {
@@ -307,13 +395,13 @@ test "a command line is read whole and alone, however large the environment besi
     try env.put("KEPT", "to itself");
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sleep", "30" }, .environ_map = &env, .stdout = .ignore, .stderr = .ignore });
     defer child.kill(io);
-    var lines: []const []const u8 = &.{};
+    var processes: []const cpu_time.Live = &.{};
     // The child may not have executed the sleep yet: read until it has, a few seconds at most.
     for (0..100) |_| {
-        lines = try cpu_time.commandLines(io, a, child.id.?, 8);
-        if (lines.len == 1 and std.mem.eql(u8, lines[0], "/bin/sleep 30")) break;
+        processes = try cpu_time.live(io, a, child.id.?);
+        if (processes.len == 1 and std.mem.eql(u8, processes[0].line, "/bin/sleep 30")) break;
         try std.Io.sleep(io, .fromMilliseconds(50), .awake);
     }
-    try std.testing.expectEqual(@as(usize, 1), lines.len);
-    try std.testing.expectEqualStrings("/bin/sleep 30", lines[0]);
+    try std.testing.expectEqual(@as(usize, 1), processes.len);
+    try std.testing.expectEqualStrings("/bin/sleep 30", processes[0].line);
 }

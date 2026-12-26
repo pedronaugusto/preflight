@@ -373,9 +373,8 @@ pub const Hush = struct {
     /// Why the last line could not be written, where one could not.
     unsaid: ?std.Io.Writer.Error = null,
 
-    /// The most processes a line names, and of each command line the bytes it keeps.
+    /// The most processes a line names.
     const most = 8;
-    const kept = 200;
 
     pub fn run(hush: *Hush, io: std.Io) void {
         const quiet = hush.command.quiet orelse return;
@@ -420,10 +419,10 @@ pub const Hush = struct {
         var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const lines: []const []const u8 = lines: {
-            const tree = hush.tree orelse break :lines &.{};
-            if (builtin.target.os.tag == .windows) break :lines &.{};
-            break :lines cpu_time.commandLines(io, a, tree.group, most) catch &.{};
+        const processes: []const cpu_time.Live = processes: {
+            const tree = hush.tree orelse break :processes &.{};
+            const root = if (builtin.target.os.tag == .windows) tree.job else tree.group;
+            break :processes cpu_time.live(io, a, root) catch &.{};
         };
         var buffer: [256]u8 = undefined;
         const locked = if (quiet.to == null) std.debug.lockStderr(&buffer) else null;
@@ -431,12 +430,16 @@ pub const Hush = struct {
         const w = quiet.to orelse &locked.?.file_writer.interface;
         try w.print("preflight: `{s}` has printed nothing for {d} s, {d} s since it started", .{ hush.command.name, @divTrunc(silent.nanoseconds, std.time.ns_per_s), @divTrunc(running.nanoseconds, std.time.ns_per_s) });
         if (used) |ns| try w.print("; its processes used {d} ms of CPU time since the last line", .{ns / std.time.ns_per_ms});
-        if (lines.len == 0) {
+        if (processes.len == 0) {
             try w.writeAll("; it runs");
             for (hush.command.argv) |arg| try w.print(" {s}", .{arg});
         } else {
             try w.writeAll("; running:");
-            for (lines, 0..) |line, index| try w.print("{s} {s}", .{ if (index == 0) "" else ";", line[0..@min(line.len, kept)] });
+            for (processes[0..@min(processes.len, most)], 0..) |process, index| {
+                try w.writeAll(if (index == 0) " " else "; ");
+                try cpu_time.writeShort(w, process.line);
+            }
+            if (processes.len > most) try w.print("; and {d} more", .{processes.len - most});
         }
         try w.writeAll("\n");
         try w.flush();

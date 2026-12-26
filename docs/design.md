@@ -223,6 +223,12 @@ tests' process, Linux's reading opened `/proc` and each process's stat there, an
 that counted its process's descriptors saw them move under it (airlock 0.8.0's leak
 tests, release run 46459979916); read outside, the tests' process holds the same
 descriptors through a test, and a child a test starts holds none of the supervisor's.
+Another byte asks what the tree is made of, and its text answers, after its length: what
+the tree used, what of it processes that have ended used, and each live process with its
+number, its own CPU time, its resident memory and its command line, from `/proc`, libproc
+or the job's list of its processes. The watchdog asks it when it names a test that runs
+on, at its limit or a minute and each time the test has run twice as long, so two such
+times say which process worked between them and which waited.
 The supervisor takes threads and a spawn, so a single-threaded build or a system that
 cannot start a process runs the tests in the one process, with the protocol still moved;
 a watchdog there has no reading, and fails to compile, by name.

@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- In a hosted job, the line of a test that is still running is followed by the test's processes: each live one's number, CPU time, resident memory and command line, and the CPU time of those that have ended. It reads them on Linux, macOS and Windows; on the BSDs the line has the CPU time alone.
+
+### Changed
+
+- The line of a run that has printed nothing for a while names the run's processes on Windows too, where it named only the run's own command. A long command line is cut in its middle, keeping its start and its end, and the line says how many processes it leaves out.
+
 ## [0.25.1] - 2026-12-26
 
 ### Fixed

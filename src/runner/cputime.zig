@@ -53,18 +53,63 @@ pub fn read(io: std.Io, gpa: std.mem.Allocator, root: Root) !Reading {
     };
 }
 
-/// The command line of `root` and of every live process whose parent links lead to it, each
-/// its words joined by spaces, at most `most` of them, the root's first; a process that ends
-/// while the tree is read is left out. What a run that has printed nothing for a while is
-/// waiting in (`bounded.zig`'s quiet line): Linux's `/proc/<pid>/cmdline`, macOS's
-/// `KERN_PROCARGS2`; `error.Unsupported` on a system with no such reading here, where the caller
-/// names the run's own command.
-pub fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
+/// A live process of a tree: what it used itself, the ended children it has waited for not
+/// among it, the memory it holds resident, and the command line it was started with.
+pub const Live = struct { pid: u64, cpu: u64, memory: u64, line: []const u8 };
+
+/// `root` and every live process whose parent links lead to it, the root first and each after its
+/// parent; on Windows every live process of the job, the first started first. A process that ends
+/// while the tree is read, or that is not this user's to read, is left out. What a run that says
+/// nothing is waiting in (`describe`, and `bounded.zig`'s quiet line): Linux's `/proc`, macOS's
+/// libproc and `KERN_PROCARGS2`, Windows' process list of the job; `error.Unsupported` on a system
+/// with no such reading here. Allocates for an arena: nothing is freed apart.
+pub fn live(io: std.Io, arena: std.mem.Allocator, root: Root) ![]const Live {
     return switch (os) {
-        .linux => Linux.commandLines(io, gpa, root, most),
-        .macos => Darwin.commandLines(gpa, root, most),
+        .linux => Linux.live(io, arena, root),
+        .macos => Darwin.live(arena, root),
+        .windows => Windows.live(arena, root),
         else => error.Unsupported,
     };
+}
+
+/// The most processes `describe` names.
+pub const described = 24;
+
+/// Says what `root`'s tree has used and is made of, a line for the whole and one for each live
+/// process: what a test that runs on is waiting in. The whole's names the time of processes that
+/// have ended apart, so the lines of the live ones account for the rest. A process the reading
+/// misses is one line less; a reading that fails is said in its place.
+pub fn describe(io: std.Io, arena: std.mem.Allocator, root: Root, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    const used = tree(io, arena, root) catch |err| return w.print("its processes' CPU time is unread ({t})\n", .{err});
+    const processes = live(io, arena, root) catch |err| return w.print("its processes used {d:.1} s of CPU time; which run is unread ({t})\n", .{ inSeconds(used), err });
+    var own: u64 = 0;
+    for (processes) |process| own +|= process.cpu;
+    try w.print("its processes used {d:.1} s of CPU time, {d:.1} s of it in ones that have ended; {d} run:\n", .{ inSeconds(used), inSeconds(used -| own), processes.len });
+    for (processes[0..@min(processes.len, described)]) |process| {
+        try w.print("  pid {d}, {d:.1} s, {d} MiB: ", .{ process.pid, inSeconds(process.cpu), process.memory / (1024 * 1024) });
+        try writeShort(w, process.line);
+        try w.writeByte('\n');
+    }
+    if (processes.len > described) try w.print("  and {d} more\n", .{processes.len - described});
+}
+
+fn inSeconds(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
+}
+
+/// A command line as a line of a log names it: whole where it is short, else its start and its
+/// end, since a compile's begins with its root and ends with its name. A line break in it is a space.
+pub fn writeShort(w: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
+    const start = 200;
+    const end = 100;
+    if (line.len <= start + end) return writeOnOneLine(w, line);
+    try writeOnOneLine(w, line[0..start]);
+    try w.writeAll(" ... ");
+    try writeOnOneLine(w, line[line.len - end ..]);
+}
+
+fn writeOnOneLine(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    for (text) |byte| try w.writeByte(if (byte == '\n' or byte == '\r') ' ' else byte);
 }
 
 /// A command line as the system keeps it, its words split by NULs, joined by spaces; empty
@@ -75,7 +120,7 @@ pub fn joined(gpa: std.mem.Allocator, words: []const u8) ![]const u8 {
     return text;
 }
 
-/// The words processes were started with, macOS's by `KERN_PROCARGS2`: what `commandLines` reads
+/// The words processes were started with, macOS's by `KERN_PROCARGS2`: what `live` reads
 /// there, and what the runner names a process that holds the tests' output by.
 pub const Arguments = struct {
     /// As long as the system's longest arguments and environment (`kern.argmax`), as `ps` reads
@@ -115,9 +160,9 @@ pub const Arguments = struct {
     }
 };
 
-/// One process of a system's table: its parent, and the CPU time it and the children it has
-/// waited for have used.
-const Process = struct { pid: std.posix.pid_t, parent: std.posix.pid_t, ns: u64 };
+/// One process of a system's table: its parent, the CPU time it and the children it has waited
+/// for have used, and, where `live` reads them, its own part of that time and its resident memory.
+const Process = struct { pid: std.posix.pid_t, parent: std.posix.pid_t, ns: u64, own: u64 = 0, memory: u64 = 0 };
 
 /// What `root` and every process whose parent links lead to it have used, of `table`.
 fn sum(gpa: std.mem.Allocator, table: []const Process, root: std.posix.pid_t) !u64 {
@@ -193,7 +238,7 @@ const Linux = struct {
             }) orelse continue;
             const stat = proc_stat.cpuTicks(line) orelse return error.ProcessStatUnread;
             const parent = std.math.cast(std.posix.pid_t, stat.parent) orelse return error.ProcessStatUnread;
-            try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = stat.ticks *| (std.time.ns_per_s / hz) });
+            try table.append(gpa, .{ .pid = pid, .parent = parent, .ns = stat.ticks *| (std.time.ns_per_s / hz), .own = stat.own *| (std.time.ns_per_s / hz), .memory = stat.pages *| std.heap.pageSize() });
         }
         return table.toOwnedSlice(gpa);
     }
@@ -231,27 +276,25 @@ const Linux = struct {
         return proc_stat.runDelay(text[0..n]) orelse error.ScheduleUnread;
     }
 
-    fn commandLines(io: std.Io, gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
+    fn live(io: std.Io, arena: std.mem.Allocator, root: Root) ![]const Live {
+        const hz = getauxval(std.elf.AT.CLKTCK);
+        if (hz == 0) return error.ClockTicksUnknown;
         var proc = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
         defer proc.close(io);
-        // A tick's length is of no matter here: no time is read of them.
-        const table = try processes(io, gpa, proc, root, std.time.ns_per_s);
-        defer gpa.free(table);
+        const table = try processes(io, arena, proc, root, hz);
         // The root first, then each generation as its parent is taken.
-        var members: std.ArrayList(std.posix.pid_t) = .empty;
-        defer members.deinit(gpa);
-        try members.append(gpa, root);
+        var members: std.ArrayList(Process) = .empty;
+        for (table) |process| if (process.pid == root) try members.append(arena, process);
         var next: usize = 0;
         while (next < members.items.len) : (next += 1) {
-            for (table) |process| if (process.parent == members.items[next] and process.pid != root) try members.append(gpa, process.pid);
+            for (table) |process| if (process.parent == members.items[next].pid and process.pid != root) try members.append(arena, process);
         }
-        var lines: std.ArrayList([]const u8) = .empty;
+        var lines: std.ArrayList(Live) = .empty;
         var text: [4096]u8 = undefined;
-        for (members.items) |pid| {
-            if (lines.items.len == most) break;
+        for (members.items) |process| {
             var path: [32]u8 = undefined;
             var number: [16]u8 = undefined;
-            const name = try std.mem.print(&number, "{d}", .{pid});
+            const name = try std.mem.print(&number, "{d}", .{process.pid});
             // One that ended since the listing, or while it is read, has no command line to name.
             const file = proc.openFile(io, try std.mem.print(&path, "{s}/cmdline", .{name}), .{}) catch |err| {
                 if (try ended(io, proc, name)) continue;
@@ -262,10 +305,10 @@ const Linux = struct {
                 if (try ended(io, proc, name)) continue;
                 return err;
             };
-            const line = try joined(gpa, text[0..n]);
-            if (line.len != 0) try lines.append(gpa, line);
+            const line = try joined(arena, text[0..n]);
+            if (line.len != 0) try lines.append(arena, .{ .pid = @intCast(process.pid), .cpu = process.own, .memory = process.memory, .line = line }); // safe: a listed process's number is positive
         }
-        return lines.toOwnedSlice(gpa);
+        return lines.toOwnedSlice(arena);
     }
 
     /// The `/proc/<pid>/stat` line of the process `name` names, or null for one that ended
@@ -352,44 +395,54 @@ const Darwin = struct {
     extern "c" fn proc_listpids(kind: u32, info: u32, buffer: ?*anyopaque, size: c_int) c_int;
     extern "c" fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *RusageInfo) c_int;
 
-    fn commandLines(gpa: std.mem.Allocator, root: Root, most: usize) ![]const []const u8 {
-        var lines: std.ArrayList([]const u8) = .empty;
+    fn live(arena: std.mem.Allocator, root: Root) ![]const Live {
+        const timebase = try readTimebase();
+        var lines: std.ArrayList(Live) = .empty;
         var pending: std.ArrayList(std.posix.pid_t) = .empty;
-        defer pending.deinit(gpa);
-        try pending.append(gpa, root);
+        try pending.append(arena, root);
         var children: std.ArrayList(c_int) = .empty;
-        defer children.deinit(gpa);
-        try children.resize(gpa, 64);
-        const held: Arguments = try .init(gpa);
-        defer held.deinit(gpa);
+        try children.resize(arena, 64);
+        const held: Arguments = try .init(arena);
         // The root first, then each generation as its parent is taken.
         var next: usize = 0;
-        while (next < pending.items.len and lines.items.len < most) : (next += 1) {
+        while (next < pending.items.len) : (next += 1) {
             const pid = pending.items[next];
-            if (held.words(pid)) |words| {
-                const line = try joined(gpa, words);
-                if (line.len != 0) try lines.append(gpa, line);
-            }
-            while (true) {
-                const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
-                const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);
-                if (bytes < 0) return error.ChildrenUnlisted;
-                const listed: usize = @intCast(@divTrunc(bytes, @sizeOf(c_int)));
-                // A full buffer may have cut the list: list again into a larger one.
-                if (listed >= children.items.len) {
-                    try children.resize(gpa, children.items.len * 2);
-                    continue;
-                }
-                for (children.items[0..listed]) |child| if (child > 0) try pending.append(gpa, child);
-                break;
-            }
+            var info: RusageInfo = undefined;
+            // One that ended, or is not this user's to read, is named by neither.
+            if (held.words(pid)) |words| if (proc_pid_rusage(pid, rusage_info_v4, &info) == 0) {
+                const line = try joined(arena, words);
+                if (line.len != 0) try lines.append(arena, .{ .pid = @intCast(pid), .cpu = nanoseconds(@as(u128, info.user_time) + info.system_time, timebase), .memory = info.resident_size, .line = line }); // safe: a listed process's number is positive
+            };
+            try addChildren(arena, pid, &children, &pending);
         }
-        return lines.toOwnedSlice(gpa);
+        return lines.toOwnedSlice(arena);
+    }
+
+    fn readTimebase() !std.c.mach_timebase_info_data {
+        var timebase: std.c.mach_timebase_info_data = undefined;
+        if (std.c.mach_timebase_info(&timebase) != 0 or timebase.denom == 0) return error.TimebaseUnread;
+        return timebase;
+    }
+
+    /// Appends the children of `pid` to `pending`, listed through `children`.
+    fn addChildren(gpa: std.mem.Allocator, pid: std.posix.pid_t, children: *std.ArrayList(c_int), pending: *std.ArrayList(std.posix.pid_t)) !void {
+        while (true) {
+            const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
+            const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);
+            if (bytes < 0) return error.ChildrenUnlisted;
+            const listed: usize = @intCast(@divTrunc(bytes, @sizeOf(c_int)));
+            // A full buffer may have cut the list: list again into a larger one.
+            if (listed >= children.items.len) {
+                try children.resize(gpa, children.items.len * 2);
+                continue;
+            }
+            for (children.items[0..listed]) |child| if (child > 0) try pending.append(gpa, child);
+            return;
+        }
     }
 
     fn tree(gpa: std.mem.Allocator, root: Root) !Reading {
-        var timebase: std.c.mach_timebase_info_data = undefined;
-        if (std.c.mach_timebase_info(&timebase) != 0 or timebase.denom == 0) return error.TimebaseUnread;
+        const timebase = try readTimebase();
         var pending: std.ArrayList(std.posix.pid_t) = .empty;
         defer pending.deinit(gpa);
         try pending.append(gpa, root);
@@ -413,19 +466,7 @@ const Darwin = struct {
                 .PERM => {},
                 else => return error.RusageUnread,
             }
-            while (true) {
-                const room: c_int = @intCast(children.items.len * @sizeOf(c_int));
-                const bytes = proc_listpids(ppid_only, @bitCast(pid), children.items.ptr, room);
-                if (bytes < 0) return error.ChildrenUnlisted;
-                const listed: usize = @intCast(@divTrunc(bytes, @sizeOf(c_int)));
-                // A full buffer may have cut the list: list again into a larger one.
-                if (listed >= children.items.len) {
-                    try children.resize(gpa, children.items.len * 2);
-                    continue;
-                }
-                for (children.items[0..listed]) |child| if (child > 0) try pending.append(gpa, child);
-                break;
-            }
+            try addChildren(gpa, pid, &children, &pending);
         }
         return .{ .cpu = nanoseconds(ticks, timebase), .waited = nanoseconds(waited, timebase) };
     }
@@ -436,8 +477,9 @@ const Darwin = struct {
 };
 
 /// The job's accounting: every process that was ever in it, those in jobs nested in it among
-/// them, in units of 100 ns.
+/// them, in units of 100 ns; and the job's list of its live processes, theirs among it too.
 const Windows = struct {
+    const windows = std.os.windows;
     const basic_accounting: c_int = 1; // JobObjectBasicAccountingInformation
     /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`.
     const Accounting = extern struct {
@@ -457,6 +499,73 @@ const Windows = struct {
         if (QueryInformationJobObject(job, basic_accounting, &accounting, @sizeOf(Accounting), null) == .FALSE) return error.JobUnread;
         const units = std.math.cast(u64, accounting.total_user_time +| accounting.total_kernel_time) orelse return error.JobUnread;
         return units *| 100;
+    }
+
+    const process_id_list: c_int = 3; // JobObjectBasicProcessIdList
+    /// `JOBOBJECT_BASIC_PROCESS_ID_LIST`'s two counts, before the numbers.
+    const Listed = extern struct { assigned: u32, listed: u32 };
+    const query_limited_information: windows.DWORD = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION
+    extern "kernel32" fn OpenProcess(access: windows.DWORD, inherit: windows.BOOL, pid: windows.DWORD) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn IsProcessInJob(process: windows.HANDLE, job: ?windows.HANDLE, result: *windows.BOOL) callconv(.winapi) windows.BOOL;
+
+    /// The numbers of the job's live processes.
+    fn processIds(arena: std.mem.Allocator, job: Root) ![]const usize {
+        var most: usize = 64;
+        while (most <= 64 * 1024) : (most *= 2) {
+            const room = try arena.alignedAlloc(u8, .of(usize), @sizeOf(Listed) + most * @sizeOf(usize));
+            const counts: *const Listed = @ptrCast(room.ptr);
+            // A list longer than the room fails, or says that it lists fewer than the job holds.
+            if (QueryInformationJobObject(job, process_id_list, room.ptr, @intCast(room.len), null) == .FALSE) {
+                if (windows.GetLastError() == .MORE_DATA) continue;
+                return error.JobUnlisted;
+            }
+            if (counts.listed < counts.assigned) continue;
+            const ids: []const usize = @alignCast(std.mem.bytesAsSlice(usize, room[@sizeOf(Listed)..]));
+            return ids[0..@min(counts.listed, most)];
+        }
+        return error.JobUnlisted;
+    }
+
+    fn live(arena: std.mem.Allocator, job: Root) ![]const Live {
+        const Started = struct {
+            at: i64,
+            process: Live,
+
+            fn before(_: void, a: @This(), b: @This()) bool {
+                return a.at < b.at;
+            }
+        };
+        var found: std.ArrayList(Started) = .empty;
+        for (try processIds(arena, job)) |id| {
+            // One that ended since the listing cannot be opened, or its number is another's by now,
+            // a process outside the job.
+            const process = OpenProcess(query_limited_information, .FALSE, std.math.cast(windows.DWORD, id) orelse continue) orelse continue;
+            defer windows.CloseHandle(process);
+            var member: windows.BOOL = .FALSE;
+            if (IsProcessInJob(process, job, &member) == .FALSE or member == .FALSE) continue;
+            var times: windows.KERNEL_USER_TIMES = undefined;
+            if (windows.ntdll.NtQueryInformationProcess(process, .Times, &times, @sizeOf(windows.KERNEL_USER_TIMES), null) != .SUCCESS) continue;
+            var memory: windows.PROCESS.VM_COUNTERS = undefined;
+            if (windows.ntdll.NtQueryInformationProcess(process, .VmCounters, &memory, @sizeOf(windows.PROCESS.VM_COUNTERS), null) != .SUCCESS) continue;
+            const line = try commandLine(arena, process) orelse continue;
+            const units = std.math.cast(u64, times.UserTime +| times.KernelTime) orelse continue;
+            try found.append(arena, .{ .at = times.CreationTime, .process = .{ .pid = id, .cpu = units *| 100, .memory = memory.WorkingSetSize, .line = line } });
+        }
+        std.mem.sort(Started, found.items, {}, Started.before);
+        const processes = try arena.alloc(Live, found.items.len);
+        for (found.items, processes) |each, *process| process.* = each.process;
+        return processes;
+    }
+
+    /// The command line a process was started with, as the system keeps it, a `UNICODE_STRING` and
+    /// its text after it; null for a process that is ending, which has none.
+    fn commandLine(arena: std.mem.Allocator, process: windows.HANDLE) !?[]const u8 {
+        // As long as a `UNICODE_STRING` holds.
+        const room = try arena.alignedAlloc(u8, .of(windows.UNICODE_STRING), @sizeOf(windows.UNICODE_STRING) + std.math.maxInt(u16) + 1);
+        if (windows.ntdll.NtQueryInformationProcess(process, .CommandLineInformation, room.ptr, @intCast(room.len), null) != .SUCCESS) return null;
+        const text: *const windows.UNICODE_STRING = @ptrCast(room.ptr);
+        if (text.isEmpty()) return null;
+        return try std.unicode.wtf16LeToWtf8Alloc(arena, text.slice());
     }
 };
 

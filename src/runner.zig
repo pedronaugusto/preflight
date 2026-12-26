@@ -484,12 +484,19 @@ const Watchdog = struct {
             return .{ .cpu = had.cpu -| (std.math.cast(u64, watching) orelse 0), .waited = had.waited };
         }
 
-        /// Names a test that runs on in the job's log while it runs, long before its bounds end it.
+        /// Names a test that runs on in the job's log while it runs, long before its bounds end it,
+        /// with what its processes have used and each of them, so that a stall says what waits: the
+        /// lines of two such times, apart by their processes' numbers, say which of them worked between.
         fn nameRunning(reading: *Progress) void {
             const ran = reading.started.untilNow(io).raw.nanoseconds;
             if (ran < reading.named_at) return;
-            progress.line(io, "{s}: still running after {d:.1}s", .{ reading.name, seconds(ran) });
             while (reading.named_at <= ran) reading.named_at *= 2;
+            var text: [Supervisor.Readings.description_most]u8 = undefined;
+            // Unsaid where the supervisor is gone: the reading after this one ends the test for it.
+            const said = if (readings) |asked| asked.describe(&text) catch "" else "";
+            var lines = std.mem.tokenizeScalar(u8, said, '\n');
+            progress.line(io, "{s}: still running after {d:.1}s; {s}", .{ reading.name, seconds(ran), lines.next() orelse "its processes are unread" });
+            while (lines.next()) |line| progress.line(io, "{s}", .{line});
         }
     };
 
@@ -1032,21 +1039,43 @@ const Supervisor = struct {
     /// tests' process asks with a byte; the answer is the tree's CPU time and
     /// its time waiting for a processor, in nanoseconds, eight bytes
     /// little-endian each, the first `unread` for a reading that failed, which the supervisor says on its stderr.
+    /// Another byte asks what the tree is made of (`cpu_time.describe`), and its text answers, after its
+    /// length in four bytes.
     const Readings = struct {
         questions: std.Io.File,
         answers: std.Io.File,
 
         /// The answer to a question whose reading failed.
         const unread = std.math.maxInt(u64);
+        /// The questions: what the tree had of the processors, and what it is made of.
+        const had_byte = '?';
+        const describe_byte = '!';
+        /// More than a description's lines come to: what is past it is left out.
+        const description_most = 16 * 1024;
 
         /// In the tests' process: what the tree had of the processors, asked of the supervisor.
         fn read(r: Readings) !cpu_time.Reading {
-            try r.questions.writeStreamingAll(io, "?");
+            try r.questions.writeStreamingAll(io, &.{had_byte});
             var answer_bytes: [16]u8 = undefined;
-            var filled: usize = 0;
-            while (filled < answer_bytes.len) filled += try inbound.chunk(io, r.answers, answer_bytes[filled..]);
+            try r.fill(&answer_bytes);
             const used = std.mem.readInt(u64, answer_bytes[0..8], .little);
             return if (used == unread) error.TreeUnread else .{ .cpu = used, .waited = std.mem.readInt(u64, answer_bytes[8..16], .little) };
+        }
+
+        /// In the tests' process: what the tree is made of, in lines, asked of the supervisor.
+        fn describe(r: Readings, text: *[description_most]u8) ![]const u8 {
+            try r.questions.writeStreamingAll(io, &.{describe_byte});
+            var length_bytes: [4]u8 = undefined;
+            try r.fill(&length_bytes);
+            const length = std.mem.readInt(u32, &length_bytes, .little);
+            if (length > text.len) return error.InvalidSupervision;
+            try r.fill(text[0..length]);
+            return text[0..length];
+        }
+
+        fn fill(r: Readings, bytes: []u8) !void {
+            var filled: usize = 0;
+            while (filled < bytes.len) filled += try inbound.chunk(io, r.answers, bytes[filled..]);
         }
 
         /// In the supervisor: answers each question until the questions end
@@ -1073,6 +1102,10 @@ const Supervisor = struct {
             var question: [1]u8 = undefined;
             while (true) {
                 if (try inbound.chunk(sio, questions, &question) == 0) continue;
+                if (question[0] == describe_byte) {
+                    try replyDescription(sio, answers, root);
+                    continue;
+                }
                 const had = cpu_time.read(sio, std.heap.page_allocator, root) catch |err| {
                     // The watchdog ends the tests on this answer, saying the reading
                     // failed; this line, before it, says why.
@@ -1083,6 +1116,17 @@ const Supervisor = struct {
                 };
                 try reply(sio, answers, had);
             }
+        }
+
+        fn replyDescription(sio: std.Io, answers: std.Io.File, root: cpu_time.Root) !void {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer arena.deinit();
+            var bytes: [4 + description_most]u8 = undefined;
+            var text: std.Io.Writer = .fixed(bytes[4..]);
+            // glint-ignore: Z026 -- the lines that fit are the answer
+            cpu_time.describe(sio, arena.allocator(), root, &text) catch {};
+            std.mem.writeInt(u32, bytes[0..4], @intCast(text.end), .little); // safe: at most `description_most`
+            try answers.writeStreamingAll(sio, bytes[0 .. 4 + text.end]);
         }
 
         fn reply(sio: std.Io, answers: std.Io.File, had: cpu_time.Reading) !void {

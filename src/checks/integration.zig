@@ -3208,12 +3208,15 @@ test "a hosted run's runner names a test that runs on, and one its watchdog ends
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(1), .reason = \"the watchdog under test\" } }");
-    // One uses CPU time for longer than the limit, and less than a test may use in all, and
-    // passes; one uses none and is ended. A limit of 300 ms ended the first on a loaded machine,
+    // One uses CPU time for longer than the limit, and less than a test may use in all, beside a
+    // program it started that only waits, and passes; one uses none and is ended. A limit of 300 ms ended the first on a loaded machine,
     // which gave it under 50 ms of CPU time in one.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
         \\const std = @import("std");
         \\test "works on" {
+        \\    const waits: []const []const u8 = if (@import("builtin").target.os.tag == .windows) &.{ "ping", "-n", "31", "127.0.0.1" } else &.{ "sleep", "31" };
+        \\    var waiting = try std.process.spawn(std.testing.io, .{ .argv = waits, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+        \\    defer waiting.kill(std.testing.io);
         \\    const started: std.Io.Clock.Timestamp = .now(std.testing.io, .awake);
         \\    while (started.untilNow(std.testing.io).raw.nanoseconds < 3 * std.time.ns_per_s) {}
         \\}
@@ -3233,7 +3236,7 @@ test "a hosted run's runner names a test that runs on, and one its watchdog ends
     var files = directory.iterate();
     var text: std.ArrayList(u8) = .empty;
     while (try files.next(io)) |entry| try text.appendSlice(a, try directory.readFileAlloc(io, entry.name, a, .limited(64 * 1024)));
-    for ([_][]const u8{ "works on: still running after ", "works on: 3.", "hangs made no progress for 1s" }) |said| if (std.mem.find(u8, text.items, said) == null) {
+    for ([_][]const u8{ "works on: still running after ", "works on: 3.", "hangs made no progress for 1s", " in ones that have ended; ", "--preflight-supervised=", if (builtin.target.os.tag == .windows) "-n 31 127.0.0.1" else " MiB: sleep 31\n" }) |said| if (std.mem.find(u8, text.items, said) == null) {
         std.debug.print("the progress file lacks \"{s}\"; it holds:\n{s}\nand the build said:\n{s}", .{ said, text.items, result.stderr });
         return error.TestExpectedProgress;
     };

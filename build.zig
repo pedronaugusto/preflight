@@ -70,7 +70,9 @@ pub fn build(b: *std.Build) void {
 /// A part's tests are in two binaries that run at once, each its tests one after another: `beside`
 /// is the second. A test alone keeps about one core busy of a runner's four. By those times no
 /// binary's tests are over 7.5 minutes. Each has a cache of its own for its fixtures' builds
-/// (`beside_cache`).
+/// (`beside_cache`). Each job's build runs with `-j64` (`ci/workflow.json`): with the default three
+/// slots of a runner, the thread that ran the first binary could be the one to start the second's
+/// warm run, which then waited for the first's end (nightly 51946480336, hardened-tsan).
 ///
 /// A test added to integration.zig joins a part here, which a test in checks.zig holds every one of
 /// them to. A warm run that serves one test runs only in the part that holds it.

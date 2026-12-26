@@ -778,6 +778,8 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
         var declared: std.ArrayList([]const u8) = .empty;
         var tokens = std.mem.tokenizeAny(u8, each.args, " \t\r\n");
         while (tokens.next()) |token| {
+            // The build's jobs (`-j<N>`) are its runner's, no option of the package's.
+            if (!std.mem.startsWith(u8, token, "-D")) continue;
             if (declares(base, token)) {
                 if (!takesList(base, token)) for (declared.items) |given| {
                     if (!std.mem.eql(u8, optionName(given), optionName(token)) or (try again.getOrPut(c.a, optionName(token))).found_existing) continue;

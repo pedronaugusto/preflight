@@ -676,6 +676,7 @@ const run_only_flags = [_][]const u8{ "-Dci-release", compile_only_flag };
 pub const compile_only_flag = "-Dci-compile-only";
 
 fn runOnly(word: []const u8) bool {
+    if (std.mem.startsWith(u8, word, jobs_flag)) return true;
     for (run_only_flags) |flag| {
         if (std.mem.eql(u8, word, flag)) return true;
         if (std.mem.startsWith(u8, word, flag) and word[flag.len] == '=') return true;
@@ -2401,7 +2402,7 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
             } else return error.InvalidDeclaredJob;
             if (!wanted) continue;
             if (within) |into| {
-                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null, .name = name };
+                const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try declaredArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null, .name = name };
                 try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
                 continue;
             }
@@ -2414,7 +2415,7 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
                     .name = if (advisory) try a.print("{s} (" ++ advisory_ending, .{named}) else named,
                     .advisory = if (advisory) true else null,
                     .step = step,
-                    .args = std.mem.trimStart(u8, try buildArgs(a, src.get(entry, "args")), " "),
+                    .args = std.mem.trimStart(u8, try declaredArgs(a, src.get(entry, "args")), " "),
                     .shard = shard,
                     .setup = setup != .boolean or setup.boolean,
                     .prepare = if (setup == .string) setup.string else "",
@@ -3719,6 +3720,31 @@ fn validatedArgs(a: std.mem.Allocator, value: src.Value) ![]const []const u8 {
     }
     return args;
 }
+
+/// A declared job's `args`: `-D` flags as `buildArgs` reads them, and the `-j<N>` its build runs
+/// with, for a job whose long runs are more than Zig's default (the machine's cores less one)
+/// holds at once: a step that becomes ready with none free runs on the thread that readied it,
+/// and whatever else that thread would start waits for its end.
+fn declaredArgs(a: std.mem.Allocator, value: src.Value) ![]const u8 {
+    if (value != .array) return buildArgs(a, value);
+    var flags: std.ArrayList(src.Value) = .empty;
+    var jobs: ?[]const u8 = null;
+    for (value.array) |arg| {
+        const count = if (arg == .string) std.mem.cutPrefix(u8, arg.string, jobs_flag) else null;
+        if (count) |text| {
+            if (jobs != null or (std.fmt.parseUnsigned(u32, text, 10) catch 0) == 0) {
+                problem = try a.print("jobs: `{s}` in a job's args: the build's jobs are given once, as -j<N>, at least 1", .{arg.string});
+                return error.InvalidBuildArgs;
+            }
+            jobs = arg.string;
+        } else try flags.append(a, arg);
+    }
+    const given = try buildArgs(a, .{ .array = flags.items });
+    return if (jobs) |flag| a.print("{s} {s}", .{ given, flag }) else given;
+}
+
+/// How many steps a build runs at once, Zig's flag: it changes nothing that is compiled.
+const jobs_flag = "-j";
 
 fn buildArgs(a: std.mem.Allocator, value: src.Value) ![]const u8 {
     var text: std.Io.Writer.Allocating = .init(a);
@@ -6271,6 +6297,17 @@ test "a package's own job run within another of its runner is a step of that job
     try std.testing.expectEqualStrings("ci", suite.then.?[0].step);
     try std.testing.expectEqualStrings("-Dx=1", suite.then.?[0].args);
     try std.testing.expect(suite.then.?[0].setup);
+    // Its build's jobs, given once, after its options; no other list of options takes one.
+    const wide = try plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"wide\",\"step\":\"t\",\"args\":[\"-j64\",\"-Dx=1\"]}]}"), .ci);
+    const narrow = try plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"wide\",\"step\":\"t\",\"args\":[\"-Dx=1\"]}]}"), .ci);
+    for (wide, narrow) |with, without| if (std.mem.eql(u8, with.name, "wide")) {
+        try std.testing.expectEqualStrings("-Dx=1 -j64", with.args);
+        try std.testing.expectEqualStrings(try compileKey(a, without), try compileKey(a, with));
+    };
+    for ([_][]const u8{ "\"-j0\"", "\"-j\"", "\"-jmany\"", "\"-j2\",\"-j3\"" }) |bad| {
+        try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, try a.print("{{\"jobs\":[{{\"name\":\"wide\",\"step\":\"t\",\"args\":[{s}]}}]}}", .{bad})), .ci));
+    }
+    try std.testing.expectError(error.InvalidBuildArgs, plan(a, try parseJson(a, "{\"build_args\":[\"-j4\"]}"), .ci));
     // A standard job of the tier takes one too.
     const macos = for (nightly) |job| {
         if (std.mem.eql(u8, job.name, "test (macos-latest, ReleaseSafe)")) break job;

@@ -124,7 +124,7 @@
         {
           "name": "Linux release legs (ReleaseSafe, ReleaseFast, hardened, coverage)",
           "os": "ubuntu-latest",
-          "work": "cae466a5c46987525f5c8d3a970159b9dc119d32b39c13565c0a5b0e59b23c49"
+          "work": "2e375b20ab1e98a0d9a009f0895884d094aebac5e4f9458c9b13acc5e9b34bfc"
         },
         {
           "name": "test (macos-latest, ReleaseSafe)",
@@ -134,7 +134,7 @@
         {
           "name": "test (windows-latest, ReleaseSafe)",
           "os": "windows-latest",
-          "work": "1ba6b7b3afa81d281dd2808344b3cec3b23e283ee325cef21ac280eddb89da04"
+          "work": "80a355112cc861411a13ec13294e17c2d97b3f1c4b6c0786b03effefc3ed77e2"
         },
         {
           "name": "test (ubuntu-24.04-arm, Debug)",
@@ -149,7 +149,7 @@
         {
           "name": "test (x86_64-linux-musl on ubuntu-latest, Debug)",
           "os": "ubuntu-latest",
-          "work": "7b16c304c3bd2ef2ac38c459b1af37b0f1af5b468e0639a03f90bae9a982c21d"
+          "work": "64279db790f19d4f72afeece964372b50573e4f75f31c1982c2e8611f42a2ce7"
         },
         {
           "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
@@ -164,12 +164,12 @@
         {
           "name": "hardened-tsan",
           "os": "ubuntu-latest",
-          "work": "f59237b59cbf944ad0bed4c1ea11ddcf6e79d91d526c01cf98795c344265dede"
+          "work": "4f341e21804c4c17f32952762168cec3074774c30f12e92a73c96ea8b0e1c7c9"
         },
         {
           "name": "hardened-fuzz",
           "os": "ubuntu-latest",
-          "work": "620783ee0a4545268e907574a9f3e097e772eac12094c8b6779bbc76d3802885"
+          "work": "efc2a4faf48e48e4456765ba6e07c78f1176452404950fb9841690bd6844e77b"
         },
         {
           "name": "fuzz",
@@ -179,32 +179,32 @@
         {
           "name": "preflight's own suite on Windows, part 1 of 7",
           "os": "windows-latest",
-          "work": "d1035ae6de81f88853f1eca6697d5857c8c005a72a6ca561e5dea547db2bf0b7"
+          "work": "242f22b81fd473dbd86ab63f442618910349c9fe01dd82fcfceb094df5d28184"
         },
         {
           "name": "preflight's own suite on Windows, part 2 of 7",
           "os": "windows-latest",
-          "work": "10193ba228dcef8f3757dbe9c9bdceeab83461f7ea993bcaa104e6d6e79f535b"
+          "work": "4a9a1f5d96d1777e8398cdfb49afeb0fc8add087376d0895493a3e457a6abb64"
         },
         {
           "name": "preflight's own suite on Windows, part 3 of 7",
           "os": "windows-latest",
-          "work": "0ba6b1f315122ae53c5439c1d36c298d8d33c6f4ee86804cae10af930221d60f"
+          "work": "95881d5dad89c7f0e2f72e939cc23a9635ae23f38b9e59bf2a1108f52027de41"
         },
         {
           "name": "preflight's own suite on Windows, part 4 of 7",
           "os": "windows-latest",
-          "work": "a8b3937f8ae3589fec653b170be0ab2bcce1c9322440de3c68fec6707bd58d30"
+          "work": "022e69d92f3d2089b8215427a42369cdf15e12805579f9e5af24129e98bafabf"
         },
         {
           "name": "preflight's own suite on Windows, part 5 of 7",
           "os": "windows-latest",
-          "work": "dcc81e9766da5c4f2df017bd49d3a1986d7b348baf0f207c1d73ab6897a2fc14"
+          "work": "a3e49c9cb26c8142507b6297dc0a6fd9d13de0c603edcbb3c283fb728709d150"
         },
         {
           "name": "preflight's own suite on Windows, part 7 of 7",
           "os": "windows-latest",
-          "work": "84d8c45b90bfc392c0816e1035c3d29e88693bddd50e90968674b9745a2ecf73"
+          "work": "c8d4210f6d1479d6df662d4d03aadde7b8eda7e66c44f69f92d4478c1f17909b"
         }
       ]
     }

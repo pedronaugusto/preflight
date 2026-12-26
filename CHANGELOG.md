@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - In a hosted job, the line of a test that is still running is followed by the test's processes: each live one's number, CPU time, resident memory and command line, and the CPU time of those that have ended. It reads them on Linux, macOS and Windows; on the BSDs the line has the CPU time alone.
+- A declared job's `args` (`jobs` in `ci/workflow.json`) take `-j<N>`, how many steps its build runs at once. With Zig's default, a runner's cores less one, a job of several long runs could run them one after another.
 
 ### Changed
 

@@ -6,9 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-26
+
 ### Fixed
 
-- `ci-check` for another target no longer fails on the program of `addConsumerCheck`, or on a tool built for the machine that imports the package's modules, where one of the modules calls a system library ("dependency on dynamic library 'ntdll' requires enabling Position Independent Code"). The consumer's program is built for the target its modules are built for, and `ci-check` compiles a program with this machine's own build only where every module it imports is built for this machine.
+- `ci-check` for another target no longer fails on the program of `addConsumerCheck`, or on a tool built for the machine that imports the package's modules, where the target's system or processor is not the machine's (for Windows, "dependency on dynamic library 'ntdll' requires enabling Position Independent Code"; for another processor, errors in std). The consumer's program is built for the target its modules are built for, and `ci-check` compiles a program with this machine's own build only where every module it imports is built for this machine.
 - `ci-api-docs` passes for a package that exports another package's module (`b.modules.put`), which it refused as a module whose root is no file of the package. The module is left out of the docs and named: the package it belongs to documents it. A module whose root the package's own build generates is refused as before.
 
 ## [0.25.0] - 2026-12-26

@@ -83,7 +83,11 @@ pub fn build(b: *std.Build) void {
 /// on an emeraldrapids and 307 s cold on a znver3); one test moved, from part 5 to 6. Each Windows
 /// part's tests are then 372 to 445 s on a znver5 and at most 627 on a znver3, where a job's time
 /// outside its tests is about 300 s: 15.5 minutes. On Linux the release legs' job holds parts 4 and
-/// 5, 869 s in 50391298478. A test added to integration.zig joins a part here, which a test in
+/// 5, 869 s in 50391298478. Dealt again by nightly 51883165726's times, where 0.25.0's 24 new tests
+/// (580 s) on cold compile caches ran parts 1 and 6 out of their jobs' time: each test at its
+/// time there brought to a znver5's, part 1's units (160 s with their compile) and part 6's other
+/// suites counted, five tests moved. Each part is then about 12 minutes on a znver4 and 15 on an
+/// icelake_server, cold, with the Linux jobs' tests as they were. A test added to integration.zig joins a part here, which a test in
 /// checks.zig holds every one of them to. Only the part that holds the test a warm run serves runs
 /// it.
 const SuitePart = struct { name: []const u8, part: u8 };
@@ -94,7 +98,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "-Dci-lint=false leaves out glint's lint alone: an import of the tests from production still fails the tests' step" },
     .{ .part = 4, .name = "arguments after `--` to the tests are refused by name, never a whole run in their place" },
     .{ .part = 2, .name = "structure runner walks every configured source root" },
-    .{ .part = 1, .name = "format checks owned sources and ignores extracted dependency packages" },
+    .{ .part = 3, .name = "format checks owned sources and ignores extracted dependency packages" },
     .{ .part = 3, .name = "lint reads each module shape a build makes: options naming paths, an embedded root, a name bound to two files, a negative fixture, copied roots, a runner of the package's own, translate-c's and a Run step's outputs, and a harness owed no run" },
     .{ .part = 6, .name = "glint reads the public surface from the package's exported roots: a type reached through a private alias is no part of it" },
     .{ .part = 4, .name = "lint names once a selected file no module of the build compiles, where it imports a module" },
@@ -173,9 +177,9 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a task that logs with its cancel pending has its line written and its cancel kept, and its test passes" },
     .{ .part = 6, .name = "a run records no stack trace per allocation, still fails a leak, and runs the leaking test again to show where it allocated; one of named tests at the desk records them" },
     .{ .part = 2, .name = "a crash fails its test alone, and the process the build starts again runs the tests after it" },
-    .{ .part = 6, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
+    .{ .part = 7, .name = "a test's environment holds none of preflight's controls, so a build it starts runs all of its own tests" },
     .{ .part = 3, .name = "the watchdog fails a stalled test by name and phase" },
-    .{ .part = 2, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does, and ends its process though an exit would hang" },
+    .{ .part = 4, .name = "the watchdog names a stalled test that holds the stderr lock, as a hung crash handler does, and ends its process though an exit would hang" },
     .{ .part = 2, .name = "the watchdog names a stalled test that has put a file at its process's stderr" },
     .{ .part = 6, .name = "a test's process holds the same descriptors while the watchdog reads its tree, and a child it starts holds none of the runner's" },
     .{ .part = 4, .name = "the watchdog names the Io teardown of a test that leaves a task running" },
@@ -211,14 +215,14 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "a test that breaks only under a configuration's option fails the package's check in that configuration, as its ci job runs it" },
     .{ .part = 5, .name = "check compiles each value of the package's options, and fails naming an option value that does not compile" },
     .{ .part = 7, .name = "a configuration naming an option the package does not declare fails its check, naming the configuration" },
-    .{ .part = 1, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
+    .{ .part = 7, .name = "a configuration's modules are its options' own: one the default build does not export is checked by that configuration's consumer" },
     .{ .part = 2, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
     .{ .part = 2, .name = "structure runner reads the namespaces' re-exports from ci/layers.zig" },
     .{ .part = 5, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 7, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
     .{ .part = 7, .name = "on Windows C's stdout is no part of the build's protocol, and a test that redirects it leaves the run whole" },
-    .{ .part = 6, .name = "owner cross objects retain SDK declarations and validate every artifact" },
+    .{ .part = 7, .name = "owner cross objects retain SDK declarations and validate every artifact" },
     .{ .part = 6, .name = "a helper program a test names by path is compiled to an object, not linked, for a foreign target" },
     .{ .part = 4, .name = "owner caller regeneration replaces stale pin without a consumer planner" },
     .{ .part = 3, .name = "the plan links the macOS targets on a Mac when one of their builds links a framework" },

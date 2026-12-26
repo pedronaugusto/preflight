@@ -1316,21 +1316,22 @@ test "the namespace layout leaves out a file the build roots a module at: a dire
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\ntest \"each kernel's lanes\" {\n    try @import(\"std\").testing.expect(@import(\"kernel_wide\").lanes > @import(\"kernel_narrow\").lanes);\n}\n" }) });
     try edit(a, tmp.dir, "ci/layers.zig", ".except_targets = &.{ \"std\", \"builtin\" }", ".except_targets = &.{ \"std\", \"builtin\", \"kernel_wide\", \"kernel_narrow\" }");
     try edit(a, tmp.dir, "ci/layers.zig", "&.{\"src/sample.zig\"} }", "&.{ \"src/sample.zig\", \"src/kernels/*.zig\" } }");
-    const roots = try lintFixture(a, tmp.dir);
+    // Without glint: the layout is a check beside it, which needs none of its compiled roots.
+    const roots = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (!command.succeeded(roots)) std.debug.print("{s}", .{roots.stderr});
     try std.testing.expect(command.succeeded(roots));
     // Two files the wide kernel imports by path are a namespace of that directory's, as before.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/kernels/x86_wide.zig", .data = "pub const lanes: u32 = @import(\"scan.zig\").width + @import(\"table.zig\").width;\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/kernels/scan.zig", .data = "pub const width: u32 = 16;\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/kernels/table.zig", .data = "pub const width: u32 = 16;\n" });
-    const members = try lintFixture(a, tmp.dir);
+    const members = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     try std.testing.expect(!command.succeeded(members));
     if (std.mem.find(u8, members.stderr, "src/kernels: namespace has 2 files; give it one adjacent kernels.zig entry") == null) std.debug.print("{s}", .{members.stderr});
     try std.testing.expect(std.mem.find(u8, members.stderr, "src/kernels: namespace has 2 files; give it one adjacent kernels.zig entry") != null);
     // Under the directory's own name the root is its entry.
     try tmp.dir.rename("src/kernels/x86_wide.zig", tmp.dir, "src/kernels/kernels.zig", io);
     try edit(a, tmp.dir, "build.zig", "src/kernels/x86_wide.zig", "src/kernels/kernels.zig");
-    const entry = try lintFixture(a, tmp.dir);
+    const entry = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     if (std.mem.find(u8, entry.stderr, "namespace has") != null) std.debug.print("{s}", .{entry.stderr});
     try std.testing.expect(std.mem.find(u8, entry.stderr, "namespace has") == null);
     try std.testing.expect(command.succeeded(entry));
@@ -2030,7 +2031,8 @@ test "ci-check compiles the package, a program only a step of its own runs among
         \\    if (!compiles(&b.top_level_steps.get("check").?.step)) holds.dependOn(&b.addFail("check runs no preflight").step);
         \\    var objects: usize = 0;
         \\    for (b.top_level_steps.get("ci-check").?.step.dependencies.items) |held| if (held.cast(std.Build.Step.Compile)) |compile| if (compile.root_module.root_source_file) |file| {
-        \\        if (file == .src_path and std.mem.eql(u8, file.src_path.sub_path, "ci/held_tool.zig")) objects += 1;
+        \\        // A module keeps its root's path as the host writes one.
+        \\        if (file == .src_path and std.mem.eql(u8, file.src_path.sub_path, b.graph.dupePath("ci/held_tool.zig"))) objects += 1;
         \\    };
         \\    if (objects != tools) holds.dependOn(&b.addFail(b.fmt("ci-check compiles {d} objects of {d} tools", .{ objects, tools })).step);
         \\
@@ -2082,9 +2084,9 @@ test "ci-check compiles the package, a program only a step of its own runs among
     const stale = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "ci-check" }, .cwd = .{ .dir = tmp.dir } });
     errdefer std.debug.print("{s}\n", .{stale.stderr});
     try std.testing.expect(!command.succeeded(stale));
-    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
-    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci/stale_dependency_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
-    for ([_][]const u8{ "ci/stale_named_tool.zig:4:8: error:", "ci/stale_shared_tool.zig:4:8: error:" }) |at| try std.testing.expect(std.mem.find(u8, stale.stderr, at) != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci" ++ std.Io.Dir.path.sep_str ++ "stale_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "ci" ++ std.Io.Dir.path.sep_str ++ "stale_dependency_tool.zig:2:5: error: use of undeclared identifier 'renamed_since'") != null);
+    for ([_][]const u8{ "ci" ++ std.Io.Dir.path.sep_str ++ "stale_named_tool.zig:4:8: error:", "ci" ++ std.Io.Dir.path.sep_str ++ "stale_shared_tool.zig:4:8: error:" }) |at| try std.testing.expect(std.mem.find(u8, stale.stderr, at) != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "stale-tool") != null);
     try std.testing.expect(std.mem.find(u8, stale.stderr, "other-tool") == null);
 }
@@ -2098,7 +2100,7 @@ test "a manifest whose version is not the changelog's newest release fails the l
     try fixture(a, tmp.dir);
     // A release cut by hand that wrote the changelog and left the manifest.
     try edit(a, tmp.dir, "CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n## [0.1.0] - 2026-10-21\n\n### Added\n\n- The sample.\n");
-    const result = try lintFixture(a, tmp.dir);
+    const result = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
     try std.testing.expect(std.mem.find(u8, result.stderr, "build.zig.zon: .version is 0.0.0 and CHANGELOG.md's newest release is 0.1.0") != null);
 }

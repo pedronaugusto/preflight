@@ -6,10 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.
+
 ### Changed
 
 - `ci-link` links each benchmark in Debug, where it compiled it in ReleaseFast for every target it links, and links nothing of the benchmarks' that is built for the machine: shakedown's comparison and the driver of `bench-ab`. The release tier's Linux ReleaseFast suite still compiles and runs each as it is measured. A package with large benchmarks saves minutes in every link job.
 - The release tier refuses a pin at no release of its package only on a commit that releases the package itself: the CHANGELOG's newest release is the manifest's version, nothing waits under Unreleased, and no earlier commit has its tag. On any other commit the pinned job names each such pin and passes, as long as a branch or a tag of its remote holds it, so a package built on another's unreleased work is proved before that one is released. It refused both, and such a base could never be proved.
+
+### Fixed
+
+- A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.
 
 ## [0.26.0] - 2026-12-26
 

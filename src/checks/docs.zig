@@ -2,6 +2,31 @@ const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
 
+/// What a block's configuration (`docs` in ci/preflight.json) may say.
+const keys = [_][]const u8{ "source", "region", "module", "imports", "command" };
+
+/// The first line where `wanted`, what a generator writes, and `found`, what the document holds,
+/// differ, from 1 in the block; a side that has ended there is null.
+fn difference(wanted: []const u8, found: []const u8) ?struct { line: usize, wanted: ?[]const u8, found: ?[]const u8 } {
+    // Each ends its last line: what follows that is no line of either.
+    const ended = std.mem.endsWith(u8, wanted, "\n") and std.mem.endsWith(u8, found, "\n");
+    var made = std.mem.splitScalar(u8, wanted[0 .. wanted.len - @intFromBool(ended)], '\n');
+    var held = std.mem.splitScalar(u8, found[0 .. found.len - @intFromBool(ended)], '\n');
+    var line: usize = 1;
+    while (true) : (line += 1) {
+        const left = made.next();
+        const right = held.next();
+        if (left == null and right == null) return null;
+        if (left == null or right == null or !std.mem.eql(u8, left.?, right.?)) return .{ .line = line, .wanted = left, .found = right };
+    }
+}
+
+/// A line as a failure quotes it.
+fn quoted(a: std.mem.Allocator, line: ?[]const u8) ![]const u8 {
+    const text = line orelse return "no more lines";
+    return if (text.len == 0) "an empty line" else a.print("`{s}`", .{text});
+}
+
 pub fn snippet(c: src.Context, generator: src.Value) ![]const u8 {
     const source = try src.string(src.get(generator, "source"), "");
     const text = try c.read(source);
@@ -13,14 +38,12 @@ pub fn snippet(c: src.Context, generator: src.Value) ![]const u8 {
     if (parts.next() != null) return error.DuplicateReadmeMarker;
     var out: std.Io.Writer.Allocating = .init(c.a);
     try out.writer.writeAll("```zig\n");
-    const show = src.get(generator, "want_import");
-    if (show != .boolean or show.boolean) {
-        const imports = src.get(generator, "imports");
-        if (imports == .null_value) try appendImport(c.a, &out.writer, text, try src.string(src.get(generator, "module"), "")) else {
-            for (try src.items(imports)) |name| try appendImport(c.a, &out.writer, text, try src.string(name, ""));
-        }
-        try out.writer.writeByte('\n');
-    }
+    const imports = src.get(generator, "imports");
+    const named: []const src.Value = if (imports == .null_value) &.{src.get(generator, "module")} else try src.items(imports);
+    for (named) |name| try appendImport(c.a, &out.writer, text, try src.string(name, ""));
+    // The line that parts the imports from the example, where there are any: an example that
+    // brings its own has them in its region, and names none (`"imports": []`).
+    if (named.len != 0) try out.writer.writeByte('\n');
     const dedented = try dedent(c.a, body);
     try out.writer.writeAll(dedented);
     try out.writer.writeAll("\n```\n");
@@ -129,11 +152,18 @@ pub fn check(c: *src.Context, config: src.Value) !void {
                 continue;
             }
             try seen.put(label, {});
+            if (generator == .object) for (generator.object) |member| {
+                for (keys) |known| {
+                    if (std.mem.eql(u8, known, member.key)) break;
+                } else c.fail("ci/preflight.json: the block '{s}' has a key `{s}`, which no block takes: {s}; an example with imports of its own says `\"imports\": []`", .{ label, member.key, try std.mem.join(c.a, ", ", &keys) });
+            };
             const wanted = generate(c.*, generator) catch |err| {
                 c.fail("{s}: {s}: {t}", .{ document, label, err });
                 continue;
             };
-            if (!std.mem.eql(u8, wanted, text[body_start..end])) c.fail("{s}: generated block '{s}' differs from its example", .{ document, label });
+            const differs = difference(wanted, text[body_start..end]) orelse continue;
+            const above = std.mem.countScalar(u8, text[0..body_start], '\n');
+            c.fail("{s}:{d}: generated block '{s}' differs from its example: it has {s}, and the example gives {s}", .{ document, above + differs.line, label, try quoted(c.a, differs.found), try quoted(c.a, differs.wanted) });
         }
     }
     if (generators == .object) {
@@ -183,6 +213,29 @@ test "documentation matches examples and refuses drift and missing markers" {
     try tmp.dir.writeFile(c.io, .{ .sub_path = "docs/guide/start.md", .data = readme });
     try check(&c, config);
     try std.testing.expectEqual(@as(usize, 2), c.errors);
+    // An example with its own imports in its region names none: no line of the block is the generator's.
+    try tmp.dir.writeFile(c.io, .{ .sub_path = "usage.zig", .data = "// --- README:usage ---\nconst std = @import(\"std\");\n\nconst x = 1;\n// --- README:usage ---\n" });
+    const own = try src.parseValue(a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"imports\":[]}}}");
+    try std.testing.expectEqualStrings("```zig\nconst std = @import(\"std\");\n\nconst x = 1;\n```\n", try snippet(c, src.get(src.get(own, "docs"), "usage")));
+    // A block that differs says where and how; one that ends early, or runs on, says that.
+    var said: std.Io.Writer.Allocating = .init(a);
+    c.held = &said;
+    try tmp.dir.deleteTree(c.io, "docs");
+    for ([_]struct { block: []const u8, says: []const u8 }{
+        .{ .block = "```zig\n\nconst std = @import(\"std\");\n\nconst x = 1;\n```\n", .says = "README.md:3: generated block 'usage' differs from its example: it has an empty line, and the example gives `const std = @import(\"std\");`" },
+        .{ .block = "```zig\nconst std = @import(\"std\");\n\nconst x = 2;\n```\n", .says = "README.md:5: generated block 'usage' differs from its example: it has `const x = 2;`, and the example gives `const x = 1;`" },
+        .{ .block = "```zig\nconst std = @import(\"std\");\n\nconst x = 1;\n```\nmore\n", .says = "README.md:7: generated block 'usage' differs from its example: it has `more`, and the example gives no more lines" },
+    }) |case| {
+        said.clearRetainingCapacity();
+        try tmp.dir.writeFile(c.io, .{ .sub_path = "README.md", .data = try a.print("<!-- BEGIN GENERATED usage -->\n{s}<!-- END GENERATED -->\n", .{case.block}) });
+        try check(&c, own);
+        errdefer std.debug.print("{s}\n", .{said.written()});
+        try std.testing.expect(std.mem.find(u8, said.written(), case.says) != null);
+    }
+    // A key no block takes is named, never passed over.
+    said.clearRetainingCapacity();
+    try check(&c, try src.parseValue(a, "{\"docs\":{\"usage\":{\"source\":\"usage.zig\",\"imports\":[],\"shown\":false}}}"));
+    try std.testing.expect(std.mem.find(u8, said.written(), "the block 'usage' has a key `shown`, which no block takes") != null);
     try tmp.dir.writeFile(c.io, .{ .sub_path = "usage.zig", .data = "// marker missing\n" });
     try std.testing.expectError(error.MissingReadmeMarker, snippet(c, src.get(src.get(config, "docs"), "usage")));
 }

@@ -380,9 +380,10 @@ Portable tests are counted, and those that skip named, the same way where they r
 Benchmarks, CI, examples and workflows stay in the repository. A further path a
 consumer's build reads is named in `ci/preflight.json` `shipped` with its reason.
 
-Generated Markdown blocks, in the pages at the package's top and those under `docs`, retain their visible generator labels. Their source,
-region, module import and whether that import is shown are facts in the JSON
-configuration. Other generated blocks may use an explicit `zig build` argument-array command.
+Generated Markdown blocks, in the pages at the package's top and those under `docs`, retain their visible generator labels. Each label is a key of `docs` in `ci/preflight.json`:
+`{"source": "examples/usage.zig", "region": "usage", "imports": ["example"]}` shows the import of
+each module named, then what stands in the source between two `// --- README:usage ---` lines. An
+example that shows its imports itself has them in its region and says `"imports": []`. Other generated blocks may use an explicit `zig build` argument-array command.
 Missing markers, stale blocks and failed generators fail the gate.
 
 ### Code rules

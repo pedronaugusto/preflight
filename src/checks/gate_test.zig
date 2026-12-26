@@ -474,7 +474,7 @@ test "the documented snippets are checked on their own, a broken one named where
     try p.write("README.md", "<!-- BEGIN GENERATED usage -->\nstale\n<!-- END GENERATED -->\n");
     const stale = try p.preflight(&.{"snippets"});
     try std.testing.expect(stale.term == .exited and stale.term.exited != 0);
-    try std.testing.expect(std.mem.find(u8, stale.stderr, "README.md: generated block 'usage' differs from its example") != null);
+    try std.testing.expect(std.mem.find(u8, stale.stderr, "README.md:2: generated block 'usage' differs from its example: it has `stale`") != null);
     // Written as the example makes it, the snippets pass, whatever the lint says of the rest.
     try p.write("README.md", "<!-- BEGIN GENERATED usage -->\n```zig\nconst pkg = @import(\"pkg\");\n\npkg.run(1);\n```\n<!-- END GENERATED -->\n");
     const current = try p.preflight(&.{"snippets"});

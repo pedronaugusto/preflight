@@ -1328,7 +1328,9 @@ in seconds what a release needs beside that run, each refusal naming its fix:
    the ci tier before a push, not first at a release). A workflow that calls `zig.yml` and is
    not one `generate` makes, its first line or its gate's directory changed by hand, is
    refused by name; a package with no caller passes, and the gate says it has none;
-2. the manifest's `.version` is the CHANGELOG's newest release, and each release the last
+2. the manifest's `.version` is the CHANGELOG's newest release, and the release the README says to
+   install: each `?ref=vX.Y.Z` in it of the repository with the manifest's name. One with its
+   commit after it (`#`) is left alone, as another repository's is. Each release the last
    `v*` tag recorded is as the tag recorded it: every `## [X.Y.Z]` section of the CHANGELOG at
    that tag, heading and body, is the one now, so an entry written after a release goes under
    `[Unreleased]`, never into a section a Release already says (a rebase across a release's cut

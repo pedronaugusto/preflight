@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The program the lint of a project with rules of its own (`Config.lint_rules`) compiles holds the lint alone, no other command of preflight's: about two thirds of the CPU time and of the memory to compile. What the lint checks and says is the same.
 - The line of a run that has printed nothing for a while names the run's processes on Windows too, where it named only the run's own command. A long command line is cut in its middle, keeping its start and its end, and the line says how many processes it leaves out.
+- The lint and the gate refuse a README that says to install another release of the package than the manifest's `.version`: each `?ref=vX.Y.Z` of the repository with the package's name is that version. Another repository's ref, a branch, a prerelease and a ref with its commit after it (`#`) are left alone; a fork's README gives its upstream's release so. As the CHANGELOG's check, it is for a package that releases with bay or is under the family's policy.
 
 ## [0.25.1] - 2026-12-26
 

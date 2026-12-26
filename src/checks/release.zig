@@ -56,6 +56,64 @@ pub fn versionAgrees(c: *src.Context) !void {
     c.fail("build.zig.zon: .version is {f} and CHANGELOG.md's newest release is {f}; a tag of this commit names the one the manifest declares, so set them to one release{s}", .{ version, newest, if (c.bay != null) " (`bay release` sets both)" else "" });
 }
 
+/// Each `?ref=v<major.minor.patch>` README.md gives of the package's own repository is the version
+/// `build.zig.zon` declares: a reader installs from that line. The repository is the package's own
+/// where it has the manifest's name (`ownRef`).
+pub fn readmeAgrees(c: *src.Context) !void {
+    if (!try c.exists("README.md")) return;
+    const version = declared(c) catch |err| switch (err) {
+        // It named its fix.
+        error.InvalidVersion, error.InvalidManifest => return,
+        else => return err,
+    };
+    var said: []const u8 = "";
+    const name = nameIn(c, &said) catch |err| {
+        if (err != error.InvalidManifest) return err;
+        return c.fail("build.zig.zon:{s}", .{said});
+    };
+    var lines = std.mem.splitScalar(u8, try c.read("README.md"), '\n');
+    var number: usize = 0;
+    while (lines.next()) |line| {
+        number += 1;
+        var rest = line;
+        while (std.mem.find(u8, rest, ref_text)) |at| {
+            const ref = rest[at + ref_text.len ..];
+            if (ownRef(rest[0..at], ref, name)) |named| if (named.order(version) != .eq) {
+                c.fail("README.md:{d}: names this package at v{f}, and build.zig.zon's .version is {f}: a reader installs from that line, so name v{f} there; where it is another repository's release (a fork's upstream), give its commit after it (`?ref=v{f}#<commit>`), which is not checked", .{ number, named, version, version, named });
+            };
+            rest = ref;
+        }
+    }
+}
+
+/// The package's name as `build.zig.zon` declares it, an enum literal or, as Zig once had it, a string.
+fn nameIn(c: *src.Context, said: *[]const u8) ![]const u8 {
+    const manifest: zon.Manifest = try .init(c.a, try c.read("build.zig.zon"), said);
+    const field = try manifest.field("name") orelse return manifest.tree.refuse(manifest.tree.root(), "missing required field name");
+    return try manifest.tree.enumLiteral(field) orelse try manifest.tree.string(field) orelse manifest.tree.refuse(field, "expected a name");
+}
+
+/// What comes before the version of a ref that names a release tag.
+const ref_text = "?ref=v";
+
+/// The version the text `ref`, after a `?ref=v`, gives, where the URL `before` ends in names the
+/// repository of the package `name`: its path's last part, without `.git`, is the name, a `-` and a
+/// `_` alike, for a manifest's name holds no `-`. Null for another repository, for a prerelease or
+/// what is no version, and for a ref with its commit after it (`#`), which no commit that sets the
+/// version can name. A fork's README so names its upstream's release, whose name is the fork's too.
+fn ownRef(before: []const u8, ref: []const u8, name: []const u8) ?std.SemanticVersion {
+    const url = if (std.mem.endsWith(u8, before, ".git")) before[0 .. before.len - ".git".len] else before;
+    if (url.len <= name.len or url[url.len - name.len - 1] != '/') return null;
+    for (url[url.len - name.len ..], name) |given, own| {
+        if (given != own and !(given == '-' and own == '_')) return null;
+    }
+    var end: usize = 0;
+    while (end < ref.len and (std.ascii.isAlphanumeric(ref[end]) or std.mem.findScalar(u8, ".+-", ref[end]) != null)) end += 1;
+    if (end < ref.len and ref[end] == '#') return null;
+    // A full stop after it ends the sentence.
+    return changelog.parseVersion(std.mem.trimEnd(u8, ref[0..end], "."));
+}
+
 /// The CHANGELOG against the package's public API since its last tag: a change to the surface
 /// of `modules` (the modules the package exports, and its `build.zig`) needs an entry in
 /// `[Unreleased]` or in a release made since, and a removed or changed public declaration a
@@ -680,6 +738,36 @@ test "a manifest and a CHANGELOG at different releases are refused, naming both"
     try versionAgrees(&c);
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     try std.testing.expect(std.mem.find(u8, f.held.written(), ".version is 0.1.1 and CHANGELOG.md's newest release is 0.1.0") != null);
+}
+
+test "the README's refs of the package's own repository are the declared version; another's, a prerelease and a pinned commit are left alone" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.2.0");
+    defer f.deinit();
+    try f.write("build.zig.zon", ".{ .name = .my_pkg, .version = \"0.2.0\", .paths = .{\"\"} }\n");
+    // No README, and one that names no ref: nobody has to have one.
+    var none = f.context();
+    try readmeAgrees(&none);
+    try f.write("README.md", "# my-pkg\n");
+    try readmeAgrees(&none);
+    try f.write("README.md",
+        \\`zig fetch --save git+https://github.com/o/my-pkg?ref=v0.2.0`, or `git+https://github.com/o/my_pkg.git?ref=v0.2.0`.
+        \\Install https://github.com/o/my-pkg?ref=v0.2.0.
+        \\Others: https://github.com/o/pkg?ref=v0.1.0 https://github.com/o/not-my-pkg?ref=v0.1.0 https://github.com/my-pkg/b?ref=v0.1.0
+        \\Not a release: https://github.com/o/my-pkg?ref=main https://github.com/o/my-pkg?ref=v0.1.0-rc.1 https://github.com/o/my-pkg?ref=vX.Y.Z
+        \\Pinned: https://github.com/o/my-pkg?ref=v0.1.0#0123456789012345678901234567890123456789
+        \\
+    );
+    try readmeAgrees(&none);
+    try std.testing.expectEqual(@as(usize, 0), none.errors);
+    var c = f.context();
+    try f.write("README.md", "# my-pkg\n\n`https://github.com/o/my-pkg?ref=v0.1.0` or `https://github.com/o/my-pkg.git?ref=v0.2.0`.\nThen https://github.com/o/my-pkg?ref=v0.1.9.\n");
+    try readmeAgrees(&c);
+    try std.testing.expectEqual(@as(usize, 2), c.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "README.md:3: names this package at v0.1.0, and build.zig.zon's .version is 0.2.0") != null);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "give its commit after it (`?ref=v0.1.0#<commit>`), which is not checked") != null);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "README.md:4: names this package at v0.1.9") != null);
 }
 
 const package_modules = [_]surface.Module{.{ .name = "pkg", .root = "src/a.zig" }};

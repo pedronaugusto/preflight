@@ -1,6 +1,7 @@
 //! A compile projection of the configured build graph. Native artifacts stay
 //! intact; this graph emits objects and never proves a successful SDK link.
 const std = @import("std");
+const bench = @import("bench.zig");
 const compiled_roots = @import("compiled.zig");
 const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
@@ -17,7 +18,8 @@ const Tool = @import("tool.zig").Tool;
 /// The benchmarks as they are built to run, in ReleaseFast, are no object here:
 /// their optimizing compile takes longer than all the rest of a target, and a
 /// benchmark's Debug object holds what a target accepts of its source. The
-/// release tier's Linux ReleaseFast suite compiles and runs each once.
+/// release tier's Linux ReleaseFast suite compiles and runs each once. `ci-link` links each
+/// once, for the target alone (`bench.Built`).
 /// `program` is the source of preflight's own program. The steps a package's graph holds run it
 /// (`check`'s compiles of the other targets and of the options' values), and it is none of the
 /// package's: no projection takes it from a run, or every target's check compiled preflight
@@ -37,7 +39,7 @@ const Tool = @import("tool.zig").Tool;
 /// unnamed (`preflight poisoned`).
 /// `analysis_runner` is the test runner a target with no operating system compiles the tests
 /// with (src/runner/analysis.zig): one that names each test and needs no system.
-pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?*std.Build.Step, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
+pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?bench.Built, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
 
 /// Gives `read` each step whose program or test an object here compiles.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) void {
@@ -52,7 +54,17 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
     // `check` is the development build's own where it has one, else the package's.
     if (steps.check orelse if (package.top_level_steps.get("check")) |own| &own.step else null) |check| projection.collect(check, links);
     var debug: Projection = .{ .b = b, .objects = objects, .sdk = null, .program = program, .analysis_runner = steps.analysis_runner, .debug = true, .semantic = steps.semantic, .sources = steps.sources, .first = &projection };
-    if (steps.bench) |bench| debug.collect(bench, links);
+    // `ci-link` links each program once (`bench.Built`), never the ones built to run, whose
+    // optimizing compile every linked target paid; nor the comparison's two, which are this machine's.
+    if (steps.bench) |built| {
+        debug.collect(built.step, null);
+        for (built.linked) |linked| {
+            // The smoke run's is among the tests' programs.
+            if (projection.steps.contains(&linked.step)) continue;
+            projection.nativeSdk(linked);
+            links.dependOn(&linked.step);
+        }
+    }
     var walked: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     // What the projections made is no step of the package's: compiled again, each of its objects
     // would be one more under the step the walk reads.

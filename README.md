@@ -1488,7 +1488,7 @@ projection carries target, CPU, optimization and source/header options; SDK
 link requests stay on the original native modules. Zig resolves framework and
 system-library names even in object mode, so those link-only requests are not
 passed to the compile projection. `ci-link` links the original artifacts without
-running them; `ci` and `test` retain their required libraries
+running them, the benchmarks in Debug; `ci` and `test` retain their required libraries
 and framework declarations. No compile-only success certifies a native link.
 On macOS the shared setup discovers `SDKROOT` and passes its identity as an
 explicit build option, so configuration caches cannot retain another SDK; `-Dci-sdk=<SDK path>` is an explicit

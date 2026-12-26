@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `ci-link` links each benchmark in Debug, where it compiled it in ReleaseFast for every target it links, and links nothing of the benchmarks' that is built for the machine: shakedown's comparison and the driver of `bench-ab`. The release tier's Linux ReleaseFast suite still compiles and runs each as it is measured. A package with large benchmarks saves minutes in every link job.
+
 ## [0.26.0] - 2026-12-26
 
 ### Added

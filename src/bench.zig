@@ -39,10 +39,16 @@ pub const Bench = struct {
 };
 pub const smoke_flag = "--smoke";
 
+/// What `add` makes: `step`, `bench-build`, which builds the programs in ReleaseFast with the
+/// comparison's own, and `linked`, each program as `ci-link` links it: the one the smoke run runs,
+/// else one in Debug, as a link that fails fails in either mode and the optimizing compile takes
+/// minutes more.
+pub const Built = struct { step: *std.Build.Step, linked: []const *std.Build.Step.Compile };
+
 /// The step that builds the benchmarks, or null when there are none. With shakedown the programs
 /// measure through `shakedown.bench` and `bench-ab` compares two revisions; without it they are
 /// built, smoke-run and run, and nothing is compared. The family's policy requires shakedown.
-pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Build.Step, bench: ?Bench, smoke: bool, policy: family.Policy) ?*std.Build.Step {
+pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Build.Step, bench: ?Bench, smoke: bool, policy: family.Policy) ?Built {
     const given = bench orelse {
         if (configure.exists(package, "bench")) tests.dependOn(&b.addFail("bench/: give addCi its .bench").step);
         return null;
@@ -60,7 +66,9 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
     if (shakedown) |dep| build.dependOn(&b.addInstallArtifact(dep.artifact("shakedown-bench-compare"), .{ .dest_dir = .{ .override = .{ .custom = "bench" } } }).step);
     var previous: ?*std.Build.Step = null;
     const commit = provenance(package);
-    for (given.programs) |program| {
+    const linked = b.allocator.alloc(*std.Build.Step.Compile, given.programs.len) catch @panic("OOM");
+    for (given.programs, linked) |program, *link| {
+        link.* = executable(b, package, given, program, if (smoke) given.optimize else .debug, commit, shakedown != null);
         const compile = executable(b, package, given, program, .fast, commit, shakedown != null);
         build.dependOn(&b.addInstallArtifact(compile, .{ .dest_dir = .{ .override = .{ .custom = "bench" } } }).step);
         if (program.timed) {
@@ -72,7 +80,7 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
             step.dependOn(&run.step);
         }
         if (smoke) {
-            const run = b.addRunArtifact(executable(b, package, given, program, given.optimize, commit, shakedown != null));
+            const run = b.addRunArtifact(link.*);
             run.addArg(smoke_flag);
             run.setCwd(b.tmpPath());
             run.has_side_effects = true;
@@ -81,7 +89,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
         }
     }
     // Two revisions compared is shakedown's measurement: without it there is no `bench-ab`.
-    const dep = shakedown orelse return build;
+    const built: Built = .{ .step = build, .linked = linked };
+    const dep = shakedown orelse return built;
     const comparison = dep.artifact("shakedown-bench-compare");
     // The caller types the driver's arguments after `--`; ensign reads them, as preflight's own.
     // Configured as shakedown is, so the two share one aegis.
@@ -104,7 +113,7 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
     ab.setCwd(package.path("."));
     ab.has_side_effects = true;
     configure.claim(b, "bench-ab", "Build an immutable base, interleave chosen ReleaseFast workloads, compare through shakedown").dependOn(&ab.step);
-    return build;
+    return built;
 }
 
 fn provenance(b: *std.Build) []const u8 {

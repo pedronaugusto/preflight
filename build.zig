@@ -207,6 +207,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 1, .name = "a dispatched run compares the branch with main, so a docs-only last commit keeps the gate" },
     .{ .part = 6, .name = "structure runner reads the namespaces' re-exports from ci/layers.zig", .beside = true },
     .{ .part = 5, .name = "the bench contract: ReleaseFast under zig-out/bench, and each program run once by the tests" },
+    .{ .part = 5, .name = "ci-link links each benchmark in Debug for its target, never the ReleaseFast one, and no program of this machine's" },
     .{ .part = 4, .name = "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" },
     .{ .part = 7, .name = "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" },
     .{ .part = 7, .name = "on Windows C's stdout is no part of the build's protocol, and a test that redirects it leaves the run whole", .beside = true },

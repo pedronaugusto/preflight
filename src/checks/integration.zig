@@ -7291,6 +7291,36 @@ test "the bench contract: ReleaseFast under zig-out/bench, and each program run 
     try std.testing.expect(!command.succeeded(broken));
 }
 
+test "ci-link links each benchmark in Debug for its target, never the ReleaseFast one, and no program of this machine's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.createDirPath(io, "bench");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data = "const sample = @import(\"preflight_sample\");\npub fn main() void {\n    _ = sample;\n}\n" });
+    const given = ".{ .programs = &.{.{ .name = \"tick\", .source = \"bench/tick.zig\" }}, .imports = &imports_hook, .target = target, .optimize = optimize }";
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
+    // What `ci-link` waits on itself, read from the configured graph: nothing compiles.
+    try afterGate(a, tmp.dir,
+        \\const proof = b.step("links-proof", "What ci-link links");
+        \\var ticks: usize = 0;
+        \\for (b.top_level_steps.get("ci-link").?.step.dependencies.items) |needed| {
+        \\    const compiled = needed.cast(std.Build.Step.Compile) orelse continue;
+        \\    if (std.mem.eql(u8, compiled.name, "tick")) ticks += 1;
+        \\    if (compiled.root_module.optimize == .fast) proof.dependOn(&b.addFail(b.fmt("{s} is linked in ReleaseFast", .{compiled.name})).step);
+        \\    if (compiled.rootModuleTarget().cpu.arch != target.result.cpu.arch) proof.dependOn(&b.addFail(b.fmt("{s} is this machine's", .{compiled.name})).step);
+        \\}
+        \\if (ticks != 1) proof.dependOn(&b.addFail(b.fmt("the benchmark is linked {d} times", .{ticks})).step);
+        \\
+    );
+    const proved = try buildFixture(a, tmp.dir, &.{ "links-proof", "-Dtarget=riscv64-linux-musl", "-Doptimize=debug" });
+    if (!command.succeeded(proved)) std.debug.print("{s}\n", .{proved.stderr});
+    try std.testing.expect(command.succeeded(proved));
+}
+
 test "a package with benchmarks configures on a branch git keeps packed, its directory pruned, and again once the branch has a loose ref" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -3320,7 +3320,9 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
         if (std.mem.endsWith(u8, each.test_name, "is quick")) quick = each.seconds;
     }
     if (slow == null or quick == null) std.debug.print("the timings lack a test; they hold:\n{s}\n", .{timed.written()});
-    try std.testing.expect(slow.? >= 1.2);
+    // Over a second, as the count above says of it: Windows ends a sleep at a tick of its timer,
+    // which can be a little under the 1.2 s asked for by the runner's finer clock.
+    try std.testing.expect(slow.? >= 1.0);
     try std.testing.expect(quick.? < 1.0);
 }
 

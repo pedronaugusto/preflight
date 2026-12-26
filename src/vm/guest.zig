@@ -10,16 +10,15 @@
 //! at the host's HOME path, and an account in /etc/passwd and /etc/group naming
 //! that home (account.zig).
 //!
-//! The run is described by the host (vm/host.zig) in files on the `run` share:
-//! `argv`, `environ`, `binds` (each machine path, then the host's resolved
-//! path), `scratch` and `given` (as `binds`, over the scratch directories they lie
-//! beneath), each a list of NUL-terminated strings, and `cwd`; a
-//! `network` file asks for QEMU's user network, which only an install has. The program's stdin and stdout are the `io` port, its
-//! stderr the `err` port, and `status` takes `exited N` or `signal N`.
+//! The run is described by the host (vm/host.zig) in files on the `run` share
+//! (described.zig); a `network` file asks for QEMU's user network, which only an install has.
+//! The program's stdin and stdout are the `io` port, its stderr the `err` port, and
+//! `status` takes `exited N` or `signal N`.
 const std = @import("std");
 const aegis = @import("aegis");
 const seam = @import("input.zig");
 const account = @import("account");
+const described = @import("described");
 const Frames = @import("frames").Frames;
 const gzip = @import("gzip.zig");
 const linux = std.os.linux;
@@ -36,8 +35,6 @@ const network_modules = [_][]const u8{"virtio_net"};
 const module_image = "/preflight/modules.squashfs";
 const module_mount = "/run/modules";
 const run_mount = "/run/preflight";
-/// What the host names in place of its directory where the machine's memory goes (vm/host.zig).
-const memory_mark = "memory";
 const host_mount = "/run/host";
 const guest_path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// The package's held git, which the build overlays under /usr/local (vm.zig): the
@@ -77,33 +74,28 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     try loadModules(io, gpa, full_tree, &share_modules);
 
     try mount9p("run", run_mount);
-    if (try exists(io, run_mount ++ "/network")) {
+    if (try exists(io, run_mount ++ "/" ++ described.network)) {
         try loadModules(io, gpa, full_tree, &network_modules);
         try networkUp(io);
     }
-    const argv = try readList(io, gpa, run_mount ++ "/argv");
-    const environ = try readList(io, gpa, run_mount ++ "/environ");
-    const mounts = try readList(io, gpa, run_mount ++ "/mounts");
-    const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
-    const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
-    if (argv.len == 0) return error.NoProgram;
+    var files: std.EnumArray(described.File, []const u8) = .initUndefined();
+    for (std.enums.values(described.File)) |file| files.set(file, try readFile(io, try gpa.print("{s}/{t}", .{ run_mount, file }), gpa, if (file.isList()) .description else .text));
+    const run_of = try described.parse(gpa, &files);
+    const environ, const user = .{ run_of.environ, run_of.user };
 
     // Made before the host's directories are bound, so that it is the machine's own
     // even when the host's HOME holds one of them.
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount9p("host", host_mount);
-    if (mounts.len % 2 != 0) return error.UnpairedMount;
     // Ancestors first, as the host lists them (vm/host.zig's `mountsOf`).
-    var pair: usize = 0;
-    while (pair < mounts.len) : (pair += 2) {
-        const path, const resolved = mounts[pair..][0..2].*;
-        if (std.mem.eql(u8, resolved, memory_mark)) try mountScratch(io, gpa, path) else try bind(io, gpa, path, resolved);
+    for (run_of.mounts) |mount_of| {
+        if (mount_of.host) |resolved| try bind(io, gpa, mount_of.path, resolved) else try mountScratch(io, gpa, mount_of.path);
     }
     try check(linux.umount2(host_mount, linux.MNT.DETACH), error.UnmountHost);
 
     const ports = try openPorts(io, gpa);
-    return try launch(gpa, .{ .argv = argv, .environ = environ, .cwd = cwd, .user = user, .home = home }, ports);
+    return try launch(gpa, .{ .argv = run_of.argv, .environ = environ, .cwd = run_of.cwd, .user = user, .home = home }, ports);
 }
 
 /// What a test expects of a Linux system: proc, sys, devices and pseudo-terminals,
@@ -523,7 +515,7 @@ fn launch(gpa: std.mem.Allocator, program: Program, ports: Ports) !Ending {
     return if (linux.W.IFEXITED(wait_status)) .{ .exited = linux.W.EXITSTATUS(wait_status) } else .{ .signal = linux.W.TERMSIG(wait_status) };
 }
 
-const User = struct { uid: linux.uid_t, gid: linux.gid_t };
+const User = described.User;
 
 const Program = struct {
     argv: []const [:0]const u8,
@@ -532,13 +524,6 @@ const Program = struct {
     user: User,
     home: []const u8,
 };
-
-fn parseUser(text: []const u8) !User {
-    var words = std.mem.tokenizeAny(u8, text, " \n");
-    const uid = try std.fmt.parseInt(linux.uid_t, words.next() orelse return error.User, 10);
-    const gid = try std.fmt.parseInt(linux.gid_t, words.next() orelse return error.User, 10);
-    return .{ .uid = uid, .gid = gid };
-}
 
 /// The user's home, empty, at the host's HOME path or /home/user: a test that
 /// writes there leaves the host's own home alone.
@@ -672,19 +657,6 @@ fn powerOff() noreturn {
     _ = linux.sync(); // safe: sync reports nothing
     _ = linux.reboot(.MAGIC1, .MAGIC2, .POWER_OFF, null); // safe: only a failed power-off returns
     while (true) _ = linux.pause();
-}
-
-fn readList(io: Io, gpa: std.mem.Allocator, path: []const u8) ![]const [:0]const u8 {
-    const bytes = try readFile(io, path, gpa, .description);
-    var list: std.ArrayList([:0]const u8) = .empty;
-    var start: usize = 0;
-    for (bytes, 0..) |byte, index| {
-        if (byte != 0) continue;
-        try list.append(gpa, bytes[start..index :0]);
-        start = index + 1;
-    }
-    if (start != bytes.len) return error.UnterminatedList;
-    return list.items;
 }
 
 /// A line on the machine's console, which the host shows when the machine ends

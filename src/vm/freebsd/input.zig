@@ -9,8 +9,8 @@ const aegis = @import("aegis");
 
 /// How much of a file a read takes: each read names the kind of file it is.
 pub const Limit = enum {
-    /// A list the host writes to describe a run (its arguments, environment, binds and
-    /// scratch directories): at most 16 MiB.
+    /// A list the host writes to describe a run (its arguments, environment and
+    /// directories): at most 16 MiB.
     description,
     /// A line the host writes (the run's directory, its user).
     text,

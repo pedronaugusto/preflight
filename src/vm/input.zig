@@ -19,7 +19,7 @@ pub const Limit = enum {
     /// A record of FreeBSD's notoolchain image: its OCI index, at most 1 MiB.
     record,
     /// A list the host writes to describe a run to the first process (its arguments,
-    /// environment, binds and scratch directories): at most 16 MiB.
+    /// environment and directories, described.zig): at most 16 MiB.
     description,
     /// A line or a few a release or a machine writes (a signing key, a repository list, the
     /// program's status, the run's directory and user, a port's name).

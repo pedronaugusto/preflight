@@ -21,6 +21,7 @@ const ensign = @import("ensign");
 const Io = std.Io;
 const cpio = @import("cpio.zig");
 const seam = @import("input.zig");
+const described = @import("described.zig");
 const gzip = @import("gzip.zig");
 const identity = @import("identity.zig");
 const freebsd = @import("freebsd.zig");
@@ -259,10 +260,6 @@ fn freebsdRun(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Enviro
 /// The build names its cache to a run of the tests by this argument.
 const cache_flag = "--cache-dir=";
 
-/// What stands for the host's directory in the run's `mounts` where the directory is the
-/// machine's memory (vm/guest.zig and vm/freebsd/guest.zig read it).
-const memory_mark = "memory";
-
 /// Writes the run of `argv` in a directory of its own, as the machine's first
 /// process reads it (vm/guest.zig, vm/freebsd/guest.zig), and returns its path.
 fn describe(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, argv: []const []const u8) ![]const u8 {
@@ -272,30 +269,34 @@ fn describe(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.
     var run_dir = try cwd.openDir(io, run_path, .{});
     defer run_dir.close(io);
 
-    const program = try cwd.realPathFileAlloc(io, argv[0], gpa);
-    var guest_argv: std.ArrayList(u8) = .empty;
-    try appendEntry(gpa, &guest_argv, program);
-    for (argv[1..]) |arg| try appendEntry(gpa, &guest_argv, arg);
-    try run_dir.writeFile(io, .{ .sub_path = "argv", .data = guest_argv.items });
-
-    // Each directory at its path on the machine, then the host's own, or `memory_mark`.
-    var mounts: std.ArrayList(u8) = .empty;
-    var reach: std.ArrayList([]const u8) = .empty;
-    for (try mountsOf(io, gpa, here, program, argv[1..])) |each| {
-        try appendEntry(gpa, &mounts, each.path);
-        try appendEntry(gpa, &mounts, if (each.memory) memory_mark else try cwd.realPathFileAlloc(io, each.path, gpa));
-        try reach.append(gpa, each.path);
-    }
-    try run_dir.writeFile(io, .{ .sub_path = "mounts", .data = mounts.items });
-    // The environment last: a host path in it passes only where the machine reaches it.
     var dropped: std.ArrayList([]const u8) = .empty;
-    try run_dir.writeFile(io, .{ .sub_path = "environ", .data = try guestEnviron(gpa, environ, reach.items, &dropped) });
+    try writeRun(io, gpa, run_dir, try programRun(io, gpa, environ, here, argv, runUser(), &dropped));
     // A variable left out is never silent: its name, never its value.
     if (try droppedLine(gpa, dropped.items)) |line| try Io.File.stderr().writeStreamingAll(io, line);
-    try run_dir.writeFile(io, .{ .sub_path = "cwd", .data = here });
-    // The machine runs the program as this user, as the build does here.
-    try run_dir.writeFile(io, .{ .sub_path = "user", .data = try userLine(gpa) });
     return run_path;
+}
+
+/// The run of `argv`, a program and its arguments, in the directory `here`, with what of
+/// `environ` the machine takes; the names of the rest are added to `dropped`.
+fn programRun(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, here: []const u8, argv: []const []const u8, user: described.User, dropped: *std.ArrayList([]const u8)) !described.Run {
+    const cwd = Io.Dir.cwd();
+    const guest_argv = try gpa.alloc([:0]const u8, argv.len);
+    guest_argv[0] = try cwd.realPathFileAlloc(io, argv[0], gpa);
+    for (guest_argv[1..], argv[1..]) |*own, arg| own.* = try gpa.dupeSentinel(u8, arg, 0);
+    const placed = try mountsOf(io, gpa, here, guest_argv[0], argv[1..]);
+    const mounts = try gpa.alloc(described.Mount, placed.len);
+    const reach = try gpa.alloc([]const u8, placed.len);
+    for (mounts, reach, placed) |*mount, *path, each| {
+        mount.* = .{ .path = try gpa.dupeSentinel(u8, each.path, 0), .host = if (each.memory) null else try cwd.realPathFileAlloc(io, each.path, gpa) };
+        path.* = each.path;
+    }
+    return .{ .argv = guest_argv, .environ = try guestEnviron(gpa, environ, reach, dropped), .mounts = mounts, .cwd = here, .user = user };
+}
+
+/// Writes `run_of`'s description in `dir`, the run directory the machine mounts: every file its
+/// first process reads.
+fn writeRun(io: Io, gpa: std.mem.Allocator, dir: Io.Dir, run_of: described.Run) !void {
+    for (std.enums.values(described.File)) |file| try dir.writeFile(io, .{ .sub_path = @tagName(file), .data = try run_of.text(gpa, file) });
 }
 
 /// The machine's own global cache for its Zig, on its tmpfs: the host's is a host path
@@ -314,8 +315,8 @@ const guest_global_cache = "ZIG_GLOBAL_CACHE_DIR=/tmp/zig-global-cache";
 /// vm/freebsd/guest.zig's `makeHome`). A user directory under it (`XDG_*`) passes too, a place
 /// in that home; any other path under it is the host's (a runner's temp and workspace live in
 /// its home) and passes only where the machine binds it.
-fn guestEnviron(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, reach: []const []const u8, dropped: *std.ArrayList([]const u8)) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
+fn guestEnviron(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, reach: []const []const u8, dropped: *std.ArrayList([]const u8)) ![]const [:0]const u8 {
+    var out: std.ArrayList([:0]const u8) = .empty;
     const home = environ.get("HOME") orelse "";
     const in_home = if (home.len > 1 and home[0] == '/') try std.mem.concat(gpa, []const u8, &.{ reach, &.{home} }) else reach;
     for (environ.keys(), environ.values()) |key, value| {
@@ -325,12 +326,12 @@ fn guestEnviron(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map,
             try dropped.append(gpa, key);
             continue;
         }
-        try out.print(gpa, "{s}={s}\x00", .{ key, value });
+        try out.append(gpa, try gpa.printSentinel("{s}={s}", .{ key, value }, 0));
     }
     // A test's scratch is the machine's memory, never the host's share: 9p drops what a
     // test of files relies on (a shared mapping's write a read does not see, a FIFO that
     // will not open, a directory's sync). Both machines mount /tmp as tmpfs.
-    try out.print(gpa, "TMPDIR=/tmp\x00" ++ guest_global_cache ++ "\x00", .{});
+    try out.appendSlice(gpa, &.{ "TMPDIR=/tmp", guest_global_cache });
     return out.toOwnedSlice(gpa);
 }
 
@@ -365,10 +366,10 @@ fn within(path: []const u8, reach: []const []const u8) bool {
     return false;
 }
 
-/// The machine's `user` file: the ids of the user this program runs as.
-fn userLine(gpa: std.mem.Allocator) ![]u8 {
+/// The user this program runs as, whom the machine runs its program as, as the build does here.
+fn runUser() described.User {
     const user = identity.current();
-    return gpa.print("{d} {d}\n", .{ user.uid, user.gid });
+    return .{ .uid = user.uid, .gid = user.gid };
 }
 
 /// Ends a run whose machine reported the program's ending: one that passed leaves nothing; one
@@ -613,15 +614,7 @@ fn installIn(io: Io, gpa: std.mem.Allocator, paths: InstallPaths, packages: []co
     // The release's repositories alone: edge drops the build a pin names, so no package comes from it.
     try run_dir.writeFile(io, .{ .sub_path = "root/etc/apk/repositories", .data = release });
 
-    var guest_argv: std.ArrayList(u8) = .empty;
-    for ([_][]const u8{ "/sbin/apk", "add", "--root", install_root, "--initdb", "--usermode", "--no-scripts", "--no-cache", "--no-progress" }) |arg| try appendEntry(gpa, &guest_argv, arg);
-    for (packages) |package| try appendEntry(gpa, &guest_argv, package);
-    try run_dir.writeFile(io, .{ .sub_path = "argv", .data = guest_argv.items });
-    for ([_][]const u8{ "environ", "binds", "scratch", "given" }) |name| try run_dir.writeFile(io, .{ .sub_path = name, .data = "" });
-    try run_dir.writeFile(io, .{ .sub_path = "cwd", .data = "/" });
-    // As the build's user, who owns the share: apk's user mode leaves owners alone,
-    // which the share could not keep.
-    try run_dir.writeFile(io, .{ .sub_path = "user", .data = try userLine(gpa) });
+    try writeRun(io, gpa, run_dir, try installRun(gpa, packages, runUser()));
 
     switch (try boot(io, gpa, paths.kernel, paths.initrd, run_path, .online)) {
         .exited => |code| if (code != 0) {
@@ -644,6 +637,16 @@ fn installIn(io: Io, gpa: std.mem.Allocator, paths: InstallPaths, packages: []co
     try archive.finish();
     try file_writer.interface.flush();
     return 0;
+}
+
+/// The run that installs `packages`: `apk`, on the machine's own files and the run's share. As
+/// `user`, the build's, who owns the share: apk's user mode leaves owners alone, which the share
+/// could not keep.
+fn installRun(gpa: std.mem.Allocator, packages: []const []const u8, user: described.User) !described.Run {
+    var argv: std.ArrayList([:0]const u8) = .empty;
+    try argv.appendSlice(gpa, &.{ "/sbin/apk", "add", "--root", install_root, "--initdb", "--usermode", "--no-scripts", "--no-cache", "--no-progress" });
+    for (packages) |package| try argv.append(gpa, try gpa.dupeSentinel(u8, package, 0));
+    return .{ .argv = argv.items, .environ = &.{}, .mounts = &.{}, .cwd = "/", .user = user };
 }
 
 /// A scratch directory for one boot, shared with the machine as `run`.
@@ -687,7 +690,7 @@ fn boot(io: Io, gpa: std.mem.Allocator, kernel: []const u8, initrd: []const u8, 
         .offline => &machine_argv,
         .online => &online_argv,
     };
-    if (network == .online) try cwd.writeFile(io, .{ .sub_path = try gpa.print("{s}/network", .{run_path}), .data = "" });
+    if (network == .online) try cwd.writeFile(io, .{ .sub_path = try Io.Dir.path.join(gpa, &.{ run_path, described.network }), .data = "" });
     const machine = try Machine.start(io, gpa, qemu_argv);
     defer machine.end(io);
     // The machine's port has no end of input to give: a host that stops writing would
@@ -715,11 +718,6 @@ fn leftOut(path: []const u8, leave: []const []const u8) bool {
         if (path.len > prefix.len and std.mem.startsWith(u8, path, prefix) and path[prefix.len] == '/') return true;
     }
     return false;
-}
-
-fn appendEntry(gpa: std.mem.Allocator, list: *std.ArrayList(u8), entry: []const u8) !void {
-    try list.appendSlice(gpa, entry);
-    try list.append(gpa, 0);
 }
 
 /// A directory put on the machine for the program: the host's at `path`, or the machine's memory.
@@ -956,10 +954,7 @@ test "a guest never inherits a host path: its Zig's global cache is its own, a h
     try environ.put("RUNNER_TOOL_CACHE", "/home/runner/work/_tool");
     const reach = [_][]const u8{ "/home/runner/work/pkg", "/home/runner/work/pkg/.zig-cache/tmp" };
     var dropped: std.ArrayList([]const u8) = .empty;
-    const written = try guestEnviron(a, &environ, &reach, &dropped);
-    var got: std.ArrayList([]const u8) = .empty;
-    var entries = std.mem.splitScalar(u8, written[0 .. written.len - 1], 0);
-    while (entries.next()) |entry| try got.append(a, entry);
+    const got = try guestEnviron(a, &environ, &reach, &dropped);
     const want = [_][]const u8{
         "GITHUB_WORKSPACE=/home/runner/work/pkg",
         "FIXTURES=/home/runner/work/pkg/fixtures:/home/runner/work/pkg/.zig-cache/tmp",
@@ -971,8 +966,8 @@ test "a guest never inherits a host path: its Zig's global cache is its own, a h
         "TMPDIR=/tmp",
         guest_global_cache,
     };
-    try std.testing.expectEqual(want.len, got.items.len);
-    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
     // What was left out is named, one line, never a value.
     try std.testing.expectEqualStrings("preflight-vm: left out of the machine's environment, naming host paths it does not reach: ZIG_LOCAL_CACHE_DIR, ZIG_LIB_DIR, RUNNER_TEMP, LD_LIBRARY_PATH, ESCAPE, XDG_CONFIG_DIRS, RUNNER_TOOL_CACHE\n", (try droppedLine(a, dropped.items)).?);
     try std.testing.expectEqual(@as(?[]u8, null), try droppedLine(a, &.{}));
@@ -980,10 +975,51 @@ test "a guest never inherits a host path: its Zig's global cache is its own, a h
     var bound_cache: std.process.Environ.Map = .init(a);
     try bound_cache.put("ZIG_GLOBAL_CACHE_DIR", "/home/runner/work/pkg/.cache");
     var none: std.ArrayList([]const u8) = .empty;
-    try std.testing.expectEqualStrings("TMPDIR=/tmp\x00" ++ guest_global_cache ++ "\x00", try guestEnviron(a, &bound_cache, &reach, &none));
+    try std.testing.expectEqualDeep(@as([]const [:0]const u8, &.{ "TMPDIR=/tmp", guest_global_cache }), try guestEnviron(a, &bound_cache, &reach, &none));
     try std.testing.expectEqual(@as(usize, 0), none.items.len);
     // A machine that binds the root reaches every absolute path.
     try std.testing.expect(reachable("/opt/zig/lib:/etc", &.{"/"}));
+}
+
+test "each kind of run a machine boots for, a program's and an install's, writes every file its first process reads" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "test", .data = "" });
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("CI", "true");
+    const program = try Io.Dir.path.joinZ(a, &.{ here, "test" });
+    const user: described.User = .{ .uid = 1001, .gid = 127 };
+    var dropped: std.ArrayList([]const u8) = .empty;
+    for ([_]described.Run{
+        try programRun(io, a, &environ, here, &.{ program, "--seed=0x1" }, user, &dropped),
+        try installRun(a, &.{ "git", "make" }, user),
+    }, [_][]const u8{ "program", "install" }) |run_of, kind| {
+        try tmp.dir.createDirPath(io, kind);
+        var share = try tmp.dir.openDir(io, kind, .{});
+        defer share.close(io);
+        try writeRun(io, a, share, run_of);
+        // As each machine's first process reads it.
+        var files: std.EnumArray(described.File, []const u8) = .initUndefined();
+        for (std.enums.values(described.File)) |file| files.set(file, try seam.file(io, share, @tagName(file), a, .description));
+        const read = try described.parse(a, &files);
+        try std.testing.expectEqualDeep(run_of, read);
+        try std.testing.expectEqual(user, read.user);
+        if (std.mem.eql(u8, kind, "install")) {
+            try std.testing.expectEqualStrings("/sbin/apk", read.argv[0]);
+            try std.testing.expectEqualStrings("make", read.argv[read.argv.len - 1]);
+            // It needs nothing of the host's: its root is on the run's share.
+            try std.testing.expectEqual(@as(usize, 0), read.mounts.len);
+        } else {
+            try std.testing.expectEqualStrings(program, read.argv[0]);
+            try std.testing.expectEqualStrings("CI=true", read.environ[0]);
+            try std.testing.expectEqualStrings(here, read.mounts[0].host.?);
+        }
+    }
 }
 
 test "a path is left out when it is one of those named or lies under one" {

@@ -13,11 +13,8 @@
 //! /preflight/run), which the first process takes as its root once it is made, so
 //! the program reaches only the directories bound into it.
 //!
-//! The run is described by the host (vm/host.zig) in files on the `run` share, as
-//! for the riscv64 machine: `argv`, `environ`, `binds` (each machine path, then the
-//! host's resolved path), `scratch` and `given` (as `binds`, over the scratch
-//! directories they lie beneath), each a list of NUL-terminated strings,
-//! `cwd` and `user`. The program's stdin and stdout are the `io` port, its stderr
+//! The run is described by the host (vm/host.zig) in files on the `run` share, as for the
+//! riscv64 machine (described.zig). The program's stdin and stdout are the `io` port, its stderr
 //! the `err` port. The `status` port takes `started` once the ports are open, which
 //! is when the host may send input (a FreeBSD port is a terminal, which drops what
 //! arrives before it is opened and set raw), then `exited N`, `signal N` (FreeBSD's
@@ -27,6 +24,7 @@ const aegis = @import("aegis");
 const seam = @import("input.zig");
 const tree = @import("tree.zig");
 const account = @import("account");
+const described = @import("described");
 const Frames = @import("frames").Frames;
 const c = std.c;
 const Io = std.Io;
@@ -71,8 +69,6 @@ const new_root = "/preflight/root";
 /// The run's description and the host's file system, at directories of the ISO image
 /// outside the program's root: it reaches only what is bound into that root.
 const run_mount = "/preflight/run";
-/// What the host names in place of its directory where the machine's memory goes (vm/host.zig).
-const memory_mark = "memory";
 const host_mount = "/preflight/host";
 const guest_path = "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin";
 /// The package's held git, which the build puts under the image's /usr/local (vm.zig's
@@ -110,30 +106,24 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
     try noCores();
     try makeRoot(io, gpa);
     try mount("run", run_mount, "p9fs", &.{}, 0);
-    const argv = try readList(io, gpa, run_mount ++ "/argv");
-    const environ = try readList(io, gpa, run_mount ++ "/environ");
-    const mounts = try readList(io, gpa, run_mount ++ "/mounts");
-    const cwd = try readFile(io, run_mount ++ "/cwd", gpa, .text);
-    const user = try parseUser(try readFile(io, run_mount ++ "/user", gpa, .text));
-    if (argv.len == 0) return error.NoProgram;
+    var files: std.EnumArray(described.File, []const u8) = .initUndefined();
+    for (std.enums.values(described.File)) |file| files.set(file, try readFile(io, try gpa.print("{s}/{t}", .{ run_mount, file }), gpa, if (file.isList()) .description else .text));
+    const run_of = try described.parse(gpa, &files);
+    const environ, const user = .{ run_of.environ, run_of.user };
 
     // Made before the host's directories are bound, so that it is the machine's own
     // even when the host's HOME holds one of them.
     const home = try makeHome(io, gpa, environ, user);
     try writeAccount(io, gpa, environ, user, home);
     try mount("host", host_mount, "p9fs", &.{}, 0);
-    if (mounts.len % 2 != 0) return error.UnpairedMount;
     var memory: std.ArrayList([:0]const u8) = .empty;
-    var pair: usize = 0;
-    while (pair < mounts.len) : (pair += 2) if (std.mem.eql(u8, mounts[pair + 1], memory_mark)) try memory.append(gpa, mounts[pair]);
+    for (run_of.mounts) |mount_of| if (mount_of.host == null) try memory.append(gpa, mount_of.path);
     const scratch = memory.items;
     var split: Splits = .empty;
     // Ancestors first, as the host lists them (vm/host.zig's `mountsOf`): a directory in a
     // scratch goes on the machine's memory once that is there.
-    pair = 0;
-    while (pair < mounts.len) : (pair += 2) {
-        const path, const resolved = mounts[pair..][0..2].*;
-        if (isScratch(path, scratch)) try mountScratch(io, gpa, path) else try bindAround(io, gpa, .{ .path = path, .resolved = resolved }, scratch, user, &split);
+    for (run_of.mounts) |mount_of| {
+        if (mount_of.host) |resolved| try bindAround(io, gpa, .{ .path = mount_of.path, .resolved = resolved }, scratch, user, &split) else try mountScratch(io, gpa, mount_of.path);
     }
     // The host's file system stays open past the program's root, for what the program makes
     // in a split directory: it is carried to the host once the program ends.
@@ -144,7 +134,7 @@ fn run(io: Io, gpa: std.mem.Allocator) !Ending {
 
     const ports = try openPorts(io);
     try writeAll(ports.status, "started\n");
-    const ending = try launch(gpa, .{ .argv = argv, .environ = environ, .cwd = cwd, .user = user, .home = home }, ports);
+    const ending = try launch(gpa, .{ .argv = run_of.argv, .environ = environ, .cwd = run_of.cwd, .user = user, .home = home }, ports);
     try copyBack(io, host, &split);
     return ending;
 }
@@ -742,7 +732,7 @@ fn watchFor(kq: c.fd_t, changes: []const c.Kevent) !void {
     if (c.kevent(kq, changes.ptr, @intCast(changes.len), &none, 0, null) < 0) return error.Kqueue; // safe: at most two changes
 }
 
-const User = struct { uid: c.uid_t, gid: c.gid_t };
+const User = described.User;
 
 const Program = struct {
     argv: []const [:0]const u8,
@@ -751,13 +741,6 @@ const Program = struct {
     user: User,
     home: []const u8,
 };
-
-fn parseUser(text: []const u8) !User {
-    var words = std.mem.tokenizeAny(u8, text, " \n");
-    const uid = try std.fmt.parseInt(c.uid_t, words.next() orelse return error.User, 10);
-    const gid = try std.fmt.parseInt(c.gid_t, words.next() orelse return error.User, 10);
-    return .{ .uid = uid, .gid = gid };
-}
 
 /// The user's home, empty, at the host's HOME path or /home/user: a test that
 /// writes there leaves the host's own home alone.
@@ -879,19 +862,6 @@ fn powerOff() noreturn {
     _ = reboot(power_off); // safe: only a failed power-off returns
     // The first process never ends: the kernel panics when it does.
     while (true) _ = pause();
-}
-
-fn readList(io: Io, gpa: std.mem.Allocator, path: []const u8) ![]const [:0]const u8 {
-    const bytes = try readFile(io, path, gpa, .description);
-    var list: std.ArrayList([:0]const u8) = .empty;
-    var start: usize = 0;
-    for (bytes, 0..) |byte, index| {
-        if (byte != 0) continue;
-        try list.append(gpa, bytes[start..index :0]);
-        start = index + 1;
-    }
-    if (start != bytes.len) return error.UnterminatedList;
-    return list.items;
 }
 
 /// A line on the machine's console, which the host shows when the machine ends

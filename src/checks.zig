@@ -81,6 +81,7 @@ test {
     _ = @import("vm/freebsd/tree.zig");
     _ = @import("vm/account.zig");
     _ = @import("vm/frames.zig");
+    _ = @import("vm/described.zig");
     _ = @import("vm/qemu.zig");
     _ = @import("vm/iso9660.zig");
     _ = @import("vm/gzip.zig");

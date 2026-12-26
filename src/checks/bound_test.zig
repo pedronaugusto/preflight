@@ -85,13 +85,14 @@ test "a build run beside others that leaves a process holding its output ends, a
         .freebsd => "daemon ",
         else => "setsid ",
     };
-    // A stand-in for bay. The cross job's Debug check ends at once and leaves a process that
+    // A stand-in for bay, whose build asks for no package. The cross job's Debug check ends at once and leaves a process that
     // holds its output for four seconds, twice what preflight waits for it, once that process
     // has left the group; its worker then has no build left, and frees what it held. The
     // ReleaseSmall check runs on past the holder's end, so preflight is there as it writes.
     try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print(
         \\#!/bin/sh
         \\case "$*" in
+        \\*--list-steps*) ;;
         \\*-Doptimize=debug*) {s}/bin/sh -c ': > left; sleep 4; echo written late >&2' &
         \\    while [ ! -e left ]; do sleep 0.05; done ;;
         \\*) sleep 7 ;;
@@ -268,13 +269,14 @@ test "every build a command of preflight's starts is held to the jobs it is give
 }
 
 /// `preflight fetch` in a package developed with bay, whose bay is `script`, naming a quiet
-/// run as `quiet` says (`PREFLIGHT_QUIET`, `<first>,<every>` in milliseconds): its stderr.
+/// run as `quiet` says (`PREFLIGHT_QUIET`, `<first>,<every>` in milliseconds): its stderr. The
+/// script runs for the fetch alone: it holds no build to read after it, which ends the command.
 fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam.Ran {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{\n    .name = .pkg,\n    .version = \"0.1.0\",\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{\"\"},\n    .dev_dependencies = .{},\n}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print("#!/bin/sh\n{s}\n", .{script}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay", .flags = .{ .permissions = .fromMode(0o755) }, .data = try a.print("#!/bin/sh\ncase \"$*\" in *--list-steps*) ;; *) echo no build here >&2; exit 1 ;; esac\n{s}\n", .{script}) });
     const inherited = try std.testing.environ.createMap(a);
     var environ: std.process.Environ.Map = .init(a);
     if (inherited.get("PATH")) |path| try environ.put("PATH", path);
@@ -284,7 +286,7 @@ fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
     const result = try seam.build(a, io, .{ .argv = &.{ program, "fetch" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
     errdefer std.debug.print("{s}", .{result.stderr});
-    try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
+    try std.testing.expect(std.mem.find(u8, result.stderr, "no build here") != null);
     return result;
 }
 

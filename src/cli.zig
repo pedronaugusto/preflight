@@ -88,7 +88,7 @@ pub const Fetch = struct {
     zig_exe: ?[]const u8 = null,
     global_cache: ?[]const u8 = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Fetch the package's dependencies, retried: what the build asks for with the arguments in BUILD_ARGS, and for a package whose build has the step check-consumer the graph that check reads",
+        .about = "Fetch the package's dependencies, retried: what the build asks for with the arguments in BUILD_ARGS, what each build the lint configures asks for where the step STEP runs the lint, and for a package whose build has the step check-consumer the graph that check reads",
         .options = .{
             .graph = .{ .negatable = false, .help = "The graph check-consumer reads alone: every package plain zig build fetches for a consumer, at the revision each manifest pins" },
             .zig_exe = zig_exe,

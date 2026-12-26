@@ -15,6 +15,7 @@ const watchdog = @import("watchdog.zig");
 const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
 const Command = @FieldType(Cli, "command");
+const Half = @import("cli.zig").Half;
 /// Whether this program is the lint alone: one compiled with a project's own rules, which no other
 /// command reads (`programModule`, src/build.zig).
 const lint_alone = @import("preflight_program_options").lint_alone;
@@ -318,29 +319,41 @@ fn buildFacts(c: *src.Context, inputs: *checks.matrix.Inputs, directory: []const
     defer job_dir.deinit(c.io);
     var gate = gateContext(c.*, .of(job_dir.borrow().*));
     var linking: std.ArrayList([]const u8) = .empty;
+    for (try macBuilds(c.a, config)) |each| {
+        const options = each.options orelse {
+            try linking.append(c.a, each.name);
+            continue;
+        };
+        const snapshot = try facts.read(gate, c.zig, options);
+        if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, each.name);
+    }
+    inputs.facts.sdk_targets = linking.items;
+    inputs.facts.fuzzed = try checks.manifest.declares(&gate, "shakedown");
+}
+
+/// The build of a target: its name, and what configures it, null where one other system alone does.
+const TargetBuild = struct { name: []const u8, options: ?[]const []const u8 };
+
+/// The builds `buildFacts` reads: each macOS target's.
+fn macBuilds(a: std.mem.Allocator, config: src.Value) ![]const TargetBuild {
+    var builds: std.ArrayList(TargetBuild) = .empty;
     const configured = try src.items(src.get(config, "targets"));
     const runner_own: src.Value = .{ .string = checks.matrix.macos_target };
     // A compile_timeout_minutes the planner refuses is refused there, by name.
-    const apart = (checks.matrix.compileMinutes(c.a, config) catch null) != null;
+    const apart = (checks.matrix.compileMinutes(a, config) catch null) != null;
     const read_own = apart and for (configured) |target| {
         if (std.mem.eql(u8, try checks.matrix.targetName(target), checks.matrix.macos_target)) break false;
     } else true;
     for ([_][]const src.Value{ configured, if (read_own) &.{runner_own} else &.{} }) |targets| for (targets) |target| {
-        const options = try checks.matrix.crossOptions(c.a, config, target);
+        const options = try checks.matrix.crossOptions(a, config, target);
         const name = try checks.matrix.targetName(target);
         const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch return error.InvalidCrossTarget;
         if (query.os_tag != .macos) continue;
         // One that a single system builds is configured on no other, and needs what that one
         // alone holds: a Mac's own, its SDK.
-        if (checks.matrix.builtOn(target) != null) {
-            try linking.append(c.a, name);
-            continue;
-        }
-        const snapshot = try facts.read(gate, c.zig, options);
-        if (try facts.linksFramework(c.a, snapshot)) try linking.append(c.a, name);
+        try builds.append(a, .{ .name = name, .options = if (checks.matrix.builtOn(target) != null) null else options });
     };
-    inputs.facts.sdk_targets = linking.items;
-    inputs.facts.fuzzed = try checks.manifest.declares(&gate, "shakedown");
+    return builds.items;
 }
 
 /// Each option value the build in `directory` declares and no configuration of `config` gives it,
@@ -617,20 +630,22 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     // Those read, and those one other system alone builds: no system's build stands for either.
     var named_targets: std.ArrayList([]const u8) = .empty;
     for (try src.items(src.get(try c.options("ci/workflow.json"), "targets"))) |target| {
-        const name = checks.matrix.targetName(target) catch |err| {
-            c.fail("lint: a target in ci/workflow.json names no target ({t}), so its build's modules are not mapped", .{err});
-            continue;
+        const each = targetBuild(a, args.build_option, workflow.config, target) catch |err| switch (err) {
+            error.InvalidTarget => {
+                c.fail("lint: a target in ci/workflow.json names no target, so its build's modules are not mapped", .{});
+                continue;
+            },
+            else => return err,
         };
-        if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) {
-            c.progress("lint: {s} is built on {s} alone, so its build is not configured on this host, nor its modules read\n", .{ name, system.name });
+        const name = each.name;
+        const options = each.options orelse {
+            c.progress("lint: {s} is built on {s} alone, so its build is not configured on this host, nor its modules read\n", .{ name, checks.matrix.builtOn(target).?.name }); // safe: targetBuild gives no options for one built on one system
             try named_targets.append(a, name);
             continue;
         };
-        // As the target's own jobs build it, its `cpu`, its `args` and `build_args` among the
-        // options: a module only those add is the package's too.
-        const options = try replaced(a, args.build_option, try checks.matrix.crossOptions(a, workflow.config, target));
-        const built = facts.readAgain(c.*, c.zig, options, snapshot) catch |err| {
-            c.fail("lint: the build for {s} could not be configured ({t}), so its modules are not mapped", .{ name, err });
+        const built = readFetched(c.*, options, snapshot) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (!returnsEarly(c, name, err)) c.fail("lint: the build for {s} could not be configured ({t}), so its modules are not mapped", .{ name, err });
             continue;
         };
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
@@ -639,7 +654,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     }
     // A build with no target option is this machine's alone.
     if (declares(snapshot, "-Dtarget")) for (try checks.matrix.unmapped(a, workflow.config, named_targets.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
-        const options = try replaced(a, args.build_option, try checks.matrix.crossOptions(a, workflow.config, .{ .string = system.name }));
+        const options = try systemOptions(a, args.build_option, workflow.config, system);
         const built = try systemBuild(c, system, options, snapshot) orelse continue;
         try per_target.append(a, try facts.buildModules(a, built, zig_lib));
         try declaredLate(a, &late, built);
@@ -667,12 +682,28 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     try checks.lazy_import.check(c);
 }
 
+/// The build the lint reads for `target`, one of ci/workflow.json's: configured as the target's own
+/// jobs build it, its `cpu`, its `args` and `build_args` among the options, since a module only
+/// those add is the package's too.
+fn targetBuild(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value, target: src.Value) !TargetBuild {
+    const name = checks.matrix.targetName(target) catch return error.InvalidTarget;
+    if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) return .{ .name = name, .options = null };
+    return .{ .name = name, .options = try replaced(a, build_option, try checks.matrix.crossOptions(a, config, target)) };
+}
+
+/// What configures the build the lint reads for `system`, one the package runs on and names no
+/// target for.
+fn systemOptions(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value, system: checks.matrix.System) ![]const []const u8 {
+    return replaced(a, build_option, try checks.matrix.crossOptions(a, config, .{ .string = system.name }));
+}
+
 /// The build as `system`, one the package runs on, configures it, with `options`; null where it could
 /// not be configured. The lint fails then: what that build alone compiles would go unchecked, or be
 /// named as no build's.
 fn systemBuild(c: *src.Context, system: checks.matrix.System, options: []const []const u8, snapshot: facts.Snapshot) !?facts.Snapshot {
-    return facts.readAgain(c.*, c.zig, options, snapshot) catch |err| {
+    return readFetched(c.*, options, snapshot) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (returnsEarly(c, system.name, err)) return null;
         // `built_on` takes a system with a hosted runner. A kernel's suite is built on x86_64 Linux,
         // where the lint reads it too: another host may lack what that build needs.
         if (checks.matrix.runnerSystem(system.runner) != null) {
@@ -682,6 +713,28 @@ fn systemBuild(c: *src.Context, system: checks.matrix.System, options: []const [
         } else c.progress("lint: the build for {s} could not be configured on this host ({t}), so its modules are not read\n", .{ system.name, err });
         return null;
     };
+}
+
+/// The build configured with `options` beside `base` (`facts.readAgain`), what it asks for fetched
+/// first where it was not there: on a developer's machine nothing fetched for the lint before it,
+/// as a hosted job does (`fetchLint`), and a network that refused a package once is asked again.
+fn readFetched(c: src.Context, options: []const []const u8, base: facts.Snapshot) !facts.Snapshot {
+    return facts.readAgain(c, c.zig, options, base) catch |err| switch (err) {
+        error.OptionsUndeclared, error.NetworkRefused => switch (try checks.command.fetchFor(c, try facts.optionsRead(c.a, options, &base))) {
+            .fetched => facts.readAgain(c, c.zig, options, base),
+            .undeclared => error.OptionsUndeclared,
+            .unreached, .unconfigured => err,
+        },
+        else => err,
+    };
+}
+
+/// Fails the lint where the build for `name` returned before `addCi`, every package it asks for
+/// there: whether `err` says so. No host would configure it, so its `built_on` is no way out.
+fn returnsEarly(c: *src.Context, name: []const u8, err: anyerror) bool {
+    if (err != error.OptionsUndeclared) return false;
+    c.fail("lint: the build for {s} declares none of preflight's options, so its modules are not read: `build` returns before it calls addCi there; `defer` the call above that return, or return only after it", .{name});
+    return true;
 }
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
@@ -705,9 +758,7 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     const prefix = try c.directory().realPathFileAlloc(c.io, scratch, c.a);
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(c.a, compiled_roots.step);
-    // The API roots share compiles where their files are apart: one analysis of what they
-    // share, where a compile each paid it again (relic's cold lint, 36 API roots).
-    try argv.appendSlice(c.a, try merged(c.a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" }));
+    try argv.appendSlice(c.a, try rootsOptions(c.a, build_option));
     try argv.appendSlice(c.a, &.{ "--prefix", prefix });
     try checks.command.execute(c.*, compiled_roots.step, try c.buildOf(argv.items));
     try leftOut(c, prefix);
@@ -723,6 +774,13 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     while (try entries.next(c.io)) |entry| if (entry.kind == .file) try paths.append(c.a, try std.Io.Dir.path.join(c.a, &.{ installed, entry.name }));
     std.mem.sort([]const u8, paths.items, {}, lessThan);
     return paths.items;
+}
+
+/// What configures the build of the compiled roots. The API roots share compiles where their files
+/// are apart: one analysis of what they share, where a compile each paid it again (relic's cold
+/// lint, 36 API roots).
+fn rootsOptions(a: std.mem.Allocator, build_option: []const []const u8) ![]const []const u8 {
+    return merged(a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" });
 }
 
 /// Says what no root read, a line for each reason: which tests and tools the roots left out on this
@@ -767,7 +825,37 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
     // one it takes once that a job passes again.
     var dead: std.array_hash_map.String(void) = .empty;
     var again: std.array_hash_map.String(void) = .empty;
-    for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(c.a, workflow, tier)) |job| for (try checks.matrix.packageSteps(c.a, job)) |each| {
+    for (try hostedSteps(c.a, base, workflow)) |each| {
+        for (each.passed) |passed| switch (passed.build) {
+            .again => |given| if (!(try again.getOrPut(c.a, optionName(passed.token))).found_existing)
+                c.fail("lint: the {t} tier's job `{s}` passes {s} and {s}, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json", .{ each.job.tier, each.job.name, given, passed.token }),
+            .undeclared => if (try deadOrigin(c.a, workflow.config, passed.token)) |origin| {
+                if ((try dead.getOrPut(c.a, optionName(passed.token))).found_existing) continue;
+                c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ each.job.tier, each.job.name, passed.token, origin });
+            },
+        };
+        if (each.options) |options| try refusing.step(each.job, options, each.step);
+    }
+}
+
+/// A step of the package's build that a hosted job runs, as this machine configures it.
+const HostedStep = struct {
+    job: Refusing.Job,
+    step: []const u8,
+    /// Null where one system alone configures it (`built_on`), which is not this machine's.
+    options: ?[]const []const u8,
+    /// What the job passes that the build would refuse.
+    passed: []const Refused,
+
+    /// The build does not declare `token`, or takes it once and the job gave it before.
+    const Refused = struct { token: []const u8, build: union(enum) { undeclared, again: []const u8 } };
+};
+
+/// Each step of the package's build, its own or one run within it (`then`), that each tier's jobs
+/// run, configured with its options, those the build of `base` declares.
+fn hostedSteps(a: std.mem.Allocator, base: facts.Snapshot, workflow: checks.matrix.Inputs) ![]const HostedStep {
+    var steps: std.ArrayList(HostedStep) = .empty;
+    for (std.enums.values(checks.matrix.Tier)) |tier| for (try checks.matrix.plan(a, workflow, tier)) |job| for (try checks.matrix.packageSteps(a, job)) |each| {
         // `preflight-` steps are preflight's commands, no step of the build.
         if (std.mem.startsWith(u8, each.step, "preflight-")) continue;
         // The step's options alone, as its runner configures the build. One ci/workflow.json hands
@@ -776,27 +864,31 @@ fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const [
         // package's to drop: a build without them runs its jobs elsewhere (preflight's, in its
         // sample).
         var declared: std.ArrayList([]const u8) = .empty;
+        var passed: std.ArrayList(HostedStep.Refused) = .empty;
         var tokens = std.mem.tokenizeAny(u8, each.args, " \t\r\n");
         while (tokens.next()) |token| {
             // The build's jobs (`-j<N>`) are its runner's, no option of the package's.
             if (!std.mem.startsWith(u8, token, "-D")) continue;
-            if (declares(base, token)) {
-                if (!takesList(base, token)) for (declared.items) |given| {
-                    if (!std.mem.eql(u8, optionName(given), optionName(token)) or (try again.getOrPut(c.a, optionName(token))).found_existing) continue;
-                    c.fail("lint: the {t} tier's job `{s}` passes {s} and {s}, an option the build takes once, so its configure refuses them; give it in one place of ci/workflow.json", .{ tier, job.name, given, token });
-                };
-                try declared.append(c.a, token);
-            } else if (try deadOrigin(c.a, workflow.config, token)) |origin| {
-                if ((try dead.getOrPut(c.a, optionName(token))).found_existing) continue;
-                c.fail("lint: the {t} tier's job `{s}` passes {s}, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's {s}", .{ tier, job.name, token, origin });
+            if (!declares(base, token)) {
+                try passed.append(a, .{ .token = token, .build = .undeclared });
+                continue;
             }
+            if (!takesList(base, token)) for (declared.items) |given| {
+                if (std.mem.eql(u8, optionName(given), optionName(token))) try passed.append(a, .{ .token = token, .build = .{ .again = given } });
+            };
+            try declared.append(a, token);
         }
         // One system alone configures it (`built_on`): elsewhere its options are all that is read.
-        if (try checks.matrix.soleTarget(c.a, workflow.config, each.args)) |target| if (!runsHere(checks.matrix.builtOn(target).?.runner)) continue; // safe: soleTarget gives one built on one system
-        // A job's CPU is its runner's, which this machine may be another architecture than.
-        const options = try checks.matrix.optionsOn(c.a, declared.items, job.os, builtin.target.cpu.arch);
-        try refusing.step(.{ .tier = tier, .name = job.name, .here = runsHere(job.os) }, try merged(c.a, &.{}, options), each.step);
+        const elsewhere = if (try checks.matrix.soleTarget(a, workflow.config, each.args)) |target| !runsHere(checks.matrix.builtOn(target).?.runner) else false; // safe: soleTarget gives one built on one system
+        try steps.append(a, .{
+            .job = .{ .tier = tier, .name = job.name, .here = runsHere(job.os) },
+            .step = each.step,
+            // A job's CPU is its runner's, which this machine may be another architecture than.
+            .options = if (elsewhere) null else try merged(a, &.{}, try checks.matrix.optionsOn(a, declared.items, job.os, builtin.target.cpu.arch)),
+            .passed = passed.items,
+        });
     };
+    return steps.items;
 }
 
 /// Where ci/workflow.json hands the jobs `token`: `build_args`, a tier's `suite_args`, a target's
@@ -898,7 +990,7 @@ const Refusing = struct {
         const key = try std.mem.join(c.a, " ", options);
         if ((try refusing.checked.getOrPut(c.a, try c.a.print("{s}\x00{s}", .{ key, name }))).found_existing) return;
         const held = try refusing.snapshots.getOrPut(c.a, key);
-        if (!held.found_existing) held.value_ptr.* = try facts.readAgain(c.*, c.zig, options, refusing.base);
+        if (!held.found_existing) held.value_ptr.* = try readFetched(c.*, options, refusing.base);
         const snapshot = held.value_ptr.*;
         if (!facts.hasStep(snapshot, name)) {
             c.fail("lint: the {t} tier's job `{s}` runs the step `{s}`, which the build ({s}) has none of", .{ job.tier, job.name, name, key });
@@ -1129,10 +1221,11 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
 }
 
 /// A hosted job's fetch: the package store kept to the dependency tree when the setup restored
-/// it from an earlier key (PREFLIGHT_PACKAGES_RESTORED names it), the fetch retried, and its
-/// seconds and what Zig's own cache held before and after it in the job's summary, with the
-/// machine Zig builds for. Then, for a package whose build has the consumer check, the
-/// graph plain `zig build` fetches for it, which the check reads and does not fetch; `--graph`,
+/// it from an earlier key (PREFLIGHT_PACKAGES_RESTORED names it), the fetch for the job's step
+/// (`STEP`) with its arguments and for every build it configures (`fetchJob`), each try bounded and
+/// made again, and its seconds and what Zig's own cache held before and after it in the job's
+/// summary, with the machine Zig builds for. For a package whose build has the consumer check, the
+/// graph plain `zig build` fetches for it too, which the check reads and does not fetch; `--graph`,
 /// the build's own step, fetches that alone. Every job of such a package fetches it: the jobs of
 /// a system share one entry of the package store, saved by whichever ends first.
 fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "fetch")) !void {
@@ -1157,15 +1250,126 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
     };
     const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
     const timer: checks.phases.Timer = .begin(c, "fetch");
-    const passes = try checks.command.fetches(c, env.get("BUILD_ARGS") orelse "");
-    for (passes) |argv| try checks.command.retry(c, "fetch", argv);
-    const graph = if (try checks.graph.read(c, passes[passes.len - 1])) try fetchGraph(c, env) else 0;
+    const graph = try fetchJob(c, env, environment(env, "STEP") orelse "", env.get("BUILD_ARGS") orelse "");
     if (graph != 0) try summarize(c, summary, try c.a.print("- packages: {d} fetched that plain zig builds and bay selects another revision of, for {s}\n", .{ graph, checks.graph.step }));
     const cache = global orelse return;
     const seconds: u64 = @intFromFloat(timer.seconds(c));
     const self = try checks.maker.machine(c.a, c.io);
     try summarize(c, summary, try c.a.print("- phase `fetch`: {d} s; Zig's own cache held {d} entries before it and {d} after, on {s}\n", .{ seconds, before, try checks.caches.entries(c, cache), self.name }));
 }
+
+/// Fetches what a hosted job's builds ask for, `step` with `build_args`: the build the job runs, and
+/// each other the step configures once it runs, so that none meets the network in the middle of the
+/// job's checks. ztreesitter's `sanitized runtime`, whose tests hold the lint, failed with every
+/// test green at a name server that gave no answer once: the lint configures each hosted job's
+/// build, one of them for 280 grammars, and the fetch had asked for the job's own alone. How many
+/// packages of the consumer check's graph (`checks.graph`) it fetched.
+fn fetchJob(c: src.Context, env: *std.process.Environ.Map, step: []const u8, build_args: []const u8) !usize {
+    for (try checks.command.fetches(c, build_args)) |argv| try checks.command.retry(c, "fetch", argv);
+    var options: std.ArrayList([]const u8) = .empty;
+    var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
+    while (tokens.next()) |token| if (std.mem.startsWith(u8, token, "-D")) try options.append(c.a, token);
+    const built = try facts.readBuilt(c, options.items);
+    for (try facts.commandRuns(c.a, built, step, "lint")) |words| fetchLint(c, try LintRun.of(c.a, words)) catch |err| switch (err) {
+        error.CommandFailed, error.OutOfMemory, error.Canceled => return err,
+        // What the configuration got wrong is the lint's to say, by name, and to fail on.
+        else => c.report("preflight: fetch: not every build of the lint was fetched for ({t}); the lint says what is wrong\n", .{err}),
+    };
+    return if (facts.hasStep(built, checks.graph.step)) try fetchGraph(c, env) else 0;
+}
+
+/// What a run of the lint in a configured build says it configures: its half and its options.
+const LintRun = struct {
+    half: Half,
+    build_option: []const []const u8,
+
+    fn of(a: std.mem.Allocator, words: []const ?[]const u8) !LintRun {
+        var half: Half = .both;
+        var options: std.ArrayList([]const u8) = .empty;
+        for (words[0 .. words.len - 1], words[1..]) |flag, value| {
+            const name = flag orelse continue;
+            const given = value orelse continue;
+            if (std.mem.eql(u8, name, "--half")) half = std.meta.stringToEnum(Half, given) orelse return error.UnknownHalf;
+            if (std.mem.eql(u8, name, "--build-option")) try options.append(a, given);
+        }
+        return .{ .half = half, .build_option = options.items };
+    }
+};
+
+/// Fetches what every build the lint configures asks for (`lintCommand`), each once and checking
+/// none: what a build refuses is the lint's to say. The lint then configures each again, from what
+/// Zig kept of it.
+fn fetchLint(c: src.Context, run: LintRun) !void {
+    var fetching: Fetching = .{ .c = c };
+    if (!try fetching.build(run.build_option)) return;
+    fetching.base = try facts.read(c, c.zig, run.build_option);
+    var context = c;
+    var workflow = try checks.workflow.inputs(c, "ci/workflow.json", .whole);
+    if (workflow.config != .object) return;
+    for (try macBuilds(c.a, workflow.config)) |each| if (each.options) |options| {
+        _ = try fetching.build(options);
+    };
+    try buildFacts(&context, &workflow, ".");
+    if (run.half != .types) {
+        _ = try fetching.build(try optionsBase(c.a, workflow.config));
+        for (try hostedSteps(c.a, fetching.base.?, workflow)) |each| if (each.options) |options| try fetching.step(options, each.step);
+    }
+    var named: std.ArrayList([]const u8) = .empty;
+    for (try src.items(src.get(workflow.config, "targets"))) |target| {
+        const each = targetBuild(c.a, run.build_option, workflow.config, target) catch |err| switch (err) {
+            error.InvalidTarget => continue,
+            else => return err,
+        };
+        if (each.options) |options| if (!try fetching.read(options)) continue;
+        try named.append(c.a, each.name);
+    }
+    if (declares(fetching.base.?, "-Dtarget")) for (try checks.matrix.unmapped(c.a, workflow.config, named.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
+        _ = try fetching.read(try systemOptions(c.a, run.build_option, workflow.config, system));
+    };
+    if (run.half != .source) _ = try fetching.build(try rootsOptions(c.a, run.build_option));
+}
+
+/// The builds fetched for, each set of options once.
+const Fetching = struct {
+    c: src.Context,
+    /// The build as the lint configures it first, once it is read.
+    base: ?facts.Snapshot = null,
+    /// Whether each set of options, joined, configures the build.
+    builds: std.array_hash_map.String(bool) = .empty,
+    /// The steps walked, by their options and name.
+    steps: std.array_hash_map.String(void) = .empty,
+
+    /// Fetches what the build asks for configured with `options`; whether it is one the build takes.
+    /// A network that never gave a package ends the fetch.
+    fn build(fetching: *Fetching, options: []const []const u8) !bool {
+        const c = fetching.c;
+        const held = try fetching.builds.getOrPut(c.a, try std.mem.join(c.a, " ", options));
+        if (!held.found_existing) held.value_ptr.* = switch (try checks.command.fetchFor(c, options)) {
+            .fetched => true,
+            .unreached => return error.CommandFailed,
+            .unconfigured, .undeclared => refused: {
+                c.report("preflight: fetch: the build could not be configured with {s}; the check that configures it says where that matters\n", .{try std.mem.join(c.a, " ", options)});
+                break :refused false;
+            },
+        };
+        return held.value_ptr.*;
+    }
+
+    /// `build` for a build the lint reads beside its first (`facts.readAgain`).
+    fn read(fetching: *Fetching, options: []const []const u8) !bool {
+        return fetching.build(try facts.optionsRead(fetching.c.a, options, if (fetching.base) |*base| base else null));
+    }
+
+    /// `read` for the build of a hosted job's step, and for each build a run of the step makes again
+    /// (`Refusing.step`).
+    fn step(fetching: *Fetching, options: []const []const u8, name: []const u8) !void {
+        const c = fetching.c;
+        if ((try fetching.steps.getOrPut(c.a, try c.a.print("{s}\x00{s}", .{ try std.mem.join(c.a, " ", options), name }))).found_existing) return;
+        if (!try fetching.read(options)) return;
+        const snapshot = try facts.readAgain(c, c.zig, options, fetching.base.?);
+        for ((try facts.refusals(c.a, snapshot, name)).nested) |nested| try fetching.step(try merged(c.a, options, nested.options), nested.step);
+    }
+};
 
 /// Fetches the graph the consumer check reads (`checks.graph`) into the environment's global
 /// cache, else the one `zig env` names; how many packages it fetched.
@@ -1567,9 +1771,7 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     const label = each.name orelse if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else each.step;
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) label else try c.a.print("{s} in {s}", .{ label, each.directory }));
     defer timer.end(c, log);
-    const passes = try checks.command.fetches(at, each.args);
-    for (passes) |argv| try checks.command.retry(at, "fetch", argv);
-    if (try checks.graph.read(at, passes[passes.len - 1])) _ = try fetchGraph(at, env);
+    _ = try fetchJob(at, env, each.step, each.args);
     // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
     if (each.setup) {
         const general = src.get(try at.options("ci/workflow.json"), "setup_step");
@@ -1591,12 +1793,18 @@ fn linkTargets(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     for (covered) |each| {
         const timer = checks.phases.Timer.begin(c, try c.a.print("link {s}", .{each.label}));
         defer timer.end(c, log);
-        buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", try checks.matrix.crossOptions(c.a, config, each.target))) catch |err| {
+        linkTarget(c, env, log, try checks.matrix.crossOptions(c.a, config, each.target)) catch |err| {
             c.report("preflight: link {s} failed ({t})\n", .{ each.label, err });
             failed += 1;
         };
     }
     if (failed != 0) return error.LinkFailed;
+}
+
+/// `ci-link` configured with `options`, what that build asks for fetched first.
+fn linkTarget(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, options: []const []const u8) !void {
+    if (try checks.command.fetchFor(c, options) == .unreached) return error.PackagesNotFetched;
+    try buildStep(c, env, log, "ci-link", try std.mem.join(c.a, " ", options));
 }
 
 /// Runs `child` under preflight's bound (`bounded.zig`), whose bound here is the hosted job's
@@ -1813,7 +2021,7 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
         try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
         if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
-        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = try c.buildWith(shares.jobs, argv.items) });
+        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = try c.buildWith(shares.jobs, argv.items), .options = argv.items[1..] }); // safe: the step comes first (`matrix.crossArgs`)
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});
@@ -1952,7 +2160,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
         const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
         const argv = try c.buildWith(shares.jobs, try std.mem.concat(c.a, []const u8, &.{ &.{"ci-check"}, given }));
-        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv });
+        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv, .options = given });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});

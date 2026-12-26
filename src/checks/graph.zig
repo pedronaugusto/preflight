@@ -8,37 +8,9 @@ const seam = @import("input.zig");
 const command = @import("command.zig");
 const plain = @import("../plain.zig");
 
-/// The step that reads the graph, which `addConsumerCheck` adds to a package's build.
+/// The step that reads the graph, which `addConsumerCheck` adds to a package's build: the graph is
+/// fetched where the job's build has it.
 pub const step = "check-consumer";
-
-/// Whether the build `listing` lists the steps of (`zig build --list-steps` and its options, the
-/// last of `command.fetches`, whose fetch configured it) has `step`.
-pub fn read(c: src.Context, listing: []const []const u8) !bool {
-    const ran = try seam.runReport(c.a, c.io, .{ .argv = listing, .cwd = c.childCwd(), .environ_map = c.environ_map }, .text);
-    if (!command.succeeded(ran)) {
-        c.report("preflight: the build's steps could not be listed (`{s}`):\n{s}", .{ try std.mem.join(c.a, " ", listing), ran.stderr });
-        return error.CommandFailed;
-    }
-    return lists(ran.stdout);
-}
-
-/// Whether `listed`, a line per step (its name, then what it does), names `step`.
-fn lists(listed: []const u8) bool {
-    var lines = std.mem.tokenizeAny(u8, listed, "\r\n");
-    while (lines.next()) |line| {
-        var words = std.mem.tokenizeScalar(u8, line, ' ');
-        if (std.mem.eql(u8, words.next() orelse continue, step)) return true;
-    }
-    return false;
-}
-
-test "a package's graph is fetched where its build has the consumer check" {
-    for ([_]struct { []const u8, bool }{
-        .{ "  install (default)            Copy build artifacts to prefix path\n  check-consumer               Build a project that depends on mail\n", true },
-        .{ "  check-consumer-cold          As check-consumer\n  fetch-consumer               Fetch what check-consumer reads\n", false },
-        .{ "", false },
-    }) |case| try std.testing.expectEqual(case[1], lists(case[0]));
-}
 
 /// Fetches each pin of the graph of the package in the context's directory that `global`, Zig's
 /// global cache, lacks, a lazy one excepted, until it holds the graph whole; returns how many.

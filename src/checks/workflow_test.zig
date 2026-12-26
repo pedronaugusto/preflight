@@ -891,6 +891,8 @@ test "the setup restores the package, product, compile and tool caches, and the 
     // fallback restored them under.
     try contains(setup, "        key: zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-${{ hashFiles('**/build.zig.zon') }}\n        restore-keys: |\n          zig-packages-${{ inputs.machine != '' && format('{0}-', inputs.machine) || '' }}${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n          zig-packages-${{ runner.os }}-${{ inputs.zig-version == 'master' && 'master' || 'release' }}-\n");
     try contains(setup, "        PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}\n");
+    // The fetch knows the job's step, which may hold the lint and so every build the lint configures.
+    try contains(setup, "        STEP: ${{ inputs.step }}\n        BUILD_ARGS: ${{ inputs.build-args }}\n");
     // What Zig builds for itself and the package's compile are each kind of job's own, weekly,
     // each machine's, falling back to another machine of the runner's kind: a suite builds for
     // the kind's CPU.
@@ -1082,6 +1084,9 @@ test "the compile cache is keyed on the planner's compile key, which every gate 
     // The one setup the planner does not plan passes no compile key, and its build key is its own.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, zig, "          compile-key: "));
     try contains(try job(zig, "master"), "          build-key: master-linux-debug\n");
+    // And the step it runs, whose builds the fetch asks for (`preflight fetch`).
+    try contains(zig, "          build-args: ${{ matrix.args }}\n          step: ${{ matrix.step }}\n");
+    try contains(try job(zig, "master"), "          step: ci\n");
 }
 
 test "the shared workflow and its actions hand every decision to preflight or a `zig run` program: no shell text tool, hash, archiver or chmod in them" {

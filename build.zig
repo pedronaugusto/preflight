@@ -121,6 +121,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the sample's clean code passes the gate, beside a style rule reported at its site and a shipped ban's site a suppression names" },
     .{ .part = 2, .name = "a project's compiled glint rules run in its lint beside glint's, at the level its configuration names" },
     .{ .part = 6, .name = "a key ci/preflight.json does not hold fails the lint by name, with where it belongs or the nearest key" },
+    .{ .part = 4, .name = "a job whose step holds the lint fetches first what each build the lint configures asks for: the lint then runs with no network", .beside = true },
+    .{ .part = 4, .name = "the lint alone fetches what another system's build or another job's asks for, and names a build that returns before addCi with every package there", .beside = true },
     .{ .part = 5, .name = "a check that runs a step the lint sits under, or that the build has no step for, is refused by name before any runs" },
     .{ .part = 5, .name = "the steps `checks` names and the consumer check are one build after the lint" },
     .{ .part = 1, .name = "the lint fails on each program and test a build declares after addCi, by name, and on none declared before it", .beside = true },
@@ -366,7 +368,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The programs every hosted job carries its toolchain with (`zig run`), and the one the
     // toolchain job takes preflight's published toolchain with: Debug, as there.
     const carry = b.addExecutable(.{ .name = "preflight-carry", .root_module = b.createModule(.{ .root_source_file = package.path("src/carry.zig"), .target = target, .optimize = .debug }) });
-    unit_options.addOptionPath("carry", carry.getEmittedBin());
+    for (read) |options| options.addOptionPath("carry", carry.getEmittedBin());
     const published_fetch = b.addExecutable(.{ .name = "preflight-published-fetch", .root_module = b.createModule(.{ .root_source_file = package.path("src/published_fetch.zig"), .target = target, .optimize = .debug }) });
     unit_options.addOptionPath("published_fetch", published_fetch.getEmittedBin());
     // The consumer check's program, which a test runs as its build does: Debug, as there.

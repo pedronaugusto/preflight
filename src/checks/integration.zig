@@ -14,6 +14,7 @@ const seam = @import("input.zig");
 const times = @import("times.zig");
 const strand = @import("strand");
 const linked_cache = @import("../testing/linked_cache.zig");
+const PackageServer = @import("../testing/package_server.zig").PackageServer;
 const offline = @import("../testing/offline.zig");
 const fixture_shape = @import("../testing/fixture_shape.zig");
 const paths = @import("paths.zig");
@@ -1622,6 +1623,142 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     try std.testing.expect(command.succeeded(linted));
     try std.testing.expect(std.mem.find(u8, linted.stderr, "preflight: phase the hosted jobs' configured builds") != null);
 }
+
+test "a job whose step holds the lint fetches first what each build the lint configures asks for: the lint then runs with no network" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var asking = try Asking.init(a, 1) orelse return error.SkipZigTest;
+    defer asking.deinit();
+    // The source checks' job, as the hosted setup fetches for it.
+    try asking.env.put("STEP", "lint");
+    try asking.env.put("BUILD_ARGS", "-Dci-lint=false");
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
+    const fetched = try seam.build(a, io, .{ .argv = &.{ program, "fetch", "--zig-exe", zig_exe }, .cwd = .{ .dir = asking.tmp.dir }, .environ_map = &asking.env });
+    errdefer std.debug.print("the fetch:\n{s}\n{s}\n", .{ fetched.stdout, fetched.stderr });
+    const asked = asking.asked();
+    asking.close();
+    try offline.refuse(&asking.env);
+    const linted = try asking.lint();
+    errdefer std.debug.print("the lint:\n{s}\n", .{linted.stderr});
+    try std.testing.expect(std.mem.find(u8, linted.stderr, "fetching lazy dependency") == null);
+    try std.testing.expect(command.succeeded(linted));
+    try std.testing.expect(command.succeeded(fetched));
+    try std.testing.expect(std.mem.find(u8, fetched.stderr, "the network refused it; try 2 in ") != null);
+    try std.testing.expectEqual(@as(struct { usize, usize }, .{ 2, 1 }), asked);
+}
+
+test "the lint alone fetches what another system's build or another job's asks for, and names a build that returns before addCi with every package there" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var asking = try Asking.init(a, 1) orelse return error.SkipZigTest;
+    defer asking.deinit();
+    const linted = try asking.lint();
+    errdefer std.debug.print("{s}\n", .{linted.stderr});
+    try std.testing.expect(command.succeeded(linted));
+    try std.testing.expectEqual(@as(struct { usize, usize }, .{ 2, 1 }), asking.asked());
+    // With no package missing, that build still returns there.
+    try edit(a, asking.tmp.dir, "build.zig", "catch return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.", "catch return;\n        if (b.graph.host.result.os.tag != .windows) return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.");
+    const early = try asking.lint();
+    errdefer std.debug.print("returning early:\n{s}\n", .{early.stderr});
+    if (builtin.target.os.tag == .windows) return;
+    try std.testing.expect(!command.succeeded(early));
+    try std.testing.expect(std.mem.find(u8, early.stderr, "lint: the build for x86_64-windows declares none of preflight's options") != null);
+    try std.testing.expect(std.mem.find(u8, early.stderr, "built_on") == null);
+}
+
+/// A fixture with two lazy packages its own build never asks for, served on this machine to a
+/// package store of the test's own: `optional`, which another job's option asks for, and `foreign`,
+/// which the build for Windows does, returning before `addCi` until it is there, so that build
+/// declares none of preflight's options yet.
+const Asking = struct {
+    a: std.mem.Allocator,
+    tmp: std.testing.TmpDir,
+    /// The packages as made, and Zig's global cache with what the run compiled.
+    made: std.testing.TmpDir,
+    bare: std.testing.TmpDir,
+    cache: linked_cache.LinkedCache,
+    server: *PackageServer,
+    serving: bool = true,
+    env: std.process.Environ.Map,
+
+    /// Null where the system refused the links the store is made of. `optional` is refused its
+    /// first `refusals` times.
+    fn init(a: std.mem.Allocator, refusals: usize) !?Asking {
+        const io = std.testing.io;
+        const global = @import("test_options").zig_global_cache;
+        var bare = std.testing.tmpDir(.{});
+        errdefer bare.cleanup();
+        var cache = try linked_cache.LinkedCache.init(a, io, bare.dir, "cache", global);
+        if (!cache.linked) {
+            cache.deinit(io);
+            bare.cleanup();
+            return null;
+        }
+        errdefer cache.deinit(io);
+        try cache.linkPackages(a, io, global, &.{});
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        try fixture(a, tmp.dir);
+        try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
+        var made = std.testing.tmpDir(.{});
+        errdefer made.cleanup();
+        const word = try made.dir.realPathFileAlloc(io, ".", a);
+        const tools: PackageServer.Tools = .{ .zig = zig_exe, .carry = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").carry, a), .global_cache = global };
+        const server = try a.create(PackageServer);
+        server.* = try .init(a, io);
+        errdefer server.stop();
+        const optional = try server.add(made.dir, tools, "optional", word, refusals);
+        const foreign = try server.add(made.dir, tools, "foreign", word, 0);
+        try edit(a, tmp.dir, "build.zig.zon", ".dependencies = .{", try a.print(".dependencies = .{{ {s}, {s},", .{ optional, foreign }));
+        try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+            \\    if (b.option(bool, "word", "Install the optional package's word") orelse false) {
+            \\        const optional = b.dependencyLazy("optional", .{}) catch return;
+            \\        b.getInstallStep().dependOn(&b.addInstallFile(optional.path("word.txt"), "word.txt").step);
+            \\    }
+            \\    if (target.result.os.tag == .windows) {
+            \\        const foreign = b.dependencyLazy("foreign", .{}) catch return;
+            \\        b.getInstallStep().dependOn(&b.addInstallFile(foreign.path("word.txt"), "foreign.txt").step);
+            \\    }
+            \\    preflight.addCi(b, b, .{
+        );
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\", \"x86_64-windows\"], \"jobs\": [{\"name\": \"worded\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"], \"args\": [\"-Dword=true\"]}]}\n" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"word=true\": null, \"word=false\": null}}}" });
+        const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(command.succeeded(formatted));
+        var env = try std.testing.environ.createMap(a);
+        for (offline.proxies ++ .{ "PREFLIGHT_JOB_TIMEOUT", "PREFLIGHT_PACKAGES_RESTORED", "GITHUB_STEP_SUMMARY" }) |name| _ = env.swapRemove(name);
+        try env.put("ZIG_GLOBAL_CACHE_DIR", cache.path);
+        try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
+        try server.start();
+        return .{ .a = a, .tmp = tmp, .made = made, .bare = bare, .cache = cache, .server = server, .env = env };
+    }
+
+    /// The lint's source half over the fixture.
+    fn lint(asking: *Asking) !seam.Ran {
+        return seam.build(asking.a, std.testing.io, .{ .argv = try fixtureBuild(asking.a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = asking.tmp.dir }, .environ_map = &asking.env });
+    }
+
+    /// How often `optional` and `foreign` were asked for.
+    fn asked(asking: *const Asking) struct { usize, usize } {
+        return .{ asking.server.asked("optional"), asking.server.asked("foreign") };
+    }
+
+    fn close(asking: *Asking) void {
+        if (asking.serving) asking.server.stop();
+        asking.serving = false;
+    }
+
+    fn deinit(asking: *Asking) void {
+        asking.close();
+        asking.cache.deinit(std.testing.io);
+        asking.made.cleanup();
+        asking.tmp.cleanup();
+        asking.bare.cleanup();
+    }
+};
 
 /// The one Zig cache the fixtures' builds of this binary share (build.zig's `fixtures_cache` or
 /// `beside_cache`): each fixture is a fresh directory, and a

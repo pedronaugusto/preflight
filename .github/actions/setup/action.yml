@@ -10,6 +10,9 @@ inputs:
   saves:
     description: "'false' where the job saves no cache after its tests, nor uploads anything: its tests keep a minute before its limit for its steps' ends, not three (`PREFLIGHT_SAVES`)"
     default: 'true'
+  step:
+    description: The step of the build the job runs, whose own builds the fetch asks for too, the lint's where the step holds it
+    default: ''
   build-key:
     description: The kind of job, which scopes the caches; no commas
     default: extras
@@ -262,6 +265,7 @@ runs:
     - name: Fetch what the job's build asks for, with retries
       if: inputs.replay != 'true'
       env:
+        STEP: ${{ inputs.step }}
         BUILD_ARGS: ${{ inputs.build-args }}
         PREBUILT: ${{ inputs.toolchain }}
         PREFLIGHT_PACKAGES_RESTORED: ${{ steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-matched-key || '' }}

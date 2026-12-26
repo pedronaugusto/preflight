@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const src = @import("checks/source.zig");
 const seam = @import("checks/input.zig");
+const command = @import("checks/command.zig");
 const conduit = @import("conduit");
 const strand = @import("strand");
 const zig_version = @import("zig_version.zig");
@@ -65,20 +66,12 @@ fn readWith(c: src.Context, zig: []const u8, options: []const []const u8, base: 
     try argv.append(c.a, "--listen=-");
     for (options) |option| {
         if (!std.mem.startsWith(u8, option, "-D") or std.mem.findScalar(u8, option, 0) != null) return error.InvalidConfigurationOption;
-        try argv.append(c.a, option);
     }
-    // The graph as the build wrote it: each run of preflight's steps without the bound program
-    // `addCi` puts before it in every other configuration (`runs.zig`), unless the reader asks
-    // for one or the other by name. Only a build that declares the option takes it: one
-    // without `addCi` refuses an option it does not declare, and has no bound to leave out.
-    const chosen = for (options) |option| {
-        if (std.mem.startsWith(u8, option, "-Dci-bound=")) break true;
-    } else false;
-    const known = if (base) |from| declares(&from.config, "ci-bound") else false;
-    if (known and !chosen) try argv.append(c.a, "-Dci-bound=false");
+    try argv.appendSlice(c.a, try optionsRead(c.a, options, base));
     var snapshot = try capture(c, try by.buildOf(argv.items));
-    if (!known and !chosen and declares(&snapshot.config, "ci-bound")) {
-        try argv.append(c.a, "-Dci-bound=false");
+    const known = if (base) |from| declares(&from.config, "ci-bound") else false;
+    if (!known and !choosesBound(options) and declares(&snapshot.config, "ci-bound")) {
+        try argv.append(c.a, unbound);
         snapshot = try capture(c, try by.buildOf(argv.items));
     }
     snapshot.options = try c.a.dupe([]const u8, options);
@@ -87,6 +80,32 @@ fn readWith(c: src.Context, zig: []const u8, options: []const []const u8, base: 
         snapshot.package = snapshot.instances[0];
     }
     return snapshot;
+}
+
+/// The option that has the build write its graph without the bound program `addCi` puts before
+/// each run of preflight's steps in every other configuration (`runs.zig`).
+const unbound = "-Dci-bound=false";
+
+/// The options a build read with `options` is configured with: the graph as the build wrote it,
+/// with no bound program in it, unless the reader asks for one or the other by name. Only a build
+/// that declares the option takes it, as `base`, read before, says: one without `addCi` refuses an
+/// option it does not declare, and has no bound to leave out.
+pub fn optionsRead(a: std.mem.Allocator, options: []const []const u8, base: ?*const Snapshot) ![]const []const u8 {
+    const from = base orelse return options;
+    if (choosesBound(options) or !declares(&from.config, "ci-bound")) return options;
+    return std.mem.concat(a, []const u8, &.{ options, &.{unbound} });
+}
+
+fn choosesBound(options: []const []const u8) bool {
+    return for (options) |option| {
+        if (std.mem.startsWith(u8, option, "-Dci-bound=")) break true;
+    } else false;
+}
+
+/// The build configured once with `options` as its runner configures it, the bound programs in it:
+/// what its steps are and what they run, no instance of the checked package named.
+pub fn readBuilt(c: src.Context, options: []const []const u8) !Snapshot {
+    return capture(c, try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ &.{"--listen=-"}, options })));
 }
 
 /// Whether the build declares the option `name` (`-D<name>`).
@@ -155,6 +174,14 @@ fn configureErrors(a: std.mem.Allocator, body: []const u8) error{OutOfMemory}![]
     return out.written();
 }
 
+/// What a build that would not be configured `said`, where a fetch may have it configured after
+/// all: it declares none of preflight's options, as one that returns for want of a lazy package
+/// before `addCi`, or the network refused it a package. Null where neither.
+fn unfetched(said: []const u8) ?error{ OptionsUndeclared, NetworkRefused } {
+    if (command.undeclares(said)) return error.OptionsUndeclared;
+    return if (command.refused(said)) error.NetworkRefused else null;
+}
+
 fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
     // Contained: the build and what it started end with the read, however it ends.
     var child = try conduit.Child.spawn(c.a, c.io, .{ .argv = argv, .cwd = try c.cwdPath(c.childCwd()), .environ = c.environ_map, .stdio = .{ .pipes = .{} }, .descendants = .contain });
@@ -204,7 +231,7 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
                 else => c.report("preflight: the build's error output was not read to its end ({t})\n", .{err}),
             }
             c.report("preflight: the build failed to configure ({s}):\n{s}{s}\n", .{ try std.mem.join(c.a, " ", argv), compiled, multi.reader(1).buffered() });
-            return error.BuildConfigurationFailed;
+            return unfetched(multi.reader(1).buffered()) orelse error.BuildConfigurationFailed;
         }
         if (header.tag != .bsp_handshake and header.tag != .bsp_configuration) return error.UnexpectedBuildProtocolMessage;
         if (header.tag != .bsp_configuration) continue;
@@ -247,7 +274,7 @@ fn available(c: src.Context, multi: *Io.File.MultiReader, count: usize) !void {
         multi.fill(4096, .none) catch |err| switch (err) {
             error.EndOfStream => {
                 c.report("preflight: the build ended before it sent its configuration:\n{s}\n", .{multi.reader(1).buffered()});
-                return error.TruncatedProtocolFrame;
+                return unfetched(multi.reader(1).buffered()) orelse error.TruncatedProtocolFrame;
             },
             else => return err,
         };
@@ -465,6 +492,46 @@ pub fn hasStep(snapshot: Snapshot, name: []const u8) bool {
     return false;
 }
 
+/// The words of each run of preflight's command `name` that the top-level step `step_name`
+/// reaches, from the command on; one the build works out as it runs (a path, a file it makes) is
+/// null. None for a step the build has none of.
+pub fn commandRuns(a: std.mem.Allocator, snapshot: Snapshot, step_name: []const u8, name: []const u8) ![]const []const ?[]const u8 {
+    const c = &snapshot.config;
+    var found: std.ArrayList([]const ?[]const u8) = .empty;
+    var steps = try reached(a, snapshot, step_name);
+    defer steps.deinit(a);
+    for (0..c.steps.len) |at| {
+        const index: C.Step.Index = @fromBackingInt(@intCast(at));
+        if (!steps.contains(index)) continue;
+        const run = index.ptr(c).extended.cast(c, C.Step.Run) orelse continue;
+        const words = try runWords(a, c, run);
+        for (words, 0..) |word, i| if (i > 0 and word != null and std.mem.eql(u8, word.?, name) and takesZig(words[i + 1 ..])) {
+            try found.append(a, words[i..]);
+            break;
+        };
+    }
+    return found.toOwnedSlice(a);
+}
+
+/// Whether `words` start with a flag and hand the program the build's Zig, as each command of
+/// preflight's that configures the package is run: a program's argument of the command's name is none.
+fn takesZig(words: []const ?[]const u8) bool {
+    if (words.len == 0 or !std.mem.startsWith(u8, words[0] orelse return false, "--")) return false;
+    return for (words) |word| {
+        if (std.mem.eql(u8, word orelse continue, "--zig-exe")) break true;
+    } else false;
+}
+
+/// The arguments of `run`, each the graph holds as text; null for the others.
+fn runWords(a: std.mem.Allocator, c: *const C, run: C.Step.Run) ![]const ?[]const u8 {
+    const words = try a.alloc(?[]const u8, run.args.slice.len);
+    for (words, run.args.slice) |*word, index| {
+        const arg = index.get(c);
+        word.* = if (arg.flags.tag == .string) if (arg.prefix.value) |prefix| prefix.slice(c) else null else null;
+    }
+    return words;
+}
+
 /// What a run of the top-level step `step_name` is refused before it runs anything: the
 /// messages of the `Fail` steps it reaches, the build's refusals by name (those the
 /// configuring machine decides, `configure.hostRefusal`, apart), and the steps of this same
@@ -500,16 +567,12 @@ pub fn refusals(a: std.mem.Allocator, snapshot: Snapshot, step_name: []const u8)
             continue;
         }
         const run = step.extended.cast(c, C.Step.Run) orelse continue;
-        var words: std.ArrayList(?[]const u8) = .empty;
-        for (run.args.slice) |arg_index| {
-            const arg = arg_index.get(c);
-            try words.append(a, if (arg.flags.tag == .string) if (arg.prefix.value) |prefix| prefix.slice(c) else null else null);
-        }
+        const words = try runWords(a, c, run);
         var built: ?[]const u8 = null;
         var options: std.ArrayList([]const u8) = .empty;
-        for (1..words.items.len) |at| {
-            const flag = words.items[at - 1] orelse continue;
-            const value = words.items[at] orelse continue;
+        for (1..words.len) |at| {
+            const flag = words[at - 1] orelse continue;
+            const value = words[at] orelse continue;
             if (std.mem.eql(u8, flag, "--step")) built = value;
             // An option configures the build; a flag of the build runner's (a compile apart's
             // `-j64`, `compiling.jobs`) runs it and declares nothing, so no configure takes it.

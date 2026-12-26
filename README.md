@@ -80,7 +80,10 @@ finds there preflight's runner, and the gate refuses one added after, by name.
 Call `addCi` last, after every program and test of the package and after `addConsumerCheck`. It
 chooses what glint reads types from and what `ci-check` compiles among what the build has
 declared by then, and the lint fails on a program or test declared later, by name. What needs a
-step `addCi` makes (`b.top_level_steps.get("ci")`) still follows it.
+step `addCi` makes (`b.top_level_steps.get("ci")`) still follows it. A `build` that returns early on
+some target, for want of a lazy package or because that target has less to build, calls it there too
+(`defer preflight.addCi(...)` above the return): it declares the options every build of the lint
+and of the hosted jobs is given, and Zig refuses an option the build does not declare.
 
 Every push to a `land/` branch and every pull request then runs the ci tier on that commit
 (the source checks, the suite in Debug on Linux, macOS and Windows, and the
@@ -1578,7 +1581,12 @@ read the configuration of the Zig that compiled them.
 Fetched packages, what Zig builds for itself, the package's own compile and pinned
 external tools have separate caches. The fetched packages are one entry for every kind of
 job on a system, keyed by the manifests; a re-pin falls back to the newest earlier entry,
-and before the fetch such a store keeps only the packages the dependency tree names. What
+and before the fetch such a store keeps only the packages the dependency tree names. The fetch
+(`preflight fetch`) asks for what the job's own build does and, where the job's step runs the
+lint, for what each build the lint configures does: every hosted job's, each target's and
+system's, and the compiled roots'. Each try is bounded, and a network that refuses one is waited
+out, so no check meets the network once the job's step has started. The cross, link and option
+jobs fetch the same way for each of their builds before it runs. What
 Zig builds for itself is the build runner and each target's runtime, which every `zig build`
 compiles first, for the CPU model it runs on (the hosted runners have several, and a runner
 built on one is of no use on another, so the cache is keyed by the model), each kind of job's

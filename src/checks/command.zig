@@ -9,6 +9,7 @@ const held = @import("../held/toolchain.zig");
 const tries = @import("../held/tries.zig");
 const phases = @import("phases.zig");
 const seam = @import("input.zig");
+const own_options = @import("../own_options.zig");
 
 /// Runs `argv` in the context's directory under preflight's bound (`Context.runChild`), named
 /// `name` should the job's time run out, and fails unless it exits 0. Its output reaches this
@@ -27,8 +28,9 @@ pub fn execute(c: src.Context, name: []const u8, argv: []const []const u8) !void
 /// largest, which is a compiler the build started, and Zig's build says a step failed and exits. The workers report at once, so the context
 /// holds no `held` writer, which is one task's.
 pub const SideBySide = struct {
-    /// A build: what its phase line names it, and its command.
-    pub const Build = struct { label: []const u8, argv: []const []const u8 };
+    /// A build: what its phase line names it, its command, and the options that configure it, for
+    /// which what it asks for is fetched before it runs (`fetchFor`); null fetches nothing.
+    pub const Build = struct { label: []const u8, argv: []const []const u8, options: ?[]const []const u8 = null };
 
     c: src.Context,
     log: phases.Log,
@@ -103,6 +105,13 @@ pub const SideBySide = struct {
         return before.raw();
     }
 
+    /// Whether `build` passed, what it asks for fetched first. A build that would not be configured
+    /// for the fetch runs all the same, and says why.
+    fn fetchedAndRun(_: *SideBySide, c: src.Context, build: Build) !bool {
+        if (build.options) |options| if (try fetchFor(c, options) == .unreached) return error.PackagesNotFetched;
+        return c.runChild(.{ .name = build.label, .argv = build.argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .whole = true });
+    }
+
     /// Runs `build` as a phase: its failure is counted, but for a kill by the system, which the
     /// caller decides on.
     fn one(side: *SideBySide, c: src.Context, index: usize) std.Io.Cancelable!enum { done, killed } {
@@ -116,7 +125,7 @@ pub const SideBySide = struct {
         const killed_before = side.outOfMemory(c);
         const timer = phases.Timer.begin(c, build.label);
         defer timer.endWith(c, side.log, if (peak) |p| phases.Memory.sampled(p.tree, p.single, side.jobs) else null);
-        const passed = measured.runChild(.{ .name = build.label, .argv = build.argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .whole = true }) catch |err| switch (err) {
+        const passed = side.fetchedAndRun(measured, build) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => {
                 _ = taken(&side.failed);
@@ -196,12 +205,27 @@ pub fn refusalsWithin(c: src.Context) !std.Io.Duration {
 /// attempt that makes no progress for `stall` fails; and for as long as `refusalsWithin` where
 /// what it printed says the network refused it. Each retry names the command it runs again.
 pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
+    if (try tried(c, name, argv, .again) != .passed) return error.CommandFailed;
+}
+
+/// How a fetch's tries ended: `unreached` where the network never gave what it asked for or no try
+/// ended of itself; `failed` and `undeclared` in the build's own word.
+const Tried = enum { passed, unreached, failed, undeclared };
+
+/// `retry`, and how it ended. `own`: what an attempt that ended of itself, no network having
+/// refused it, is taken for: a failure as any other, tried again, or the build's own word, which
+/// a second try would only hear again.
+fn tried(c: src.Context, name: []const u8, argv: []const []const u8, own: enum { again, final }) !Tried {
     var waits: tries.Tries = .init(c.io, &backoff, try refusalsWithin(c));
     while (true) {
         var said: []const u8 = "";
-        if (try c.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = stall, .said = &said })) return;
+        var ended: ?conduit.Term = null;
+        var at = c;
+        at.ended = &ended;
+        if (try at.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = stall, .said = &said })) return .passed;
         const failure = tries.read(said);
-        const wait = waits.next(failure) orelse return error.CommandFailed;
+        if (own == .final and failure == .other and ended != null and ended.? == .exited) return if (undeclares(said)) .undeclared else .failed;
+        const wait = waits.next(failure) orelse return .unreached;
         const whole = try std.mem.join(c.a, " ", argv);
         switch (failure) {
             .refused => c.report("preflight: {s} (`{s}`): the network refused it; try {d} in {f}\n", .{ name, whole, waits.failed() + 1, wait }),
@@ -209,6 +233,66 @@ pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
         }
         try std.Io.sleep(c.io, wait, .awake);
     }
+}
+
+/// Whether what a configure `said` is that the build does not declare preflight's options, which
+/// `addCi` does: its `build` returned before that. Zig names each option refused, then each the
+/// build has, and says this last line of the root's own options alone; a long list leaves only that
+/// in what is kept of a run's output.
+pub fn undeclares(said: []const u8) bool {
+    const key = "invalid option: \"";
+    var rest = said;
+    while (std.mem.find(u8, rest, key)) |at| {
+        rest = rest[at + key.len ..];
+        if (!own_options.isOwn(rest[0 .. std.mem.findScalar(u8, rest, '"') orelse return false])) return false;
+    }
+    return std.mem.find(u8, said, "to access the help menu: zig build -h") != null;
+}
+
+/// Whether what a configure `said` is that the network refused it a package (`tries.read`).
+pub fn refused(said: []const u8) bool {
+    return tries.read(said) == .refused;
+}
+
+/// How a fetch for one more configuration of the build ended.
+pub const Fetched = enum { fetched, unreached, unconfigured, undeclared };
+
+fn fetchedAs(ended: Tried) Fetched {
+    return switch (ended) {
+        .passed => .fetched,
+        .unreached => .unreached,
+        .failed => .unconfigured,
+        .undeclared => .undeclared,
+    };
+}
+
+/// Fetches what the build asks for configured with `options`, each try bounded and the network's
+/// refusals waited out (`retry`). `unreached` where the network never gave it, or no try ended;
+/// `unconfigured` where the build itself refuses the options, which what configures it so says
+/// where it matters. A build that returns for want of a lazy package before `addCi` declares none
+/// of preflight's options yet, and Zig refuses an undeclared one before it fetches anything: the
+/// package's own options go first there, then all of them; `undeclared` where they are undeclared
+/// even then, every package there.
+pub fn fetchFor(c: src.Context, options: []const []const u8) !Fetched {
+    const whole = try listing(c, options);
+    const first = try tried(c, "fetch", whole, .final);
+    if (first != .undeclared) return fetchedAs(first);
+    var package: std.ArrayList([]const u8) = .empty;
+    for (options) |option| if (!own_options.isOwn(optionName(option))) try package.append(c.a, option);
+    if (package.items.len == options.len) return .undeclared;
+    c.report("preflight: fetch: the build declares preflight's options only once what it asks for before them is fetched, so its own go first\n", .{});
+    const own = try tried(c, "fetch", try listing(c, package.items), .final);
+    return fetchedAs(if (own == .passed) try tried(c, "fetch", whole, .final) else own);
+}
+
+fn listing(c: src.Context, options: []const []const u8) ![]const []const u8 {
+    return c.buildOf(try std.mem.concat(c.a, []const u8, &.{ &.{"--list-steps"}, options }));
+}
+
+/// The name of an option `-D<name>[=value]`.
+fn optionName(option: []const u8) []const u8 {
+    const name = std.mem.cutPrefix(u8, option, "-D") orelse option;
+    return name[0 .. std.mem.findScalar(u8, name, '=') orelse name.len];
 }
 
 /// The fetch a job makes: configure the build it runs and build nothing.
@@ -372,6 +456,58 @@ test "the fetch configures the job's build, first with no options, then with its
     try std.testing.expectEqual(@as(usize, 5), passes[1].len);
     try std.testing.expectEqualStrings("-Dci-lint=false", passes[1][4]);
     try std.testing.expectEqual(@as(usize, 1), (try fetches(.{ .a = arena.allocator(), .io = std.testing.io }, "")).len);
+}
+
+test "a fetch for one more configuration ends at the build's own word, waits out the network, and gives a build that returns before addCi its own options first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const Build = struct {
+        const Answer = struct { said: []const u8 = "", passes: bool = false, ended: ?u8 = 1 };
+        var answers: []const Answer = &.{};
+        var ran: [4][]const u8 = undefined;
+        var calls: usize = 0;
+        fn run(c: src.Context, child: src.Child) anyerror!bool {
+            const answer = answers[calls];
+            ran[calls] = try std.mem.join(c.a, " ", child.argv[3..]);
+            calls += 1;
+            child.said.?.* = answer.said;
+            c.ended.?.* = if (answer.ended) |code| .{ .exited = if (answer.passes) 0 else code } else null;
+            return answer.passes;
+        }
+    };
+    const own = "-Dtarget=x86_64-windows";
+    const all = "-Dci-lint=false " ++ own;
+    const undeclared = "error: invalid option: \"ci-lint\"\ninfo: available option: \"target\": \ninfo: to access the help menu: zig build -h\n";
+    for ([_]struct { []const Build.Answer, Fetched, []const []const u8 }{
+        .{ &.{.{ .passes = true }}, .fetched, &.{all} },
+        // Its own refusal is heard once.
+        .{ &.{.{ .said = "error: no such system\n" }}, .unconfigured, &.{all} },
+        .{ &.{ .{ .said = undeclared }, .{ .passes = true }, .{ .passes = true } }, .fetched, &.{ all, own, all } },
+        .{ &.{ .{ .said = undeclared }, .{ .passes = true }, .{ .said = undeclared } }, .undeclared, &.{ all, own, all } },
+        .{ &.{ .{ .said = undeclared }, .{ .said = "error: no such system\n" } }, .unconfigured, &.{ all, own } },
+    }) |case| {
+        const answers, const ended, const ran = case;
+        Build.answers = answers;
+        Build.calls = 0;
+        var held_text: std.Io.Writer.Allocating = .init(arena.allocator());
+        const c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .bound = &Build.run, .held = &held_text };
+        try std.testing.expectEqual(ended, try fetchFor(c, &.{ "-Dci-lint=false", own }));
+        try std.testing.expectEqual(ran.len, Build.calls);
+        for (ran, Build.ran[0..ran.len]) |expected, given| try std.testing.expectEqualStrings(expected, given);
+    }
+}
+
+test "a build that returns before addCi is told by the options Zig says it does not declare, preflight's alone" {
+    const last = "info: to access the help menu: zig build -h\n";
+    for ([_]struct { []const u8, bool }{
+        .{ "error: invalid option: \"ci-lint\"\nerror: invalid option: \"ci-bound\"\n" ++ last, true },
+        // The end of a long list, as a run's bound keeps it.
+        .{ "info: available option: \"target\": \n" ++ last, true },
+        // An option of the package's own, or one a dependency does not declare.
+        .{ "error: invalid option: \"ci-lint\"\nerror: invalid option: \"word\"\n" ++ last, false },
+        .{ "info: available option: \"target\": \nerror: invalid option: \"word\"\n", false },
+        .{ "error: no such system\n", false },
+    }) |case| try std.testing.expectEqual(case[1], undeclares(case[0]));
 }
 
 test "each attempt of a fetch is bounded by the stall limit, and one that ends there is tried again" {

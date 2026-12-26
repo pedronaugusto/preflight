@@ -274,6 +274,8 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a replayed Windows test finds the DLL its build made, in the caches" },
     .{ .part = 5, .name = "a process a crashed test leaves writing to the tests' output is named two seconds later, however often it writes" },
     .{ .part = 6, .name = "a module an option adds is the ordinary consumer's to import, not that of the project that gives no option" },
+    .{ .part = 7, .name = "the lint fails where the build for a system the package runs on cannot be configured, and names the key for one that system alone builds" },
+    .{ .part = 2, .name = "ci-check compiles an exported module that names no target for the tests' target, its C among it, and the lint reads it" },
 };
 
 /// preflight's development: the regression suites, which take shakedown's test

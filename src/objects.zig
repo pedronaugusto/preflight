@@ -437,30 +437,17 @@ const Projection = struct {
     /// compile where any module of it, or of a library it links, does, and this graph leaves the
     /// libraries out. Every other compile that holds `root` has them too, by the same rule, so its
     /// one copy may say so. A module held by a compile that lacks one is noted for `grantLibc`.
-    /// The modules' graphs are walked here, since std keeps the one it reads (`getGraph`), which
-    /// an import the package adds later would be missing from.
     fn shareLibc(p: *Projection, root: *std.Build.Module) void {
         const held = compiled_roots.reachedBy(p.b, root);
-        var linked: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
-        for (held) |each| linked.put(p.b.allocator, each, {}) catch @panic("OOM");
-        var libc = p.libc;
-        var libcpp = false;
-        var at: usize = 0;
-        while (at < linked.count()) : (at += 1) {
-            const each = linked.keys()[at];
-            if (each.link_libc == true) libc = true;
-            if (each.link_libcpp == true) libcpp = true;
-            for (each.link_objects.items) |link| if (link == .other_step) {
-                for (compiled_roots.reachedBy(p.b, link.other_step.root_module)) |other| linked.put(p.b.allocator, other, {}) catch @panic("OOM");
-            };
-        }
+        var libc: compiled_roots.Libc = .{ .c = p.libc };
+        for (held) |each| libc.add(.broughtBy(p.b, each));
         const copy = p.module(root);
-        if (libc) copy.link_libc = true;
-        if (libcpp) copy.link_libcpp = true;
+        if (libc.c) copy.link_libc = true;
+        if (libc.cpp) copy.link_libcpp = true;
         const holder = p.first orelse p;
         for (held) |each| {
-            if (!libc) holder.without_libc.put(p.b.allocator, each, {}) catch @panic("OOM");
-            if (!libcpp) holder.without_libcpp.put(p.b.allocator, each, {}) catch @panic("OOM");
+            if (!libc.c) holder.without_libc.put(p.b.allocator, each, {}) catch @panic("OOM");
+            if (!libc.cpp) holder.without_libcpp.put(p.b.allocator, each, {}) catch @panic("OOM");
         }
     }
 

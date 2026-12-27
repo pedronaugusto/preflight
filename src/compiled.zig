@@ -14,8 +14,9 @@
 //! programs, examples and benchmarks; a tool the build runs, where the host is x86_64 Linux)
 //! references every public declaration of it and of each public container reached through
 //! them, at any depth, so a library's API and a program's `main` are decided where no test
-//! calls them. One object more is the build scripts, compiled as Zig's configurer compiles
-//! them. Code for another architecture or for a system the package does not name, and a generic
+//! calls them. A test's root module that is neither exported nor a program's is named in a test
+//! build, the only one that compiles it (`Whole`). One object more is the build scripts, compiled
+//! as Zig's configurer compiles them. Code for another architecture or for a system the package does not name, and a generic
 //! function nothing instantiates, no root compiles: glint counts its sites not reached, as a
 //! compiler that never analyzes them would.
 //!
@@ -39,7 +40,8 @@
 //! Under the lint (`-Dci-roots-together`) the API roots share compiles: each compile analyzes
 //! std, the package's dependencies and its own API again, so a root each (relic's 36, each
 //! program with its own copy of relic) was the most of a cold lint. Modules alike are made one
-//! (`Canon`), and an API root joins a compile whose modules hold none of its modules' files,
+//! (`Canon`), and an API root joins a compile that has the mode, the libc and the test build its
+//! own has (`Whole`) and whose modules hold none of its modules' files,
 //! as Zig refuses a file two modules of one compile reach (`Group`). A module's files are its
 //! root and what it imports by path, at any depth, read as the build configures and declared
 //! to it (`dependOnFileContents`), so an import added or dropped configures again.
@@ -335,24 +337,25 @@ const Roots = struct {
             if (!ownedBy(package, file)) continue;
             once(r.b, &modules, exported);
         }
-        for (r.test_modules.items) |module| once(r.b, &modules, module);
         for (r.artifact_modules.items) |module| once(r.b, &modules, module);
+        // What follows is a test's alone: a module that is exported or a program's too is named as
+        // that, and typed in a test build by the test's own object.
+        const plain = modules.items.len;
+        for (r.test_modules.items) |module| once(r.b, &modules, module);
         var canon: Canon = .{ .b = r.b };
         var groups: std.ArrayList(Group) = .empty;
-        for (modules.items) |exported| {
+        for (modules.items, 0..) |exported, at| {
             // Detached first: the listing reads each reached module's root, an options
             // module's among them, and must wait on no program that options module names.
             const detached_module = r.detached(exported);
             const module = if (r.together) canon.of(detached_module) else detached_module;
             var reached: std.ArrayList(*std.Build.Module) = .empty;
             imports(r.b, &reached, module);
-            // In the module's own mode: std compiles other layouts in Debug than under -Ofast,
-            // and a program may assert them at compile time (aegis's ci/a67_parity.zig).
-            const optimize = module.optimize orelse .debug;
+            const whole: Whole = .of(module, reached.items, target.result, at >= plain);
             const group = for (groups.items) |*known| {
-                if (r.together and known.optimize == optimize and known.admits(&canon, reached.items)) break known;
+                if (r.together and std.meta.eql(known.whole, whole) and known.admits(&canon, reached.items)) break known;
             } else fresh: {
-                groups.append(r.b.allocator, .{ .optimize = optimize }) catch @panic("OOM");
+                groups.append(r.b.allocator, .{ .whole = whole }) catch @panic("OOM");
                 break :fresh &groups.items[groups.items.len - 1];
             };
             group.add(r.b.allocator, &canon, module, reached.items, r.together);
@@ -367,10 +370,13 @@ const Roots = struct {
     }
 
     /// The API root of `group`'s modules, one compile; never stripped, as a release mode would
-    /// by default: the DWARF is what glint reads.
+    /// by default: the DWARF is what glint reads. A group of tests' modules is a test's object, whose
+    /// runner runs nothing.
     fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
-        const api_module = apiModule(r.b, r.tool, group.roots.items, group.reached.items, target, group.optimize, false);
-        r.root(r.b.fmt("api{d}", .{index}), r.b, api_module, .obj, &.{}, null);
+        const api_module = apiModule(r.b, r.tool, group.roots.items, group.reached.items, target, group.whole.optimize, false);
+        const name = r.b.fmt("api{d}", .{index});
+        if (!group.whole.is_test) return r.root(name, r.b, api_module, .obj, &.{}, null);
+        r.root(name, r.b, api_module, .test_obj, &.{}, .{ .path = r.b.addWriteFiles().add("compiled-runner.zig", runner_source), .mode = .simple });
     }
 
     /// The build scripts as Zig's configurer compiles them, compiled again as one object for the
@@ -444,10 +450,68 @@ const scripts_source =
     \\
 ;
 
+/// What Zig settles for a whole compile and code is chosen by: an API root is compiled with what
+/// its module has in the build, so only modules that agree on all of it share a compile.
+const Whole = struct {
+    /// The module's own mode: std compiles other layouts in Debug than under -Ofast, and a program
+    /// may assert them at compile time (aegis's ci/a67_parity.zig).
+    optimize: std.lang.Optimize,
+    /// Whether the module is a test's alone, compiled in no build but a test's: its code may be a
+    /// test build's only (`std.testing.io` is a compile error in any other).
+    is_test: bool,
+    libc: Libc,
+
+    fn of(module: *const std.Build.Module, reached: []const *std.Build.Module, target: std.Target, is_test: bool) Whole {
+        var libc: Libc = .{ .c = target.requiresLibC() };
+        for (reached) |each| libc.add(.own(each));
+        return .{ .optimize = module.optimize orelse .debug, .is_test = is_test, .libc = libc };
+    }
+};
+
+/// Whether a compile links libc and libc++, as Zig decides both: for the whole compile, where any
+/// module of it, or of a library or an object it links at any depth, asks for it.
+pub const Libc = struct {
+    c: bool = false,
+    cpp: bool = false,
+
+    fn own(module: *const std.Build.Module) Libc {
+        return .{ .c = module.link_libc == true, .cpp = module.link_libcpp == true };
+    }
+
+    pub fn add(libc: *Libc, other: Libc) void {
+        libc.c = libc.c or other.c;
+        libc.cpp = libc.cpp or other.cpp;
+    }
+
+    /// What `module` brings a compile that holds it: what it asks for itself, and what each
+    /// artifact it links does. Its imports are the compile's other modules, each asked in turn.
+    /// Walked here, since std keeps the graph it reads (`getGraph`), which an import the package
+    /// adds later would be missing from.
+    pub fn broughtBy(b: *std.Build, module: *const std.Build.Module) Libc {
+        var libc: Libc = .own(module);
+        var linked: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+        reachLinked(b, &linked, module);
+        var at: usize = 0;
+        while (at < linked.count()) : (at += 1) {
+            const each = linked.keys()[at];
+            libc.add(.own(each));
+            reachLinked(b, &linked, each);
+        }
+        return libc;
+    }
+
+    /// Adds the modules of each artifact `module` links to `linked`.
+    fn reachLinked(b: *std.Build, linked: *std.array_hash_map.Auto(*std.Build.Module, void), module: *const std.Build.Module) void {
+        for (module.link_objects.items) |link| if (link == .other_step) {
+            for (reachedBy(b, link.other_step.root_module)) |other| linked.put(b.allocator, other, {}) catch @panic("OOM");
+        };
+    }
+};
+
 /// The API roots one compile holds (`Roots.api`): its modules' files each one module's, as Zig
 /// refuses a file two modules of a compile reach.
 const Group = struct {
-    optimize: std.lang.Optimize,
+    whole: Whole,
     /// The modules whose API the compile names.
     roots: std.ArrayList(*std.Build.Module) = .empty,
     /// Every module the roots reach, each once.
@@ -739,7 +803,8 @@ fn pathOptions(module: *std.Build.Module) ?*std.Build.Step.Options {
 }
 
 /// Modules for a compile that reads their Zig and links nothing: glint's compiled roots, and an
-/// autodoc's (`apidocs.zig`). What a module links chooses no Zig code, and an object needs none of
+/// autodoc's (`apidocs.zig`). What a module links chooses no Zig code but by the libc it brings,
+/// which the copy keeps (`Libc.broughtBy`), and an object needs none of
 /// it: a library or an object makes the compile wait for its build, C and assembly compile again
 /// beside it (as COFF for Windows, whatever object format is asked for), and Zig looks for a
 /// framework, which a host with no Apple SDK has not, even for an object. Each is
@@ -787,6 +852,10 @@ pub const Bare = struct {
             copy.init(each.owner, .{ .existing = each });
             copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
             if (pathOptions(each)) |options| copy.root_source_file = placeheld(options).getOutput();
+            // Said by the copy itself, as what it links, which may be all that brings it, is dropped.
+            const libc: Libc = .broughtBy(bare.b, each);
+            if (libc.c) copy.link_libc = true;
+            if (libc.cpp) copy.link_libcpp = true;
             copy.link_objects = .empty;
             copy.frameworks = .empty;
             copy.include_dirs = .empty;
@@ -1055,22 +1124,37 @@ pub fn reachedBy(b: *std.Build, module: *std.Build.Module) []const *std.Build.Mo
     return modules.items;
 }
 
-/// The generated API root, after the line declaring `roots`, the modules imported as
-/// `reached0`, `reached1` and on: each public declaration of each named, so Zig compiles it,
-/// and of each public container reached through them, at any depth; one `poisoned` lists left
-/// unnamed. They are named in a container's `comptime` block, so the root compiles as a plain
-/// object: a test's object would hold Zig's test runner, its start code and what it calls,
-/// which a freestanding target refuses whatever the package declares.
-const api_source =
-    \\const std = @import("std");
-    \\const poisoned = @import("poisoned").names;
-    \\
+/// What std.Build reads from a compile's root file.
+const dependencies_source =
     \\/// What std.Build reads from the root of the build's own program, here of no package: a
     \\/// function that takes a `*std.Build` compiles in a module that holds one beside its `main`.
     \\pub const dependencies = struct {
     \\    pub const packages = struct {};
     \\    pub const root_deps: []const struct { []const u8, []const u8 } = &.{};
     \\};
+    \\
+;
+
+/// The runner of an API root of tests' modules, the root file of that compile: it runs nothing, as
+/// no root runs, where Zig's own would be compiled beside them.
+const runner_source = dependencies_source ++
+    \\
+    \\pub fn main() void {}
+    \\
+;
+
+/// The generated API root, after the line declaring `roots`, the modules imported as
+/// `reached0`, `reached1` and on: each public declaration of each named, so Zig compiles it,
+/// and of each public container reached through them, at any depth; one `poisoned` lists left
+/// unnamed. They are named in a container's `comptime` block, so the root compiles as a plain
+/// object, as every module but a test's own does: a test's object would hold Zig's test runner, its
+/// start code and what it calls, which a freestanding target refuses whatever the package declares.
+const api_source =
+    \\const std = @import("std");
+    \\const poisoned = @import("poisoned").names;
+    \\
+    \\
+++ dependencies_source ++
     \\
     \\/// Whether `T.name`'s value is a bare @compileError: even its type is refused.
     \\fn refused(comptime T: type, comptime name: []const u8) bool {

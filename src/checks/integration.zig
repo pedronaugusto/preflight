@@ -1149,6 +1149,66 @@ test "the compiled roots compile a module that links libc with libc: the module'
     _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
 }
 
+test "the compiled roots keep the libc a module has through a library it links alone, at any depth, and give a program without libc none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // As a program that has libc through its package's own C library: no module of its own asks for
+    // it, and Zig links it for the whole compile. The roots leave the library out, and said of
+    // `std.c.getenv` that libc must be asked for. The library here has it through another in turn.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/binding.zig", .data = "const std = @import(\"std\");\n\npub fn home() bool {\n    return std.c.getenv(\"HOME\") != null;\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/reader.zig", .data = "pub fn main() void {\n    _ = @import(\"binding\").home();\n}\n" });
+    // One with no libc in the build, whose code says so: it shares no compile with one that has it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/alone.zig", .data = "comptime {\n    if (@import(\"builtin\").link_libc) @compileError(\"the program links no libc\");\n}\n\npub fn main() void {}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const inner = b.addLibrary(.{ .name = "inner", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+        \\    const outer = b.addLibrary(.{ .name = "outer", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize }) });
+        \\    outer.root_module.linkLibrary(inner);
+        \\    const binding = b.createModule(.{ .root_source_file = b.path("src/binding.zig"), .target = target, .optimize = optimize });
+        \\    binding.linkLibrary(outer);
+        \\    const reader = b.createModule(.{ .root_source_file = b.path("src/reader.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "binding", .module = binding }} });
+        \\    b.installArtifact(b.addExecutable(.{ .name = "reader", .root_module = reader }));
+        \\    b.installArtifact(b.addExecutable(.{ .name = "alone", .root_module = b.createModule(.{ .root_source_file = b.path("src/alone.zig"), .target = target, .optimize = optimize }) }));
+        \\
+    );
+    _ = try compiledRoots(a, tmp.dir);
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+}
+
+test "the compiled API roots name a test file's declarations in a test build, where alone its code compiles, and a program's in none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A test file with a public helper nothing calls here, as one another test file imports: no
+    // build but a test's holds it, and `std.testing.io` is a compile error in any other.
+    const helper = "const std = @import(\"std\");\n\npub fn pause() !void {\n    try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);\n}\n\ntest \"one\" {}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/device_test.zig", .data = helper });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/tool.zig", .data = "pub fn main() void {\n    if (@import(\"builtin\").is_test) @compileError(\"a program is no test\");\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "device", .root_module = b.createModule(.{ .root_source_file = b.path("src/device_test.zig"), .target = target, .optimize = optimize }) })).step);
+        \\    b.installArtifact(b.addExecutable(.{ .name = "tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/tool.zig"), .target = target, .optimize = optimize }) }));
+        \\
+    );
+    _ = try compiledRoots(a, tmp.dir);
+    _ = try compiledRootsWith(a, tmp.dir, &.{"-Dci-roots-together=true"});
+    // The helper is compiled there, and not left out: what is wrong in it fails the roots.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/device_test.zig", .data = try std.mem.concat(a, u8, &.{ helper, "\npub fn named() void {\n    if (@import(\"builtin\").is_test) @compileError(\"named in a test build\");\n}\n" }) });
+    const built = try buildFixture(a, tmp.dir, &.{ "compiled-roots", "-Dtarget=x86_64-linux", "--prefix", "roots" });
+    errdefer std.debug.print("{s}", .{built.stderr});
+    try std.testing.expect(!command.succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "error: named in a test build") != null);
+}
+
 test "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

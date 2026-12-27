@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-27
+
 ### Fixed
 
 - A test run takes as many and as long arguments as the system does. The runner read them into 8 KiB, and Windows' reading takes several times the line's length: a run that gave its tests a handful of paths (`--preflight-env=NAME=PATH`) ended there before its first test, with "test runner arguments".

@@ -174,8 +174,10 @@ test "a run is told the jobs of the build it is in, the fewer of its -j and PREF
         \\    const run = b.addSystemCommand(&.{ bound, "0", "a run", "--", "/bin/sh", "-c", "echo \"run ${PREFLIGHT_JOBS-none}\" >> told" });
         \\    const nested = b.addSystemCommand(&.{ bound, "0", "a build", "--", "./bay", "dev", "ci-test" });
         \\    nested.step.dependOn(&run.step);
+        \\    const beside = b.addSystemCommand(&.{ bound, "0", "a build", "--among=4", "--", "./bay", "dev", "ci-check" });
+        \\    beside.step.dependOn(&nested.step);
         \\    const fuzz = b.addSystemCommand(&.{ preflight, "fuzz-budget", "--once", "--", "./bay", "fuzz" });
-        \\    fuzz.step.dependOn(&nested.step);
+        \\    fuzz.step.dependOn(&beside.step);
         \\    b.step("tell", "each run's jobs").dependOn(&fuzz.step);
         \\}
         \\
@@ -186,14 +188,17 @@ test "a run is told the jobs of the build it is in, the fewer of its -j and PREF
         test_options.zig,                                                                    "build",                                                                                     "tell",
         try a.print("-Dbound={s}", .{try cwd.realPathFileAlloc(io, test_options.bound, a)}), try a.print("-Dpreflight={s}", .{try cwd.realPathFileAlloc(io, test_options.preflight, a)}),
     };
-    const one = "run 1\ndev ci-test -j1\nfuzz --build-arg -j1\n";
+    // One of four builds side by side has its share, of the machine's CPUs where no count is given.
+    const share = try a.print("dev ci-check -j{d}\n", .{@max(1, (std.Thread.getCpuCount() catch 1) / 4)});
+    const alone = try a.print("run none\ndev ci-test\n{s}fuzz\n", .{share});
+    const one = "run 1\ndev ci-test -j1\ndev ci-check -j1\nfuzz --build-arg -j1\n";
     for ([_]struct { args: []const []const u8 = &.{}, named: ?[]const u8 = null, told: []const u8 }{
-        .{ .told = "run none\ndev ci-test\nfuzz\n" },
+        .{ .told = alone },
         .{ .args = &.{"-j1"}, .told = one },
         .{ .named = "1", .told = one },
         .{ .args = &.{"-j1"}, .named = "2", .told = one },
         // No build's: the arguments of the step's own runs.
-        .{ .args = &.{ "--", "-j1" }, .told = "run none\ndev ci-test\nfuzz\n" },
+        .{ .args = &.{ "--", "-j1" }, .told = alone },
     }) |case| {
         if (case.named) |jobs| try environ.put("PREFLIGHT_JOBS", jobs) else _ = environ.swapRemove("PREFLIGHT_JOBS");
         const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &given, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });

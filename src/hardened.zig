@@ -137,10 +137,13 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
 /// not, and a graph only it builds broke only its job: shakedown's hardened tests held one file
 /// in two modules, its own and the quarantine the runner imports (tycho-30), which no `check`
 /// compiled. `options` are this build's: a build run again is one of them, and checks nothing.
-pub fn checkGraphs(b: *std.Build, package: *std.Build, profile: ?Profile, options: Options, check: *std.Build.Step) void {
-    if (options.runAgain()) return;
+/// The runs, which start side by side: `check` may be the package's own step, which the bound does
+/// not walk, so `runs.add` takes them by themselves and deals each its share of this build's jobs.
+pub fn checkGraphs(b: *std.Build, package: *std.Build, profile: ?Profile, options: Options, check: *std.Build.Step) []const *std.Build.Step {
+    var runs: std.ArrayList(*std.Build.Step) = .empty;
+    if (options.runAgain()) return runs.items;
     // An option no command line gives fails the runs `add` makes; analysis leaves it to them.
-    const given = forwarded(b) orelse return;
+    const given = forwarded(b) orelse return runs.items;
     const host = b.graph.host.result;
     const fuzzes = if (profile) |each| each.fuzz_step != null and host.os.tag != .windows and @bitSizeOf(usize) == 64 else false;
     const Graph = struct { args: []const []const u8, runs: bool };
@@ -158,7 +161,9 @@ pub fn checkGraphs(b: *std.Build, package: *std.Build, profile: ?Profile, option
         run.setCwd(package.path("."));
         run.has_side_effects = true;
         check.dependOn(&run.step);
+        runs.append(b.allocator, &run.step) catch @panic("OOM");
     }
+    return runs.items;
 }
 
 /// The step a run of the build again runs for `name`: `ci-test`, the tests alone, where `name`

@@ -3227,6 +3227,35 @@ test "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and cover
     try std.testing.expect(named);
 }
 
+test "check holds the builds it analyzes side by side to the jobs of the build it is in, where the package has a check of its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The sample's `check` is its own, which preflight's builds join. Izumo's zozz: `check` under a
+    // -j that fits its memory ran out of it, each of these builds taking a job per CPU.
+    // A source of the tests a program writes, which says the jobs it was told in the builds
+    // `check` analyzes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/says.zig", .data = "const std = @import(\"std\");\n\npub fn main(init: std.process.Init) !void {\n    const args = try init.minimal.args.toSlice(init.arena.allocator());\n    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = \"\" });\n    std.debug.print(\"told: {s} {s}\\n\", .{ args[2], init.environ_map.get(\"PREFLIGHT_JOBS\") orelse \"none\" });\n}\n" });
+    const run_line = "step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, tmp.dir, "build.zig", run_line, run_line ++
+        \\    const says = b.addRunArtifact(b.addExecutable(.{ .name = "says", .root_module = b.createModule(.{ .root_source_file = b.path("src/says.zig"), .target = b.graph.host, .optimize = .debug }) }));
+        \\    tests.root_module.addAnonymousImport("said", .{ .root_source_file = says.addOutputFileArg("said.zig") });
+        \\    says.addArg(if (b.user_input_options.contains("ci-coverage") or b.user_input_options.contains("ci-hardened")) "again" else "first");
+        \\    says.has_side_effects = true;
+        \\
+    );
+    const result = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false", "-j1" });
+    errdefer std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // The coverage build and, where the host runs them, the hardened ones.
+    try std.testing.expect(std.mem.count(u8, result.stderr, "told: again 1\n") >= 2);
+    try std.testing.expectEqual(std.mem.count(u8, result.stderr, "told: again 1\n"), std.mem.count(u8, result.stderr, "told: again "));
+}
+
 test "the compile check reaches the code a consumer's libc build selects, where Zig ships the target's libc" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

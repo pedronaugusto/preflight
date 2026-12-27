@@ -40,6 +40,14 @@ pub fn fewer(one: ?u32, other: ?u32) ?u32 {
     return @min(one orelse return other, other orelse return one);
 }
 
+/// What each of `among` builds that start side by side runs at once, so that together they run no
+/// more than `count`, null being a job per CPU of `cpus`: each gets one at least, as the build they
+/// start in runs no more of them at once than its own jobs.
+pub fn dealt(count: ?u32, among: u32, cpus: usize) ?u32 {
+    if (among <= 1) return count;
+    return @max(1, (count orelse std.math.lossyCast(u32, cpus)) / among);
+}
+
 /// The `-j` in `line`, the words a process was started with, where that process is Zig's Maker
 /// running a build (`<maker> build --zig-lib=<dir> ... <what zig build was given>`): the last one
 /// before `--`, as Zig reads it. Null for any other process, for a build given none, and for one
@@ -85,6 +93,11 @@ test "the jobs of the build a run is in are the last -j its Maker was given, and
         .{ "", null },
     }) |case| try std.testing.expectEqual(case[1], ofBuild(try words(arena.allocator(), case[0]), 8));
     for ([_][3]?u32{ .{ null, null, null }, .{ 2, null, 2 }, .{ null, 3, 3 }, .{ 2, 3, 2 }, .{ 4, 1, 1 } }) |case| try std.testing.expectEqual(case[2], fewer(case[0], case[1]));
+}
+
+test "builds side by side are dealt the jobs of the build they start in" {
+    for ([_]struct { ?u32, u32, ?u32 }{ .{ null, 1, null }, .{ 3, 1, 3 }, .{ 1, 4, 1 }, .{ 2, 4, 1 }, .{ 8, 4, 2 }, .{ 9, 4, 2 }, .{ null, 4, 2 }, .{ null, 20, 1 } }) |case|
+        try std.testing.expectEqual(case[2], dealt(case[0], case[1], 10));
 }
 
 test "a build is held to the jobs PREFLIGHT_JOBS names, and to Zig's default where it names none" {

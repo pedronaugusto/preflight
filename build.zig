@@ -198,6 +198,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "the semantic check leaves unnamed a public declaration a target conditional refuses with a @compileError branch, so the target it refuses passes", .beside = true },
     .{ .part = 3, .name = "the semantic check passes a freestanding target: the API root is an object and the tests are named by a runner that needs no system, both analyzed", .beside = true },
     .{ .part = 2, .name = "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and coverage runs make: a file two modules of the hardened build hold fails it, where the plain build passes", .beside = true },
+    .{ .part = 2, .name = "check holds the builds it analyzes side by side to the jobs of the build it is in, where the package has a check of its own", .beside = true },
     .{ .part = 4, .name = "the hardened campaign on the tests fuzzes the package's property tests alone, as the fuzz job does, and runs no other test of the suite, not even one beside a property" },
     .{ .part = 4, .name = "a fuzzing build compiles only the property tests the configure-time scan names, in place of a binary's own filters: a test beside them, a binary of none and a second part alike are never analysed" },
     .{ .part = 5, .name = "a fuzzing build runs each binary that compiles otherwise than another of its root: one whose options differ below what the root imports is no copy, and one alike all through is", .beside = true },

@@ -127,7 +127,8 @@ file, as shakedown's did, fails `check` and not first the hardened job. Each cos
 the plain build is compiled (3 to 4 on preflight warm, 12 to 15 cold). One that defines `check` before `addCi` keeps its own, with these added, and one
 without gets preflight's. Each target is a build of its own. It runs as many jobs at once as the build it is started in:
 `zig build check -j3` holds each to `-j3`, and with it every build preflight starts, the lint's compiled roots,
-the package's own `checks`, a consumer's build, a nested one, a hardened or fuzzing run. Zig tells neither the
+the package's own `checks`, a consumer's build, a nested one, a hardened or fuzzing run. The builds of the profile's
+runs that `check` analyzes start side by side and share the count: under `-j8` each of four takes two. Zig tells neither the
 build script nor a run of its `-j`, so preflight reads it from the command line of the program that runs the
 steps, on Linux, macOS, FreeBSD and Windows. `PREFLIGHT_JOBS=N` in the environment holds them as well, on every
 system; where both are given, the fewer counts. A program of the package's own that starts a build finds the

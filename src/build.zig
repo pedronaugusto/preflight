@@ -452,7 +452,7 @@ const Steps = struct {
         }
         consumer.refuse(b, check);
         steps.optionsCompile(b, package, executable, check);
-        hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
+        const graphs = hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
         objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
@@ -491,7 +491,7 @@ const Steps = struct {
         // The fuzz steps' sessions end at their budget's end (`checks/budget.zig`); a compile apart
         // of theirs is a build as any other.
         for (configure.claimedSteps(b)) |step| if (steps.compile_only or std.mem.find(u8, step.name, "fuzz") == null) others.append(b.allocator, step) catch @panic("OOM");
-        run_bound.add(b, config.tests, others.items, config.run_bounds, slowdown, executable);
+        run_bound.add(b, config.tests, others.items, graphs, config.run_bounds, slowdown, executable);
         // Last of all, the runs as the build will run them.
         steps.recordRuns(b, package, executable, replayed, &arguments.step, kept);
     }

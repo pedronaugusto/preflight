@@ -49,25 +49,27 @@ pub fn declare(b: *std.Build, pkg: *std.Build, enabled: bool) void {
 /// the job's deadline is, have the job's. Left out: test runs, which preflight's runner bounds;
 /// a program the host runs only through an emulator (`-fqemu`, `-fwine`), which Zig starts
 /// itself and only as a run's first argument. `bounds` names a run's own bound, each with its
-/// reason; one naming no package run of `tests` is refused.
-pub fn add(b: *std.Build, tests: *std.Build.Step, others: []const *std.Build.Step, bounds: []const RunBound, slowdown: i96, checker: Tool) void {
+/// reason; one naming no package run of `tests` is refused. `beside`: the runs that build this build
+/// again side by side, under a step that may be the package's own (`check`), whose other runs are its
+/// own to bound; each is dealt its share of this build's jobs.
+pub fn add(b: *std.Build, tests: *std.Build.Step, others: []const *std.Build.Step, beside: []const *std.Build.Step, bounds: []const RunBound, slowdown: i96, checker: Tool) void {
     const used = b.allocator.alloc(bool, bounds.len) catch @panic("OOM");
     @memset(used, false);
     for (bounds) |given| {
         if (std.mem.trim(u8, given.reason, " ").len == 0 or given.limit.nanoseconds <= 0 or given.limit.nanoseconds *| slowdown > std.math.maxInt(u64))
             tests.dependOn(&b.addFail(b.fmt("run_bounds: `{s}`: a bound is above zero, fits u64 nanoseconds, and says why the run needs it", .{given.step})).step);
     }
-    var walk: Walk = .{ .b = b, .bounds = bounds, .used = used, .slowdown = slowdown, .checker = checker, .own = true };
+    var walk: Walk = .{ .b = b, .bounds = bounds, .used = used, .slowdown = slowdown, .checker = checker, .own = true, .beside = beside };
     walk.visit(tests);
     walk.own = false;
-    for (others) |step| walk.visit(step);
+    for ([_][]const *std.Build.Step{ others, beside }) |steps| for (steps) |step| walk.visit(step);
     for (bounds, used) |given, named| if (!named) tests.dependOn(&b.addFail(b.fmt("run_bounds: `{s}` names no run of the tests step that is no test: remove it, or name the run by its step's name", .{given.step})).step);
 }
 
 /// Bounds `run`, one of preflight's own, by the job's deadline.
 pub fn job(b: *std.Build, run: *std.Build.Step.Run) void {
     const bound = program orelse return;
-    wrap(b, bound, run, 0, &.{});
+    wrap(b, bound, run, 0, 1, &.{});
 }
 
 const Walk = struct {
@@ -78,6 +80,8 @@ const Walk = struct {
     checker: Tool,
     /// Whether the steps walked are the tests', whose package runs have their own bound.
     own: bool,
+    /// The builds that start side by side.
+    beside: []const *std.Build.Step,
     seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
 
     fn visit(walk: *Walk, step: *std.Build.Step) void {
@@ -124,18 +128,21 @@ const Walk = struct {
             if (!native(walk.b, artifact)) return;
             if (artifact.rootModuleTarget().os.tag == .windows) libraries = artifact.getCompileDependencies(true);
         }
-        wrap(walk.b, bound, run, nanoseconds, libraries);
+        const among = if (std.mem.findScalar(*std.Build.Step, walk.beside, step) != null) walk.beside.len else 1;
+        wrap(walk.b, bound, run, nanoseconds, among, libraries);
     }
 };
 
 /// Puts the bound program before `run`'s command: its first argument the program, then the
-/// bound (0 for the job's deadline alone), the step's name, the directories of the build's DLLs
+/// bound (0 for the job's deadline alone), the step's name, how many builds start side by side where
+/// it is one of them, the directories of the build's DLLs
 /// `libraries` holds (Windows looks for them on `PATH`), and `--`.
-fn wrap(b: *std.Build, bound: *std.Build.Step.Compile, run: *std.Build.Step.Run, nanoseconds: u64, libraries: []const *std.Build.Step.Compile) void {
+fn wrap(b: *std.Build, bound: *std.Build.Step.Compile, run: *std.Build.Step.Run, nanoseconds: u64, among: usize, libraries: []const *std.Build.Step.Compile) void {
     const command = run.argv.items.len;
     run.addArtifactArg2(bound, .{});
     run.addArg(b.fmt("{d}", .{nanoseconds}));
     run.addArg(run.step.name);
+    if (among > 1) run.addArg(b.fmt("--among={d}", .{among}));
     for (libraries) |library| if (library.isDynamicLibrary() and library.rootModuleTarget().os.tag == .windows)
         run.addDirectoryArg2(library.getEmittedBinDirectory(), .{ .prefix = "--path=" });
     run.addArg("--");

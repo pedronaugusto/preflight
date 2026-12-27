@@ -711,7 +711,7 @@ test "the hashes a release names are its archives' own, and an archive that is m
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "releases/v9.9.9/toolchain-macos-zig-0.17.1.tar.gz", .data = "not an archive" });
     try std.testing.expectError(error.CheckFailed, heldtoolchain.hashesOf(&c, directory, &.{ "windows-zig-0.17.1", "macos-zig-0.17.1" }));
     try std.testing.expectEqual(@as(usize, 2), c.errors);
-    for ([_][]const u8{ "toolchain-windows-zig-0.17.1.tar.gz is not there", "toolchain-macos-zig-0.17.1.tar.gz has no package hash: " }) |part| try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
+    for ([_][]const u8{ "toolchain-windows-zig-0.17.1.tar.gz is not there", "toolchain-macos-zig-0.17.1.tar.gz has no package hash, and try 3 was its last: " }) |part| try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     try std.testing.expectError(error.CheckFailed, heldtoolchain.hashesOf(&c, directory, &.{}));
     // A Windows path that is not there is missing too, which `zig fetch` reads as a URL of the scheme `D`.
     try std.testing.expectEqual(.missing, std.meta.activeTag(try held.fetch(std.testing.io, a, try zig(a), "D:\\releases\\v0.20.0\\gone.tar.gz", std.Io.Dir.cwd(), null, fetch_budget, null)));

@@ -223,7 +223,11 @@ fn tried(c: src.Context, name: []const u8, argv: []const []const u8, own: enum {
     // Without an environment (the checks' own tests) no store is the run's, and no package counts.
     const cache = if (c.environ_map) |environ| of: {
         if (try held.jobHalf(c.io, environ.get("PREFLIGHT_JOB_TIMEOUT"), environ.get("PREFLIGHT_STARTED"))) |half| waits.last = std.Io.Timestamp.now(c.io, .awake).addDuration(half);
-        break :of try caches.globalCache(c);
+        // Nor where Zig names no store, as with no home: the build it runs says what it lacks.
+        break :of caches.globalCache(c) catch |err| switch (err) {
+            error.ZigEnvironmentFailed => null,
+            else => |e| return e,
+        };
     } else null;
     while (true) {
         var said: []const u8 = "";

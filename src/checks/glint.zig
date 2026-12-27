@@ -330,7 +330,10 @@ fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.Ru
         const line = if (failsNamed(chosen, declared, rule.name, release)) &gating else &reporting;
         line.writer.print("{s}{s} {d}", .{ if (line.written().len == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
     }
-    if (gating.written().len != 0) c.progress("preflight: glint: not reached (no compiled root holds them): {s}\n", .{gating.written()});
+    if (gating.written().len != 0) {
+        c.report("preflight: glint: not reached (no compiled root holds them): {s}\n", .{gating.written()});
+        c.notes += 1;
+    }
     if (reporting.written().len != 0) c.report("preflight: glint: not reached, of the rules that only report here: {s}\n", .{reporting.written()});
 }
 

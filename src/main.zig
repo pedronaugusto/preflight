@@ -143,8 +143,9 @@ fn lintAlone(c: *src.Context, init: std.process.Init, command: Command) !void {
     if (c.errors != 0) return error.CheckFailed;
 }
 
-/// `lint`, in either program. A passing lint prints nothing; a failing one prints all it found, and
-/// a hosted job keeps it in the summary either way.
+/// `lint`, in either program. A passing lint prints its phases, and all it held where some of
+/// that is there to be seen (`notes`); a failing one prints all it found. A hosted job keeps it in
+/// the summary either way.
 fn lintReported(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
     var held: std.Io.Writer.Allocating = .init(c.a);
     c.held = &held;
@@ -154,7 +155,7 @@ fn lintReported(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
         // The summary is a copy for the hosted job; the outcome below is the check's.
         append(c.*, path, try c.a.print("<details><summary>lint</summary>\n\n```\n{s}```\n</details>\n", .{held.written()})) catch |err| c.report("preflight: lint: the job's summary {s} was not written ({t})\n", .{ path, err });
     };
-    // A finding reported without failing is shown: it is there to be seen.
+    // What is said without failing (`notes`) is shown: it is there to be seen.
     if (std.meta.isError(outcome) or c.errors != 0 or c.notes != 0) c.report("{s}", .{held.written()});
     try outcome;
 }

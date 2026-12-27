@@ -108,7 +108,8 @@ pub const Context = struct {
     /// a passing check writes nothing, since Zig 0.17 shows any stderr of a passing
     /// build step under a "failed command:" line.
     held: ?*std.Io.Writer.Allocating = null,
-    /// Findings a check reports without failing: a run with any shows what it held.
+    /// Findings a check reports without failing, and sites of a gating rule it could not decide: a
+    /// run with any shows what it held.
     notes: usize = 0,
     /// Runs a child process that may run long under preflight's bound (`bounded.zig`): the
     /// hosted job's deadline ends it and its tree, named with its command and the last line it

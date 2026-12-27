@@ -1,7 +1,7 @@
 //! The install lines of a package's documentation: README.md and each Markdown page below `docs/`,
 //! read from the package's directory. A line installs a release as `<repository>#v<x.y.z>`, which
 //! Zig and bay both resolve to the tag, and a release moves it onto the version it makes (bay's
-//! `src/readme_install.zig`, whose tests hold the same table of lines). `?ref=v<x.y.z>` alone is no
+//! `src/page_lines.zig`, whose tests hold the same table of lines). `?ref=v<x.y.z>` alone is no
 //! such line: Zig takes the head of the default branch and records it under the tag's name, so
 //! `zig fetch --save …?ref=v0.25.1` pinned preflight's main, a release later.
 const std = @import("std");

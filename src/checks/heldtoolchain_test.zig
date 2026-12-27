@@ -221,13 +221,21 @@ test "the toolchain job's program writes after what the file its output goes to 
     const bin = try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin" });
     const record = try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"linux\":\"{s}\"}}}}", .{hash});
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.held_fetch, a);
-    {
-        // Both outputs are this file, which stands after the line it holds, as a shell's `>>` leaves it.
+    // Both outputs are one open file, which stands after the line it holds.
+    if (again) {
         const log = try tmp.dir.createFile(io, "log", .{});
         defer log.close(io);
         try log.writeStreamingAll(io, "a line before\n");
         var child = try std.process.spawn(io, .{ .argv = &.{ program, "linux", bin, "--record", record, "--zig", fetches, "--cache", cache.path, "--from", releases }, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
+    } else {
+        // On Windows a spawn opens the file it is given anew, at its first byte, so cmd.exe hands its own on.
+        try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "a line before\n" });
+        const quoted = try std.mem.replaceOwned(u8, a, record, "\"", "\\\"");
+        try tmp.dir.writeFile(io, .{ .sub_path = "appended.cmd", .data = try a.print("@\"{s}\" linux \"{s}\" --record \"{s}\" --zig \"{s}\" --cache \"{s}\" --from \"{s}\" >> log 2>&1\r\n", .{ program, bin, quoted, fetches, cache.path, releases }) });
+        const ran = try seam.build(a, io, .{ .argv = &.{ "cmd.exe", "/d", "/c", ".\\appended.cmd" }, .cwd = .{ .dir = tmp.dir } });
+        errdefer std.debug.print("{s}{s}", .{ ran.stdout, ran.stderr });
+        try std.testing.expectEqual(@as(u8, 0), ran.term.exited);
     }
     const retried = if (again) try a.print("held-fetch: {s}: error: the first try\nheld-fetch: try 2 in 5s\n", .{at}) else "";
     const expected = try a.print("a line before\n{s}held-fetch: toolchain-linux.tar.gz of preflight v9.9.9, {s}, in {s}\n", .{ retried, hash, try std.Io.Dir.path.join(a, &.{ bin, "linux" }) });

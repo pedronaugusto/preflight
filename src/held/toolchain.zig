@@ -71,11 +71,11 @@ test "a job's fetch ends at half the job's limit, from the job's start where it 
     try std.testing.expectEqual(@as(i64, 300), (try jobHalf(io, "10", null)).?.toSeconds());
     var text: [32]u8 = undefined;
     const now = Io.Timestamp.now(io, .real).toSeconds();
-    const left = (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now - 100}))).?.toSeconds();
+    const left = (try jobHalf(io, "10", try std.mem.print(&text, "{d}", .{now - 100}))).?.toSeconds();
     try std.testing.expect(left <= 200 and left > 140);
-    try std.testing.expectEqual(@as(i64, 0), (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now - 400}))).?.toSeconds());
+    try std.testing.expectEqual(@as(i64, 0), (try jobHalf(io, "10", try std.mem.print(&text, "{d}", .{now - 400}))).?.toSeconds());
     // A start still to come, by a clock set back since, gives no more than the half.
-    try std.testing.expectEqual(@as(i64, 300), (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now + 5000}))).?.toSeconds());
+    try std.testing.expectEqual(@as(i64, 300), (try jobHalf(io, "10", try std.mem.print(&text, "{d}", .{now + 5000}))).?.toSeconds());
     try std.testing.expectError(error.InvalidJobTimeout, jobHalf(io, "0", null));
     try std.testing.expectError(error.InvalidJobStart, jobHalf(io, "10", "soon"));
 }

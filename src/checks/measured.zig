@@ -40,7 +40,8 @@ pub const Entry = struct { name: []const u8, seconds: u64 };
 pub const Shard = struct { sharded: matrix.Job.Sharded, count: usize };
 
 /// How a sharded suite's tests come out dealt: what those of its heaviest shard take over an even
-/// share of all of them, in thousandths, 1000 where each shard takes the same.
+/// share of all of them, in thousandths, 1000 where each shard takes the same. Each shard's times
+/// are those of the runner it had, so it is as exact as the runners were alike.
 pub const Deal = struct {
     /// The suite's, without its shard, and the first tier whose plan has it.
     name: []const u8,

@@ -1291,7 +1291,10 @@ and runs beside the tests throughout is counted as theirs. A host whose `shards`
 left as it is. It says of each sharded
 suite how evenly the seed in force deals it and how evenly the one it chooses would, so a seed grown
 old is seen. It chooses one only from a run of every sharded suite, in each tier, whose shards all
-passed, and the same times choose the same seed on every machine. It prints each change and writes the lock, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
+passed, and the same times choose the same seed on every machine. Each shard's times are those of the
+runner it had, and one runner takes the same tests in up to 1.45 times another's: how evenly a seed
+deals is as exact as the runners were alike, while the seed chosen holds across them (relic's, chosen
+from three tiers' runs, deals each Windows run apart within a hundredth of even). It prints each change and writes the lock, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
 writes nothing; a run never tunes itself.
 
 `ci/workflow.json` and the lock are the declarative input, and the caller is wholly generated

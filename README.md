@@ -696,7 +696,7 @@ nothing, each failure line names the seed, and a crash shows it as the failed
 command's `--seed`. Set `PREFLIGHT_TEST_SEED` to reproduce an order. Direct
 test binaries also accept `--seed=<number>`.
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
-shard's tests (by a hash of each test's fully qualified name) and orders them.
+shard's tests (by a hash of each test's fully qualified name, with the shard's seed) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in
 its cached configuration, so the runner reads the shard and seed when it runs.
 Test artifacts that share a root module share its runner options and count record.
@@ -1226,7 +1226,8 @@ package with nothing to record has none, and one that is taken away is written a
     "legs_seconds": {"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250},
     "steps_seconds": {"source checks": 212, "documented snippets": 4, "lint-types": 155, "link x86_64-linux-musl": 180},
     "options_seconds": {"http=true": 41, "http=false": null},
-    "shards": {"windows": {"Debug": 2}}
+    "shards": {"windows": {"Debug": 2}},
+    "shards_seed": 17
   }
 }
 ```
@@ -1262,8 +1263,13 @@ package with nothing to record has none, and one that is taken away is written a
 - `options_seconds`: each value of the build's options that compiles in the options job (above).
 - `shards`: the jobs each host's suites need, by host and mode, for the hosts `ci/workflow.json`
   gives no count.
+- `shards_seed`: what the names of the tests are hashed with to deal them to the shards (below), one
+  number for every host and count. Of 256 it is the one whose worst deal is the least: over all the
+  package's sharded suites, what the tests of the heaviest shard take over an even share. relic's two
+  Windows shards, dealt with none, took 1.07 to 1.14 of one. With none here, the names are hashed as
+  they are.
 
-`setup_seconds`, `legs_seconds`, `steps_seconds`, `options_seconds` and `shards` are measured, not guessed:
+`setup_seconds`, `legs_seconds`, `steps_seconds`, `options_seconds`, `shards` and `shards_seed` are measured, not guessed:
 `bay measured -- DIR` (`zig build measured -- DIR` without bay) writes them into the lock from a hosted run's
 timings, which every job uploads (`timings-<tier>-<job>`;
 `gh run download RUN -p 'timings-*' -D DIR`). Each job records each step it runs, its seconds
@@ -1282,7 +1288,10 @@ release's run too. What a run measured in part raises a size and never lowers it
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
 holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
 and runs beside the tests throughout is counted as theirs. A host whose `shards` are given in `ci/workflow.json` is named where its suites need more, and
-left as it is. It prints each change and writes the lock, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
+left as it is. It says of each sharded
+suite how evenly the seed in force deals it and how evenly the one it chooses would, so a seed grown
+old is seen. It chooses one only from a run of every sharded suite, in each tier, whose shards all
+passed, and the same times choose the same seed on every machine. It prints each change and writes the lock, or refuses sizes a tier's plan would refuse (a leg a longer setup leaves no job for) and
 writes nothing; a run never tunes itself.
 
 `ci/workflow.json` and the lock are the declarative input, and the caller is wholly generated
@@ -1552,7 +1561,10 @@ shards: warp's nine targets, past one job's 17.
 Every job compiles the whole suite once, and the test runner picks its share of the test
 cases: a test runs on the shard a hash of its fully qualified name picks, so every shard
 computes the same split, each test runs exactly once, and a test's shard does not move when
-others are added. A test binary whose tests answer each other, or a step of the
+others are added. Where the lock has a `shards_seed`, the hash takes it, and the plan writes it in each
+shard's own text (`PREFLIGHT_SHARD=2/2@17`), so no shard is dealt by another than its fellows; a
+new seed moves tests between shards and leaves every cache and job as it was. A hosted job prints the
+command that runs its tests at the desk, its shard and seed before it. A test binary whose tests answer each other, or a step of the
 host's beside the run, is named in `Config.unsharded` and runs whole on shard 1/n and not at
 all on the others: split, one side waits on a side another shard holds (the sample's FreeBSD
 machine tests, whose host's side waits for a test's word and reads what it made). Its host
@@ -1688,9 +1700,9 @@ but a one-element array literal is named, line by line, for a person.
 
 A test runner of a package's own can import `preflight_order`. `preflight_order.init(io, process, args, tests, announce, unsharded)`
 seeds, selects the shard's tests and orders them, returning `InitError` for a seed that is
-no `u32` or a shard that is not `i/n`. Its `assign(gpa, names, shard)` is the shard split
+no `u32` or a shard that is not `i/n` or `i/n@seed`. Its `assign(gpa, names, shard)` is the shard split
 by itself: the tests whose fully qualified names hash to the shard. `Shard` holds a zero-based `index` below a
-nonzero `count`; construct one with `Shard.init(index, count)` or parse hosted `i/n` text.
+nonzero `count`; construct one with `Shard.init(index, count)` or parse hosted `i/n` or `i/n@seed` text; its `seed` is 0 where none is named.
 The module links std alone, as everything preflight adds to a test binary does.
 `assign` rejects invalid shards in every build mode. `TestTimeout.duration()` returns a checked `std.Io.Duration`; a custom bound
 above `u64` nanoseconds fails configuration. Public waits keep std's Io vocabulary.

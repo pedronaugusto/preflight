@@ -302,7 +302,8 @@ pub const Job = struct {
     /// The tests alone (`ci-test`): the source checks run once, in their own job.
     step: []const u8 = "ci-test",
     args: []const u8 = "",
-    /// `i/n` when the job runs one shard of its tests.
+    /// `i/n` when the job runs one shard of its tests, `i/n@seed` where the lock has a seed they
+    /// are dealt by (`shards_seed`); its name has the first alone.
     shard: []const u8 = "",
     setup: bool = false,
     job_timeout: usize = 15,
@@ -789,6 +790,13 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
         if (err == error.TooManyJobs and tier != .ci) problem = try a.print("{s}, or let jobs share a runner: the Linux legs by the seconds `preflight measured` records of them (`legs_seconds`), or a system's links by `links_in_one_job`", .{problem});
         return err;
     };
+    // After the keys and the names too, which know a job by its shard alone: a seed changes which
+    // of the tests a job runs and nothing it compiles, and a run's times are read by those keys to
+    // choose one. Every shard has it from here, in the one text its tests are dealt by.
+    const seed = shardsSeed(inputs.lock);
+    if (seed != 0) for (jobs.items) |*job| {
+        if (job.shard.len != 0) job.shard = try a.print("{s}@{d}", .{ job.shard, seed });
+    };
     return jobs.toOwnedSlice(a);
 }
 
@@ -1230,6 +1238,23 @@ fn checkSetupSeconds(a: std.mem.Allocator, lock: Lock) !void {
     if (src.integer(given)) |seconds| if (seconds >= 1 and seconds <= most_setup_seconds) return;
     problem = try a.print("setup_seconds: a job's steps before its gate, as its cold jobs measured them (`preflight measured`), a whole number of seconds from 1 to {d}", .{most_setup_seconds});
     return error.InvalidSetupSeconds;
+}
+
+pub const seed_key = "shards_seed";
+
+/// The seed every sharded job's tests are dealt by (`shards_seed`, which `preflight measured`
+/// writes); 0 where there is none.
+pub fn shardsSeed(lock: Lock) u32 {
+    return @intCast(src.integer(lock.size(seed_key)) orelse return 0); // safe: checkShardsSeed holds it a whole number from 1 that fits
+}
+
+/// Refuses a `shards_seed` that is not a whole number from 1 a shard's text can name.
+fn checkShardsSeed(a: std.mem.Allocator, lock: Lock) !void {
+    const given = lock.size(seed_key);
+    if (given == .null_value) return;
+    if (src.integer(given)) |seed| if (seed >= 1 and seed <= std.math.maxInt(u32)) return;
+    problem = try a.print("shards_seed: what the shards' tests are dealt by, as `preflight measured` chooses it, a whole number from 1 to {d}", .{std.math.maxInt(u32)});
+    return error.InvalidShardsSeed;
 }
 
 /// A leg's index in `release_legs` by its label (`legs_seconds`' key), or null.
@@ -3196,10 +3221,11 @@ fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
 }
 
 /// Refuses a lock whose sizes no plan can be made by: `setup_seconds`, `legs_seconds`,
-/// `steps_seconds`, `options_seconds` or `shards` of another form than `preflight measured` writes,
+/// `steps_seconds`, `options_seconds`, `shards` or `shards_seed` of another form than `preflight measured` writes,
 /// or an option value past every job alone.
 pub fn checkLock(a: std.mem.Allocator, lock: Lock) !void {
     try checkSetupSeconds(a, lock);
+    try checkShardsSeed(a, lock);
     try checkLegsSeconds(a, lock);
     try checkStepsSeconds(a, lock);
     try checkOptionsSeconds(a, lock);
@@ -3807,7 +3833,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
         if (targets == .array) for (targets.array) |target| try linking.append(a, targetName(target) catch continue);
         inputs.facts.sdk_targets = linking.items;
     }
-    for ([_][]const u8{ setup_key, "legs_seconds", steps_key, "options_seconds" }) |size| {
+    for ([_][]const u8{ setup_key, "legs_seconds", steps_key, "options_seconds", seed_key }) |size| {
         inputs.lock = try inputs.lock.with(a, size, src.get(given, size));
         inputs.config = try src.without(a, inputs.config, size);
     }
@@ -4497,6 +4523,12 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     var long = relic;
     long.lock = try relic.lock.with(a, setup_key, .{ .number = "301" });
     try std.testing.expectError(error.InvalidSetupSeconds, plan(a, long, .ci));
+    // As is a shards' seed of any form but a whole number a shard's text can name.
+    for ([_]src.Value{ .{ .number = "0" }, .{ .number = "-1" }, .{ .number = "1.5" }, .{ .number = "4294967296" }, .{ .string = "17" } }) |seed| {
+        long.lock = try relic.lock.with(a, seed_key, seed);
+        try std.testing.expectError(error.InvalidShardsSeed, plan(a, long, .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "shards_seed: "));
+    }
     // Two legs past half a job's budget each take a job of their own; a leg with no seconds
     // weighs the mean of those measured.
     const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);

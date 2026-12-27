@@ -26,7 +26,7 @@ const heldtoolchain = @import("heldtoolchain.zig");
 pub const schema_version = 1;
 
 /// What `measured` holds.
-pub const sizes = [_][]const u8{ "setup_seconds", "legs_seconds", "steps_seconds", "options_seconds", "shards" };
+pub const sizes = [_][]const u8{ "setup_seconds", "legs_seconds", "steps_seconds", "options_seconds", "shards", "shards_seed" };
 
 pub const Lock = struct {
     /// The held toolchain of the preflight release the manifest pins by its tag.

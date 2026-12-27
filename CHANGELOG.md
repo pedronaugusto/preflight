@@ -10,6 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.
 
+### Added
+
+- `measured` chooses a seed that deals a package's tests evenly over the shards of every host (`shards_seed` in `ci/preflight.lock.json`), from the times its hosted runs recorded, and says how evenly the seed in force deals each suite. By their names alone one of two shards can have a seventh more than half the time, and run out of a job the other ends early in. The seed is in the shard's own text, `PREFLIGHT_SHARD=2/2@17`. A package without one is dealt as before.
+- A hosted job that replays a shard of a suite and fails prints the command that runs the same tests at the desk, and the line of a job that builds has its shard: `preflight: runs PREFLIGHT_SHARD=2/2 bay ci-test …`.
+
 ### Changed
 
 - The lint reads types from the code of every system the package builds for or runs on (`targets` and `systems` in `ci/workflow.json`), where it read x86_64 Linux's alone: a deprecated or unchecked call in code only Windows or macOS compiles passed on every host. A finding that does not hold on every system says where it does, `(on windows)`. An x86_64 target the file names has to compile, or the lint fails; a system it names for arm64 alone is tried as x86_64, and what does not compile is said. It costs a compile of the package's API and tests for each system more; `compiled-roots` takes `-Dtarget=x86_64-<system>` for one. Code only an arm64 processor compiles is still read without types.

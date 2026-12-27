@@ -9,6 +9,9 @@ pub const Shard = struct {
     index: usize,
     /// At least one.
     count: usize,
+    /// What the tests' names are hashed with, which every shard of a run shares: a package's own
+    /// (`shards_seed`), chosen by its tests' times so that its shards take alike, or 0, none.
+    seed: u32 = 0,
 
     pub const all: Shard = .{ .index = 0, .count = 1 };
 
@@ -21,26 +24,38 @@ pub const Shard = struct {
         return .{ .index = index, .count = count };
     }
 
-    /// Reads `i/n`, one-based, as the hosted matrix writes it. Empty is all.
+    /// Reads `i/n`, one-based, or `i/n@seed`, as the hosted matrix writes it. Empty is all. The
+    /// seed is in the shard's own text, so no shard can run without the one its fellows have.
     pub fn parse(text: []const u8) ParseError!Shard {
         if (text.len == 0) return all;
-        const slash = std.mem.findScalar(u8, text, '/') orelse return error.InvalidShard;
+        const at = std.mem.findScalar(u8, text, '@') orelse text.len;
+        const seed = if (at == text.len) 0 else seedOf(text[at + 1 ..]) orelse return error.InvalidShard;
+        const named = text[0..at];
+        const slash = std.mem.findScalar(u8, named, '/') orelse return error.InvalidShard;
         // The parser imports raw decimal values once, then constructs the checked
         // shard identity and count.
-        const number = std.fmt.parseUnsigned(usize, text[0..slash], 10) catch return error.InvalidShard;
-        const count = std.fmt.parseUnsigned(usize, text[slash + 1 ..], 10) catch return error.InvalidShard;
+        const number = std.fmt.parseUnsigned(usize, named[0..slash], 10) catch return error.InvalidShard;
+        const count = std.fmt.parseUnsigned(usize, named[slash + 1 ..], 10) catch return error.InvalidShard;
         if (number == 0 or number > count) return error.InvalidShard;
-        return .{ .index = number - 1, .count = count };
+        return .{ .index = number - 1, .count = count, .seed = seed };
+    }
+
+    /// The seed a shard's text names after its `@`: a whole number from 1, in digits alone and with no
+    /// zero before them, so a deal is written in one way. Null for anything else.
+    fn seedOf(text: []const u8) ?u32 {
+        if (text.len == 0 or text[0] == '0') return null;
+        for (text) |byte| if (!std.ascii.isDigit(byte)) return null;
+        return std.fmt.parseUnsigned(u32, text, 10) catch null;
     }
 };
 
 /// What `init` fails with: a seed that is no `u32` (`--seed=` or
-/// `PREFLIGHT_TEST_SEED`), a shard that is not `i/n`, reading the environment, writing the seed
+/// `PREFLIGHT_TEST_SEED`), a shard that is not `i/n` or `i/n@seed`, reading the environment, writing the seed
 /// line, or memory. `Unexpected` is reading the environment on WASI.
 pub const InitError = error{ InvalidSeed, InvalidShard, WriteFailed, Unexpected, OutOfMemory };
 
 /// Seeds std.testing and returns the indices of this shard's tests in seeded
-/// order. `PREFLIGHT_SHARD` (`i/n`) selects the shard (`assign`). With
+/// order. `PREFLIGHT_SHARD` (`i/n`, or `i/n@seed`) selects the shard (`assign`). With
 /// `announce`, the seed and the shard's share go to stderr. A runner serving
 /// the build runner passes false: Zig 0.17 shows any stderr of a passing run
 /// step under a "failed command:" line, and each failure names its seed. An
@@ -105,24 +120,24 @@ pub const records_flag = "--preflight-records=";
 pub fn within(job: Shard, part: Shard, unsharded: bool) ?Shard {
     const shared = share(job, unsharded) orelse return null;
     if (unsharded) return if (part.index == 0) shared else null;
-    return .{ .index = shared.index + shared.count * part.index, .count = shared.count * part.count };
+    return .{ .index = shared.index + shared.count * part.index, .count = shared.count * part.count, .seed = shared.seed };
 }
 
 pub const AssignError = std.mem.Allocator.Error || error{InvalidShard};
 
-/// The tests `shard` runs, in index order: each test's fully-qualified name, hashed, modulo the
-/// shard count. Every shard computes the same split from the same names, and a test keeps its
-/// shard as others are added or go.
+/// The tests `shard` runs, in index order: each test's fully-qualified name, hashed with the
+/// shard's seed, modulo the shard count. Every shard computes the same split from the same names,
+/// and a test keeps its shard as others are added or go.
 pub fn assign(gpa: std.mem.Allocator, names: []const []const u8, shard: Shard) AssignError![]usize {
     _ = try Shard.init(shard.index, shard.count);
     var selected: std.ArrayList(usize) = .empty;
     errdefer selected.deinit(gpa);
     for (names, 0..) |name, index| {
-        if (std.hash.Wyhash.hash(0, name) % shard.count == shard.index) try selected.append(gpa, index);
+        if (std.hash.Wyhash.hash(shard.seed, name) % shard.count == shard.index) try selected.append(gpa, index);
     }
     return selected.toOwnedSlice(gpa);
 }
 
 comptime {
-    if (@sizeOf(Shard) != 2 * @sizeOf(usize)) @compileError("shard domains must retain scalar storage");
+    if (@sizeOf(Shard) != 3 * @sizeOf(usize)) @compileError("shard domains must retain scalar storage");
 }

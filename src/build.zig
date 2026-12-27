@@ -256,7 +256,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .options_part = b.option([]const u8, options_part_option, "The planned options job's part of the values, i/n, where its tier deals them into n jobs (`preflight options --part`); not a package's to set"),
         .options_tier = b.option([]const u8, options_tier_option, "The planned options job's tier, whose plan leaves a value past its job alone (`preflight options --tier`); not a package's to set"),
         .compile_part = b.option([]const u8, compile_part_option, "The planned compile job's share of its suite's compiles, i/n, where the suite compiles in n jobs: the suite's binaries dealt one a job, the rest after them, and the runs of its own binaries recorded; not a package's to set"),
-        .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
+        .shard = b.option([]const u8, dealt.option, "preflight run's own, for a sharded hosted job's tests (its PREFLIGHT_SHARD, i/n or i/n@seed): each run of the tests that holds no test binary is dealt to one shard, and ci-test leaves it out on the others; not a package's to set"),
         .recorded_setup = b.option([]const u8, recording.setup_option, "The planned compile job's: the package's setup step, whose runs it records beside the tests' (-Dci-recorded); not a package's to set"),
         .recorded = b.option([]const u8, recording.option, "The planned compile job's: where under the caches' root it records the runs of the tests, which its suite's jobs replay with no Zig; not a package's to set"),
         .roots_target = b.option(bool, compiled.target_option, "The lint's compiled roots: toolTarget(b) is x86_64 Linux, so a tool the package builds for it is analyzed as on a hosted runner on every host; the lint's own, not a package's to set") orelse false,
@@ -303,7 +303,7 @@ pub const CiOptions = struct {
     compile_only: bool,
     /// The compile job's share of its suite's compiles, `i/n` (`compile_part_option`).
     compile_part: ?[]const u8 = null,
-    /// A sharded hosted job's shard, `i/n` (`dealt.zig`); null for every other build.
+    /// A sharded hosted job's shard, `i/n` or `i/n@seed` (`dealt.zig`); null for every other build.
     shard: ?[]const u8,
     /// Whether the API roots share compiles (`compiled.zig`, the lint's).
     roots_together: bool,
@@ -351,7 +351,7 @@ const Steps = struct {
     fn create(b: *std.Build, config: Config) Steps {
         const controls = declareCiOptions(b);
         const shard: ?dealt.Shard = if (controls.shard) |text| dealt.Shard.parse(text) orelse refused: {
-            config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: a shard is i/n, from 1/n to n/n", .{ dealt.option, text })).step);
+            config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: " ++ dealt.form, .{ dealt.option, text })).step);
             break :refused null;
         } else null;
         const lint = configure.claim(b, "lint", "Check format, structure and Zig policy");

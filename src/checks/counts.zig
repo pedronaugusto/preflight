@@ -185,6 +185,11 @@ test "a binary run as parts at once is counted whole from its parts' records, an
     try check(&c, records, &.{"tests-macos-Debug"}, "2/2", &.{3}, null);
     try std.testing.expectEqual(@as(usize, 0), c.errors);
     try std.testing.expectEqualStrings("preflight: tests per root: src/root.zig 4 of 9 (tests)\n", try tmp.dir.readFileAlloc(io, summary_name, a, .limited(1024)));
+    // A run dealt by another seed than its job's, or by none, wrote no record of this shard's.
+    try check(&c, records, &.{"tests-macos-Debug"}, "2/2@17", &.{3}, null);
+    try std.testing.expectEqual(@as(usize, 1), c.errors);
+    try std.testing.expect(std.mem.find(u8, held.written(), "tests-macos-Debug: no count of its tests in part 1 of 3") != null);
+    c.errors = 0;
     // As 4 processes, the fourth part never wrote its record.
     for (1..4) |index| try tmp.dir.writeFile(io, .{
         .sub_path = try a.print("tests-macos-Debug-2of2-{d}of4.json", .{index}),

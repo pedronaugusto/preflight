@@ -2,7 +2,7 @@
 //! binary holds.
 const std = @import("std");
 
-/// The shard a run's tests are, `PREFLIGHT_SHARD`: its name, `2/5` or empty for all of the
+/// The shard a run's tests are, `PREFLIGHT_SHARD`: its name, `2/5` (`2/5@17` where a seed deals it) or empty for all of the
 /// tests, and the part of a record's name it gives, `2of5` or `all`.
 pub const Shard = struct {
     name: []const u8,

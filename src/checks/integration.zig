@@ -11,6 +11,7 @@ const campaign = @import("campaign.zig");
 const coverage = @import("coverage.zig");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const dealt = @import("../dealt.zig");
 const times = @import("times.zig");
 const strand = @import("strand");
 const linked_cache = @import("../testing/linked_cache.zig");
@@ -3562,6 +3563,18 @@ test "shards split the tests once between them by name" {
     const all = try ranOrder(a, whole.stderr);
     try std.testing.expectEqual(@as(usize, 12), all.len);
     std.mem.sort([]const u8, all, {}, lessThan);
+    // By a seed, each shard runs the tests whose names it deals it, and no other.
+    for (0..3) |shard| {
+        try env.put("PREFLIGHT_SHARD", try a.print("{d}/3@17", .{shard + 1}));
+        const result = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+        const names = try ranOrder(a, result.stderr);
+        std.mem.sort([]const u8, names, {}, lessThan);
+        var its: std.ArrayList([]const u8) = .empty;
+        for (all) |name| if (dealt.shardOf(try a.print("sample.test.{s}", .{name}), 3, 17) == shard) try its.append(a, name);
+        try std.testing.expectEqualStrings(try std.mem.join(a, "\n", its.items), try std.mem.join(a, "\n", names));
+    }
     var seen: std.ArrayList([]const u8) = .empty;
     for (1..4) |shard| {
         try env.put("PREFLIGHT_SHARD", try a.print("{d}/3", .{shard}));
@@ -3631,8 +3644,8 @@ test "a sharded job runs each run that holds no test on one shard, and its other
         var args: std.ArrayList([]const u8) = .empty;
         try args.appendSlice(a, &.{ "ci-test", "-Dci-lint=false" });
         if (shard) |number| {
-            try env.put("PREFLIGHT_SHARD", try a.print("{d}/2", .{number}));
-            try args.append(a, try a.print("-Dci-shard={d}/2", .{number}));
+            try env.put("PREFLIGHT_SHARD", try a.print("{d}/2@17", .{number}));
+            try args.append(a, try a.print("-Dci-shard={d}/2@17", .{number}));
         }
         const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, args.items), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
         if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
@@ -4180,6 +4193,16 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     const own_step = try strand.json.parseLeaky(times.Ran, a, std.mem.trimEnd(u8, job_steps, "\n"), .{});
     try std.testing.expectEqual(@as(usize, 0), own_step.suite);
     try std.testing.expect((own_step.setup orelse return error.TestUnexpectedResult) >= 39);
+    // A sharded job that fails names the build that runs its tests at the desk, its seed in it.
+    try job.put("PREFLIGHT_SHARD", "2/2@17");
+    try job.put("PREFLIGHT_CACHE_ROOT", archive_dir);
+    const failed = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = checkout.dir }, .environ_map = &job });
+    try std.testing.expect(!command.succeeded(failed));
+    const repeated = std.mem.find(u8, failed.stderr, "preflight: the same tests at the desk: PREFLIGHT_SHARD=2/2@17 ") orelse {
+        std.debug.print("{s}\n{s}\n", .{ failed.stdout, failed.stderr });
+        return error.TestUnexpectedResult;
+    };
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.sliceTo(failed.stderr[repeated..], '\n'), " ci-test -Dci-lint=false -Dci-shard=2/2@17"));
     // No build ran: the local cache holds the files the unpack left and no other, where a
     // configure or a compile writes its own.
     try std.testing.expectEqualDeep(carried_files, try filesUnder(a, carried.dir, "local"));

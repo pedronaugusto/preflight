@@ -480,6 +480,13 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
     }
     const sizes = try checks.measured.measure(a, inputs, plans.items, artifacts.items);
     for (sizes.left) |why| c.report("measured: left out: {s}\n", .{why});
+    // How old the seed in force has grown, for whoever runs this to see, beside what another gives.
+    const in_force = checks.matrix.shardsSeed(inputs.lock);
+    for (sizes.deals) |deal| {
+        c.report("measured: {s}, {t}, {d} shards: the heaviest has {d}.{d:0>3} of an even share of its tests' time with {s}", .{ deal.name, deal.tier, deal.shards, deal.now / 1000, deal.now % 1000, try seedName(a, in_force) });
+        if (deal.chosen) |by| c.report(", {d}.{d:0>3} with {s}", .{ by / 1000, by % 1000, try seedName(a, sizes.seed.?) });
+        c.report("\n", .{});
+    }
     checks.measured.accepted(a, inputs, plans.items, sizes) catch |err| {
         c.report("measured: nothing written: a tier's plan refuses the sizes measured\n", .{});
         return err;
@@ -496,6 +503,11 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
     }
     if (!any) return c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
     _ = try checks.lock.write(c.*, args.config, changed);
+}
+
+/// A shards' seed as `measured` says it.
+fn seedName(a: std.mem.Allocator, seed: u32) ![]const u8 {
+    return if (seed == 0) "no seed" else a.print("seed {d}", .{seed});
 }
 
 /// Each whole line of `name` in the artifact `artifact` of `dir` that reads as a `T`; none
@@ -1783,7 +1795,11 @@ fn replayTests(c: src.Context, env: *std.process.Environ.Map, log: checks.phases
     };
     var failed: usize = 0;
     replaySuite(c, env, log, 0, env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", legs.len != 0) catch |err| {
-        c.report("preflight: {s} {s} failed ({t})\n", .{ env.get("STEP") orelse "ci-test", env.get("BUILD_ARGS") orelse "", err });
+        const step = env.get("STEP") orelse "ci-test";
+        const args = env.get("BUILD_ARGS") orelse "";
+        c.report("preflight: {s} {s} failed ({t})\n", .{ step, args, err });
+        // A replay runs no build, so nothing before it names one that runs this shard's tests.
+        if (env.get("PREFLIGHT_SHARD")) |shard| if (shard.len != 0) c.report("preflight: the same tests at the desk: {s}\n", .{try atDesk(c.a, shard, &.{ c.stepCommand(step), args, try c.a.print("-Dci-shard={s}", .{shard}) })});
         failed += 1;
     };
     // A leg has no shards of its own, so it replays whole on whichever shard holds it.
@@ -2078,7 +2094,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
         const command = try c.buildOf(argv.items);
         // The job's log says how to run it at the desk, its `-j` and the options added here too.
-        if (hosted) c.report("preflight: runs {s}\n", .{try std.mem.join(c.a, " ", command)});
+        if (hosted) c.report("preflight: runs {s}\n", .{try atDesk(c.a, env.get("PREFLIGHT_SHARD"), command)});
         if (hosted) try printer.start(env);
         defer if (hosted) printer.stop();
         try checks.command.execute(counting, step, command);
@@ -2090,6 +2106,14 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
     };
     c.report("{s}", .{counts});
     if (env.get("GITHUB_STEP_SUMMARY")) |summary| try append(c, summary, try c.a.print("```\n{s}```\n", .{counts}));
+}
+
+/// `command` as it is run at the desk for the tests of `shard`, whole: the tests' runners read
+/// their shard, its seed with it, from the environment, which no argument names.
+fn atDesk(a: std.mem.Allocator, shard: ?[]const u8, command: []const []const u8) ![]const u8 {
+    const line = try std.mem.join(a, " ", command);
+    const named = shard orelse return line;
+    return if (named.len == 0) line else a.print("PREFLIGHT_SHARD={s} {s}", .{ named, line });
 }
 
 /// Whether this compile records its runs for its suite's jobs (`PREFLIGHT_RECORD`, the plan's

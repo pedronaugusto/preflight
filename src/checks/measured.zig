@@ -11,12 +11,15 @@
 //! least a job must hold: it can raise a size and never lowers one. A step the release's links are
 //! dealt by (`steps_seconds`) is written at the least it took where nothing cold measured it: the
 //! source checks restore the cache the default branch's saved, in a release's run too.
+//! From the same lines it chooses the seed the shards' tests are dealt by (`shards_seed`, `Deal`),
+//! and says how evenly that one and the one in force deal each suite.
 //! A person runs it on a run's artifacts and commits what it writes; no run tunes itself.
 const std = @import("std");
 const src = @import("source.zig");
 const matrix = @import("matrix.zig");
 const Lock = @import("lock.zig").Lock;
 const times = @import("times.zig");
+const dealt = @import("../dealt.zig");
 
 /// A job's timings as `gh run download` leaves its artifact: `timings-<tier>-<key>/`, its steps
 /// (`times.steps_file`) and its tests (`times.job_file`).
@@ -36,6 +39,19 @@ pub const Entry = struct { name: []const u8, seconds: u64 };
 /// A `shards` entry measured: the fewest jobs its suite's share of its run fits in.
 pub const Shard = struct { sharded: matrix.Job.Sharded, count: usize };
 
+/// How a sharded suite's tests come out dealt: what those of its heaviest shard take over an even
+/// share of all of them, in thousandths, 1000 where each shard takes the same.
+pub const Deal = struct {
+    /// The suite's, without its shard, and the first tier whose plan has it.
+    name: []const u8,
+    tier: matrix.Tier,
+    shards: usize,
+    /// By the seed in force, none where the lock has none.
+    now: u64,
+    /// By the one chosen (`Sizes.seed`); null where none was.
+    chosen: ?u64 = null,
+};
+
 pub const Sizes = struct {
     /// What a job that holds Linux legs or option values, the jobs `setup_seconds` sizes, spends
     /// before its gate: the most one took, where every such job of the plans was measured cold
@@ -46,6 +62,10 @@ pub const Sizes = struct {
     steps: []const Entry = &.{},
     options: []const Entry,
     shards: []const Shard,
+    /// The seed whose worst deal over the package's sharded suites is the least, 0 where no seed's
+    /// is less than none's; null, the one in force kept, where a suite was not measured whole.
+    seed: ?u32 = null,
+    deals: []const Deal = &.{},
     /// Each step, suite or size left out or held to a bound, and why.
     left: []const []const u8,
 };
@@ -87,7 +107,7 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
         const folded: []const matrix.Job.Folded = job.then orelse &.{};
         const deals = artifact.tier == .release and dealsLinks(plans);
         for (artifact.steps) |step| {
-            const dealt = if (deals and step.value.len == 0 and step.suite <= folded.len) matrix.measuredStep(job, step.suite) else null;
+            const link_step = if (deals and step.value.len == 0 and step.suite <= folded.len) matrix.measuredStep(job, step.suite) else null;
             // The setup ended before the step began, whatever came of the step.
             if (step.setup) |before| if (sizedBySetup(job)) {
                 setup_took = @max(setup_took, whole(before));
@@ -95,11 +115,11 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
             if (!sizes(step)) {
                 try left.append(a, try a.print("{s}: {s}{s}{s}: {s}", .{ job.name, step.step, if (step.value.len == 0) "" else " ", step.value, if (!step.passed) "failed" else if (step.cache.len == 0) "no compile cache named" else "its compile cache restored" }));
                 if (step.passed and step.value.len != 0) try most(a, &options_least, step.value, whole(step.seconds));
-                if (step.passed) if (dealt) |name| try most(a, &steps_least, name, whole(step.seconds));
+                if (step.passed) if (link_step) |name| try most(a, &steps_least, name, whole(step.seconds));
                 continue;
             }
             const seconds = whole(step.seconds);
-            if (dealt) |name| try most(a, &steps_taken, name, seconds);
+            if (link_step) |name| try most(a, &steps_taken, name, seconds);
             if (step.value.len != 0) {
                 try most(a, &options, step.value, seconds);
                 continue;
@@ -141,7 +161,152 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
     // The sizes' budgets hold the setup written with them.
     var sized = inputs;
     if (setup) |seconds| sized.lock = try inputs.lock.with(a, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
-    return .{ .setup = setup, .legs = legs.items, .steps = steps_taken.items, .options = options.items, .shards = try shardCounts(a, sized, plans, suites.items, &left), .left = left.items };
+    const shards = try shardCounts(a, sized, plans, suites.items, &left);
+    const by_seed = try dealsOf(a, inputs, plans, artifacts, shards, &left);
+    return .{ .setup = setup, .legs = legs.items, .steps = steps_taken.items, .options = options.items, .shards = shards, .seed = by_seed.seed, .deals = by_seed.deals, .left = left.items };
+}
+
+/// The seeds tried, from 0, none: of 256 the best leaves two to four shards of a suite of
+/// thousands of tests within a few hundredths of even, and it holds for later runs, as the tests
+/// that weigh do not change with the machine.
+const seeds_tried = 256;
+
+/// A suite its jobs divide, each of its tests with the most any run measured took over it, in
+/// microseconds: whole numbers, so that their sums are the same in whatever order a machine
+/// lists the artifacts.
+const Divided = struct {
+    name: []const u8,
+    tier: matrix.Tier,
+    /// The jobs it takes from here: the count measured with it, or the one in force.
+    shards: usize,
+    tests: []const Weighed,
+    /// What the binaries no shard divides took (`Config.unsharded`): the first shard's, whatever
+    /// the seed.
+    first: u64,
+
+    const Weighed = struct { name: []const u8, micros: u64 };
+
+    /// `Deal`'s measure of `seed`.
+    fn uneven(suite: Divided, a: std.mem.Allocator, seed: u32) !u64 {
+        const taken = try a.alloc(u64, suite.shards);
+        defer a.free(taken);
+        @memset(taken, 0);
+        taken[0] = suite.first;
+        var total = suite.first;
+        for (suite.tests) |each| {
+            taken[dealt.shardOf(each.name, suite.shards, seed)] += each.micros;
+            total += each.micros;
+        }
+        if (total == 0) return 1000;
+        return @intCast((@as(u128, std.mem.max(u64, taken)) * suite.shards * 1000 + total / 2) / total); // safe: at most 1000 times the shards
+    }
+};
+
+/// The seed that deals the suites of `plans` best and how each suite comes out: of those tried,
+/// the one whose worst deal is the least, the smallest of several, so the same times choose the
+/// same seed on every machine. One seed serves every host and count: a package's hosts are weighed
+/// together, each suite in the shards it has. Only a run of every sharded suite whole chooses one,
+/// as the suite not measured may be the one it deals worst; the others are said all the same.
+fn dealsOf(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, artifacts: []const Artifact, shards: []const Shard, left: *std.ArrayList([]const u8)) !struct { seed: ?u32, deals: []const Deal } {
+    var suites: std.ArrayList(Divided) = .empty;
+    var every = true;
+    for (plans, 0..) |each, at_plan| for (each.jobs, 0..) |job, at_job| {
+        if (job.sharded == null and job.shard.len == 0) continue;
+        const count = for (shards) |measured| {
+            if (job.sharded) |entry| if (sameEntry(entry, measured.sharded)) break measured.count;
+        } else shardIn(job).count;
+        if (count < 2) continue;
+        // Each suite once, at its first job in the first tier that has it.
+        const again = for (plans[0 .. at_plan + 1], 0..) |earlier, i| {
+            const until = if (i == at_plan) at_job else earlier.jobs.len;
+            const found = for (earlier.jobs[0..until]) |other| {
+                if (sameSuite(job, other)) break true;
+            } else false;
+            if (found) break true;
+        } else false;
+        if (again) continue;
+        const suite = try divided(a, plans, artifacts, each.tier, job, count, left) orelse {
+            every = false;
+            continue;
+        };
+        try suites.append(a, suite);
+    };
+    const in_force = matrix.shardsSeed(inputs.lock);
+    const deals = try a.alloc(Deal, suites.items.len);
+    for (suites.items, deals) |suite, *deal| deal.* = .{ .name = suite.name, .tier = suite.tier, .shards = suite.shards, .now = try suite.uneven(a, in_force) };
+    if (!every) return .{ .seed = null, .deals = deals };
+    var chosen: u32 = 0;
+    var least: u64 = std.math.maxInt(u64);
+    for (0..seeds_tried) |tried| {
+        const seed: u32 = @intCast(tried); // safe: below seeds_tried
+        var worst: u64 = 0;
+        for (suites.items) |suite| worst = @max(worst, try suite.uneven(a, seed));
+        if (worst >= least) continue;
+        least = worst;
+        chosen = seed;
+    }
+    for (suites.items, deals) |suite, *deal| deal.chosen = try suite.uneven(a, chosen);
+    return .{ .seed = chosen, .deals = deals };
+}
+
+/// Whether two jobs run the same tests, but for their shards: one suite, whatever its tier.
+fn sameSuite(one: matrix.Job, other: matrix.Job) bool {
+    return (other.sharded != null or other.shard.len != 0) and std.mem.eql(u8, baseName(one.name), baseName(other.name)) and std.mem.eql(u8, one.args, other.args) and shardIn(one).count == shardIn(other).count;
+}
+
+/// A planned job's shard, the whole of its suite where it names none.
+fn shardIn(job: matrix.Job) dealt.Shard {
+    return dealt.Shard.parse(job.shard) orelse .{ .index = 0, .count = 1 };
+}
+
+/// The suite `job` runs a shard of, from what each of its shards took in the runs measured; null,
+/// and named, where one of them did not pass in any, or wrote no test's time.
+fn divided(a: std.mem.Allocator, plans: []const Plan, artifacts: []const Artifact, tier: matrix.Tier, job: matrix.Job, count: usize, left: *std.ArrayList([]const u8)) !?Divided {
+    const measured = try a.alloc(bool, shardIn(job).count);
+    @memset(measured, false);
+    var taken: std.array_hash_map.String(struct { binary: []const u8, test_name: []const u8, micros: u64 }) = .empty;
+    // The binaries no shard divides: one of their tests ran where its name does not deal it.
+    var whole_binaries: std.StringHashMapUnmanaged(void) = .empty;
+    for (artifacts) |artifact| {
+        const other = jobOf(plans, artifact) orelse continue;
+        if (!sameSuite(job, other)) continue;
+        const step = for (artifact.steps) |ran| {
+            if (ran.suite == 0 and ran.value.len == 0) break ran;
+        } else continue;
+        // A run cut short did not say what the tests it left take.
+        if (!step.passed) continue;
+        for (artifact.tests) |line| {
+            // Not a test of a package one of them builds, in a directory of its own.
+            if (line.suite != 0 or !std.mem.eql(u8, line.step, step.step) or !src.samePath(rooted(line.directory), rooted(step.directory))) continue;
+            measured[shardIn(other).index] = true;
+            const binary = try a.print("{s}\x00{s}", .{ line.root, line.artifact });
+            if (dealt.Shard.parse(line.shard)) |ran| if (dealt.shardOf(line.test_name, ran.count, ran.seed) != ran.index) try whole_binaries.put(a, binary, {});
+            const entry = try taken.getOrPut(a, try a.print("{s}\x00{s}", .{ binary, line.test_name }));
+            if (!entry.found_existing) entry.value_ptr.* = .{ .binary = binary, .test_name = line.test_name, .micros = 0 };
+            entry.value_ptr.micros = @max(entry.value_ptr.micros, micros(line.seconds));
+        }
+    }
+    const missing = std.mem.countScalar(bool, measured, false);
+    if (missing != 0) {
+        try left.append(a, try a.print("shards_seed: {s}, {t}: {d} of its {d} jobs passed with their tests' times; the seed in force is kept", .{ baseName(job.name), tier, measured.len - missing, measured.len }));
+        return null;
+    }
+    var tests: std.ArrayList(Divided.Weighed) = .empty;
+    var first: u64 = 0;
+    for (taken.values()) |each| {
+        if (whole_binaries.contains(each.binary)) first += each.micros else try tests.append(a, .{ .name = each.test_name, .micros = each.micros });
+    }
+    return .{ .name = baseName(job.name), .tier = tier, .shards = count, .tests = tests.items, .first = first };
+}
+
+/// A directory as a job's lines name it, the repository's root by either of its names.
+fn rooted(directory: []const u8) []const u8 {
+    return if (directory.len == 0) "." else directory;
+}
+
+/// `seconds` a test took in whole microseconds.
+fn micros(seconds: f64) u64 {
+    return @intFromFloat(@round(@min(@max(seconds, 0), 1e6) * std.time.us_per_s));
 }
 
 /// Whether the release among `plans` deals links by its steps' seconds (`matrix.dealsLinks`).
@@ -411,13 +576,15 @@ fn most(a: std.mem.Allocator, entries: *std.ArrayList(Entry), name: []const u8, 
 /// The lock of `inputs` with `sizes` in it: each measured leg, step
 /// and option value in `legs_seconds`, `steps_seconds` and `options_seconds`, every other entry kept; each
 /// measured `shards` entry, a host's count a number where every mode the plans run it in
-/// takes the same, else by mode, a mode of one job left out, and a host all of one job gone.
+/// takes the same, else by mode, a mode of one job left out, and a host all of one job gone;
+/// and the seed chosen, none where that is 0.
 pub fn apply(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !Lock {
     var out = inputs.lock;
     if (sizes_.setup) |seconds| out = try out.with(a, matrix.setup_key, .{ .number = try a.print("{d}", .{seconds}) });
     out = try withEntries(a, out, "legs_seconds", sizes_.legs);
     out = try withEntries(a, out, matrix.steps_key, sizes_.steps);
     out = try withEntries(a, out, "options_seconds", sizes_.options);
+    if (sizes_.seed) |seed| out = try out.with(a, matrix.seed_key, if (seed == 0) .null_value else .{ .number = try a.print("{d}", .{seed}) });
     if (sizes_.shards.len == 0) return out;
     var shards = inputs.lock.size("shards");
     if (shards != .object) shards = .{ .object = &.{} };
@@ -570,6 +737,26 @@ fn suiteArtifacts(a: std.mem.Allocator, out: *std.ArrayList(Artifact), plan: Pla
     if (out.items.len == before) return error.TestUnexpectedResult;
 }
 
+/// The artifacts of `plan`'s suite whose name starts with `name`, each job's the tests of `lines`
+/// its shard is dealt, as a run of it writes them, and `also`, a binary no shard divides, on the
+/// first.
+fn dealtArtifacts(a: std.mem.Allocator, out: *std.ArrayList(Artifact), plan: Plan, name: []const u8, lines: []const times.Line, also: []const times.Line) !void {
+    const before = out.items.len;
+    for (plan.jobs) |job| if (job.sharded != null and std.mem.startsWith(u8, job.name, name)) {
+        const shard = shardIn(job);
+        var tests: std.ArrayList(times.Line) = .empty;
+        for (lines) |line| if (dealt.shardOf(line.test_name, shard.count, shard.seed) == shard.index) try tests.append(a, line);
+        if (shard.index == 0) for (also) |line| {
+            var whole_binary = line;
+            whole_binary.artifact = "whole";
+            try tests.append(a, whole_binary);
+        };
+        for (tests.items) |*line| line.shard = job.shard;
+        try out.append(a, .{ .tier = plan.tier, .key = job.cache_key, .steps = try a.dupe(times.Ran, &.{suiteLine(300, null, "")}), .tests = tests.items });
+    };
+    if (out.items.len == before) return error.TestUnexpectedResult;
+}
+
 fn windowsCount(measured: Sizes) ?usize {
     for (measured.shards) |each| if (std.mem.eql(u8, each.sharded.host, "windows")) return each.count;
     return null;
@@ -602,6 +789,80 @@ test "tests that run side by side count the seconds they cover, and a compile be
     const unsized = try measure(a, inputs, &.{plan}, silent.items);
     try std.testing.expectEqual(@as(?usize, null), windowsCount(unsized));
     try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", unsized.left), "a job of it wrote no test's time") != null);
+}
+
+test "the seed chosen deals every suite's tests evenly in the shards it has, is the same whatever order the runs come in, and is kept where a suite was not measured whole" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "{\"zig\":\"0.17.1\",\"shards\":{\"windows\":2,\"macos\":3}SEED}";
+    const inputs = try matrix.parseJson(a, try std.mem.replaceOwned(u8, a, text, "SEED", ""));
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
+    // Forty tests, a few of them most of the time, as a suite's are.
+    var lines: std.ArrayList(times.Line) = .empty;
+    for (0..40) |i| try lines.append(a, testLine(try a.print("suite.test.case {d}", .{i}), if (i % 8 == 0) 9.5 else 0.25, 1100, null));
+    var artifacts: std.ArrayList(Artifact) = .empty;
+    try dealtArtifacts(a, &artifacts, plan, "test (windows-latest", lines.items, &.{});
+    // The Mac's alone missing: Windows' deal is said, and no seed chosen by it.
+    const part = try measure(a, inputs, &.{plan}, artifacts.items);
+    try std.testing.expectEqual(@as(?u32, null), part.seed);
+    try std.testing.expectEqual(@as(usize, 1), part.deals.len);
+    try std.testing.expectEqual(@as(?u64, null), part.deals[0].chosen);
+    try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", part.left), "0 of its 3 jobs passed with their tests' times; the seed in force is kept") != null);
+    try dealtArtifacts(a, &artifacts, plan, "test (macos-latest", lines.items, &.{});
+    const measured = try measure(a, inputs, &.{plan}, artifacts.items);
+    const seed = measured.seed orelse return error.TestUnexpectedResult;
+    try std.testing.expect(seed != 0);
+    try std.testing.expectEqual(@as(usize, 2), measured.deals.len);
+    // Five tests of 9.5 s and 35 of 0.25: three of the long on one of two shards at the least, and
+    // two on one of three.
+    for (measured.deals) |deal| {
+        const long: u64 = if (deal.shards == 2) 3 else 2;
+        try std.testing.expect(deal.chosen.? >= long * 9500 * deal.shards * 1000 / 56250);
+        try std.testing.expect(deal.chosen.? < (long + 1) * 9500 * deal.shards * 1000 / 56250);
+    }
+    var worst: [2]u64 = .{ 0, 0 };
+    for (measured.deals) |deal| worst = .{ @max(worst[0], deal.now), @max(worst[1], deal.chosen.?) };
+    try std.testing.expect(worst[1] < worst[0]);
+    // The runs listed the other way round choose the same.
+    std.mem.reverse(Artifact, artifacts.items);
+    try std.testing.expectEqual(@as(?u32, seed), (try measure(a, inputs, &.{plan}, artifacts.items)).seed);
+    // Written, it is in every shard's text, no job's name or key, and a run dealt by it measures the
+    // same seed again.
+    var written = inputs;
+    written.lock = try apply(a, inputs, &.{plan}, measured);
+    try std.testing.expectEqualStrings(try a.print("{d}", .{seed}), written.lock.size(matrix.seed_key).number);
+    const again: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, written, .release) };
+    for (plan.jobs, again.jobs) |before, after| {
+        try std.testing.expectEqualStrings(before.cache_key, after.cache_key);
+        try std.testing.expectEqualStrings(before.name, after.name);
+        try std.testing.expectEqualStrings(if (before.shard.len == 0) "" else try a.print("{s}@{d}", .{ before.shard, seed }), after.shard);
+    }
+    var later: std.ArrayList(Artifact) = .empty;
+    try dealtArtifacts(a, &later, again, "test (windows-latest", lines.items, &.{});
+    try dealtArtifacts(a, &later, again, "test (macos-latest", lines.items, &.{});
+    const kept = try measure(a, written, &.{again}, later.items);
+    try std.testing.expectEqual(@as(?u32, seed), kept.seed);
+    for (kept.deals) |deal| try std.testing.expectEqual(@as(?u64, deal.now), deal.chosen);
+}
+
+test "a binary no shard divides weighs on the first shard, whatever the seed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = try matrix.parseJson(a, "{\"zig\":\"0.17.1\",\"shards\":{\"windows\":2}}");
+    const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
+    // Names dealt to both shards: `a` to the second of two, `b` to the first.
+    try std.testing.expectEqual(@as(usize, 1), dealt.shardOf("a", 2, 0));
+    try std.testing.expectEqual(@as(usize, 0), dealt.shardOf("b", 2, 0));
+    var artifacts: std.ArrayList(Artifact) = .empty;
+    try dealtArtifacts(a, &artifacts, plan, "test (windows-latest", &.{ testLine("a", 10, 1100, null), testLine("b", 10, 1100, null) }, &.{ testLine("a", 10, 1100, null), testLine("b", 10, 1100, null) });
+    const measured = try measure(a, inputs, &.{plan}, artifacts.items);
+    // 20 s on the first shard whatever deals the rest: both others on the second, 40 s in halves.
+    // Seed 1 is the first to do so.
+    try std.testing.expectEqual(@as(?u32, 1), measured.seed);
+    try std.testing.expectEqual(@as(u64, 1500), measured.deals[0].now);
+    try std.testing.expectEqual(@as(?u64, 1000), measured.deals[0].chosen);
 }
 
 test "a count ci/workflow.json chooses is named where the suites measured need more, and never written" {

@@ -223,12 +223,24 @@ pub fn judge(c: *src.Context, directory: []const u8, sources: []const src.Source
         if (steps == 0) c.fail("{s}: its timings (timings-nightly-{s}) are not among the run's artifacts, so which tests it ran is not known; run the nightly again", .{ job.name, job.cache_key });
     }
     if (c.errors != 0) return;
+    var dealt_by: ?[]const u8 = null;
     for (timings) |each| for (each.tests) |line| {
         // A test of preflight's kind builds packages of its own, and runs their tests, in directories
         // of its own; a job's `directory` is another package's.
         const place = try c.a.dupe(u8, line.directory);
         std.mem.replaceScalar(u8, place, '\\', '/');
         if (!src.samePath(place, directory)) continue;
+        // One plan deals every shard of a run by one seed. By two, a test can be on no shard, and
+        // another system's job that ran it would hide that.
+        if (line.shard.len != 0) {
+            const seed = if (std.mem.findScalar(u8, line.shard, '@')) |at| line.shard[at + 1 ..] else "none";
+            const first = dealt_by orelse seed;
+            dealt_by = first;
+            if (!std.mem.eql(u8, first, seed)) {
+                c.fail("the run's shards were dealt by two seeds ({s} and {s}), so a test may have run on none of them: every job of a run takes its shard from one plan; run the nightly again", .{ first, seed });
+                return;
+            }
+        }
         try tests.put(c.a, line.root, line.test_name, std.mem.eql(u8, line.status, "skip"));
     };
     const found = try unrun(c.a, sources, &tests);
@@ -382,6 +394,22 @@ test "a hosted run fails on a block no job ran and on one in a container nobody 
     }) |text| {
         errdefer std.debug.print("{s}\n", .{said.written()});
         try std.testing.expect(std.mem.find(u8, said.written(), text) != null);
+    }
+    // Shards dealt by two seeds leave it unjudged too: a test can be on none of them.
+    for ([_][]const u8{ "2/2@17", "2/2", "2/2@18" }) |shard| {
+        said.clearRetainingCapacity();
+        c.errors = 0;
+        var first = [_]times.Line{ ended(".", "a.test.runs", "pass"), ended(".zig-cache/tmp/x", "lost.test.alone", "pass") };
+        var second = [_]times.Line{ended(".", "a.test.skips", "skip")};
+        first[0].shard = "1/2@17";
+        // Another package's, which one of the tests builds: its own deal.
+        first[1].shard = "1/2";
+        second[0].shard = shard;
+        try judge(&c, ".", &sources, &jobs, &.{ .{ .key = "k1", .steps = 1, .tests = &first }, .{ .key = "k2", .steps = 1, .tests = &second } });
+        errdefer std.debug.print("{s}: {s}\n", .{ shard, said.written() });
+        const refused = std.mem.find(u8, said.written(), "the run's shards were dealt by two seeds (17 and ") != null;
+        try std.testing.expectEqual(!std.mem.eql(u8, shard, "2/2@17"), refused);
+        if (refused) try std.testing.expectEqual(@as(usize, 1), c.errors);
     }
     // A job whose timings are gone leaves the run unjudged, which is no pass.
     said.clearRetainingCapacity();

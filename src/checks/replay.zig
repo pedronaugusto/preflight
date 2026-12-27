@@ -160,7 +160,7 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
         return error.NoRecordedRuns;
     }
     const shard: ?dealt.Shard = if (environ.get("PREFLIGHT_SHARD")) |text| if (text.len == 0) null else dealt.Shard.parse(text) orelse {
-        c.report("preflight: PREFLIGHT_SHARD={s}: a shard is i/n, from 1/n to n/n\n", .{text});
+        c.report("preflight: PREFLIGHT_SHARD={s}: " ++ dealt.form ++ "\n", .{text});
         return error.InvalidShard;
     } else null;
     const given = environ.get("PREFLIGHT_DEADLINE");
@@ -179,7 +179,7 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
             if (err == error.NoZigForRun) c.report("preflight: {s}: names Zig, and this job has none on its path or at ZIG\n", .{named.spec.name});
             return err;
         };
-        if (shard) |job| if (recorded.spec.once and job.count > 1 and dealt.shardOf(recorded.spec.name, job.count) != job.index) {
+        if (shard) |job| if (recorded.spec.once and job.count > 1 and dealt.shardOf(recorded.spec.name, job.count, job.seed) != job.index) {
             tally.away += 1;
             continue;
         };

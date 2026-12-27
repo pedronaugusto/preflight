@@ -2,6 +2,7 @@
 //! the runner they belong to.
 const std = @import("std");
 const order = @import("preflight_order");
+const dealt = @import("dealt.zig");
 const Shard = order.Shard;
 const assign = order.assign;
 
@@ -9,6 +10,43 @@ test "a shard is i of n, one-based, and nothing else" {
     try std.testing.expectEqual(Shard{ .index = 1, .count = 5 }, try Shard.parse("2/5"));
     try std.testing.expectEqual(Shard.all, try Shard.parse(""));
     for ([_][]const u8{ "0/5", "6/5", "2", "a/b", "2/", "/5" }) |text| try std.testing.expectError(error.InvalidShard, Shard.parse(text));
+}
+
+test "a shard names the seed it is dealt by, in digits from 1, and the build helper reads each as the runner does" {
+    try std.testing.expectEqual(Shard{ .index = 1, .count = 2, .seed = 17 }, try Shard.parse("2/2@17"));
+    for ([_][]const u8{ "2/2@", "2/2@x", "2/2@0", "2/2@017", "2/2@+7", "2/2@1_7", "2/2@17@17", "2@17/2", "@17", "2/2@4294967296" }) |text| {
+        try std.testing.expectError(error.InvalidShard, Shard.parse(text));
+        try std.testing.expectEqual(null, dealt.Shard.parse(text));
+    }
+    for ([_][]const u8{ "1/1", "2/5", "2/2@17", "3/4@4294967295" }) |text| {
+        const shard = try Shard.parse(text);
+        const same = dealt.Shard.parse(text).?;
+        try std.testing.expectEqual(shard, Shard{ .index = same.index, .count = same.count, .seed = same.seed });
+    }
+}
+
+test "whatever the seed, every test is on one shard and in one part of it, the one the build helper deals its name to" {
+    const gpa = std.testing.allocator;
+    var names: [50][]const u8 = undefined;
+    var buffers: [50][16]u8 = undefined;
+    for (&names, &buffers, 0..) |*name, *buffer, i| name.* = try std.mem.print(buffer, "test.case {d}", .{i});
+    var moved = false;
+    for ([_]u32{ 0, 1, 17, 255, std.math.maxInt(u32) }) |seed| for ([_]usize{ 1, 2, 3, 4 }) |shards| {
+        var seen: [names.len]u8 = @splat(0);
+        for (0..shards) |index| for (0..3) |part| {
+            const share = order.within(.{ .index = index, .count = shards, .seed = seed }, try Shard.init(part, 3), false).?;
+            const selected = try order.assign(gpa, &names, share);
+            defer gpa.free(selected);
+            for (selected) |at| {
+                seen[at] += 1;
+                try std.testing.expectEqual(index, dealt.shardOf(names[at], shards, seed));
+                moved = moved or index != dealt.shardOf(names[at], shards, 0);
+            }
+        };
+        for (seen) |times| try std.testing.expectEqual(@as(u8, 1), times);
+    };
+    // The seed is what deals them.
+    try std.testing.expect(moved);
 }
 
 test "every test runs on exactly one shard, by its name, whatever else the binary holds" {

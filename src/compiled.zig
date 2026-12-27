@@ -68,8 +68,14 @@ pub const together_option = "ci-roots-together";
 /// `compiled-roots/<n>-<name>.o`, beside those the step has already. `tool`, preflight's program, lists the declarations each API root
 /// leaves unnamed (`poisoned`). Gives `read` each compile a root reads.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, options: Options, read: *std.ArrayList(*std.Build.Step)) void {
-    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-<system>, for each system the package names)");
+    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (run it with -Dtarget=x86_64-<system>, as the lint does for each system the package names; a build for any other CPU is refused, this host's own too)");
     var roots: Roots = .{ .b = b, .system = system(b), .bare = .{ .b = b, .elf = true }, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
+    if (!readable(b)) {
+        const host = b.graph.host.result;
+        const refusal = b.addFail(b.fmt("{s}: a root is x86_64 code of one system, the code glint reads, and this build is for another CPU or, with no -Dtarget, for this {t}-{t} host: give it -Dtarget=x86_64-<system>, as the lint does", .{ step_name, host.cpu.arch, host.os.tag }));
+        roots.refusal = &refusal.step;
+        step.dependOn(&refusal.step);
+    }
     roots.collect(tests);
     // What preflight compiles of the package again, here and under `options.made`, is none of its own.
     roots.visited_artifacts.put(b.allocator, step, {}) catch @panic("OOM");
@@ -173,6 +179,9 @@ const Roots = struct {
     differing: std.ArrayList([]const u8) = .empty,
     /// Each compile a root reads, for `ci-seen`.
     read: *std.ArrayList(*std.Build.Step),
+    /// Why this build makes no root at all, where it is for code no root can be (`readable`): every
+    /// root waits on it, so none compiles.
+    refusal: ?*std.Build.Step = null,
     /// Each generated source already found `unrunnable` and refused, each once.
     refused: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
 
@@ -182,13 +191,14 @@ const Roots = struct {
         return target.cpu.arch == .x86_64 and target.os.tag == r.system;
     }
 
-    /// Names `compile`, a test or artifact a root would compile, as left out on this host where
-    /// the host chose its target as other than x86_64 Linux (`hostChosen`); one the build names
-    /// another target for is no root of this configuring, and named with it (`other_target`).
-    fn leaveOut(r: *Roots, compile: *std.Build.Step.Compile) void {
-        const target = compile.root_module.resolved_target orelse return;
-        if (hostChosen(target.query)) return r.addName(&r.left_out, compile.name);
-        r.addName(&r.other_target, r.b.fmt("{s} ({s}, {t}-{t})", .{ compile.name, fileName(r.b, compile), target.result.cpu.arch, target.result.os.tag }));
+    /// Names `name`, the root module `module` of a test or artifact or one the package exports, which
+    /// a root would compile, as left out on this host where the host chose its target as other than
+    /// x86_64 Linux (`hostChosen`); one the build names another target for is no root of this
+    /// configuring, and named with it (`other_target`).
+    fn leaveOut(r: *Roots, name: []const u8, module: *const std.Build.Module) void {
+        const target = module.resolved_target orelse return;
+        if (hostChosen(target.query)) return r.addName(&r.left_out, name);
+        r.addName(&r.other_target, r.b.fmt("{s} ({s}, {t}-{t})", .{ name, fileName(r.b, module), target.result.cpu.arch, target.result.os.tag }));
     }
 
     /// Adds `text` to `names`, once.
@@ -222,7 +232,7 @@ const Roots = struct {
 
     /// Compiles `compile`, a test, as a root, where no root alike to it is there already.
     fn testObject(r: *Roots, compile: *std.Build.Step.Compile) void {
-        if (!r.reads(compile.rootModuleTarget())) return r.leaveOut(compile);
+        if (!r.reads(compile.rootModuleTarget())) return r.leaveOut(compile.name, compile.root_module);
         r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
         if (r.target == null) r.target = compile.root_module.resolved_target;
         if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
@@ -250,7 +260,7 @@ const Roots = struct {
             return r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
         };
         if (!same_file) return r.testObject(compile);
-        r.addName(&r.differing, r.b.fmt("{s} ({s})", .{ compile.name, fileName(r.b, compile) }));
+        r.addName(&r.differing, r.b.fmt("{s} ({s})", .{ compile.name, fileName(r.b, compile.root_module) }));
     }
 
     /// Every executable, library or object `step` reaches that the package itself declares
@@ -273,7 +283,7 @@ const Roots = struct {
                     r.read.append(r.b.allocator, step) catch @panic("OOM");
                     if (r.target == null) r.target = compile.root_module.resolved_target;
                     once(r.b, &r.artifact_modules, compile.root_module);
-                } else r.leaveOut(compile);
+                } else r.leaveOut(compile.name, compile.root_module);
             }
         }
         for (reach.from(r.b, step)) |needed| r.artifacts(package, needed);
@@ -291,6 +301,7 @@ const Roots = struct {
             .use_llvm = false,
             .use_lld = false,
         });
+        if (r.refusal) |refusal| object.step.dependOn(refusal);
         // Numbered, as two tests of a build may share a name.
         const installed = r.b.addInstallFileWithDir(object.getEmittedBin(), .{ .custom = directory }, r.b.fmt("{d}-{s}.o", .{ r.count, name }));
         r.count += 1;
@@ -322,7 +333,8 @@ const Roots = struct {
     }
 
     /// An API root for each module `package` exports (each `b.addModule` whose root is its own
-    /// file), each test's root module and each of its artifacts' root modules: it references the module's public declarations and
+    /// file) that is built for the configured system or takes its importer's target (one built for
+    /// another is left out, and named: `leaveOut`; a compile that holds both never ended), each test's root module and each of its artifacts' root modules: it references the module's public declarations and
     /// those of each public container reached through them, at any depth, so a function a
     /// library ships is compiled where nothing calls it. A generic function stays uncompiled, as
     /// no instance of it is asked for, and so do a type function's instance's members (a map, an
@@ -332,9 +344,13 @@ const Roots = struct {
     fn api(r: *Roots, package: *std.Build) void {
         const target = r.configured();
         var modules: std.ArrayList(*std.Build.Module) = .empty;
-        for (package.modules.values()) |exported| {
+        for (package.modules.keys(), package.modules.values()) |name, exported| {
             const file = exported.root_source_file orelse continue;
             if (!ownedBy(package, file)) continue;
+            if (exported.resolved_target) |built| if (!r.reads(built.result)) {
+                r.leaveOut(name, exported);
+                continue;
+            };
             once(r.b, &modules, exported);
         }
         for (r.artifact_modules.items) |module| once(r.b, &modules, module);
@@ -421,6 +437,7 @@ const Roots = struct {
         root_module.addImport("@dependencies", dependencies);
         root_module.addImport("own", own);
         const object = std.Build.Step.Compile.create(b, .{ .name = "build-compiled", .root_module = root_module, .kind = .obj, .use_llvm = false, .use_lld = false });
+        if (r.refusal) |refusal| object.step.dependOn(refusal);
         const installed = b.addInstallFileWithDir(object.getEmittedBin(), .{ .custom = directory }, b.fmt("{d}-build.o", .{r.count}));
         r.count += 1;
         r.step.dependOn(&installed.step);
@@ -965,9 +982,9 @@ fn rootsTarget(b: *std.Build) bool {
     };
 }
 
-/// The root file of `compile` as the package's `build.zig` spells it, for a note.
-fn fileName(b: *std.Build, compile: *std.Build.Step.Compile) []const u8 {
-    const named = packageFile(compile.root_module.root_source_file orelse return "no Zig source") orelse return "a generated file";
+/// The root file of `module` as the package's `build.zig` spells it, for a note.
+fn fileName(b: *std.Build, module: *const std.Build.Module) []const u8 {
+    const named = packageFile(module.root_source_file orelse return "no Zig source") orelse return "a generated file";
     const file = b.allocator.dupe(u8, named.sub_path) catch @panic("OOM");
     std.mem.replaceScalar(u8, file, '\\', '/');
     return file;
@@ -1041,6 +1058,19 @@ fn system(b: *std.Build) std.Target.Os.Tag {
     // One Zig does not know is refused by the build that declares the option.
     const query = std.Target.Query.parse(.{ .arch_os_abi = text }) catch return .linux;
     return query.os_tag orelse b.graph.host.result.os.tag;
+}
+
+/// Whether `b` is configured for code a root can be: x86_64 code of the system `system` gives. With
+/// no `-Dtarget` that is so on an x86_64 Linux host alone: the modules are this host's.
+fn readable(b: *std.Build) bool {
+    const given = b.user_input_options.get("target") orelse return forLinux(b.graph.host.result);
+    const text = switch (given) {
+        .scalar => |text| text,
+        else => return true,
+    };
+    // One Zig does not know is refused by the build that declares the option.
+    const query = std.Target.Query.parse(.{ .arch_os_abi = text }) catch return true;
+    return (query.cpu_arch orelse b.graph.host.result.cpu.arch) == .x86_64;
 }
 
 /// `target` with ELF as its object format, itself where that is its own: Zig's self-hosted x86_64

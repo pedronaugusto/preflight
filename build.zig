@@ -117,6 +117,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "the compiled API roots name a test file's declarations in a test build, where alone its code compiles, and a program's in none", .beside = true },
     .{ .part = 2, .name = "lint-types names each system whose code does not all compile, with its first error: a note where ci/workflow.json names no such x86_64 target, and the lint's end where it does", .beside = true },
     .{ .part = 2, .name = "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile", .beside = true },
+    .{ .part = 3, .name = "the compiled roots hold no module the package exports for another target: one for this host and one for another CPU are left out and named, and a build for no x86_64 system is refused by name before a root compiles", .beside = true },
     .{ .part = 2, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux", .beside = true },
     .{ .part = 1, .name = "the sample's tests shuffle reproducibly with an explicit seed", .beside = true },
     .{ .part = 4, .name = "a red lint and a failing unit test are each reported: the suite runs whatever the lint gives" },

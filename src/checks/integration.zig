@@ -1337,6 +1337,46 @@ fn compiledRootsWith(a: std.mem.Allocator, dir: std.Io.Dir, options: []const []c
     return count;
 }
 
+test "the compiled roots hold no module the package exports for another target: one for this host and one for another CPU are left out and named, and a build for no x86_64 system is refused by name before a root compiles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    for ([_][]const u8{ "src/hosted.zig", "src/wide.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "/// How many bytes a word has.\npub fn width() usize {\n    return @sizeOf(usize);\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    _ = b.addModule("hosted", .{ .root_source_file = b.path("src/hosted.zig"), .target = b.graph.host, .optimize = .debug });
+        \\    _ = b.addModule("wide", .{ .root_source_file = b.path("src/wide.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .linux }), .optimize = .debug });
+        \\
+    );
+    // On an x86_64 Linux host the host's module is the configured system's, and read.
+    const linux_host = builtin.target.cpu.arch == .x86_64 and builtin.target.os.tag == .linux;
+    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    {
+        errdefer std.debug.print("the lint:\n{s}\n", .{types.stderr});
+        try std.testing.expect(command.succeeded(types));
+        try std.testing.expect(std.mem.find(u8, types.stderr, "typed on no host: wide (src/wide.zig, aarch64-linux)") != null);
+        try std.testing.expectEqual(!linux_host, std.mem.find(u8, types.stderr, "lint: 1 host-chosen tool root (hosted) is typed only on an x86_64-linux host") != null);
+    }
+    // The step by itself: for this host's own code, and for another CPU's.
+    const refused = "compiled-roots: a root is x86_64 code of one system, the code glint reads, and this build is for another CPU or, with no -Dtarget, for this ";
+    for ([_]struct { target: []const []const u8, roots: bool }{
+        .{ .target = &.{"-Dtarget=x86_64-linux"}, .roots = true },
+        .{ .target = &.{}, .roots = linux_host },
+        .{ .target = &.{"-Dtarget=aarch64-linux"}, .roots = false },
+    }) |given| {
+        const made = try buildFixture(a, tmp.dir, try std.mem.concat(a, []const u8, &.{ &.{ "compiled-roots", "--prefix", "roots" }, given.target }));
+        errdefer std.debug.print("the step with {any}:\n{s}\n", .{ given.target, made.stderr });
+        try std.testing.expectEqual(given.roots, command.succeeded(made));
+        try std.testing.expectEqual(!given.roots, std.mem.find(u8, made.stderr, refused) != null);
+        if (given.roots) try tmp.dir.access(io, "roots/compiled-roots", .{}) else try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "roots/compiled-roots", .{}));
+        try tmp.dir.deleteTree(io, "roots");
+    }
+}
+
 test "a prebuilt preflight lists what the API roots leave unnamed in one cached run for the roots that reach the same files, and again when a source changes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

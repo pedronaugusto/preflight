@@ -448,7 +448,10 @@ those glint can. The objects are x86_64 code, all that Zig writes in a form glin
 named for arm64 alone is compiled as x86_64 too, with its target's own `args`. An x86_64 target
 `targets` names has to compile, or the lint fails; for another system, what does not compile is
 said, and its code goes without types. A package whose Windows build is MSVC's alone names
-`x86_64-windows-msvc` in `targets`, as the system by itself is GNU's. Each system costs a compile
+`x86_64-windows-msvc` in `targets`, as the system by itself is GNU's. Zig's own x86_64 backend compiles
+the objects, not LLVM, and it refuses some inline assembly LLVM takes: `movdqu 16(%rax), %xmm6` is `unknown size`.
+The lint names the system and the first error; keep such code to LLVM
+(`if (builtin.zig_backend == .stage2_llvm)`), and the lint reads the rest. Each system costs a compile
 of the package's API and tests, which is why the everyday lint does not read every one, and their objects are in
 memory one system at a time.
 Some code no root compiles: what only another processor compiles (an arm64 branch), and a generic

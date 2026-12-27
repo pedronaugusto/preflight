@@ -126,7 +126,7 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
             }
             if (step.suite == 0) if (job.sharded) |sharded| try suites.append(a, .{
                 .tier = artifact.tier,
-                .name = baseName(job.name),
+                .name = matrix.baseName(job.name),
                 .sharded = sharded,
                 .seconds = step.seconds,
                 .folded = foldedSeconds(artifact.steps, 1, withinEnd(folded, 0)),
@@ -251,7 +251,7 @@ fn dealsOf(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, art
 
 /// Whether two jobs run the same tests, but for their shards: one suite, whatever its tier.
 fn sameSuite(one: matrix.Job, other: matrix.Job) bool {
-    return (other.sharded != null or other.shard.len != 0) and std.mem.eql(u8, baseName(one.name), baseName(other.name)) and std.mem.eql(u8, one.args, other.args) and shardIn(one).count == shardIn(other).count;
+    return (other.sharded != null or other.shard.len != 0) and std.mem.eql(u8, matrix.baseName(one.name), matrix.baseName(other.name)) and std.mem.eql(u8, one.args, other.args) and shardIn(one).count == shardIn(other).count;
 }
 
 /// A planned job's shard, the whole of its suite where it names none.
@@ -288,7 +288,7 @@ fn divided(a: std.mem.Allocator, plans: []const Plan, artifacts: []const Artifac
     }
     const missing = std.mem.countScalar(bool, measured, false);
     if (missing != 0) {
-        try left.append(a, try a.print("shards_seed: {s}, {t}: {d} of its {d} jobs passed with their tests' times; the seed in force is kept", .{ baseName(job.name), tier, measured.len - missing, measured.len }));
+        try left.append(a, try a.print("shards_seed: {s}, {t}: {d} of its {d} jobs passed with their tests' times; the seed in force is kept", .{ matrix.baseName(job.name), tier, measured.len - missing, measured.len }));
         return null;
     }
     var tests: std.ArrayList(Divided.Weighed) = .empty;
@@ -296,7 +296,7 @@ fn divided(a: std.mem.Allocator, plans: []const Plan, artifacts: []const Artifac
     for (taken.values()) |each| {
         if (whole_binaries.contains(each.binary)) first += each.micros else try tests.append(a, .{ .name = each.test_name, .micros = each.micros });
     }
-    return .{ .name = baseName(job.name), .tier = tier, .shards = count, .tests = tests.items, .first = first };
+    return .{ .name = matrix.baseName(job.name), .tier = tier, .shards = count, .tests = tests.items, .first = first };
 }
 
 /// A directory as a job's lines name it, the repository's root by either of its names.
@@ -441,10 +441,10 @@ fn shardCounts(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
         var every = true;
         for (plans) |each| for (each.jobs, 0..) |job, at| {
             if (!sameEntry(job.sharded orelse continue, suite.sharded)) continue;
-            const name = baseName(job.name);
+            const name = matrix.baseName(job.name);
             // Each suite once, at its first job.
             const again = for (each.jobs[0..at]) |earlier| {
-                if (earlier.sharded != null and std.mem.eql(u8, baseName(earlier.name), name)) break true;
+                if (earlier.sharded != null and std.mem.eql(u8, matrix.baseName(earlier.name), name)) break true;
             } else false;
             if (again) continue;
             if (try suiteCount(a, inputs, each, name, suites, left)) |needs| count = @max(count, needs) else every = false;
@@ -554,14 +554,9 @@ fn jobOf(plans: []const Plan, artifact: Artifact) ?matrix.Job {
 fn jobsNamed(plan: Plan, name: []const u8) usize {
     var count: usize = 0;
     for (plan.jobs) |job| {
-        if (job.sharded != null and std.mem.eql(u8, baseName(job.name), name)) count += 1;
+        if (job.sharded != null and std.mem.eql(u8, matrix.baseName(job.name), name)) count += 1;
     }
     return count;
-}
-
-/// A suite's name without its shard (`matrix.suiteJobs`' " shard i/n").
-fn baseName(name: []const u8) []const u8 {
-    return name[0 .. std.mem.find(u8, name, " shard ") orelse name.len];
 }
 
 /// Keeps the most seconds measured for `name`.
@@ -893,7 +888,7 @@ test "a shards entry two tiers' suites share is lowered only where both were mea
     // An entry both tiers' plans size a suite by.
     const shared, const names = find: for (plans[0].jobs) |job| {
         const entry = job.sharded orelse continue;
-        for (plans[1].jobs) |other| if (other.sharded) |also| if (sameEntry(entry, also)) break :find .{ entry, [2][]const u8{ baseName(job.name), baseName(other.name) } };
+        for (plans[1].jobs) |other| if (other.sharded) |also| if (sameEntry(entry, also)) break :find .{ entry, [2][]const u8{ matrix.baseName(job.name), matrix.baseName(other.name) } };
     } else return error.TestUnexpectedResult;
     const countOf = struct {
         fn of(measured: Sizes, entry: matrix.Job.Sharded) ?usize {

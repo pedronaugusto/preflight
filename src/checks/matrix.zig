@@ -1525,7 +1525,7 @@ fn addNamedSuiteArgs(a: std.mem.Allocator, inputs: Inputs, jobs: []Job) !void {
             for (planned.items) |job| {
                 found = found or runsSuite(job, member.key);
                 if (!standardSuite(job)) continue;
-                const suite = suiteName(job);
+                const suite = baseName(job.name);
                 for (names.items) |known| {
                     if (std.mem.eql(u8, known, suite)) break;
                 } else try names.append(a, suite);
@@ -1549,14 +1549,13 @@ fn standardSuite(job: Job) bool {
 
 /// Whether `job` runs the suite named `suite`, or a shard of it.
 fn runsSuite(job: Job, suite: []const u8) bool {
-    return standardSuite(job) and std.mem.eql(u8, suiteName(job), suite);
+    return standardSuite(job) and std.mem.eql(u8, baseName(job.name), suite);
 }
 
-/// The suite `job` runs, by its name: the job's, without the shard `suiteJobs` ends it with.
-fn suiteName(job: Job) []const u8 {
-    if (job.shard.len == 0) return job.name;
-    const named = job.name[0 .. job.name.len - job.shard.len];
-    return if (std.mem.endsWith(u8, named, " shard ")) named[0 .. named.len - " shard ".len] else job.name;
+/// A job's name without its shard (`suiteJobs`' " shard i/n"): the suite it runs, by its name. Read
+/// from the name alone, as a job's `shard` holds its seed too once it is planned.
+pub fn baseName(name: []const u8) []const u8 {
+    return name[0 .. std.mem.find(u8, name, " shard ") orelse name.len];
 }
 
 /// `suite_args`' arguments for one leg (`suite_legs`, by its `shards` key), which its suite
@@ -3839,11 +3838,6 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
     }
     for ([_][]const u8{ family.key, "zig", "fuzzed", "sdk_targets" }) |fact| inputs.config = try src.without(a, inputs.config, fact);
     return inputs;
-}
-
-/// A job's name without its shard.
-fn baseName(name: []const u8) []const u8 {
-    return name[0 .. std.mem.find(u8, name, " shard ") orelse name.len];
 }
 
 /// The names of `jobs` without their shards, each once, sorted.

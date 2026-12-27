@@ -979,10 +979,11 @@ test "the compiled API roots share a compile where their files are apart: progra
         \\    }
         \\
     );
-    // The sample's API is two compiles, its module's and its hardened tests': one, two and three
-    // join the first, and four, which reaches the file three reaches, the second. Had it joined
-    // three's, Zig would refuse the compile ("files must belong to only one module").
-    try std.testing.expectEqual(before, try compiledRootsWith(a, tmp.dir, &together));
+    // The sample's API is two compiles, its module's and its hardened tests', a test build's: one,
+    // two and three join the first, and four, which reaches the file three reaches, is one of its
+    // own. Had it joined three's, Zig would refuse the compile ("files must belong to only one
+    // module"); in the tests' it would be compiled as a test build, which no build of it is.
+    try std.testing.expectEqual(before + 1, try compiledRootsWith(a, tmp.dir, &together));
     // Without the lint's option, a compile each, as a build that never lints keeps them.
     try std.testing.expectEqual(apart + 4, try compiledRoots(a, tmp.dir));
 }

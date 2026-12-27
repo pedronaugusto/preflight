@@ -1,22 +1,23 @@
 //! The package's compiled roots, what glint's lint takes its types from (glint 0.9: a type is
 //! the compiler's, read from the DWARF a compilation wrote, or unknown, and a function no
 //! compiled root holds is not reached, its ban sites counted and never decided). The lint runs
-//! the build's `compiled-roots` step configured for x86_64 Linux
-//! (`-Dtarget=x86_64-linux`), the target glint reads, so the package picks its modules for that
-//! target itself (warp's AVX2 kernels are a module its build adds for x86_64 only), the same on
-//! every host. Each test the gate runs is compiled again as an object by Zig's self-hosted
-//! backend (`-fno-llvm -fno-lld`, the DWARF glint reads),
+//! the build's `compiled-roots` step once for each system the package declares an x86_64 target
+//! of, configured for that target (`-Dtarget=x86_64-linux`, `-Dtarget=x86_64-windows-gnu`), so the
+//! package picks its modules for the target itself (warp's AVX2 kernels are a module its build
+//! adds for x86_64 only), the same on every host. Each test the gate runs is compiled again as an
+//! object by Zig's self-hosted backend (`-fno-llvm -fno-lld`), an x86_64 ELF whatever the system:
+//! the one format that backend writes the DWARF glint reads in (`elf`). It is
 //! never linked and never run, so what a test links is no part of it: a root holds its modules' Zig
 //! alone, no library, object, C or framework, and waits for none to be built (`Bare`). A root
 //! of its own for each module the package exports, each test's root module and the root module
-//! of each executable, library or object of the package's own built for x86_64 Linux (its
+//! of each executable, library or object of the package's own built for the system (its
 //! programs, examples and benchmarks; a tool the build runs, where the host is x86_64 Linux)
 //! references every public declaration of it and of each public container reached through
 //! them, at any depth, so a library's API and a program's `main` are decided where no test
 //! calls them. One object more is the build scripts, compiled as Zig's configurer compiles
-//! them. Code for another system or architecture, and a generic function nothing
-//! instantiates, no root compiles: glint counts its sites not reached, as a compiler that never
-//! analyzes them would.
+//! them. Code for another architecture or for a system the package does not declare, and a generic
+//! function nothing instantiates, no root compiles: glint counts its sites not reached, as a
+//! compiler that never analyzes them would.
 //!
 //! A test or artifact whose target leaves its architecture or OS to the host (`hostChosen`: a
 //! tool the build runs, made for `b.graph.host`) is a root only where the host is x86_64 Linux,
@@ -48,7 +49,7 @@ const package_listing = @import("package_listing.zig");
 const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
 
-/// The step the lint runs, configured for x86_64 Linux, to build the roots: glint's own name for
+/// The step the lint runs, configured for each system (`system`), to build the roots: glint's own name for
 /// it (`glint.Compiled.step_name`), so the roots a build gives glint's `addCompiledRoots` and
 /// these are one step's. Written here, as a build that takes preflight's program built
 /// (`-Dci-checks`) fetches no glint.
@@ -65,8 +66,8 @@ pub const together_option = "ci-roots-together";
 /// `compiled-roots/<n>-<name>.o`, beside those the step has already. `tool`, preflight's program, lists the declarations each API root
 /// leaves unnamed (`poisoned`). Gives `read` each compile a root reads.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, options: Options, read: *std.ArrayList(*std.Build.Step)) void {
-    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-linux)");
-    var roots: Roots = .{ .b = b, .bare = .{ .b = b }, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
+    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-<system>, for each system declared)");
+    var roots: Roots = .{ .b = b, .system = system(b), .bare = .{ .b = b, .elf = true }, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
     roots.collect(tests);
     // What preflight compiles of the package again, here and under `options.made`, is none of its own.
     roots.visited_artifacts.put(b.allocator, step, {}) catch @panic("OOM");
@@ -89,7 +90,7 @@ pub const notes_directory = "compiled-roots-notes";
 
 /// The note naming each test or artifact left out on this host (`Roots.left_out`), one a line.
 pub const left_out_name = "left-out";
-/// The note naming each built only for another target than x86_64 Linux (`Roots.other_target`).
+/// The note naming each built for another target than the configured one (`Roots.other_target`).
 pub const other_target_name = "other-target";
 /// The note naming each test no root reads though one reads its root file (`Roots.differing`).
 pub const differing_name = "differing";
@@ -138,6 +139,8 @@ pub const TestRoot = struct {
 
 const Roots = struct {
     b: *std.Build,
+    /// The system the build is configured for, whose x86_64 code the roots are.
+    system: std.Target.Os.Tag,
     step: *std.Build.Step,
     tool: Tool,
     /// Whether the API roots share compiles (`together_option`).
@@ -159,8 +162,9 @@ const Roots = struct {
     /// Each test or artifact whose target the host chose as other than x86_64 Linux (`hostChosen`),
     /// by its compile's name, each once: a root on an x86_64 Linux host and none here.
     left_out: std.ArrayList([]const u8) = .empty,
-    /// Each test or program of the package's own that the build names another target than x86_64
-    /// Linux for, with its file and that target: no host's roots read it.
+    /// Each test or program of the package's own that the build names another target for than the
+    /// one it is configured for, with its file and that target: read where the lint configures the
+    /// roots for that target too, and nowhere else.
     other_target: std.ArrayList([]const u8) = .empty,
     /// Each test outside the tests' step whose root file a root reads from another test, with
     /// other modules, options or filters: what is compiled only so is not read.
@@ -170,9 +174,15 @@ const Roots = struct {
     /// Each generated source already found `unrunnable` and refused, each once.
     refused: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
 
+    /// Whether a root compiles what is built for `target`: x86_64 code of the configured system,
+    /// whatever its object format (a root is an ELF, `elf`).
+    fn reads(r: *const Roots, target: std.Target) bool {
+        return target.cpu.arch == .x86_64 and target.os.tag == r.system;
+    }
+
     /// Names `compile`, a test or artifact a root would compile, as left out on this host where
     /// the host chose its target as other than x86_64 Linux (`hostChosen`); one the build names
-    /// another target for is no root on any host, and named with it (`other_target`).
+    /// another target for is no root of this configuring, and named with it (`other_target`).
     fn leaveOut(r: *Roots, compile: *std.Build.Step.Compile) void {
         const target = compile.root_module.resolved_target orelse return;
         if (hostChosen(target.query)) return r.addName(&r.left_out, compile.name);
@@ -201,8 +211,7 @@ const Roots = struct {
         if (entry.found_existing) return;
         if (step.cast(std.Build.Step.Compile)) |compile| {
             // A test that expects its compile to fail makes no object to read; one built for
-            // another target than x86_64 Linux is none glint reads (a helper for the host other
-            // than x86_64 Linux is left out, and named: `leaveOut`).
+            // another target than the configured one is no root (`leaveOut`).
             if (!compile.kind.isTest() or compile.expect_errors != null) return;
             return r.testObject(compile);
         }
@@ -211,7 +220,7 @@ const Roots = struct {
 
     /// Compiles `compile`, a test, as a root, where no root alike to it is there already.
     fn testObject(r: *Roots, compile: *std.Build.Step.Compile) void {
-        if (!readable(compile.rootModuleTarget())) return r.leaveOut(compile);
+        if (!r.reads(compile.rootModuleTarget())) return r.leaveOut(compile);
         r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
         if (r.target == null) r.target = compile.root_module.resolved_target;
         if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
@@ -230,7 +239,7 @@ const Roots = struct {
         const graph = compile.step.owner.graph;
         const module = compile.root_module;
         var same_file = false;
-        if (readable(compile.rootModuleTarget())) for (r.tests.items) |known| {
+        if (r.reads(compile.rootModuleTarget())) for (r.tests.items) |known| {
             const file = known.module.root_source_file orelse continue;
             if (!pathAlike(graph, file, module.root_source_file.?, .code)) continue;
             same_file = true;
@@ -245,7 +254,7 @@ const Roots = struct {
     /// Every executable, library or object `step` reaches that the package itself declares
     /// (its root file is the package's, whichever instance of it the build took the file from:
     /// a dependency's artifact is that package's to lint) and
-    /// that is built for x86_64 Linux (a tool for another host is left out, and named:
+    /// that is built for the configured system (a tool for another host is left out, and named:
     /// `leaveOut`): its root module is an API root's, so its `main`, its exports and what they
     /// call are compiled. A test outside the tests' step is `stray`'s.
     fn artifacts(r: *Roots, package: *std.Build, step: *std.Build.Step) void {
@@ -258,7 +267,7 @@ const Roots = struct {
             if (own and compile.expect_errors == null) {
                 if (compile.kind.isTest()) {
                     r.stray(compile);
-                } else if (readable(compile.rootModuleTarget())) {
+                } else if (r.reads(compile.rootModuleTarget())) {
                     r.read.append(r.b.allocator, step) catch @panic("OOM");
                     if (r.target == null) r.target = compile.root_module.resolved_target;
                     once(r.b, &r.artifact_modules, compile.root_module);
@@ -319,7 +328,7 @@ const Roots = struct {
     /// unnamed (`preflight poisoned` lists them, read from the sources): it exists to refuse its
     /// use, and naming it fails the compile.
     fn api(r: *Roots, package: *std.Build) void {
-        const target = r.target orelse r.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
+        const target = r.configured();
         var modules: std.ArrayList(*std.Build.Module) = .empty;
         for (package.modules.values()) |exported| {
             const file = exported.root_source_file orelse continue;
@@ -351,6 +360,12 @@ const Roots = struct {
         for (groups.items, 0..) |group, index| r.apiRoot(target, group, index);
     }
 
+    /// The target of the roots the package's build makes no module of: the first root's, else the
+    /// configured system's, an ELF.
+    fn configured(r: *Roots) std.Build.ResolvedTarget {
+        return elf(r.b, r.target orelse r.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = r.system }));
+    }
+
     /// The API root of `group`'s modules, one compile; never stripped, as a release mode would
     /// by default: the DWARF is what glint reads.
     fn apiRoot(r: *Roots, target: std.Build.ResolvedTarget, group: Group, index: usize) void {
@@ -367,7 +382,7 @@ const Roots = struct {
     /// function of `package`'s own script, which only a dependent's build may call.
     fn scripts(r: *Roots, package: *std.Build) void {
         const b = r.b;
-        const target = r.target orelse b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
+        const target = r.configured();
         var modules: std.array_hash_map.String(*std.Build.Module) = .empty;
         for (std.Build.package_map.keys(), std.Build.package_map.values()) |hash, entry| {
             if (!entry.available or entry.run_build == null) continue;
@@ -732,12 +747,16 @@ fn pathOptions(module: *std.Build.Module) ?*std.Build.Step.Options {
 /// refuses an `extern` that names a library nobody links in any other code.
 pub const Bare = struct {
     b: *std.Build,
+    /// Whether each module is compiled as an ELF, whatever its target's own format (`elf`): a
+    /// compiled root's is, where an autodoc's stays its target's.
+    elf: bool = false,
     /// Each module made again, by the one it stands for.
     copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty,
 
     /// `module`, or where it links anything (`links`) or reaches a module that does, or an options
-    /// module that names a path (`pathOptions`), a copy of it, and of each module it imports at any
-    /// depth that reaches one, linking nothing, with a placeholder in place of each path. A path
+    /// module that names a path (`pathOptions`), or one to make an ELF (`foreign`), a copy of it, and
+    /// of each module it imports at any depth that reaches one, linking nothing, with a placeholder
+    /// in place of each path. A path
     /// option makes the build of what it names (preflight's test options name the programs the
     /// tests run) a dependency of every compile importing it, as a linked library is of every
     /// compile its module is in. Copies are kept, so a module two compiles reach is copied once.
@@ -747,7 +766,7 @@ pub const Bare = struct {
         imports(bare.b, &reached, module);
         // The modules that reach one to change, to a fixed point: imports may form a cycle.
         var reaching: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-        for (reached.items) |each| if (bare.copies.contains(each) or pathOptions(each) != null or links(each)) reaching.put(arena, each, {}) catch @panic("OOM");
+        for (reached.items) |each| if (bare.copies.contains(each) or pathOptions(each) != null or links(each) or bare.foreign(each)) reaching.put(arena, each, {}) catch @panic("OOM");
         var grew = true;
         while (grew) {
             grew = false;
@@ -774,6 +793,7 @@ pub const Bare = struct {
             copy.lib_paths = .empty;
             copy.rpaths = .empty;
             copy.pic = true;
+            if (bare.foreign(each)) copy.resolved_target = elf(bare.b, each.resolved_target.?); // safe: foreign says it has one
             bare.copies.put(arena, each, copy) catch @panic("OOM");
             fresh.append(arena, copy) catch @panic("OOM");
         }
@@ -784,6 +804,12 @@ pub const Bare = struct {
             copy.import_table = table;
         }
         return bare.copies.get(module).?;
+    }
+
+    /// Whether `module`'s own target has another object format than the ELF it is to be.
+    fn foreign(bare: *const Bare, module: *const std.Build.Module) bool {
+        const target = module.resolved_target orelse return false;
+        return bare.elf and target.result.ofmt != .elf;
     }
 
     /// Whether `module` holds what only a link reads, or the C it compiles beside its Zig. libc
@@ -852,10 +878,10 @@ fn unrunnable(module: *std.Build.Module) ?*std.Build.Step.Run {
     const file = module.root_source_file orelse return null;
     if (file != .generated) return null;
     const graph = module.owner.graph;
-    if (readable(graph.host.result)) return null;
+    if (forLinux(graph.host.result)) return null;
     const run = graph.generated_files.items[@backingInt(file.generated.index)].cast(std.Build.Step.Run) orelse return null;
     const producer = run.producer orelse return null;
-    return if (readable(producer.rootModuleTarget())) run else null;
+    return if (forLinux(producer.rootModuleTarget())) run else null;
 }
 
 /// Whether `b` is configured for the lint's compiled roots with tools for x86_64 Linux
@@ -929,10 +955,33 @@ fn hostChosen(query: std.Target.Query) bool {
     return query.ofmt == null;
 }
 
-/// Whether glint reads a compile for `target`: an x86_64 Linux ELF, which Zig's self-hosted
-/// backend writes the DWARF of.
-fn readable(target: std.Target) bool {
-    return target.cpu.arch == .x86_64 and target.os.tag == .linux and target.ofmt == .elf;
+/// Whether `target` is x86_64 Linux, which `toolTarget` is in the lint's roots.
+fn forLinux(target: std.Target) bool {
+    return target.cpu.arch == .x86_64 and target.os.tag == .linux;
+}
+
+/// The system `b` is configured for: `-Dtarget`'s, the host's where that names none, and Linux with
+/// no `-Dtarget`. Read as it was given: a target the build resolves for a dependency is a triple,
+/// and no test may be built for it.
+fn system(b: *std.Build) std.Target.Os.Tag {
+    const given = b.user_input_options.get("target") orelse return .linux;
+    const text = switch (given) {
+        .scalar => |text| text,
+        else => return .linux,
+    };
+    // One Zig does not know is refused by the build that declares the option.
+    const query = std.Target.Query.parse(.{ .arch_os_abi = text }) catch return .linux;
+    return query.os_tag orelse b.graph.host.result.os.tag;
+}
+
+/// `target` with ELF as its object format, itself where that is its own: Zig's self-hosted x86_64
+/// backend writes the DWARF glint reads into an ELF, for any system. Given here and not by `-Dofmt`,
+/// which a build may not declare and which a dependency's target, a triple, does not carry.
+fn elf(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
+    if (target.result.ofmt == .elf) return target;
+    var query = target.query;
+    query.ofmt = .elf;
+    return b.resolveTargetQuery(query);
 }
 
 /// The API root of `roots` for `target` in `optimize`, a test module (`api_source`): each public

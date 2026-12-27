@@ -487,6 +487,40 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
+test "lint-types decides the code of every system the package declares an x86_64 target of: a module only Windows' build adds, and a branch only Windows compiles, each named with its system; a system with none is named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A module Linux's build does not hold at all, as Cupola's Metal code is none of its Linux
+    // build's: what is wrong in it passed, unseen, on every host.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/port.zig", .data = try std.mem.concat(a, u8, &.{ "/// Opens the port.\npub fn open() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    // One every system's build holds, whose conversion Windows' alone compiles.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/branch.zig", .data = try std.mem.concat(a, u8, &.{ "/// Runs what this system has.\npub fn run() void {\n    if (@import(\"builtin\").target.os.tag != .windows) return;\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    if (target.result.os.tag == .windows) _ = b.addModule("port", .{ .root_source_file = b.path("src/port.zig"), .target = target, .optimize = .debug });
+        \\    _ = b.addModule("branch", .{ .root_source_file = b.path("src/branch.zig"), .target = target, .optimize = .debug });
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\": [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\", \"aarch64-macos\"], \"systems\": [\"x86_64-linux\", \"x86_64-windows\", \"aarch64-macos\"]}\n" });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    errdefer std.debug.print("{s}", .{types.stderr});
+    for ([_][]const u8{ "P007: src/port.zig:", "P007: src/branch.zig:" }) |site| {
+        const at = std.mem.find(u8, types.stderr, site) orelse return error.TestExpectedFinding;
+        const line = types.stderr[at .. std.mem.findScalarPos(u8, types.stderr, at, '\n') orelse types.stderr.len];
+        try std.testing.expect(std.mem.endsWith(u8, line, " (on windows)"));
+    }
+    // Zig's backend for an arm64 Mac writes nothing glint reads.
+    try std.testing.expect(std.mem.find(u8, types.stderr, "lint: no types for the code of macos alone: ci/workflow.json's targets name no x86_64 one of it that this host builds\n") != null);
+    try std.testing.expect(types.term != .exited or types.term.exited != 0);
+}
+
 test "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1272,7 +1306,7 @@ test "lint refuses by name a build with no target option, which cannot compile t
     const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const linted = try buildFixture(a, tmp.dir, &.{"lint"});
-    const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
+    const refused = std.mem.find(u8, linted.stderr, "lint: glint's types come from the tests compiled for each system the package declares (the build configured with -Dtarget=x86_64-linux, and so on), and the build declares no target option: declare one with `b.standardTargetOptions(.{})` and build the tests for it") != null;
     if (!refused) std.debug.print("{s}", .{linted.stderr});
     try std.testing.expect(refused);
     try std.testing.expect(linted.term != .exited or linted.term.exited != 0);

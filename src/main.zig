@@ -668,10 +668,13 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     for (exported_roots, exported) |*root, module| root.* = module.root;
     var roots_at: ?src.Context.Scratch = if (args.half == .source) null else try c.makeScratch(compiled_roots.step);
     defer if (roots_at) |*made| c.removeScratch(made);
-    const compiled = if (roots_at == null) args.compiled else built: {
+    // A root given by path is x86_64 Linux's: what the option is given names no system.
+    const given = try a.alloc(checks.glint.Root, args.compiled.len);
+    for (args.compiled, given) |path, *root| root.* = .{ .system = .linux, .path = path };
+    const compiled = if (roots_at == null) given else built: {
         timer = .begin(c.*, "compiled roots");
         defer timer.end(c.*, log);
-        break :built try std.mem.concat(a, []const u8, &.{ try compiledRoots(c, snapshot, args.build_option, roots_at.?.path), args.compiled });
+        break :built try std.mem.concat(a, checks.glint.Root, &.{ try compiledRoots(c, snapshot, args.build_option, workflow.config, roots_at.?.path), given });
     };
     try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
@@ -741,30 +744,95 @@ fn returnsEarly(c: *src.Context, name: []const u8, err: anyerror) bool {
 /// them, as glint names both (src/compiled.zig declares it).
 const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out", .other_target = "other-target", .differing = "differing" };
 
-/// The package's compiled roots, what glint takes its types from: the build's
-/// `compiled-roots` step, configured for x86_64 Linux (the target glint reads), so the
-/// package picks its modules for that target itself and every host decides what CI decides,
-/// and with its tools for that target where it builds them for `toolTarget`
-/// (`-Dci-roots-target`). A tool built for the host is a root only where the host is x86_64
+/// The build of one system's compiled roots: the system, and what configures the build for it.
+const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const u8 };
+
+/// The builds the compiled roots are made in: x86_64 Linux's, with the package's tools for it where
+/// it builds them for `toolTarget` (`-Dci-roots-target`), then one for each other system
+/// ci/workflow.json declares an x86_64 target of, as that target's own build is configured
+/// (`targetBuild`). A system declared for another processor alone has none, as Zig's backend for it
+/// writes nothing glint reads, nor has one another system alone builds: `untyped` names each. The
+/// API roots of each share compiles where their files are apart: one analysis of what they share,
+/// where a compile each paid it again (relic's cold lint, 36 API roots).
+fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value) ![]const RootsBuild {
+    const together = "-D" ++ compiled_roots.together ++ "=true";
+    var builds: std.ArrayList(RootsBuild) = .empty;
+    try builds.append(a, .{ .system = .linux, .options = try replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", together, "-D" ++ compiled_roots.tool_target ++ "=true" }) });
+    for (try src.items(src.get(config, "targets"))) |target| {
+        const machine = machineOf(checks.matrix.targetName(target) catch continue) orelse continue;
+        if (machine.arch != .x86_64 or hasRoots(builds.items, machine.system)) continue;
+        const each = try targetBuild(a, build_option, config, target);
+        if (each.options) |options| try builds.append(a, .{ .system = machine.system, .options = try replaced(a, options, &.{together}) });
+    }
+    return builds.items;
+}
+
+fn hasRoots(builds: []const RootsBuild, system: std.Target.Os.Tag) bool {
+    return for (builds) |build| {
+        if (build.system == system) break true;
+    } else false;
+}
+
+/// The processor and the system `triple` names; null where it names either not, which the lint
+/// refuses of a target where it configures each.
+fn machineOf(triple: []const u8) ?struct { arch: std.Target.Cpu.Arch, system: std.Target.Os.Tag } {
+    const query = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch return null;
+    return .{ .arch = query.cpu_arch orelse return null, .system = query.os_tag orelse return null };
+}
+
+/// Each system the package builds for or runs on that no build of `builds` is for, once.
+fn untyped(a: std.mem.Allocator, config: src.Value, builds: []const RootsBuild) ![]const []const u8 {
+    var triples: std.ArrayList([]const u8) = .empty;
+    // glint-ignore: Z026 -- a target that names none is refused where the lint configures each
+    for (try src.items(src.get(config, "targets"))) |target| try triples.append(a, checks.matrix.targetName(target) catch continue);
+    try triples.appendSlice(a, try checks.matrix.supported(a, config));
+    var names: std.array_hash_map.String(void) = .empty;
+    for (triples.items) |triple| {
+        const machine = machineOf(triple) orelse continue;
+        if (!hasRoots(builds, machine.system)) try names.put(a, @tagName(machine.system), {});
+    }
+    return names.keys();
+}
+
+/// The package's compiled roots, what glint takes its types from: the build's `compiled-roots`
+/// step in each of `rootsBuilds`, so the package picks its modules for each system itself and every
+/// host decides what CI decides. A tool built for the host is a root only where the host is x86_64
 /// Linux: on another host the roots name each one left out, and the lint says so in one line
-/// (`leftOut`). A build that declares no target option is refused: its graph is this machine's
-/// only. They are installed at `scratch`, empty and this run's own: a test since removed leaves
-/// no object there, and a lint of the package beside this one takes none away.
-fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8, scratch: []const u8) ![]const []const u8 {
+/// (`leftOut`). A root that does not compile for a system the package declares ends the lint, as it
+/// would the package's own build for it. A build that declares no target option is refused: its
+/// graph is this machine's only. They are installed below `scratch`, empty and this run's own, each
+/// system's apart: a test since removed leaves no object there, and a lint of the package beside
+/// this one takes none away.
+fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8, config: src.Value, scratch: []const u8) ![]const checks.glint.Root {
     if (!declares(snapshot, "-Dtarget")) {
-        c.fail("lint: glint's types come from the tests compiled for x86_64-linux (the build configured with -Dtarget=x86_64-linux), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
+        c.fail("lint: glint's types come from the tests compiled for each system the package declares (the build configured with -Dtarget=x86_64-linux, and so on), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
         return &.{};
     }
-    const prefix = try c.directory().realPathFileAlloc(c.io, scratch, c.a);
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(c.a, compiled_roots.step);
-    try argv.appendSlice(c.a, try rootsOptions(c.a, build_option));
-    try argv.appendSlice(c.a, &.{ "--prefix", prefix });
-    try checks.command.execute(c.*, compiled_roots.step, try c.buildOf(argv.items));
-    try leftOut(c, prefix);
+    const at = try c.directory().realPathFileAlloc(c.io, scratch, c.a);
+    const builds = try rootsBuilds(c.a, build_option, config);
+    var roots: std.ArrayList(checks.glint.Root) = .empty;
+    var prefixes: std.ArrayList([]const u8) = .empty;
+    for (builds) |build| {
+        const prefix = try std.Io.Dir.path.join(c.a, &.{ at, @tagName(build.system) });
+        try prefixes.append(c.a, prefix);
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(c.a, compiled_roots.step);
+        try argv.appendSlice(c.a, build.options);
+        try argv.appendSlice(c.a, &.{ "--prefix", prefix });
+        try checks.command.execute(c.*, try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), try c.buildOf(argv.items));
+        for (try installedRoots(c, prefix)) |path| try roots.append(c.a, .{ .system = build.system, .path = path });
+    }
+    try leftOut(c, builds, prefixes.items);
+    const without = try untyped(c.a, config, builds);
+    if (without.len != 0) c.progress("lint: no types for the code of {s} alone: ci/workflow.json's targets name no x86_64 one of {s} that this host builds\n", .{ try std.mem.join(c.a, ", ", without), if (without.len == 1) "it" else "them" });
+    return roots.items;
+}
+
+/// The roots installed below `prefix`, in the order of their names. A build with no test for its
+/// system and no exported module has none.
+fn installedRoots(c: *src.Context, prefix: []const u8) ![]const []const u8 {
     const installed = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.directory });
     var dir = std.Io.Dir.cwd().openDir(c.io, installed, .{ .iterate = true }) catch |err| switch (err) {
-        // A build with no test for x86_64 Linux and no exported module has no root.
         error.FileNotFound => return &.{},
         else => return err,
     };
@@ -776,35 +844,43 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     return paths.items;
 }
 
-/// What configures the build of the compiled roots. The API roots share compiles where their files
-/// are apart: one analysis of what they share, where a compile each paid it again (relic's cold
-/// lint, 36 API roots).
-fn rootsOptions(a: std.mem.Allocator, build_option: []const []const u8) ![]const []const u8 {
-    return replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" });
+/// Says what no root of `builds`, installed at `prefixes`, read, a line for each reason: which tests
+/// and tools the roots left out on this host, each built for a target the host chose
+/// (`b.graph.host`) that is not x86_64 Linux here, whose sites a hosted x86_64 Linux runner decides
+/// and this host does not (Linux's build says them, whose tools are the runner's); which are built
+/// only for a target no build here is for, whose sites no host decides; and which tests outside the
+/// tests' step have their root file read from another test, with other modules, options or filters.
+fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []const u8) !void {
+    var other: std.array_hash_map.String(void) = .empty;
+    var differing: std.array_hash_map.String(void) = .empty;
+    for (builds, prefixes) |build, prefix| {
+        if (build.system == .linux) {
+            const names = try noted(c, prefix, compiled_roots.left_out);
+            if (names.len != 0) c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.len, if (names.len == 1) "" else "s", try std.mem.join(c.a, ", ", names), if (names.len == 1) "is" else "are" });
+        }
+        for (try noted(c, prefix, compiled_roots.other_target)) |line| {
+            // One built for a target another build here is for is read there.
+            for (builds) |reading| {
+                if (std.mem.endsWith(u8, line, try c.a.print(", x86_64-{t})", .{reading.system}))) break;
+            } else try other.put(c.a, line, {});
+        }
+        for (try noted(c, prefix, compiled_roots.differing)) |line| try differing.put(c.a, line, {});
+    }
+    if (other.count() != 0) c.progress("lint: built only for a target no compiled root is for, so typed on no host: {s}\n", .{try std.mem.join(c.a, ", ", other.keys())});
+    if (differing.count() != 0) c.progress("lint: not typed, as another test of the same root file is, which has other modules, options or filters: {s}\n", .{try std.mem.join(c.a, ", ", differing.keys())});
 }
 
-/// Says what no root read, a line for each reason: which tests and tools the roots left out on this
-/// host, each built for a target the host chose (`b.graph.host`) that is not x86_64 Linux here,
-/// whose sites a hosted x86_64 Linux runner decides and this host does not; which are built only
-/// for another target, whose sites no host decides; and which tests outside the tests' step have
-/// their root file read from another test, with other modules, options or filters.
-fn leftOut(c: *src.Context, prefix: []const u8) !void {
-    if (try noted(c, prefix, compiled_roots.left_out)) |names| c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.len, if (names.len == 1) "" else "s", try std.mem.join(c.a, ", ", names), if (names.len == 1) "is" else "are" });
-    if (try noted(c, prefix, compiled_roots.other_target)) |names| c.progress("lint: built only for another target than x86_64-linux, so typed on no host: {s}\n", .{try std.mem.join(c.a, ", ", names)});
-    if (try noted(c, prefix, compiled_roots.differing)) |names| c.progress("lint: not typed, as another test of the same root file is, which has other modules, options or filters: {s}\n", .{try std.mem.join(c.a, ", ", names)});
-}
-
-/// The lines of the roots' note `file`, null where there is none.
-fn noted(c: *src.Context, prefix: []const u8, file: []const u8) !?[]const []const u8 {
+/// The lines of the roots' note `file`, none where it is not there.
+fn noted(c: *src.Context, prefix: []const u8, file: []const u8) ![]const []const u8 {
     const path = try std.Io.Dir.path.join(c.a, &.{ prefix, compiled_roots.notes, file });
     const text = checks.input.packageFile(c.io, std.Io.Dir.cwd(), path, c.a) catch |err| switch (err) {
-        error.FileNotFound => return null,
+        error.FileNotFound => return &.{},
         else => return err,
     };
     var names: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.tokenizeScalar(u8, text, '\n');
     while (lines.next()) |line| try names.append(c.a, line);
-    return if (names.items.len == 0) null else names.items;
+    return names.items;
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {
@@ -1078,7 +1154,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const []const u8 = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const checks.glint.Root = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
@@ -1325,7 +1401,9 @@ fn fetchLint(c: src.Context, run: LintRun) !void {
     if (declares(fetching.base.?, "-Dtarget")) for (try checks.matrix.unmapped(c.a, workflow.config, named.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
         _ = try fetching.read(try systemOptions(c.a, run.build_option, workflow.config, system));
     };
-    if (run.half != .source) _ = try fetching.build(try rootsOptions(c.a, run.build_option));
+    if (run.half != .source) for (try rootsBuilds(c.a, run.build_option, workflow.config)) |build| {
+        _ = try fetching.build(build.options);
+    };
 }
 
 /// The builds fetched for, each set of options once.

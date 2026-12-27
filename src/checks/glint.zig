@@ -30,10 +30,10 @@ pub const Inputs = struct {
     /// family's policy holds it in every tier; without it a landing only reads the reported ones.
     release: bool = false,
     /// The package's compiled roots (`--compiled`): binaries its build compiled with Zig's
-    /// self-hosted x86_64 backend, its test roots and the root that references its exported
-    /// modules' public declarations. A site a ban decides by a type is decided where a root
-    /// holds its function, and counted not reached where none does.
-    compiled: []const []const u8 = &.{},
+    /// self-hosted x86_64 backend, for each system: its test roots and the root that references
+    /// its exported modules' public declarations. A site a ban decides by a type is decided where a
+    /// root holds its function, on each system one does, and counted not reached where none does.
+    compiled: []const Root = &.{},
     /// The project's own compiled rules (`Config.lint_rules`), run beside glint's and the
     /// packages'.
     project_rules: []const glint.ProjectRule = &.{},
@@ -74,16 +74,11 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     for (assembled.selected, 0..) |file, index| {
         try files.append(c.a, .{ .file = try assembled.project.fileAt(index), .config = try chosen.forFile(c.a, file.path) });
     }
-    const roots = (try loadCompiled(c, inputs.gpa, inputs.compiled)) orelse return;
-    defer for (roots) |*root| root.deinit();
-    const compiled: []*const glint.Compiled = try c.a.alloc(*const glint.Compiled, roots.len);
-    for (compiled, roots) |*one, *root| one.* = root;
-    var report = glint.run(inputs.gpa, &assembled.project, .{
+    var report = (judged(c, inputs, &assembled.project, .{
         .config = chosen.config(),
         .project_rules = inputs.project_rules,
         .files = files.items,
         .io = c.io,
-        .compiled = compiled,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
@@ -91,7 +86,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
             c.fail("glint: the run did not finish ({t})", .{err});
             return;
         },
-    };
+    }) orelse return;
     defer report.deinit();
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
@@ -194,7 +189,8 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
     @memset(carried, 0);
     for (report.diagnostics) |d| {
         const file = project.at(d.span.file).input.name;
-        all.writer.print("{s}: {s}:{d}:{d}: {s}", .{ d.name, file, d.span.line, d.span.column, d.message }) catch @panic("OOM");
+        const on = onSystems(c, d.systems);
+        all.writer.print("{s}: {s}:{d}:{d}: {s}{s}", .{ d.name, file, d.span.line, d.span.column, d.message, on }) catch @panic("OOM");
         // A finding in an upstream's unchanged file is the upstream's, which its verification
         // carries: whatever the rule, the copy is its upstream's text, as go vet and cargo leave
         // vendored code to its authors.
@@ -215,11 +211,11 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
         }
         const quiet = if (seen) |count| count.value_ptr.* > printed else false;
         if (fails) {
-            if (quiet) c.errors += 1 else c.fail("{s}: {s}:{d}:{d}: {s}", .{ d.name, file, d.span.line, d.span.column, d.message });
+            if (quiet) c.errors += 1 else c.fail("{s}: {s}:{d}:{d}: {s}{s}", .{ d.name, file, d.span.line, d.span.column, d.message, on });
             failing += 1;
         } else {
             if (!quiet) {
-                c.report("glint: {s}: {s}:{d}:{d}: {s}\n", .{ d.name, file, d.span.line, d.span.column, d.message });
+                c.report("glint: {s}: {s}:{d}:{d}: {s}{s}\n", .{ d.name, file, d.span.line, d.span.column, d.message, on });
                 c.notes += 1;
             }
             warned += 1;
@@ -265,8 +261,44 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
         c.fail("glint: the run did not complete ({d} run errors, malformed or stale suppressions, {d} of them suppressions that suppress nothing): an incomplete run is not a pass", .{ unfinished, report.stale_suppressions });
     }
     c.report("preflight: glint: {d} files, {d} findings fail, {d} reported, {d} suppressed, {d} incomplete\n", .{ project.count(), failing, warned, report.suppressed, unfinished });
-    notReached(c, report.not_reached);
+    notReached(c, chosen, declared, report.not_reached, release);
     byRule(c, declared, shown);
+}
+
+/// A compiled root and the system it was compiled for: none for the roots of a run that names
+/// none, which all do or none does.
+pub const Root = struct { system: ?std.Target.Os.Tag = null, path: []const u8 };
+
+/// glint's report over `project`, each system judged with its own roots, which are read when its
+/// turn comes and let go after it, so a run holds one system's at a time (relic's three together
+/// are 9 GB of objects). Null where a root was not read, which is said.
+fn judged(c: *src.Context, inputs: Inputs, project: *const glint.Project, options: glint.RunOptions) !?glint.Report {
+    const tags = try c.a.alloc(?std.Target.Os.Tag, inputs.compiled.len);
+    for (inputs.compiled, tags) |root, *tag| tag.* = root.system;
+    var runner: glint.Runner = undefined;
+    try runner.begin(inputs.gpa, project, options);
+    defer runner.deinit();
+    for (try glint.Runner.inOrder(c.a, tags)) |tag| {
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (inputs.compiled) |root| if (root.system == tag) try paths.append(c.a, root.path);
+        const roots = (try loadCompiled(c, inputs.gpa, paths.items)) orelse return null;
+        defer for (roots) |*root| root.deinit();
+        const compiled: []*const glint.Compiled = try c.a.alloc(*const glint.Compiled, roots.len);
+        for (compiled, roots) |*one, *root| {
+            root.system = tag;
+            one.* = root;
+        }
+        try runner.judge(tag, compiled);
+    }
+    return try runner.finish();
+}
+
+/// What a finding that does not hold on every system judged says after its message.
+fn onSystems(c: *src.Context, systems: []const std.Target.Os.Tag) []const u8 {
+    var said: std.Io.Writer.Allocating = .init(c.a);
+    for (systems, 0..) |system, i| said.writer.print("{s}{t}", .{ if (i == 0) " (on " else ", ", system }) catch @panic("OOM");
+    if (systems.len != 0) said.writer.writeByte(')') catch @panic("OOM");
+    return said.written();
 }
 
 /// The compiled roots at `paths`, each read by glint's one loader with its files named under
@@ -289,12 +321,26 @@ fn loadCompiled(c: *src.Context, gpa: std.mem.Allocator, paths: []const []const 
 }
 
 /// The sites each ban read in code no compiled root holds, said by rule: never a finding and
-/// never a pass, counted, so a run whose ban sites went undecided says so.
-fn notReached(c: *src.Context, rules: []const glint.Report.RuleSites) void {
-    if (rules.len == 0) return;
-    var line: std.Io.Writer.Allocating = .init(c.a);
-    for (rules, 0..) |rule, i| line.writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
-    c.report("preflight: glint: not reached (no compiled root holds them): {s}\n", .{line.written()});
+/// never a pass, counted, so a run whose ban sites went undecided says so. Those of a rule whose
+/// finding fails this run are said of a lint that passes too: its green is not theirs.
+fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, rules: []const glint.Report.RuleSites, release: bool) void {
+    var gating: std.Io.Writer.Allocating = .init(c.a);
+    var reporting: std.Io.Writer.Allocating = .init(c.a);
+    for (rules) |rule| {
+        const line = if (failsNamed(chosen, declared, rule.name, release)) &gating else &reporting;
+        line.writer.print("{s}{s} {d}", .{ if (line.written().len == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
+    }
+    if (gating.written().len != 0) c.progress("preflight: glint: not reached (no compiled root holds them): {s}\n", .{gating.written()});
+    if (reporting.written().len != 0) c.report("preflight: glint: not reached, of the rules that only report here: {s}\n", .{reporting.written()});
+}
+
+/// Whether a finding of the rule `name` fails this run: one of glint's, or one a package of the
+/// program declares. A project's own compiled rule, which neither is, does.
+fn failsNamed(chosen: *const Policy, declared: []const glint.RuleDefinition, name: []const u8, release: bool) bool {
+    const rule = std.meta.stringToEnum(glint.Rule, name) orelse for (declared) |definition| {
+        if (std.mem.eql(u8, definition.name, name)) break definition.id;
+    } else return true;
+    return chosen.fails(rule, chosen.config().level(rule), release);
 }
 
 /// The vendored files that are still their upstream's copy, by the SHA-256 their entries record.
@@ -425,11 +471,11 @@ const Fixture = struct {
     /// The objects of the roots `compile` named, each as its file reads now; a root whose file
     /// is gone is none. Compiled in the fixture's directory as it resolves, so the objects name
     /// its files as the lint, run there, names them.
-    fn compiled(self: *Fixture) ![]const []const u8 {
+    fn compiled(self: *Fixture) ![]const Root {
         const a = self.c.a;
         const io = self.c.io;
         const here = try self.dir.get().realPathFileAlloc(io, ".", a);
-        var objects: std.ArrayList([]const u8) = .empty;
+        var objects: std.ArrayList(Root) = .empty;
         for (self.roots.items, 0..) |path, i| {
             self.dir.get().access(io, path, .{}) catch |err| switch (err) {
                 error.FileNotFound => continue,
@@ -452,7 +498,7 @@ const Fixture = struct {
                 self.c.report("the compiled root of {s} did not compile:\n{s}\n", .{ path, result.stderr });
                 return error.FixtureRootFailed;
             }
-            try objects.append(a, object);
+            try objects.append(a, .{ .path = object });
         }
         return objects.items;
     }

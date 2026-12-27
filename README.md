@@ -433,6 +433,19 @@ budget run out, a configuration naming nothing) stops the run. The lint maps the
 the build for every target `ci/workflow.json` names and every system the package runs on, so a
 module only one of them adds is read on every run.
 
+**Types.** What a rule decides by a type (P007 to P009, Z011 on a call through a value, most rules
+a package declares) it takes from the compiler, never from a guess: the lint compiles the package's
+tests, its exported modules, its programs and its build scripts as objects, which are never linked
+or run, and glint reads them. It does so once for x86_64 Linux and once for each other system
+`targets` names an x86_64 target of, on every host alike, so a wrong call in code only Windows or
+macOS compiles fails the lint on Linux. A finding that does not hold on every system says where it
+does: `(on windows)`. A root that does not compile for a declared system fails the lint. Each system
+costs a compile of the package's API and tests, and their objects are in memory one system at a time.
+Some code no root compiles: what only another processor compiles (an arm64 branch), a system
+`targets` names no x86_64 target of, which the lint names, and a generic function nothing
+instantiates. A rule's sites there are counted as `not reached`, neither found nor passed, and a
+passing lint prints that count too for a rule whose findings fail it.
+
 **The shipped bans** (P007-P009, and every rule a package declares) hold what
 `build.zig.zon`'s `.paths` ships, `build.zig` among it, and no setting narrows them; tests and
 test support are not shipped, so they leave them out; a `vendored` file ships, and is held to

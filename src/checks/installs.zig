@@ -46,13 +46,15 @@ fn checkLine(c: *src.Context, line: Line, name: []const u8, version: std.Semanti
     while (std.mem.findPos(u8, line.text, from, "#v")) |at| {
         from = at + "#v".len;
         const named = releaseIn(line.text[from..]) orelse continue;
-        if (named.order(version) == .eq or !isOwn(line.text[0..at], name)) continue;
+        if (named.order(version) == .eq or !isUrl(line.text[0..at]) or !isOwn(line.text[0..at], name)) continue;
         c.fail("{s}:{d}: installs this package at v{f}, and build.zig.zon's .version is {f}: name `#v{f}` there; where it is another repository's release (a fork's upstream), give its commit in the tag's place", .{ line.document, line.number, named, version, version });
     }
     from = 0;
     while (std.mem.findPos(u8, line.text, from, "?ref=v")) |at| {
         from = at + "?ref=v".len;
         const named = releaseIn(line.text[from..]) orelse continue;
+        // A page that says what `?ref=` does names no repository before it: no command installs it.
+        if (!isUrl(line.text[0..at])) continue;
         if (std.mem.find(u8, line.text, "zig fetch") != null) {
             c.fail("{s}:{d}: `zig fetch` takes the head of the default branch for `?ref=v{f}` and records it under that name: write `#v{f}`, which is the tag", .{ line.document, line.number, named, named });
         } else if (isOwn(line.text[0..at], name)) for ([_][]const u8{ "bay add", "bay install" }) |command| if (std.mem.find(u8, line.text, command) != null) {
@@ -67,6 +69,17 @@ fn nameIn(c: *src.Context, said: *[]const u8) ![]const u8 {
     const manifest: zon.Manifest = try .init(c.a, try c.read("build.zig.zon"), said);
     const field = try manifest.field("name") orelse return manifest.tree.refuse(manifest.tree.root(), "missing required field name");
     return try manifest.tree.enumLiteral(field) orelse try manifest.tree.string(field) orelse manifest.tree.refuse(field, "expected a name");
+}
+
+/// Whether the word `text` ends in is a repository's URL, `scheme://host/path` or git's
+/// `[user@]host:path`, as bay reads one: a command that installs has one, and a release moves no
+/// other word (`o/r#v1.1.9`).
+fn isUrl(text: []const u8) bool {
+    var start = text.len;
+    while (start > 0 and (std.ascii.isAlphanumeric(text[start - 1]) or std.mem.findScalar(u8, "-._~:/@+%", text[start - 1]) != null)) start -= 1;
+    const word = text[start..];
+    const host, const path = if (std.mem.cut(u8, word, "://")) |parts| std.mem.cutScalar(u8, parts[1], '/') orelse return false else std.mem.cutScalar(u8, word, ':') orelse return false;
+    return host.len != 0 and path.len != 0 and std.mem.findScalar(u8, host, '/') == null;
 }
 
 /// Whether the URL `text` ends in names the repository of the package `name`: its path's last part,
@@ -144,6 +157,10 @@ test "another repository's install line stays, told by its name alone: a manifes
         .{ "git+https://github.com/o/r/deeper#v1.1.9", false },
         .{ "git+https://github.com/o/not-r#v1.1.9", false },
         .{ "r#v1.1.9", false },
+        // No URL: a release moves neither.
+        .{ "o/r#v1.1.9", false },
+        .{ "[what it was](docs/r#v1.1.9)", false },
+        .{ "git@github.com:o/r#v1.1.9", true },
         // The rows that turn on the owner or the host, which bay reads of the remote and leaves.
         .{ "git+https://github.com/other/r#v1.1.9", true },
         .{ "git+https://example.org/o/r#v1.1.9", true },
@@ -185,6 +202,12 @@ test "a command that names a release by `?ref=` is refused, zig fetch's of any r
         .{ "`zig fetch --save git+https://h/o/r?ref=v1.2.0`.", "README.md:1: `zig fetch` takes the head of the default branch for `?ref=v1.2.0` and records it under that name: write `#v1.2.0`, which is the tag\n" },
         .{ "bay add --tool git+https://h/o/r?ref=v1.2.0", "README.md:1: `bay add` of this package names its release as `?ref=v1.2.0`, which a release does not move: write `#v1.2.0`\n" },
         .{ "bay install git+https://h/o/r.git?ref=v1.1.9", "README.md:1: `bay install` of this package names its release as `?ref=v1.1.9`, which a release does not move: write `#v1.1.9`\n" },
+        .{ "Never run `zig fetch --save https://h/o/r?ref=v1.2.0` for it.", "README.md:1: `zig fetch` takes the head of the default branch for `?ref=v1.2.0` and records it under that name: write `#v1.2.0`, which is the tag\n" },
+        .{ "zig fetch --save \"git+https://h/o/other?ref=v0.3.0\"", "README.md:1: `zig fetch` takes the head of the default branch for `?ref=v0.3.0` and records it under that name: write `#v0.3.0`, which is the tag\n" },
+        .{ "`zig fetch --save` takes [the release](git+https://h/o/r?ref=v1.2.0).", "README.md:1: `zig fetch` takes the head of the default branch for `?ref=v1.2.0` and records it under that name: write `#v1.2.0`, which is the tag\n" },
+        // A page that says what the form does, with no repository before it.
+        .{ "and `zig fetch --save` of `?ref=v1.2.0` pins the default branch's head under that name. A", "" },
+        .{ "`zig fetch` records r?ref=v1.2.0, and o/r?ref=v1.2.0 in its manifest", "" },
         // bay pins the tag in both forms, and another package's release moves no line here.
         .{ "bay add git+https://h/o/other?ref=v0.3.0", "" },
         .{ "zig fetch --save git+https://h/o/other?ref=main", "" },

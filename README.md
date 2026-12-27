@@ -1636,7 +1636,10 @@ job's arguments (`zig build --list-steps`) and builds nothing. A fetch that fail
 times, 5 and then 10 s apart. One the network refused (a 429, a 5xx, a connection turned away, in
 Zig's words or git's) waits 10 to 20 s, then twice that each time, at random within the range so
 that jobs refused together come back apart, for up to 300 s or a quarter of the job's limit; a
-`Retry-After` is kept to where preflight reads the answer itself. The toolchain, the packages of
+`Retry-After` is kept to where preflight reads the answer itself. A try that brought a package
+starts that time again, as such a network is not down, for five refusals at the most and never past
+half the job's limit; the line that gives up says which bound ended it and how many packages are
+missing. The toolchain, the packages of
 preflight's own build, the git pins and the held git's sources wait the same way. Zig compiles the build script of every package a
 manifest names once it is in the package cache, lazy and unasked for or not, so a
 dependency only one job needs, such as the emulator a conformance job feeds, is named

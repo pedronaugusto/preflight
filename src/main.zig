@@ -821,14 +821,13 @@ fn hasRoots(builds: []const RootsBuild, system: std.Target.Os.Tag) bool {
     } else false;
 }
 
-/// A system whose compiled roots did not all compile, and the line of the first error, empty where
-/// none was read.
+/// A system whose compiled roots did not all compile, and the errors its build printed.
 const Partly = struct {
     system: std.Target.Os.Tag,
-    first_error: []const u8,
+    errors: src.PrintedErrors = .{},
 
-    fn why(partly: Partly) []const u8 {
-        return if (partly.first_error.len != 0) partly.first_error else "in the build's output above";
+    fn why(partly: *const Partly) []const u8 {
+        return if (partly.errors.count != 0) partly.errors.first() else "in the build's output above";
     }
 };
 
@@ -836,7 +835,7 @@ const Partly = struct {
 /// each the package names that no build of `builds` is for. The first is a note of the lint's, which
 /// a passing one shows and a hosted job's summary keeps: code no typed rule read is code unchecked.
 fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const Partly) !void {
-    for (partly) |each| {
+    for (partly) |*each| {
         c.report("lint: some code of {t} alone has no types, so no rule that needs them read it: the package does not all compile for {t} on x86_64 here, and ci/workflow.json names no such target this host builds. The first error: {s}\n", .{ each.system, each.system, each.why() });
         c.notes += 1;
     }
@@ -872,8 +871,8 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
         try argv.append(c.a, compiled_roots.step);
         try argv.appendSlice(c.a, build.options);
         try argv.appendSlice(c.a, &.{ "--prefix", prefix });
-        var failed: Partly = .{ .system = build.system, .first_error = "" };
-        if (!try c.runChild(.{ .name = try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), .argv = try c.buildOf(argv.items), .cwd = c.childCwd(), .environ_map = c.environ_map, .first_error = &failed.first_error })) {
+        var failed: Partly = .{ .system = build.system };
+        if (!try c.runChild(.{ .name = try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), .argv = try c.buildOf(argv.items), .cwd = c.childCwd(), .environ_map = c.environ_map, .errors = &failed.errors })) {
             if (build.named) {
                 c.fail("lint: the package does not all compile for {t} on x86_64, so glint has no types for it and read nothing. The first error: {s}", .{ build.system, failed.why() });
                 return error.CommandFailed;
@@ -1370,7 +1369,7 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
     // ended, named, before the host cancels the job, and when a quiet one is named.
     c.environ_map = env;
     if (args.graph) {
-        _ = try fetchGraph(c, env);
+        _ = try fetchGraph(c);
         return;
     }
     const global = environment(env, "ZIG_GLOBAL_CACHE_DIR");
@@ -1384,7 +1383,7 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
     };
     const before = if (global) |cache| try checks.caches.entries(c, cache) else 0;
     const timer: checks.phases.Timer = .begin(c, "fetch");
-    const graph = try fetchJob(c, env, environment(env, "STEP") orelse "", env.get("BUILD_ARGS") orelse "");
+    const graph = try fetchJob(c, environment(env, "STEP") orelse "", env.get("BUILD_ARGS") orelse "");
     if (graph != 0) try summarize(c, summary, try c.a.print("- packages: {d} fetched that plain zig builds and bay selects another revision of, for {s}\n", .{ graph, checks.graph.step }));
     const cache = global orelse return;
     const seconds: u64 = @intFromFloat(timer.seconds(c));
@@ -1398,7 +1397,7 @@ fn fetchCommand(given: src.Context, env: *std.process.Environ.Map, args: @FieldT
 /// test green at a name server that gave no answer once: the lint configures each hosted job's
 /// build, one of them for 280 grammars, and the fetch had asked for the job's own alone. How many
 /// packages of the consumer check's graph (`checks.graph`) it fetched.
-fn fetchJob(c: src.Context, env: *std.process.Environ.Map, step: []const u8, build_args: []const u8) !usize {
+fn fetchJob(c: src.Context, step: []const u8, build_args: []const u8) !usize {
     for (try checks.command.fetches(c, build_args)) |argv| try checks.command.retry(c, "fetch", argv);
     var options: std.ArrayList([]const u8) = .empty;
     var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
@@ -1409,7 +1408,7 @@ fn fetchJob(c: src.Context, env: *std.process.Environ.Map, step: []const u8, bui
         // What the configuration got wrong is the lint's to say, by name, and to fail on.
         else => c.report("preflight: fetch: not every build of the lint was fetched for ({t}); the lint says what is wrong\n", .{err}),
     };
-    return if (facts.hasStep(built, checks.graph.step)) try fetchGraph(c, env) else 0;
+    return if (facts.hasStep(built, checks.graph.step)) try fetchGraph(c) else 0;
 }
 
 /// What a run of the lint in a configured build says it configures: its half and its options.
@@ -1507,10 +1506,10 @@ const Fetching = struct {
     }
 };
 
-/// Fetches the graph the consumer check reads (`checks.graph`) into the environment's global
-/// cache, else the one `zig env` names; how many packages it fetched.
-fn fetchGraph(c: src.Context, env: *std.process.Environ.Map) !usize {
-    const path = environment(env, "ZIG_GLOBAL_CACHE_DIR") orelse try globalCache(c);
+/// Fetches the graph the consumer check reads (`checks.graph`) into the global cache its Zig uses;
+/// how many packages it fetched.
+fn fetchGraph(c: src.Context) !usize {
+    const path = try checks.caches.globalCache(c);
     var global: src.OwnedDir = .init(try std.Io.Dir.cwd().createDirPathOpen(c.io, path, .{}));
     defer global.deinit(c.io);
     return checks.graph.fetch(c, global.borrow().*);
@@ -1614,27 +1613,11 @@ fn setup(c: src.Context, env: *std.process.Environ.Map) !void {
         if (!std.Io.Dir.path.isAbsolute(path) or std.mem.findScalar(u8, path, '\n') != null) return error.InvalidSdkPath;
         if (env.get("GITHUB_ENV")) |output| try append(c, output, try c.a.print("SDKROOT={s}\n", .{path}));
     }
-    const global = try globalCache(c);
+    const global = try checks.caches.globalCache(c);
     if (env.get("GITHUB_OUTPUT")) |path| try append(c, path, try c.a.print("global={s}\n", .{global}));
     if (env.get("GITHUB_STEP_SUMMARY")) |path| {
         if (env.get("PREFLIGHT_PACKAGE_HIT")) |hit| try append(c, path, try c.a.print("Zig package cache hit: {s}; compiled build cache hit: {s}\n", .{ hit, env.get("PREFLIGHT_BUILD_HIT") orelse "false" }));
     }
-}
-
-/// The global cache the context's Zig uses, as its `zig env` names it.
-fn globalCache(c: src.Context) ![]const u8 {
-    const result = try checks.input.runReport(c.a, c.io, .{ .argv = &.{ c.zig, "env" } }, .text);
-    if (result.term != .exited or result.term.exited != 0) return error.ZigEnvironmentFailed;
-    const Env = struct { global_cache_dir: []const u8 };
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const zig_env = try std.zon.parse.fromSlice(Env, .{
-        .gpa = c.a,
-        .arena = c.a,
-        .source = try c.a.dupeSentinel(u8, result.stdout, 0),
-        .diagnostics = &diagnostics,
-        .ignore_unknown_fields = true,
-    });
-    return zig_env.global_cache_dir;
 }
 
 /// The step that installs a job's external tools: the job's own (`setup` of a declared job,
@@ -1907,7 +1890,7 @@ fn foldedBuild(c: src.Context, at: src.Context, env: *std.process.Environ.Map, l
     const label = each.name orelse if (each.directory.len == 0) try c.a.print("{s} {s}", .{ each.step, each.args }) else each.step;
     const timer = checks.phases.Timer.begin(c, if (each.directory.len == 0) label else try c.a.print("{s} in {s}", .{ label, each.directory }));
     defer timer.end(c, log);
-    _ = try fetchJob(at, env, each.step, each.args);
+    _ = try fetchJob(at, each.step, each.args);
     // Its own setup step, the one it names or its directory's (`setup_step`), not the job's.
     if (each.setup) {
         const general = src.get(try at.options("ci/workflow.json"), "setup_step");
@@ -1954,9 +1937,9 @@ fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
     const quiet = try quietOf(if (environ) |map| map.get("PREFLIGHT_QUIET") else null);
     var said: bounded.Said = .{};
-    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.first_error != null) &said else null });
+    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.errors != null) &said else null });
     if (child.said) |slot| slot.* = try c.a.dupe(u8, said.text());
-    if (child.first_error) |slot| slot.* = try c.a.dupe(u8, said.firstError());
+    if (child.errors) |slot| slot.* = said.errors;
     // The bound runs it with std; the context holds how it ended as conduit's runs say it.
     if (c.ended) |slot| slot.* = if (ended == .exited) switch (ended.exited.term) {
         .exited => |code| .{ .exited = code },

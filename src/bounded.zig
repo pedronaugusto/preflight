@@ -16,7 +16,7 @@ const cpu_time = @import("runner/cputime.zig");
 const inbound = @import("runner/input.zig");
 const proc_stat = @import("runner/proc_stat.zig");
 const whole_output = @import("whole.zig");
-const ErrorLine = @import("error_line.zig").ErrorLine;
+pub const PrintedErrors = @import("printed_errors.zig").PrintedErrors;
 
 /// What to run, and the name its timeout gives it.
 pub const Command = struct {
@@ -61,20 +61,15 @@ pub const Quiet = struct {
     to: ?*std.Io.Writer = null,
 };
 
-/// The last a run printed, both its streams together: at most `tail_len` bytes. And the first
-/// compile error it printed (`ErrorLine`), which a long build leaves far above its last lines.
+/// The last a run printed, both its streams together: at most `tail_len` bytes. And the errors it
+/// printed at their places, the first of which a long build leaves far above its last lines.
 pub const Said = struct {
     buffer: [Output.tail_len]u8 = undefined,
     len: usize = 0,
-    first: ErrorLine = .{},
+    errors: PrintedErrors = .{},
 
     pub fn text(s: *const Said) []const u8 {
         return s.buffer[0..s.len];
-    }
-
-    /// The first compile error's line, empty where the run printed none.
-    pub fn firstError(s: *const Said) []const u8 {
-        return s.first.text();
     }
 };
 
@@ -467,9 +462,9 @@ pub const Output = struct {
     heard: std.atomic.Value(i64) = .init(0),
     /// Whether each stream's output is held for its forwarder until it ends (`Command.whole`).
     whole: bool,
-    /// Whether the run's first compile error is looked for (`Said.first`), and it once found.
+    /// Whether the run's errors are looked for (`Said.errors`), and both streams' so far.
     reads: bool,
-    first: ErrorLine = .{},
+    errors: PrintedErrors = .{},
 
     const tail_len = 4096;
 
@@ -480,18 +475,15 @@ pub const Output = struct {
         var copying = true;
         var held: whole_output.Held = .init(forwarding, output.whole);
         defer held.deinit();
-        var errors: ErrorLine = .{};
-        var reading = output.reads;
+        var errors: PrintedErrors = .{};
         while (true) {
             // The stream's end and a read that fails alike end the forwarding.
             const n = inbound.chunk(output.io, from, &buffer) catch 0;
             if (n == 0) break;
             output.heard.store(@intCast(std.Io.Clock.Timestamp.now(output.io, .awake).raw.nanoseconds), .release);
             output.keep(buffer[0..n]);
-            if (reading and errors.read(buffer[0..n])) {
-                reading = false;
-                output.found(errors);
-            }
+            const counted = errors.count;
+            if (output.reads and errors.read(buffer[0..n])) output.found(errors.first(), errors.count - counted);
             if (held.keep(buffer[0..n])) continue;
             if (copying) to.writeStreamingAll(output.io, buffer[0..n]) catch {
                 copying = false;
@@ -521,17 +513,18 @@ pub const Output = struct {
         output.len += kept.len;
     }
 
-    /// Keeps `line`, a stream's first compile error, where the other's came no sooner.
-    fn found(output: *Output, line: ErrorLine) void {
+    /// Counts `count` more errors of a stream whose first was `line`, kept where the other
+    /// stream's came no sooner.
+    fn found(output: *Output, line: []const u8, count: usize) void {
         output.mutex.lockUncancelable(output.io);
         defer output.mutex.unlock(output.io);
-        if (!output.first.found) output.first = line;
+        output.errors.add(line, count);
     }
 
     fn copy(output: *Output, to: *Said) void {
         output.mutex.lockUncancelable(output.io);
         defer output.mutex.unlock(output.io);
-        to.first = output.first;
+        to.errors = output.errors;
         @memcpy(to.buffer[0..output.len], output.tail[0..output.len]);
         to.len = output.len;
     }

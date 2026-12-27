@@ -8,6 +8,7 @@ const src = @import("source.zig");
 const held = @import("../held/toolchain.zig");
 const tries = @import("../held/tries.zig");
 const phases = @import("phases.zig");
+const caches = @import("caches.zig");
 const seam = @import("input.zig");
 const own_options = @import("../own_options.zig");
 
@@ -203,7 +204,9 @@ pub fn refusalsWithin(c: src.Context) !std.Io.Duration {
 /// Runs `argv` for a fetch the network may fail or stall, again after each failure until the
 /// waits are used (`tries.Tries`): up to three times, `backoff` between them on `c.io`, where an
 /// attempt that makes no progress for `stall` fails; and for as long as `refusalsWithin` where
-/// what it printed says the network refused it. Each retry names the command it runs again.
+/// what it printed says the network refused it, counted again from each attempt that brought a
+/// package, to half the job's time (`held.jobHalf`). Each retry names the command it runs again, and
+/// the last says why there is none and how many packages are missing.
 pub fn retry(c: src.Context, name: []const u8, argv: []const []const u8) !void {
     if (try tried(c, name, argv, .again) != .passed) return error.CommandFailed;
 }
@@ -217,22 +220,40 @@ const Tried = enum { passed, unreached, failed, undeclared };
 /// a second try would only hear again.
 fn tried(c: src.Context, name: []const u8, argv: []const []const u8, own: enum { again, final }) !Tried {
     var waits: tries.Tries = .init(c.io, &backoff, try refusalsWithin(c));
+    // Without an environment (the checks' own tests) no store is the run's, and no package counts.
+    const cache = if (c.environ_map) |environ| of: {
+        if (try held.jobHalf(c.io, environ.get("PREFLIGHT_JOB_TIMEOUT"), environ.get("PREFLIGHT_STARTED"))) |half| waits.last = std.Io.Timestamp.now(c.io, .awake).addDuration(half);
+        break :of try caches.globalCache(c);
+    } else null;
     while (true) {
         var said: []const u8 = "";
+        var errors: src.PrintedErrors = .{};
         var ended: ?conduit.Term = null;
         var at = c;
         at.ended = &ended;
-        if (try at.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = stall, .said = &said })) return .passed;
+        const before = if (cache) |path| tries.stored(c.io, path) else null;
+        if (try at.runChild(.{ .name = name, .argv = argv, .cwd = c.childCwd(), .environ_map = c.environ_map, .limit = stall, .said = &said, .errors = &errors })) return .passed;
         const failure = tries.read(said);
         if (own == .final and failure == .other and ended != null and ended.? == .exited) return if (undeclares(said)) .undeclared else .failed;
-        const wait = waits.next(failure) orelse return .unreached;
+        if (cache) |path| waits.brought(before, tries.stored(c.io, path));
         const whole = try std.mem.join(c.a, " ", argv);
+        const wait = waits.next(failure) orelse {
+            if (failure == .refused) c.report("preflight: {s} (`{s}`): the network refused it, and try {d} was its last: {f}{s}\n", .{ name, whole, waits.failed(), std.fmt.alt(waits, .writeStopped), try missing(c.a, errors.count) });
+            return .unreached;
+        };
         switch (failure) {
             .refused => c.report("preflight: {s} (`{s}`): the network refused it; try {d} in {f}\n", .{ name, whole, waits.failed() + 1, wait }),
             .other => c.report("preflight: {s} (`{s}`) failed or made no progress for {d} s; try {d} in {f}\n", .{ name, whole, stall_wait.raw(), waits.failed() + 1, wait }),
         }
         try std.Io.sleep(c.io, wait, .awake);
     }
+}
+
+/// How many packages a refused fetch did without, for its last line: Zig prints an error at the
+/// place in its manifest of each it did not get. Empty where none was read.
+fn missing(a: std.mem.Allocator, errors: usize) ![]const u8 {
+    if (errors == 0) return "";
+    return a.print("; {d} package{s} still missing", .{ errors, if (errors == 1) "" else "s" });
 }
 
 /// Whether what a configure `said` is that the build does not declare preflight's options, which
@@ -444,6 +465,77 @@ test "a fetch the network refused waits longer than its short waits, on the cont
     try attempt.result;
     try std.testing.expectEqual(@as(usize, 5), Refusing.calls);
     try std.testing.expect(std.mem.find(u8, held_text.written(), "(`zig build --list-steps`): the network refused it; try 5 in ") != null);
+}
+
+test "a refused fetch that brought a package has its time again, to half the job's and no further, and the line that gives up says which bound ended it and what is missing" {
+    const Clock = @import("shakedown").Clock;
+    // Refused with a package more in the store each time, as a fetch of hundreds on a network that
+    // cuts some of them, or with none; let in at the try `passes`.
+    const Fetching = struct {
+        var store: std.Io.Dir = undefined;
+        var takes: std.Io.Duration = undefined;
+        var brings: bool = undefined;
+        var passes: usize = undefined;
+        var calls: usize = 0;
+        fn run(c: src.Context, child: src.Child) anyerror!bool {
+            calls += 1;
+            try std.Io.sleep(c.io, takes, .awake);
+            if (calls == passes) return true;
+            if (brings) try store.writeFile(c.io, .{ .sub_path = try c.a.print("package-{d}.tar.gz", .{calls}), .data = "" });
+            const said = "build.zig.zon:9:20: error: unable to unpack tarball to temporary directory: ReadFailed\n";
+            child.said.?.* = said;
+            _ = child.errors.?.read(said);
+            return false;
+        }
+    };
+    const Attempt = struct {
+        result: anyerror!void = {},
+        fn run(context: src.Context, attempt: *@This()) void {
+            attempt.result = retry(context, "fetch", &.{ "zig", "build", "--list-steps" });
+        }
+    };
+    const why = "the network refused it, and try ";
+    for ([_]struct { job: ?[]const u8, takes: i64, brings: bool, passes: usize, calls: usize, said: ?[]const u8 }{
+        // The first try takes all but ten of its 300 s, less than the shortest wait.
+        .{ .job = null, .takes = 290, .brings = true, .passes = 3, .calls = 3, .said = null },
+        .{ .job = null, .takes = 290, .brings = false, .passes = 3, .calls = 1, .said = why ++ "1 was its last: no time for another in the 300 s they have without a package; 1 package still missing\n" },
+        // A job of ten minutes: 150 s from each package, and never past the job's fifth minute.
+        .{ .job = "10", .takes = 145, .brings = true, .passes = 9, .calls = 2, .said = why ++ "2 was its last: no time for another in half the job's limit, where they end whatever they bring; 1 package still missing\n" },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "p");
+        Fetching.store = try tmp.dir.openDir(std.testing.io, "p", .{});
+        defer Fetching.store.close(std.testing.io);
+        Fetching.takes = .fromSeconds(case.takes);
+        Fetching.brings = case.brings;
+        Fetching.passes = case.passes;
+        Fetching.calls = 0;
+        var environ: std.process.Environ.Map = .init(a);
+        try environ.put("ZIG_GLOBAL_CACHE_DIR", try tmp.dir.realPathFileAlloc(std.testing.io, ".", a));
+        if (case.job) |minutes| try environ.put("PREFLIGHT_JOB_TIMEOUT", minutes);
+        var clock: Clock = .init(std.testing.io, .{});
+        var held_text: std.Io.Writer.Allocating = .init(a);
+        const c: src.Context = .{ .a = a, .io = clock.io(), .bound = &Fetching.run, .environ_map = &environ, .held = &held_text };
+        var attempt: Attempt = .{};
+        const thread = try std.Thread.spawn(.{}, Attempt.run, .{ c, &attempt });
+        const barrier: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } };
+        // Each try's own time, and each wait between two.
+        for (0..2 * case.calls - 1) |_| {
+            try clock.awaitArmed(1, barrier);
+            clock.advance(.{ .nanoseconds = clock.nextDeadline().?.raw.nanoseconds - clock.read(.awake).nanoseconds });
+        }
+        thread.join();
+        errdefer std.debug.print("{s}", .{held_text.written()});
+        try std.testing.expectEqual(case.calls, Fetching.calls);
+        if (case.said) |said| {
+            try std.testing.expectError(error.CommandFailed, attempt.result);
+            try std.testing.expect(std.mem.endsWith(u8, held_text.written(), said));
+        } else try attempt.result;
+    }
 }
 
 test "the fetch configures the job's build, first with no options, then with its own" {

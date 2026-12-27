@@ -9,6 +9,24 @@ const seam = @import("input.zig");
 const plain = @import("../plain.zig");
 const Cache = std.Build.Cache;
 
+/// The global cache the context's Zig uses: its environment's `ZIG_GLOBAL_CACHE_DIR`, else the one
+/// `zig env` names.
+pub fn globalCache(c: src.Context) ![]const u8 {
+    if (c.environ_map) |environ| if (environ.get("ZIG_GLOBAL_CACHE_DIR")) |cache| if (cache.len != 0) return cache;
+    const result = try seam.runReport(c.a, c.io, .{ .argv = &.{ c.zig, "env" } }, .text);
+    if (result.term != .exited or result.term.exited != 0) return error.ZigEnvironmentFailed;
+    const Env = struct { global_cache_dir: []const u8 };
+    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
+    const zig_env = try std.zon.parse.fromSlice(Env, .{
+        .gpa = c.a,
+        .arena = c.a,
+        .source = try c.a.dupeSentinel(u8, result.stdout, 0),
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = true,
+    });
+    return zig_env.global_cache_dir;
+}
+
 /// What a prune of the package store did: the packages the dependency tree names, and the
 /// entries it took out.
 pub const Pruned = struct { named: usize, pruned: usize };

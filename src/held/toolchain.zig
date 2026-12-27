@@ -52,6 +52,34 @@ pub fn fetchSeconds(job_timeout: ?[]const u8) error{InvalidJobTimeout}!u31 {
     return @min(fetch_seconds, @as(u31, minutes) * 15);
 }
 
+/// How long until half of the job's time is gone, where a fetch ends whatever its tries bring
+/// (`tries.Tries.last`), so it fails by name with the job's time left and the host never ends it
+/// without a word: from when the job started, `PREFLIGHT_STARTED` in seconds of the real clock, or
+/// from now where it does not say. Null outside a job, where the most refusals are the bound.
+pub fn jobHalf(io: Io, job_timeout: ?[]const u8, job_started: ?[]const u8) error{ InvalidJobTimeout, InvalidJobStart }!?Io.Duration {
+    const minutes = std.fmt.parseInt(u16, job_timeout orelse return null, 10) catch return error.InvalidJobTimeout;
+    if (minutes == 0) return error.InvalidJobTimeout;
+    const half = @as(i64, minutes) * 30;
+    const started = std.fmt.parseInt(i64, job_started orelse return .fromSeconds(half), 10) catch return error.InvalidJobStart;
+    const gone = Io.Timestamp.now(io, .real).toSeconds() -| started;
+    return .fromSeconds(std.math.clamp(half -| gone, 0, half));
+}
+
+test "a job's fetch ends at half the job's limit, from the job's start where it says when that was" {
+    const io = std.testing.io;
+    try std.testing.expectEqual(null, try jobHalf(io, null, null));
+    try std.testing.expectEqual(@as(i64, 300), (try jobHalf(io, "10", null)).?.toSeconds());
+    var text: [32]u8 = undefined;
+    const now = Io.Timestamp.now(io, .real).toSeconds();
+    const left = (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now - 100}))).?.toSeconds();
+    try std.testing.expect(left <= 200 and left > 140);
+    try std.testing.expectEqual(@as(i64, 0), (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now - 400}))).?.toSeconds());
+    // A start still to come, by a clock set back since, gives no more than the half.
+    try std.testing.expectEqual(@as(i64, 300), (try jobHalf(io, "10", try std.fmt.bufPrint(&text, "{d}", .{now + 5000}))).?.toSeconds());
+    try std.testing.expectError(error.InvalidJobTimeout, jobHalf(io, "0", null));
+    try std.testing.expectError(error.InvalidJobStart, jobHalf(io, "10", "soon"));
+}
+
 test "a job's fetch takes a quarter of the job's limit at the most, and never more than its own" {
     for ([_]struct { ?[]const u8, u31 }{ .{ null, 300 }, .{ "20", 300 }, .{ "107", 300 }, .{ "10", 150 }, .{ "1", 15 } }) |each| {
         try std.testing.expectEqual(each[1], try fetchSeconds(each[0]));

@@ -9,7 +9,8 @@
 //! by the job's own limit (`compileMaker`). A try that fails or outlasts its limit is made again,
 //! and the last one's words are the failure's. The tries together have a bound that fits the job's
 //! limit (`held.fetchSeconds`, PREFLIGHT_JOB_TIMEOUT), so a network that is down ends the job by
-//! name, early. Std alone: run with `zig run`.
+//! name, early; one that gave a package is not down, and starts it again, to half the job's limit
+//! (`tries.Tries.brought`). Std alone: run with `zig run`.
 const std = @import("std");
 const held = @import("held/toolchain.zig");
 const tries = @import("held/tries.zig");
@@ -42,24 +43,32 @@ pub fn main(init: std.process.Init) !void {
     // compile took most of the budget and left the first try what remained and no second one
     // (preflight's ci 50426510644, a macOS toolchain job: "1 of 3 tries within 150 s: no answer
     // in 56 s", the Maker's compile the other 94 s).
-    const end = std.Io.Timestamp.now(io, .awake).addDuration(within);
+    const store = init.environ_map.get("ZIG_GLOBAL_CACHE_DIR");
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
     var said: []const u8 = "";
     var short = held.backoff;
     if (given.wait) |wait| short = @splat(wait);
     var waits: tries.Tries = .init(io, &short, within);
     if (given.wait) |wait| waits.first = wait;
+    const half = held.jobHalf(io, init.environ_map.get("PREFLIGHT_JOB_TIMEOUT"), init.environ_map.get("PREFLIGHT_STARTED")) catch |err| fail("packages-fetch: the job's limit or its start is no whole number ({t})\n", .{err});
+    if (half) |left| waits.last = std.Io.Timestamp.now(io, .awake).addDuration(left);
+    var before: ?usize = null;
     var failure: ?tries.Failure = null;
     while (true) {
         if (failure) |last| {
+            if (store) |cache| waits.brought(before, tries.stored(io, cache));
             const wait = waits.next(last) orelse break;
             // No try is left the time to be made once its wait is over.
-            if (std.Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) break;
+            if (std.Io.Timestamp.now(io, .awake).durationTo(waits.end).nanoseconds <= wait.nanoseconds) {
+                waits.stopped = if (waits.at_last) .job else .time;
+                break;
+            }
             note("packages-fetch: {s}\npackages-fetch: try {d} in {f}\n", .{ said, waits.failed() + 1, wait });
             try std.Io.sleep(io, wait, .awake);
         }
         failure = .other;
-        const left = std.Io.Timestamp.now(io, .awake).durationTo(end);
+        before = if (store) |cache| tries.stored(io, cache) else null;
+        const left = std.Io.Timestamp.now(io, .awake).durationTo(waits.end);
         const limit: std.Io.Duration = if (left.nanoseconds < one.nanoseconds) left else one;
         const ran = input.run(a, io, argv, .inherit, init.environ_map, .configure, .{ .duration = .{ .raw = limit, .clock = .awake } }) catch |err| switch (err) {
             error.Timeout => {
@@ -73,7 +82,7 @@ pub fn main(init: std.process.Init) !void {
         failure = tries.read(said);
         if (said.len == 0) said = try a.print("zig build ended {any} and said nothing", .{ran.term});
     }
-    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} tries within {d} s: {s}\n", .{ waits.failed(), within_seconds, said });
+    fail("packages-fetch: the packages preflight's build asks for could not be fetched, {d} tries ({f}): {s}\n", .{ waits.failed(), std.fmt.alt(waits, .writeStopped), said });
 }
 
 /// Zig's Maker compiled into the job's global cache by a build of nothing, which asks for no

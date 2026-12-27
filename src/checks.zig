@@ -145,6 +145,7 @@ test {
     _ = @import("held/tries.zig");
     _ = @import("tar_files.zig");
     _ = @import("whole.zig");
+    _ = @import("error_line.zig");
     _ = @import("checks/fetch_test.zig");
     _ = @import("checks/packages_fetch_test.zig");
     _ = installs;

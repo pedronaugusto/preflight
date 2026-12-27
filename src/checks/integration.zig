@@ -1209,6 +1209,38 @@ test "the compiled API roots name a test file's declarations in a test build, wh
     try std.testing.expect(std.mem.find(u8, built.stderr, "error: named in a test build") != null);
 }
 
+test "lint-types names each system whose code does not all compile, with its first error: a note where ci/workflow.json names no such x86_64 target, and the lint's end where it does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/metal.zig", .data = "comptime {\n    @compileError(\"only an arm64 Mac draws\");\n}\n" });
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    if (target.result.os.tag == .macos) _ = b.addModule("metal", .{ .root_source_file = b.path("src/metal.zig"), .target = target, .optimize = .debug });
+        \\
+    );
+    const first = "The first error: ";
+    for ([_]struct { workflow: []const u8, passes: bool, said: []const u8 }{
+        .{ .workflow = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\"]}\n", .passes = true, .said = "lint: some code of macos alone has no types, " },
+        .{ .workflow = "{\"targets\": [\"x86_64-macos\"], \"systems\": [\"x86_64-linux\", \"aarch64-macos\"]}\n", .passes = false, .said = "lint: the package does not all compile for macos on x86_64, " },
+    }) |expected| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = expected.workflow });
+        const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+        try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
+        const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+        errdefer std.debug.print("{s}", .{types.stderr});
+        const at = std.mem.find(u8, types.stderr, expected.said) orelse return error.TestExpectedSystem;
+        const line = types.stderr[at .. std.mem.findScalarPos(u8, types.stderr, at, '\n') orelse types.stderr.len];
+        const why = line[(std.mem.find(u8, line, first) orelse return error.TestExpectedError) + first.len ..];
+        try std.testing.expect(std.mem.find(u8, why, "metal.zig:2:5: error: only an arm64 Mac draws") != null);
+        try std.testing.expectEqual(expected.passes, command.succeeded(types));
+    }
+}
+
 test "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -115,6 +115,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 7, .name = "the compiled roots compile a module that links libc with libc: the module's own flags, never a copy's without them" },
     .{ .part = 7, .name = "the compiled roots keep the libc a module has through a library it links alone, at any depth, and give a program without libc none", .beside = true },
     .{ .part = 5, .name = "the compiled API roots name a test file's declarations in a test build, where alone its code compiles, and a program's in none", .beside = true },
+    .{ .part = 2, .name = "lint-types names each system whose code does not all compile, with its first error: a note where ci/workflow.json names no such x86_64 target, and the lint's end where it does", .beside = true },
     .{ .part = 2, .name = "the compiled API roots never share a compile between two modules of one written file: steps alike write one file, which Zig refuses two modules of a compile", .beside = true },
     .{ .part = 2, .name = "lint refuses by name a build with no target option, which cannot compile the tests for x86_64-linux", .beside = true },
     .{ .part = 1, .name = "the sample's tests shuffle reproducibly with an explicit seed", .beside = true },

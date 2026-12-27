@@ -821,10 +821,25 @@ fn hasRoots(builds: []const RootsBuild, system: std.Target.Os.Tag) bool {
     } else false;
 }
 
+/// A system whose compiled roots did not all compile, and the line of the first error, empty where
+/// none was read.
+const Partly = struct {
+    system: std.Target.Os.Tag,
+    first_error: []const u8,
+
+    fn why(partly: Partly) []const u8 {
+        return if (partly.first_error.len != 0) partly.first_error else "in the build's output above";
+    }
+};
+
 /// Says which systems' own code has no types: each `partly`, whose roots did not all compile, and
-/// each the package names that no build of `builds` is for.
-fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const []const u8) !void {
-    if (partly.len != 0) c.progress("lint: some code of {s} alone has no types: the package does not all compile for it on x86_64 here (its errors are above), and ci/workflow.json names no such target this host builds\n", .{try std.mem.join(c.a, ", ", partly)});
+/// each the package names that no build of `builds` is for. The first is a note of the lint's, which
+/// a passing one shows and a hosted job's summary keeps: code no typed rule read is code unchecked.
+fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const Partly) !void {
+    for (partly) |each| {
+        c.report("lint: some code of {t} alone has no types, so no rule that needs them read it: the package does not all compile for {t} on x86_64 here, and ci/workflow.json names no such target this host builds. The first error: {s}\n", .{ each.system, each.system, each.why() });
+        c.notes += 1;
+    }
     var without: std.array_hash_map.String(void) = .empty;
     for (try declaredSystems(c.a, config)) |each| if (!hasRoots(builds, each.system)) try without.put(c.a, @tagName(each.system), {});
     if (without.count() != 0) c.progress("lint: the code of {s} alone has no types: glint reads x86_64 code, and no x86_64 machine runs it\n", .{try std.mem.join(c.a, ", ", without.keys())});
@@ -835,8 +850,8 @@ fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, part
 /// host decides what CI decides. A tool built for the host is a root only where the host is x86_64
 /// Linux: on another host the roots name each one left out, and the lint says so in one line
 /// (`leftOut`). A root that does not compile for a target ci/workflow.json names ends the lint, as
-/// it would the package's own build for it; one for another system is said (`notTyped`), and those
-/// that did compile are read. A build that declares no target option is refused: its
+/// it would the package's own build for it, named with its system and its first error; one for another
+/// system is said so too (`notTyped`), and those that did compile are read. A build that declares no target option is refused: its
 /// graph is this machine's only. They are installed below `scratch`, empty and this run's own, each
 /// system's apart: a test since removed leaves no object there, and a lint of the package beside
 /// this one takes none away.
@@ -849,7 +864,7 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     const builds = try rootsBuilds(c.a, build_option, config);
     var roots: std.ArrayList(checks.glint.Root) = .empty;
     var prefixes: std.ArrayList([]const u8) = .empty;
-    var partly: std.ArrayList([]const u8) = .empty;
+    var partly: std.ArrayList(Partly) = .empty;
     for (builds) |build| {
         const prefix = try std.Io.Dir.path.join(c.a, &.{ at, @tagName(build.system) });
         try prefixes.append(c.a, prefix);
@@ -857,10 +872,14 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
         try argv.append(c.a, compiled_roots.step);
         try argv.appendSlice(c.a, build.options);
         try argv.appendSlice(c.a, &.{ "--prefix", prefix });
-        checks.command.execute(c.*, try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), try c.buildOf(argv.items)) catch |err| {
-            if (build.named or err != error.CommandFailed) return err;
-            try partly.append(c.a, @tagName(build.system));
-        };
+        var failed: Partly = .{ .system = build.system, .first_error = "" };
+        if (!try c.runChild(.{ .name = try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), .argv = try c.buildOf(argv.items), .cwd = c.childCwd(), .environ_map = c.environ_map, .first_error = &failed.first_error })) {
+            if (build.named) {
+                c.fail("lint: the package does not all compile for {t} on x86_64, so glint has no types for it and read nothing. The first error: {s}", .{ build.system, failed.why() });
+                return error.CommandFailed;
+            }
+            try partly.append(c.a, failed);
+        }
         for (try installedRoots(c, prefix)) |path| try roots.append(c.a, .{ .system = build.system, .path = path });
     }
     try leftOut(c, builds, prefixes.items);
@@ -1935,8 +1954,9 @@ fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
     const quiet = try quietOf(if (environ) |map| map.get("PREFLIGHT_QUIET") else null);
     var said: bounded.Said = .{};
-    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null) &said else null });
+    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.first_error != null) &said else null });
     if (child.said) |slot| slot.* = try c.a.dupe(u8, said.text());
+    if (child.first_error) |slot| slot.* = try c.a.dupe(u8, said.firstError());
     // The bound runs it with std; the context holds how it ended as conduit's runs say it.
     if (c.ended) |slot| slot.* = if (ended == .exited) switch (ended.exited.term) {
         .exited => |code| .{ .exited = code },

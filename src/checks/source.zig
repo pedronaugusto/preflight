@@ -81,6 +81,9 @@ pub const Child = struct {
     /// Where the bound puts the last a child printed that ended of itself, the context's
     /// allocator's (`bounded.Said`); the plain run keeps none.
     said: ?*[]const u8 = null,
+    /// Where the bound puts the first compile error such a child printed, its line, empty where it
+    /// printed none (`bounded.Said.firstError`); the plain run keeps none.
+    first_error: ?*[]const u8 = null,
 };
 
 /// A run's memory at its most, in bytes: its whole tree's, and any one process's of it.

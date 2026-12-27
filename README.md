@@ -436,14 +436,17 @@ module only one of them adds is read on every run.
 **Types.** What a rule decides by a type (P007 to P009, Z011 on a call through a value, most rules
 a package declares) it takes from the compiler, never from a guess: the lint compiles the package's
 tests, its exported modules, its programs and its build scripts as objects, which are never linked
-or run, and glint reads them. It does so once for x86_64 Linux and once for each other system
-`targets` names an x86_64 target of, on every host alike, so a wrong call in code only Windows or
-macOS compiles fails the lint on Linux. A finding that does not hold on every system says where it
-does: `(on windows)`. A root that does not compile for a declared system fails the lint. Each system
-costs a compile of the package's API and tests, and their objects are in memory one system at a time.
-Some code no root compiles: what only another processor compiles (an arm64 branch), a system
-`targets` names no x86_64 target of, which the lint names, and a generic function nothing
-instantiates. A rule's sites there are counted as `not reached`, neither found nor passed, and a
+or run, and glint reads them. It does so for x86_64 Linux and for each other system the package
+builds for or runs on, on every host alike, so a wrong call in code only Windows or macOS compiles
+fails the lint on Linux. A finding that does not hold on every system says where it does:
+`(on windows)`. The objects are x86_64 code, all that Zig writes in a form glint reads: a system
+named for arm64 alone is compiled as x86_64 too, with its target's own `args`. An x86_64 target
+`targets` names has to compile, or the lint fails; for another system, what does not compile is
+said, and its code goes without types. A package whose Windows build is MSVC's alone names
+`x86_64-windows-msvc` in `targets`, as the system by itself is GNU's. Each system costs a compile
+of the package's API and tests, and their objects are in memory one system at a time.
+Some code no root compiles: what only another processor compiles (an arm64 branch), and a generic
+function nothing instantiates. A rule's sites there are counted as `not reached`, neither found nor passed, and a
 passing lint prints that count too for a rule whose findings fail it.
 
 **The shipped bans** (P007-P009, and every rule a package declares) hold what

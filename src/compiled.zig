@@ -1,8 +1,8 @@
 //! The package's compiled roots, what glint's lint takes its types from (glint 0.9: a type is
 //! the compiler's, read from the DWARF a compilation wrote, or unknown, and a function no
 //! compiled root holds is not reached, its ban sites counted and never decided). The lint runs
-//! the build's `compiled-roots` step once for each system the package declares an x86_64 target
-//! of, configured for that target (`-Dtarget=x86_64-linux`, `-Dtarget=x86_64-windows-gnu`), so the
+//! the build's `compiled-roots` step once for each system the package builds for or runs on,
+//! configured for x86_64 there (`-Dtarget=x86_64-linux`, `-Dtarget=x86_64-windows-gnu`), so the
 //! package picks its modules for the target itself (warp's AVX2 kernels are a module its build
 //! adds for x86_64 only), the same on every host. Each test the gate runs is compiled again as an
 //! object by Zig's self-hosted backend (`-fno-llvm -fno-lld`), an x86_64 ELF whatever the system:
@@ -15,7 +15,7 @@
 //! references every public declaration of it and of each public container reached through
 //! them, at any depth, so a library's API and a program's `main` are decided where no test
 //! calls them. One object more is the build scripts, compiled as Zig's configurer compiles
-//! them. Code for another architecture or for a system the package does not declare, and a generic
+//! them. Code for another architecture or for a system the package does not name, and a generic
 //! function nothing instantiates, no root compiles: glint counts its sites not reached, as a
 //! compiler that never analyzes them would.
 //!
@@ -66,7 +66,7 @@ pub const together_option = "ci-roots-together";
 /// `compiled-roots/<n>-<name>.o`, beside those the step has already. `tool`, preflight's program, lists the declarations each API root
 /// leaves unnamed (`poisoned`). Gives `read` each compile a root reads.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Tool, options: Options, read: *std.ArrayList(*std.Build.Step)) void {
-    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-<system>, for each system declared)");
+    const step = configure.share(b, step_name, "Compile the tests, the exported API, the package's programs and the build scripts as objects glint reads types from (the lint runs it with -Dtarget=x86_64-<system>, for each system the package names)");
     var roots: Roots = .{ .b = b, .system = system(b), .bare = .{ .b = b, .elf = true }, .step = step, .tool = tool, .together = options.together, .read = read, .count = step.dependencies.items.len };
     roots.collect(tests);
     // What preflight compiles of the package again, here and under `options.made`, is none of its own.

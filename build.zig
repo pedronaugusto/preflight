@@ -101,7 +101,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the semantic check catches an error only a target's or a mode's analysis reaches, and emits nothing" },
     .{ .part = 3, .name = "the count after a run names each test that skipped itself, in one process and from workers" },
     .{ .part = 5, .name = "lint decides a typed ban's site from the build's compiled roots, and counts a site no root holds as not reached", .beside = true },
-    .{ .part = 5, .name = "lint-types decides the code of every system the package declares an x86_64 target of: a module only Windows' build adds, and a branch only Windows compiles, each named with its system; a system with none is named", .beside = true },
+    .{ .part = 5, .name = "lint-types decides the code of every system the package names: a module only Windows' build adds, one only a Mac's does, named for arm64 alone, and a branch only Windows compiles, each named with its system; a system with none is named", .beside = true },
     .{ .part = 6, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root", .beside = true },
     .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },
     .{ .part = 2, .name = "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option", .beside = true },

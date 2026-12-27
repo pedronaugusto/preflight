@@ -744,27 +744,74 @@ fn returnsEarly(c: *src.Context, name: []const u8, err: anyerror) bool {
 /// them, as glint names both (src/compiled.zig declares it).
 const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out", .other_target = "other-target", .differing = "differing" };
 
-/// The build of one system's compiled roots: the system, and what configures the build for it.
-const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const u8 };
+/// The build of one system's compiled roots: the system, what configures the build for it, and
+/// whether ci/workflow.json names that x86_64 target for this host to build, which the package's code
+/// then compiles for.
+const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const u8, named: bool };
 
-/// The builds the compiled roots are made in: x86_64 Linux's, with the package's tools for it where
-/// it builds them for `toolTarget` (`-Dci-roots-target`), then one for each other system
-/// ci/workflow.json declares an x86_64 target of, as that target's own build is configured
-/// (`targetBuild`). A system declared for another processor alone has none, as Zig's backend for it
-/// writes nothing glint reads, nor has one another system alone builds: `untyped` names each. The
-/// API roots of each share compiles where their files are apart: one analysis of what they share,
-/// where a compile each paid it again (relic's cold lint, 36 API roots).
+/// The builds the compiled roots are made in, one for each system: x86_64 Linux's, with the
+/// package's tools for it where it builds them for `toolTarget` (`-Dci-roots-target`); each other
+/// system's ci/workflow.json names an x86_64 target of that this host builds, configured as that
+/// target's own build is (`targetBuild`); then every other system the package builds for or runs on, as x86_64 too, with
+/// the options of its entry but for the CPU: a system's code is mostly every processor's, and
+/// Zig's backend for another writes nothing glint reads (`notTyped` names a system none is for).
+/// The API roots of each share compiles where their files are apart: one analysis of what they
+/// share, where a compile each paid it again (relic's cold lint, 36 API roots).
 fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value) ![]const RootsBuild {
     const together = "-D" ++ compiled_roots.together ++ "=true";
     var builds: std.ArrayList(RootsBuild) = .empty;
-    try builds.append(a, .{ .system = .linux, .options = try replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", together, "-D" ++ compiled_roots.tool_target ++ "=true" }) });
-    for (try src.items(src.get(config, "targets"))) |target| {
-        const machine = machineOf(checks.matrix.targetName(target) catch continue) orelse continue;
-        if (machine.arch != .x86_64 or hasRoots(builds.items, machine.system)) continue;
-        const each = try targetBuild(a, build_option, config, target);
-        if (each.options) |options| try builds.append(a, .{ .system = machine.system, .options = try replaced(a, options, &.{together}) });
+    try builds.append(a, .{ .system = .linux, .named = true, .options = try replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", together, "-D" ++ compiled_roots.tool_target ++ "=true" }) });
+    const systems = try declaredSystems(a, config);
+    for (systems) |each| {
+        if (!each.named or each.arch != .x86_64 or hasRoots(builds.items, each.system)) continue;
+        const own = try targetBuild(a, build_option, config, each.target);
+        if (own.options) |options| try builds.append(a, .{ .system = each.system, .named = true, .options = try replaced(a, options, &.{together}) });
+    }
+    for (systems) |each| {
+        if (hasRoots(builds.items, each.system) or !hasMachines(each.system)) continue;
+        var options: std.ArrayList([]const u8) = .empty;
+        for (try checks.matrix.crossOptions(a, config, each.target)) |option| if (!std.mem.eql(u8, optionName(option), "cpu")) try options.append(a, option);
+        const triple = try a.print("-Dtarget=x86_64{s}", .{each.name[std.mem.findScalar(u8, each.name, '-') orelse each.name.len ..]});
+        try builds.append(a, .{ .system = each.system, .named = false, .options = try replaced(a, try replaced(a, build_option, options.items), &.{ triple, together }) });
     }
     return builds.items;
+}
+
+/// A system the package builds for or runs on: the target ci/workflow.json gives it, its entry
+/// (`named`), or the system's own name.
+const Declared = struct { name: []const u8, target: src.Value, named: bool, arch: std.Target.Cpu.Arch, system: std.Target.Os.Tag };
+
+/// Each target ci/workflow.json names, then each system the package runs on. An entry that names no
+/// processor or no system is left out, which the lint refuses where it configures each.
+fn declaredSystems(a: std.mem.Allocator, config: src.Value) ![]const Declared {
+    var each: std.ArrayList(Declared) = .empty;
+    var named = true;
+    for ([_][]const src.Value{ try src.items(src.get(config, "targets")), try supportedTargets(a, config) }) |targets| {
+        for (targets) |target| {
+            const name = checks.matrix.targetName(target) catch "";
+            const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch std.Target.Query{};
+            const arch = query.cpu_arch orelse continue;
+            try each.append(a, .{ .name = name, .target = target, .named = named, .arch = arch, .system = query.os_tag orelse continue });
+        }
+        named = false;
+    }
+    return each.items;
+}
+
+fn supportedTargets(a: std.mem.Allocator, config: src.Value) ![]const src.Value {
+    const names = try checks.matrix.supported(a, config);
+    const targets = try a.alloc(src.Value, names.len);
+    for (names, targets) |name, *target| target.* = .{ .string = name };
+    return targets;
+}
+
+/// Whether x86_64 machines run `system`: a root for a bare machine, a browser or firmware is none
+/// the package asked for.
+fn hasMachines(system: std.Target.Os.Tag) bool {
+    return switch (system) {
+        .freestanding, .other, .wasi, .emscripten, .uefi => false,
+        else => true,
+    };
 }
 
 fn hasRoots(builds: []const RootsBuild, system: std.Target.Os.Tag) bool {
@@ -773,33 +820,22 @@ fn hasRoots(builds: []const RootsBuild, system: std.Target.Os.Tag) bool {
     } else false;
 }
 
-/// The processor and the system `triple` names; null where it names either not, which the lint
-/// refuses of a target where it configures each.
-fn machineOf(triple: []const u8) ?struct { arch: std.Target.Cpu.Arch, system: std.Target.Os.Tag } {
-    const query = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch return null;
-    return .{ .arch = query.cpu_arch orelse return null, .system = query.os_tag orelse return null };
-}
-
-/// Each system the package builds for or runs on that no build of `builds` is for, once.
-fn untyped(a: std.mem.Allocator, config: src.Value, builds: []const RootsBuild) ![]const []const u8 {
-    var triples: std.ArrayList([]const u8) = .empty;
-    // glint-ignore: Z026 -- a target that names none is refused where the lint configures each
-    for (try src.items(src.get(config, "targets"))) |target| try triples.append(a, checks.matrix.targetName(target) catch continue);
-    try triples.appendSlice(a, try checks.matrix.supported(a, config));
-    var names: std.array_hash_map.String(void) = .empty;
-    for (triples.items) |triple| {
-        const machine = machineOf(triple) orelse continue;
-        if (!hasRoots(builds, machine.system)) try names.put(a, @tagName(machine.system), {});
-    }
-    return names.keys();
+/// Says which systems' own code has no types: each `partly`, whose roots did not all compile, and
+/// each the package names that no build of `builds` is for.
+fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const []const u8) !void {
+    if (partly.len != 0) c.progress("lint: some code of {s} alone has no types: the package does not all compile for it on x86_64 here (its errors are above), and ci/workflow.json names no such target this host builds\n", .{try std.mem.join(c.a, ", ", partly)});
+    var without: std.array_hash_map.String(void) = .empty;
+    for (try declaredSystems(c.a, config)) |each| if (!hasRoots(builds, each.system)) try without.put(c.a, @tagName(each.system), {});
+    if (without.count() != 0) c.progress("lint: the code of {s} alone has no types: glint reads x86_64 code, and no x86_64 machine runs it\n", .{try std.mem.join(c.a, ", ", without.keys())});
 }
 
 /// The package's compiled roots, what glint takes its types from: the build's `compiled-roots`
 /// step in each of `rootsBuilds`, so the package picks its modules for each system itself and every
 /// host decides what CI decides. A tool built for the host is a root only where the host is x86_64
 /// Linux: on another host the roots name each one left out, and the lint says so in one line
-/// (`leftOut`). A root that does not compile for a system the package declares ends the lint, as it
-/// would the package's own build for it. A build that declares no target option is refused: its
+/// (`leftOut`). A root that does not compile for a target ci/workflow.json names ends the lint, as
+/// it would the package's own build for it; one for another system is said (`notTyped`), and those
+/// that did compile are read. A build that declares no target option is refused: its
 /// graph is this machine's only. They are installed below `scratch`, empty and this run's own, each
 /// system's apart: a test since removed leaves no object there, and a lint of the package beside
 /// this one takes none away.
@@ -812,6 +848,7 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
     const builds = try rootsBuilds(c.a, build_option, config);
     var roots: std.ArrayList(checks.glint.Root) = .empty;
     var prefixes: std.ArrayList([]const u8) = .empty;
+    var partly: std.ArrayList([]const u8) = .empty;
     for (builds) |build| {
         const prefix = try std.Io.Dir.path.join(c.a, &.{ at, @tagName(build.system) });
         try prefixes.append(c.a, prefix);
@@ -819,12 +856,14 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
         try argv.append(c.a, compiled_roots.step);
         try argv.appendSlice(c.a, build.options);
         try argv.appendSlice(c.a, &.{ "--prefix", prefix });
-        try checks.command.execute(c.*, try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), try c.buildOf(argv.items));
+        checks.command.execute(c.*, try c.a.print("{s} for {t}", .{ compiled_roots.step, build.system }), try c.buildOf(argv.items)) catch |err| {
+            if (build.named or err != error.CommandFailed) return err;
+            try partly.append(c.a, @tagName(build.system));
+        };
         for (try installedRoots(c, prefix)) |path| try roots.append(c.a, .{ .system = build.system, .path = path });
     }
     try leftOut(c, builds, prefixes.items);
-    const without = try untyped(c.a, config, builds);
-    if (without.len != 0) c.progress("lint: no types for the code of {s} alone: ci/workflow.json's targets name no x86_64 one of {s} that this host builds\n", .{ try std.mem.join(c.a, ", ", without), if (without.len == 1) "it" else "them" });
+    try notTyped(c, config, builds, partly.items);
     return roots.items;
 }
 

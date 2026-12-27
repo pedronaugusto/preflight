@@ -487,7 +487,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
-test "lint-types decides the code of every system the package declares an x86_64 target of: a module only Windows' build adds, and a branch only Windows compiles, each named with its system; a system with none is named" {
+test "lint-types decides the code of every system the package names: a module only Windows' build adds, one only a Mac's does, named for arm64 alone, and a branch only Windows compiles, each named with its system; a system with none is named" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -495,29 +495,31 @@ test "lint-types decides the code of every system the package declares an x86_64
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // A module Linux's build does not hold at all, as Cupola's Metal code is none of its Linux
-    // build's: what is wrong in it passed, unseen, on every host.
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/port.zig", .data = try std.mem.concat(a, u8, &.{ "/// Opens the port.\npub fn open() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    // Two modules Linux's build does not hold at all, as Cupola's Metal code is none of its Linux
+    // build's: what is wrong in one passed, unseen, on every host.
+    for ([_][]const u8{ "src/port.zig", "src/metal.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ "/// Opens the port.\npub fn open() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // One every system's build holds, whose conversion Windows' alone compiles.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/branch.zig", .data = try std.mem.concat(a, u8, &.{ "/// Runs what this system has.\npub fn run() void {\n    if (@import(\"builtin\").target.os.tag != .windows) return;\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
         \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    if (target.result.os.tag == .macos) _ = b.addModule("metal", .{ .root_source_file = b.path("src/metal.zig"), .target = target, .optimize = .debug });
         \\    if (target.result.os.tag == .windows) _ = b.addModule("port", .{ .root_source_file = b.path("src/port.zig"), .target = target, .optimize = .debug });
         \\    _ = b.addModule("branch", .{ .root_source_file = b.path("src/branch.zig"), .target = target, .optimize = .debug });
         \\
     );
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\": [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\", \"aarch64-macos\"], \"systems\": [\"x86_64-linux\", \"x86_64-windows\", \"aarch64-macos\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\": [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\", {\"target\": \"aarch64-macos\", \"cpu\": \"apple_m1\"}, \"wasm32-freestanding\"], \"systems\": [\"x86_64-linux\", \"x86_64-windows\", \"aarch64-macos\"]}\n" });
     const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
     const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
     errdefer std.debug.print("{s}", .{types.stderr});
-    for ([_][]const u8{ "P007: src/port.zig:", "P007: src/branch.zig:" }) |site| {
+    for ([_][2][]const u8{ .{ "P007: src/port.zig:", " (on windows)" }, .{ "P007: src/metal.zig:", " (on macos)" }, .{ "P007: src/branch.zig:", " (on windows)" } }) |expected| {
+        const site, const system = expected;
         const at = std.mem.find(u8, types.stderr, site) orelse return error.TestExpectedFinding;
         const line = types.stderr[at .. std.mem.findScalarPos(u8, types.stderr, at, '\n') orelse types.stderr.len];
-        try std.testing.expect(std.mem.endsWith(u8, line, " (on windows)"));
+        try std.testing.expect(std.mem.endsWith(u8, line, system));
     }
-    // Zig's backend for an arm64 Mac writes nothing glint reads.
-    try std.testing.expect(std.mem.find(u8, types.stderr, "lint: no types for the code of macos alone: ci/workflow.json's targets name no x86_64 one of it that this host builds\n") != null);
+    // A bare machine's: no x86_64 one was asked for.
+    try std.testing.expect(std.mem.find(u8, types.stderr, "lint: the code of freestanding alone has no types: glint reads x86_64 code, and no x86_64 machine runs it\n") != null);
     try std.testing.expect(types.term != .exited or types.term.exited != 0);
 }
 

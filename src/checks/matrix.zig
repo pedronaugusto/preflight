@@ -868,8 +868,7 @@ fn replaysFolded(then: ?[]const Job.Folded) bool {
 /// input's path as its host writes it, `\` on Windows, so a compile serves only jobs on its own
 /// system, at its own paths: each hosted runner of a kind has the same ones. Windows and Linux
 /// compile on their own runner. macOS compiles on Linux, for `macos_target` (`-Dtarget`, which
-/// its jobs take too), with both caches at one path, as POSIX paths are alike (consolidate-2's
-/// proof); only where its build links no framework (`Facts.sdk_targets`), as only a Mac has Apple's
+/// its jobs take too), with both caches at one path, as POSIX paths are alike; only where its build links no framework (`Facts.sdk_targets`), as only a Mac has Apple's
 /// SDK, else on the Mac.
 ///
 /// Each suite job's build, and each step folded into it, for its runner kind's CPU (`kindCpu`,
@@ -5145,7 +5144,7 @@ test "a tier that compiles apart runs its artifact checks beside its suites, onc
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's release as its sizing asks (consolidate-5): its compiles split in two on the Mac,
+    // relic's release as its sizing asks: its compiles split in two on the Mac,
     // Linux's ReleaseFast and Windows' ReleaseSafe, and its cross job in two shards, beside its
     // three links (the Mac's in one job, as it declares): 3 gate jobs, 9 compiles, 5 artifact
     // checks and 6 suite jobs, 17 at once counted as before.

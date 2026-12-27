@@ -147,7 +147,7 @@ fails.
 
 ## Tiers and bounds
 
-The owner's model (2026-11-25, and 11-27): a landing never waits on GitHub at the Mac. It
+A landing never waits on GitHub at the Mac. It
 pushes a `land/` branch after the Mac's fast checks, the branch's ci run is read, and main
 fast-forwards to it only when it is green. So every push runs the ci tier, a handful of jobs of
 at most ten minutes; the release tier runs once per release, on the head it is cut from; and
@@ -176,7 +176,7 @@ lint counts it only for a job on a machine of its own system.
 
 The VM legs are the nightly tier's, on GitHub's Linux runners: riscv64 Linux on its own kernel
 under QEMU's system emulation, and x86_64 FreeBSD on its own kernel under KVM. No machine that
-gates a release runs a VM (the owner's rule since 2026-10-25), and preflight reads no machine's
+gates a release runs a VM, and preflight reads no machine's
 configuration to decide it, so a release cannot pass or fail on what a machine happens to have
 installed. It is a rule, not a
 limit: the riscv64 leg would run on macOS, since QEMU's 9p file sharing, which gives the machine

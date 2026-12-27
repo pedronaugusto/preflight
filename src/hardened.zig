@@ -135,7 +135,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
 /// `ci-check` run again as the hardened, fuzzing, ThreadSanitizer and coverage runs run the
 /// build, each where this host runs it. Each wires the tests' graphs as the plain build does
 /// not, and a graph only it builds broke only its job: shakedown's hardened tests held one file
-/// in two modules, its own and the quarantine the runner imports (tycho-30), which no `check`
+/// in two modules, its own and the quarantine the runner imports, which no `check`
 /// compiled. `options` are this build's: a build run again is one of them, and checks nothing.
 /// The runs, which start side by side: `check` may be the package's own step, which the bound does
 /// not walk, so `runs.add` takes them by themselves and deals each its share of this build's jobs.

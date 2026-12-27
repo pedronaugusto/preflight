@@ -495,7 +495,7 @@ test "lint-types decides the code of every system the package names: a module on
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // Two modules Linux's build does not hold at all, as Cupola's Metal code is none of its Linux
+    // Two modules Linux's build does not hold at all, as a package's Metal code is none of its Linux
     // build's: what is wrong in one passed, unseen, on every host.
     for ([_][]const u8{ "src/port.zig", "src/metal.zig" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = try std.mem.concat(a, u8, &.{ "/// Opens the port.\npub fn open() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
     // One every system's build holds, whose conversion Windows' alone compiles.
@@ -3081,7 +3081,7 @@ test "the semantic check analyzes each public module's API: a public function no
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // consolidate-5's: a module's object analyzes what its root reaches, and no test calls
+    // A module's object analyzes what its root reaches, and no test calls
     // `windowsHandle`, so the cross job passed a library whose consumer's Windows build failed.
     const refused =
         \\const builtin = @import("builtin");
@@ -3236,7 +3236,7 @@ test "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and cover
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // tycho-30's (shakedown df14904): a test module imports a file by path, and its graph holds
+    // shakedown's (df14904): a test module imports a file by path, and its graph holds
     // a `shakedown` that imports it too. The plain build never analyzes that `shakedown`; the
     // hardened build's runner imports it as its quarantine, and Zig refuses the file's two
     // modules. No `check` analyzed the hardened build, so only the hardened job failed.
@@ -3271,8 +3271,8 @@ test "check holds the builds it analyzes side by side to the jobs of the build i
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // The sample's `check` is its own, which preflight's builds join. Izumo's zozz: `check` under a
-    // -j that fits its memory ran out of it, each of these builds taking a job per CPU.
+    // The sample's `check` is its own, which preflight's builds join. In a package of that shape,
+    // `check` under a -j that fits the machine's memory ran out of it, each of these builds taking a job per CPU.
     // A source of the tests a program writes, which says the jobs it was told in the builds
     // `check` analyzes.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/says.zig", .data = "const std = @import(\"std\");\n\npub fn main(init: std.process.Init) !void {\n    const args = try init.minimal.args.toSlice(init.arena.allocator());\n    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = \"\" });\n    std.debug.print(\"told: {s} {s}\\n\", .{ args[2], init.environ_map.get(\"PREFLIGHT_JOBS\") orelse \"none\" });\n}\n" });
@@ -5193,7 +5193,7 @@ test "a fuzzing build compiles only the property tests the configure-time scan n
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // relic's (consolidate-5): its hardened fuzzing build compiled the whole suite, 391 s and
+    // relic's: its hardened fuzzing build compiled the whole suite, 391 s and
     // 14 GiB in ReleaseSafe, where its 89 property tests alone took 167 s and 7 GiB, and the
     // hosted compile ran out at 19 minutes. Each test but the property refuses to compile in the
     // instrumented pass (`builtin.fuzz`), so the pass compiles only if none is analysed.
@@ -6923,7 +6923,7 @@ test "a coverage build compiles a test its coverage leg never runs with the plai
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // warp's shape (tycho-30, warp on preflight bac11ce): its ThreadSanitizer step's tests are a
+    // warp's shape: its ThreadSanitizer step's tests are a
     // binary of their own, outside the tests and the fuzzed step, and `check` compiles them. The
     // coverage leg's build gave every test the runner that dumps counters, and instrumented only
     // those its roots reach: this one compiled with no counters module (runner.zig's

@@ -36,6 +36,8 @@ Facts preserve configured module identities and scoped imports, step dependencie
 
 The adapter validates native serialized storage before calling std's loader. Frames are bounded to 64 messages and 8 MiB each; paths/strings to 32 KiB; protocol accumulation, each child capture stream and the configuration file each to 64 MiB. Validation limits traversal to one million words/references and depth 64, with deduplicated references. No wait on the build is timed: what it writes next may come after a compile of its build script, minutes from cold, so a read ends when the build writes or ends, and a build that hangs is ended by the hosted job's deadline or by the bound of the run that started preflight. Unknown messages, wrong versions, malformed indices/tags/flags, truncation, cancellation, child signal/nonzero exit and reader/writer failures are infrastructure failures. None falls back to guessed facts.
 
+`preflight fetch` reads the job's build as the job configures it, finds each `preflight lint` run the job's step reaches, and fetches for every build that lint configures: each hosted job's options, each declared target and system, the compiled roots. The lint's own functions name those builds, so the two lists cannot differ, and no configure in the middle of the tests asks the network for a package. It is neither a step of the build nor a half of the lint: the graph already says which lint the job reaches. A build that returns for want of a lazy package before `addCi` declares none of preflight's options, and Zig refuses an undeclared option before it fetches anything, so the package's own options go first there. The cross, link and option builds each fetch right before they run.
+
 ## Measurement ownership
 
 `Config.bench` configures ReleaseFast programs, injects the published shakedown module and actual commit/physical host CPU/OS provenance, and installs shakedown's comparator. Callbacks describe work and observable results. Shakedown owns warmup, clock resolution, batching, samples, statistics, JSONL and noise comparison. Preflight owns artifact builds and child processes; it implements no timer or statistical algorithm.
@@ -78,6 +80,10 @@ dependency's pin brings is seen where it is linked. A family of packages whose t
 other stays a DAG to every consumer this way, and its moves are a release train: re-pin in
 dependency order, each released on its own green gate (`bay --workspace release`).
 
+A build that watches a directory of a fetched package names it from the working directory
+(`cwdRelativePath` of the package's root), never by `package.path`, which fails only where the
+package is fetched and not a workspace's.
+
 What preflight adds to an artifact obeys the same rule. The test runner, its shard order and its
 watchdog link std alone; benchmarks and fuzzing measure through the package's own shakedown,
 declared by the package. Nothing of preflight's pins reaches a package's artifact.
@@ -115,6 +121,8 @@ declaration that the changelog does not call breaking is refused, never bumped s
 checks the last two on every commit. The changelog is read with bay's own reader of it, so the
 checker reads what the writer writes. preflight is run through the package's development build,
 not linked into bay: the preflight that judges a package is the one its manifest pins.
+
+An install line names a release as `<repository>#v<x.y.z>`, which Zig and bay both resolve to the tag. `?ref=v<x.y.z>` alone has `zig fetch` take the head of the default branch and record it under the tag's name, so a command that says it is refused. The package's own repository is told by the manifest's name alone: another owner's or host's repository of that name is held to the version too, where bay, which reads the remote, leaves it.
 
 ## Where a release is proven
 

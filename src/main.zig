@@ -756,6 +756,7 @@ const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const 
 /// target's own build is (`targetBuild`); then every other system the package builds for or runs on, as x86_64 too, with
 /// the options of its entry but for the CPU: a system's code is mostly every processor's, and
 /// Zig's backend for another writes nothing glint reads (`notTyped` names a system none is for).
+/// None is configured as a target another system alone builds (`builtElsewhere`), nor from its entry.
 /// The API roots of each share compiles where their files are apart: one analysis of what they
 /// share, where a compile each paid it again (relic's cold lint, 36 API roots).
 fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value) ![]const RootsBuild {
@@ -769,7 +770,7 @@ fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: s
         if (own.options) |options| try builds.append(a, .{ .system = each.system, .named = true, .options = try replaced(a, options, &.{together}) });
     }
     for (systems) |each| {
-        if (hasRoots(builds.items, each.system) or !hasMachines(each.system)) continue;
+        if (hasRoots(builds.items, each.system) or !hasMachines(each.system) or builtElsewhere(systems, each) != null) continue;
         var options: std.ArrayList([]const u8) = .empty;
         for (try checks.matrix.crossOptions(a, config, each.target)) |option| if (!std.mem.eql(u8, optionName(option), "cpu")) try options.append(a, option);
         const triple = try a.print("-Dtarget=x86_64{s}", .{each.name[std.mem.findScalar(u8, each.name, '-') orelse each.name.len ..]});
@@ -779,8 +780,18 @@ fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: s
 }
 
 /// A system the package builds for or runs on: the target ci/workflow.json gives it, its entry
-/// (`named`), or the system's own name.
-const Declared = struct { name: []const u8, target: src.Value, named: bool, arch: std.Target.Cpu.Arch, system: std.Target.Os.Tag };
+/// (`named`), or the system's own name; and the one system that builds it, where this host is not it.
+const Declared = struct { name: []const u8, target: src.Value, named: bool, arch: std.Target.Cpu.Arch, system: std.Target.Os.Tag, elsewhere: ?[]const u8 };
+
+/// The system that alone builds what `each`'s roots would be configured as, x86_64 code of its
+/// system with its entry's options, where this host is not it: an entry of that system for its own
+/// processor or for x86_64 says so. A build that needs what only that system holds may not even
+/// configure here, and the lint passes over it by name.
+fn builtElsewhere(systems: []const Declared, each: Declared) ?[]const u8 {
+    return for (systems) |entry| {
+        if (entry.system == each.system and (entry.arch == .x86_64 or entry.arch == each.arch)) if (entry.elsewhere) |system| break system;
+    } else null;
+}
 
 /// Each target ci/workflow.json names, then each system the package runs on. An entry that names no
 /// processor or no system is left out, which the lint refuses where it configures each.
@@ -792,7 +803,7 @@ fn declaredSystems(a: std.mem.Allocator, config: src.Value) ![]const Declared {
             const name = checks.matrix.targetName(target) catch "";
             const query = std.Target.Query.parse(.{ .arch_os_abi = name }) catch std.Target.Query{};
             const arch = query.cpu_arch orelse continue;
-            try each.append(a, .{ .name = name, .target = target, .named = named, .arch = arch, .system = query.os_tag orelse continue });
+            try each.append(a, .{ .name = name, .target = target, .named = named, .arch = arch, .system = query.os_tag orelse continue, .elsewhere = if (checks.matrix.builtOn(target)) |system| (if (runsHere(system.runner)) null else system.name) else null });
         }
         named = false;
     }
@@ -840,7 +851,12 @@ fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, part
         c.notes += 1;
     }
     var without: std.array_hash_map.String(void) = .empty;
-    for (try declaredSystems(c.a, config)) |each| if (!hasRoots(builds, each.system)) try without.put(c.a, @tagName(each.system), {});
+    var elsewhere: std.array_hash_map.String([]const u8) = .empty;
+    const systems = try declaredSystems(c.a, config);
+    for (systems) |each| if (!hasRoots(builds, each.system)) {
+        if (builtElsewhere(systems, each)) |system| try elsewhere.put(c.a, @tagName(each.system), system) else try without.put(c.a, @tagName(each.system), {});
+    };
+    for (elsewhere.keys(), elsewhere.values()) |system, on| c.progress("lint: the code of {s} alone has no types on this host: ci/workflow.json has it built on {s} alone\n", .{ system, on });
     if (without.count() != 0) c.progress("lint: the code of {s} alone has no types: glint reads x86_64 code, and no x86_64 machine runs it\n", .{try std.mem.join(c.a, ", ", without.keys())});
 }
 

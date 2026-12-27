@@ -2357,6 +2357,8 @@ test "the lint refuses what a tier's hosted job would refuse: a step the build f
     try std.testing.expect(std.mem.find(u8, result.stderr, refused_said) == null);
     for ([_][]const u8{
         "lint: " ++ elsewhere ++ " is built on " ++ elsewhere ++ " alone",
+        // An Intel Mac has macOS' roots of its own, whoever builds Apple silicon's.
+        if (builtin.target.os.tag == .macos and builtin.target.cpu.arch == .x86_64) "" else "lint: the code of macos alone has no types on this host: ci/workflow.json has it built on " ++ elsewhere ++ " alone",
         "passes -Dalone=true, which the build does not declare, so its configure refuses it; drop it from ci/workflow.json's target " ++ elsewhere ++ "'s args",
         "builds `refused`, which the build refuses: refused: the properties are not written with shakedown",
         "lint: the ci tier's job `refusing",

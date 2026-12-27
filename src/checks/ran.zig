@@ -204,7 +204,8 @@ pub fn unrun(a: std.mem.Allocator, sources: []const src.Source, tests: *const Te
     return .{ .never = never.items, .skipped = skipped.items, .count = all.items.len };
 }
 
-/// A job of the run's plan, as its matrix gives it (`nightly-matrix`, `nightly-compiled-matrix`).
+/// A job of the run's plan, as its matrix gives it (`nightly-matrix`, `nightly-compile-matrix`,
+/// `nightly-compiled-matrix`).
 pub const Planned = struct { name: []const u8, cache_key: []const u8, operation: []const u8 = "execute", advisory: bool = false };
 
 /// A job's timings, by its key.

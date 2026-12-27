@@ -41,7 +41,7 @@ on:
         type: string
         default: ''
       release-compile-matrix:
-        description: The release tier's compiles apart, each taken by its suite's jobs (release-compiled-matrix); empty where the suites compile in their own jobs
+        description: The release tier's compiles apart, each taken by its suite's jobs (release-compiled-matrix), and the checks those jobs wait for; empty where the suites compile in their own jobs
         type: string
         default: ''
       release-compiled-matrix:
@@ -367,7 +367,10 @@ jobs:
         run: preflight skip
   gate:
     needs: [toolchain, pinned]
-    if: needs.pinned.outputs.docs-only != 'true' && contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier)
+    # Skipped where the tier compiles apart and its plan leaves this phase no job, every check
+    # among the jobs its suites wait for: a matrix of none is an error of its own, which a run
+    # with no job at all still meets.
+    if: needs.pinned.outputs.docs-only != 'true' && contains(fromJSON('["ci","release","nightly","fuzz"]'), inputs.tier) && !(inputs.tier == 'release' && inputs.release-compile-matrix != '' && inputs.release-matrix == '{"include":[]}' || inputs.tier == 'nightly' && inputs.nightly-compile-matrix != '' && inputs.nightly-matrix == '{"include":[]}')
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     permissions:
@@ -804,8 +807,9 @@ jobs:
           title: ${{ matrix.name }}
           outcome: ${{ steps.suite.outcome }}
           steps: setup ${{ steps.setup.outcome || 'not run' }}, tool setup ${{ steps.tools1.outcome == 'success' && 'success' || steps.tools2.outcome == 'success' && 'success' || steps.tools3.outcome || steps.tools1.outcome || 'not run' }}
-  # A suite compiled apart (matrix.zig's compiledApart): each compile, then the suite's
-  # jobs, which take what it made and run. Jobs of their own, as a job of one matrix
+  # A suite compiled apart (matrix.zig's compiledApart): each compile, in the release and nightly
+  # tiers the gate's checks beside them (matrix.zig's phaseOf), then the suite's jobs, which take
+  # what the compiles made and run. Jobs of their own, as a job of one matrix
   # cannot wait for another of it; their steps are the gate's.
   compile:
     needs: [toolchain, pinned]
@@ -821,7 +825,7 @@ jobs:
     steps: *gate-steps
   compiled:
     needs: [toolchain, pinned, compile]
-    # Whatever a compile's outcome: each suite job takes its own compiles (`compiles`), and one
+    # Whatever a compile's or a check's outcome: each suite job takes its own compiles (`compiles`), and one
     # whose compile failed fails by name, where every suite job of relic's nightly
     # was skipped for one compile's red. The proof still needs every compile green.
     if: always() && contains(fromJSON('["success","failure"]'), needs.compile.result)
@@ -1058,7 +1062,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: &judged inputs.tier == 'nightly' && needs.gate.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compiled.result)
+        # A gate with no job is skipped, where the compiles then ran.
+        if: &judged inputs.tier == 'nightly' && (needs.gate.result == 'success' || needs.gate.result == 'skipped' && needs.compile.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.compiled.result)
         with:
           persist-credentials: false
       # The program that unpacks the checks (src/carry.zig, `zig run`) and the action that runs
@@ -1119,6 +1124,7 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
         env:
           PREFLIGHT_GATE_MATRIX: ${{ inputs.nightly-matrix }}
+          PREFLIGHT_COMPILE_MATRIX: ${{ inputs.nightly-compile-matrix }}
           PREFLIGHT_COMPILED_MATRIX: ${{ inputs.nightly-compiled-matrix }}
         run: preflight ran "$RUNNER_TEMP/timings"
       # What each toolchain of the release hashes to, of the archives this run offers, for
@@ -1143,7 +1149,9 @@ jobs:
           overwrite: true
   proof:
     needs: [toolchain, gate, compile, compiled, runners]
-    if: always() && needs.gate.result == 'success' && needs.runners.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compile.result) && contains(fromJSON('["success","skipped"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'
+    # A gate the plan leaves no job is skipped; every job is then a compile, a check beside them
+    # or one that waited for them, and each has to be green.
+    if: always() && (needs.gate.result == 'success' || needs.gate.result == 'skipped' && needs.compile.result == 'success') && needs.runners.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.compile.result) && contains(fromJSON('["success","skipped"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

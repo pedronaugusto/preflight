@@ -85,8 +85,8 @@ Of a job:
 
 A reader compares `work` and never needs to make it. preflight's is the SHA-256 of these bytes:
 
-1. the matrix the job is in: `gate`, `compile` (a suite's compile apart) or `compiled` (what
-   starts once every compile has ended),
+1. what the job is: `compile` (a suite's compile apart), `compiled` (what starts once every
+   compile has ended) or `gate` (every other, in whichever matrix it is),
 2. one space,
 3. the job's entry in that matrix less its `name`, `job_timeout` and `cache_key`, as canonical
    JSON (RFC 8785).

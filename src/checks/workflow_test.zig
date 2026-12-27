@@ -454,7 +454,7 @@ test "generated caller uses the shared gate and exactly the planned matrices" {
         const jobs = try matrix.plan(a, inputs, tier);
         // preflight's own release run builds every runner's toolchain, which its release carries.
         const runners = if (tier == .release) try matrix.everyToolchainRunner(a, jobs, zig) else try matrix.toolchainRunners(a, jobs, zig);
-        const parts = try matrix.split(a, jobs);
+        const parts = try matrix.split(a, tier, jobs);
         try contains(caller, try a.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners }));
         // The sample's suites compile in their own jobs (no `compile_timeout_minutes`): the
         // caller holds no compile matrix, and zig.yml's compile and compiled jobs skip.
@@ -740,8 +740,26 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     // The fuzz run proves no tier, and a red gate is never a proof: the proof needs the
     // gate's success and is named for the tier and the exact commit.
     const proof = try job(workflow, "proof");
-    try contains(proof, "if: always() && needs.gate.result == 'success' && needs.runners.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compile.result) && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'\n");
+    try contains(proof, "if: always() && (needs.gate.result == 'success' || needs.gate.result == 'skipped' && needs.compile.result == 'success') && needs.runners.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compile.result) && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result) && (needs.compile.result == 'skipped') == (needs.compiled.result == 'skipped') && inputs.tier != 'fuzz'\n");
     try contains(proof, "name: preflight-${{ inputs.tier }}-${{ github.sha }}\n");
+}
+
+test "the gate is skipped only where its tier's plan leaves it no job and compiles apart, so a run with neither fails" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const workflow = try read(a, ".github/workflows/zig.yml");
+    // What the writer gives a tier with no job in the gate's phase (`matrix.include`).
+    const none = try matrix.include(a, &.{});
+    try std.testing.expectEqualStrings("{\"include\":[]}", none);
+    const gate = try job(workflow, "gate");
+    const compile = try job(workflow, "compile");
+    for ([_]matrix.Tier{ .release, .nightly }) |tier| try contains(gate, try a.print("inputs.tier == '{t}' && inputs.{t}-compile-matrix != '' && inputs.{t}-matrix == '{s}'", .{ tier, tier, tier, none }));
+    // Else the two run on the same conditions: a gate skipped beside a compile that ran had no job.
+    for ([_][]const u8{ gate, compile }) |body| {
+        try contains(body, "needs: [toolchain, pinned]\n");
+        try contains(body, "needs.pinned.outputs.docs-only != 'true' && ");
+    }
 }
 
 test "a nightly whose jobs passed is judged by the tests they ran, with the plan's own matrices, before its proof is written" {
@@ -753,10 +771,11 @@ test "a nightly whose jobs passed is judged by the tests they ran, with the plan
     const judge = body[std.mem.find(u8, body, "- name: Every test block ran\n") orelse return error.MissingJudge ..];
     try contains(judge, "        working-directory: ${{ inputs.working-directory }}\n");
     try contains(judge, "PREFLIGHT_GATE_MATRIX: ${{ inputs.nightly-matrix }}\n");
+    try contains(judge, "PREFLIGHT_COMPILE_MATRIX: ${{ inputs.nightly-compile-matrix }}\n");
     try contains(judge, "PREFLIGHT_COMPILED_MATRIX: ${{ inputs.nightly-compiled-matrix }}\n");
     try contains(judge, "run: preflight ran \"$RUNNER_TEMP/timings\"\n");
     try contains(body, "          pattern: timings-nightly-*\n          path: ${{ runner.temp }}/timings\n");
-    try contains(body, "inputs.tier == 'nightly' && needs.gate.result == 'success'");
+    try contains(body, "inputs.tier == 'nightly' && (needs.gate.result == 'success' || needs.gate.result == 'skipped' && needs.compile.result == 'success') && contains(fromJSON('[\"success\",\"skipped\"]'), needs.compiled.result)\n");
     // Each job's timings carry that name, whatever its result.
     try contains(try job(workflow, "gate"), "name: timings-${{ inputs.tier }}-${{ matrix.cache_key }}\n");
     try std.testing.expect(std.mem.find(u8, workflow, "\n  runners:\n").? < std.mem.find(u8, workflow, "\n  proof:\n").?);

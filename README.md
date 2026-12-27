@@ -857,12 +857,13 @@ The gate has three tiers, and a dispatched fuzz run. Every job of the ci tier en
 minutes, every job of release and nightly within twenty. The plan sizes each job's work to its
 tier from what the lock records (below), deals a runner's work into as few jobs as hold it, and
 refuses a job past its minutes by name. How many jobs a run holds at once is bounded only by what
-the package says (`at_most`, below). A package that compiles apart (below) runs its compiles beside the gate's
-jobs, and its suites and its artifact checks (the cross job's shards and the links), which read
-nothing of either, once every compile has ended: a run holds the gate's jobs and the more of the
-compiles or the jobs after them at once, as no gate job need end first. relic's release holds 3
-and the more of its 9 compiles or 11 later jobs, 14; with its 5 artifact checks beside the
-compiles it held 17.
+the package says (`at_most`, below). A package that compiles apart (below) runs its suites and its
+artifact checks (the cross job's shards and the links) once every compile has ended. In the release
+and nightly tiers they wait for the source checks, the documented snippets and the option values
+too, whatever those say, so a run holds the more of what is waited for and what waits: relic's
+release its 9 compiles and 3 checks, or 12 later jobs with a third Windows shard, 12. Any other job of the gate need not
+end first, and is counted beside both. The ci tier's suites wait for their compiles alone, as a
+landing waits for them.
 
 - **ci**: what every push to a `land/` branch and every pull request runs, on that commit: the source
   checks and the documented snippets (each a leg of its own, so a red lint never hides a broken

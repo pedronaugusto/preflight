@@ -484,7 +484,7 @@ pub const TestArguments = struct {
 pub const Ran = struct {
     artifacts: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Fail a nightly on a test block of the package's sources that no job of it ran, read from the timings its jobs uploaded; the jobs are the matrices in PREFLIGHT_GATE_MATRIX and PREFLIGHT_COMPILED_MATRIX",
+        .about = "Fail a nightly on a test block of the package's sources that no job of it ran, read from the timings its jobs uploaded; the jobs are the matrices in PREFLIGHT_GATE_MATRIX, PREFLIGHT_COMPILE_MATRIX and PREFLIGHT_COMPILED_MATRIX",
         .options = .{
             .artifacts = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "Where the run's timings-* artifacts are, a directory each" },
         },

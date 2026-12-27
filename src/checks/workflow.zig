@@ -317,10 +317,10 @@ fn renderAllocating(a: std.mem.Allocator, planned_from: matrix.Inputs, pin: Pin,
         // preflight's own release run builds every runner's toolchain, which its release carries.
         const package_zig = try matrix.packageZig(a, planned_from.facts);
         const runners = if (own and tier == .release) try matrix.everyToolchainRunner(a, jobs, package_zig) else try matrix.toolchainRunners(a, jobs, package_zig);
-        const parts = try matrix.split(a, jobs);
+        const parts = try matrix.split(a, tier, jobs);
         try matrices.writer.print("      {t}-matrix: >-\n        {s}\n      {t}-runners: '{s}'\n", .{ tier, try matrix.include(a, parts.gate), tier, runners });
-        // A suite compiled apart: its compiles, and its jobs and the tier's artifact checks, which
-        // zig.yml runs after them (`matrix.split`).
+        // A suite compiled apart: its compiles, with the checks its jobs wait for too, and its jobs
+        // and the tier's artifact checks, which zig.yml runs after them (`matrix.split`).
         if (parts.compile.len != 0) try matrices.writer.print("      {t}-compile-matrix: >-\n        {s}\n      {t}-compiled-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, parts.compile), tier, try matrix.include(a, parts.compiled) });
     }
     const gate = if (own) "./.github/workflows/zig.yml" else try a.print("pedronaugusto/preflight/.github/workflows/zig.yml@{s}", .{pin.commit});
@@ -520,7 +520,7 @@ test "caller generation is deterministic with all tier matrices and refreshes it
     try std.testing.expect(std.mem.find(u8, second, first_pin) == null);
     try std.testing.expect(std.mem.find(u8, second, next_pin) != null);
     for (std.enums.values(matrix.Tier)) |tier| {
-        const block = try a.print("      {t}-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, (try matrix.split(a, try matrix.plan(a, config, tier))).gate) });
+        const block = try a.print("      {t}-matrix: >-\n        {s}\n", .{ tier, try matrix.include(a, (try matrix.split(a, tier, try matrix.plan(a, config, tier))).gate) });
         try std.testing.expect(std.mem.find(u8, second, block) != null);
     }
     var tmp = std.testing.tmpDir(.{});

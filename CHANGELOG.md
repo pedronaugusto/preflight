@@ -34,6 +34,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The surface comparison (`release-check`, `surface`) takes no more for each type of a package than the type's own text. A type chosen by an `if` or a `switch` was written out wherever another named it, in each branch: one that names itself, `const Cursor = if (debug) extern struct { prev: ?*Cursor } else ...`, took all of a machine's memory, and so did a row of twenty that name each the next. One that names itself or another so chosen is named now, as any struct is, and written out on one line, `pkg.Cursor is: ...`.
 - `check-consumer` passes on Windows for a package whose modules link two libraries or more. It compiled the consumer's program as an object, which Zig refuses for Windows with two ("coff does not support linking multiple objects into one"), and compiles it as an executable now, as a consumer does. `ci-check` passes there too for a module given two libraries as files (`addObjectFile`).
 - A build whose test module names no optimize mode configures. preflight took the mode as always given when it named the test's record, and the build stopped there with a trap. Such a module is recorded as `debug`, the mode Zig compiles it in.
+### Changed
+
+- In the release and nightly tiers, a package that compiles apart runs its source checks, documented snippets and option values beside its compiles, and its suites wait for those too. They held runners beside both, so a suite could need a shard more than `at_most` had room for though no check was still running when the suites began: relic's release holds 12 jobs at once with three Windows shards, where it was refused at 15. A red check still lets the suites run, and no proof is written. The ci tier and a package that compiles nothing apart run as before. `generate` moves the jobs.
 
 ## [0.27.1] - 2026-12-27
 

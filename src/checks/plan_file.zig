@@ -53,14 +53,14 @@ pub fn render(a: std.mem.Allocator, inputs: matrix.Inputs, workflow: []const u8)
     var planned: [tiers.len]File.Tier = undefined;
     for (tiers, &planned) |tier, *out| {
         const jobs = try matrix.plan(a, inputs, tier);
-        const parts = try matrix.split(a, jobs);
+        const parts = try matrix.split(a, tier, jobs);
         var listed: std.ArrayList(File.Job) = .empty;
         inline for (@typeInfo(matrix.Split).@"struct".field_names) |kind| for (@field(parts, kind)) |job| {
-            try listed.append(a, .{ .name = job.name, .os = job.label(), .work = try work(a, kind, job) });
+            try listed.append(a, .{ .name = job.name, .os = job.label(), .work = try work(a, if (matrix.gateCheck(job)) "gate" else kind, job) });
         };
         out.* = .{
             .name = @tagName(tier),
-            .at_once = .{ .jobs = matrix.heldAtOnce(jobs, null), .macos = matrix.heldAtOnce(jobs, .macos) },
+            .at_once = .{ .jobs = matrix.heldAtOnce(tier, jobs, null), .macos = matrix.heldAtOnce(tier, jobs, .macos) },
             .jobs = listed.items,
         };
     }
@@ -71,8 +71,8 @@ pub fn render(a: std.mem.Allocator, inputs: matrix.Inputs, workflow: []const u8)
 /// What says how a job is shown or bounded, and nothing of what it does.
 const unworked = [_][]const u8{ "name", "job_timeout", "cache_key" };
 
-/// The SHA-256, in hex, of what `job` of the matrix `kind` (`matrix.Split`'s) does: the kind, a
-/// space, and its entry in the caller's matrix less `unworked` and the name of each step folded
+/// The SHA-256, in hex, of what `job` of the matrix `kind` (`matrix.Split`'s; a check of the
+/// gate's is `gate` wherever it waits, as it does the same in each) does: the kind, a space, and its entry in the caller's matrix less `unworked` and the name of each step folded
 /// into it, as canonical JSON (RFC 8785).
 /// Two jobs of one `work` run the same step with the same arguments on the same machine, in
 /// whichever tier, so one green is the other's.
@@ -122,6 +122,13 @@ test "a job's work is what it does: its name, its minutes and its cache's key ch
     elsewhere.os = "macos-latest";
     try std.testing.expect(!std.mem.eql(u8, same, try work(a, "gate", elsewhere)));
     try std.testing.expect(!std.mem.eql(u8, same, try work(a, "compiled", job)));
+    // A check does the same beside the compiles, in the tiers that have it there, as in the gate.
+    const listed = try strand.json.parseLeaky(File, a, try render(a, try matrix.parseJson(a, "{\"sdk_targets\":[],\"compile_timeout_minutes\":19,\"options_seconds\":{\"x=true\":60}}"), "ci.yml"), .{});
+    var options: [2][]const u8 = undefined;
+    for (&options, listed.tiers[0..2]) |*out, tier| out.* = for (tier.jobs) |each| {
+        if (std.mem.eql(u8, each.name, "options")) break each.work;
+    } else return error.TestExpectedOptions;
+    try std.testing.expectEqualStrings(options[0], options[1]);
 }
 
 test "the file lists each tier's jobs with what the tier holds at once, the more of a suite's compiles and its jobs beside the gate's" {
@@ -136,14 +143,16 @@ test "the file lists each tier's jobs with what the tier holds at once, the more
     try std.testing.expectEqual(tiers.len, file.tiers.len);
     for (tiers, file.tiers) |tier, listed| {
         const jobs = try matrix.plan(a, inputs, tier);
-        const parts = try matrix.split(a, jobs);
+        const parts = try matrix.split(a, tier, jobs);
         try std.testing.expect(parts.compile.len != 0);
         try std.testing.expectEqualStrings(@tagName(tier), listed.name);
         try std.testing.expectEqual(jobs.len, listed.jobs.len);
         try std.testing.expectEqual(parts.gate.len + @max(parts.compile.len, parts.compiled.len), listed.at_once.jobs);
         try std.testing.expect(listed.at_once.macos < listed.at_once.jobs);
-        // In the order of the caller's matrices: the gate's, the compiles, what follows them.
-        try std.testing.expectEqualStrings(parts.gate[0].name, listed.jobs[0].name);
+        // In the order of the caller's matrices: the gate's, where the tier leaves it any, the
+        // compiles, what follows them.
+        try std.testing.expectEqual(tier == .ci, parts.gate.len != 0);
+        if (parts.gate.len != 0) try std.testing.expectEqualStrings(parts.gate[0].name, listed.jobs[0].name);
         try std.testing.expectEqualStrings(parts.compile[0].name, listed.jobs[parts.gate.len].name);
         try std.testing.expectEqualStrings(parts.compiled[0].name, listed.jobs[parts.gate.len + parts.compile.len].name);
     }

@@ -417,7 +417,7 @@ fn ranCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(C
     const a = c.a;
     const policy = (try checks.lint_policy.read(c, .all)) orelse return;
     var jobs: std.ArrayList(checks.ran.Planned) = .empty;
-    for ([_][]const u8{ "PREFLIGHT_GATE_MATRIX", "PREFLIGHT_COMPILED_MATRIX" }) |name| {
+    for ([_][]const u8{ "PREFLIGHT_GATE_MATRIX", "PREFLIGHT_COMPILE_MATRIX", "PREFLIGHT_COMPILED_MATRIX" }) |name| {
         const text = environment(env, name) orelse continue;
         const matrix = strand.json.parseLeaky(struct { include: []const checks.ran.Planned }, a, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
             error.OutOfMemory => return err,
@@ -429,7 +429,7 @@ fn ranCommand(c: *src.Context, env: *std.process.Environ.Map, args: @FieldType(C
         try jobs.appendSlice(a, matrix.include);
     }
     if (jobs.items.len == 0) {
-        c.fail("ran: PREFLIGHT_GATE_MATRIX names no job: the nightly's plan says which timings to expect", .{});
+        c.fail("ran: the matrices given (PREFLIGHT_GATE_MATRIX, PREFLIGHT_COMPILE_MATRIX, PREFLIGHT_COMPILED_MATRIX) name no job: the nightly's plan says which timings to expect", .{});
         return;
     }
     var timings: std.ArrayList(checks.ran.Timings) = .empty;

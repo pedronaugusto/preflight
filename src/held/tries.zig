@@ -77,6 +77,15 @@ pub const zig_words = [_][]const u8{
     "unable to iterate refs: ",
     "unable to create fetch stream: ",
 };
+/// What it says of a package it was unpacking as the connection was cut, and the errors it names
+/// after it then. Any other there is the package's or the machine's own: a full disk, a bad archive.
+const zig_unpacking = [_][]const u8{
+    "unable to unpack git files: ",
+    "unable to unpack tarball to temporary directory: ",
+    "unable to decompress tarball: ",
+    "failed reading resource: ",
+};
+const zig_cut = [_][]const u8{ "ReadFailed", "EndOfStream", "UnexpectedEndOfStream" };
 /// What it says of any other status than 200, the status after it.
 pub const zig_status = "bad HTTP response code: '";
 
@@ -87,6 +96,13 @@ const git_words = [_][]const u8{ "Failed to connect to ", "Could not resolve hos
 /// What a try's output shows of its failure: refused, where Zig or git says so.
 pub fn read(output: []const u8) Failure {
     for (zig_words ++ git_words) |words| if (std.mem.find(u8, output, words) != null) return .{ .refused = null };
+    for (zig_unpacking) |words| {
+        var rest = output;
+        while (std.mem.find(u8, rest, words)) |at| {
+            rest = rest[at + words.len ..];
+            for (zig_cut) |cut| if (std.mem.startsWith(u8, rest, cut)) return .{ .refused = null };
+        }
+    }
     for ([_][]const u8{ zig_status, git_status }) |words| {
         var rest = output;
         while (std.mem.find(u8, rest, words)) |at| {
@@ -149,6 +165,9 @@ test "Zig's and git's words for a network that refused are read, and a missing p
     for ([_][]const u8{
         "/w/build.zig.zon:9:20: error: unable to discover remote git server capabilities: ProtocolError\n            .url = \"git+https://github.com/o/r#abc\",\nbay: could not fetch r as it is pinned\n",
         "error: bad HTTP response code: '503 Service Unavailable'\n",
+        // The connection cut as the package came in.
+        "error: unable to unpack git files: ReadFailed\n",
+        "error: unable to unpack tarball to temporary directory: UnexpectedEndOfStream\n",
         "error: bad HTTP response code: '404 Not Found'\nerror: bad HTTP response code: '429 Too Many Requests'\n",
         "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 502\n",
         "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com\n",
@@ -158,6 +177,7 @@ test "Zig's and git's words for a network that refused are read, and a missing p
         "build.zig:3:5: error: expected ';' after statement\n",
         "error: bad HTTP response code: '404 Not Found'\n",
         "error: ref not found: v9.9.9\n",
+        "error: unable to unpack git files: NoSpaceLeft\n",
         "fatal: unable to access 'http://127.0.0.1:1/r/': Operation too slow. Less than 1024 bytes/sec transferred the last 30 seconds\n",
     }) |said| try std.testing.expectEqual(.other, std.meta.activeTag(read(said)));
 }

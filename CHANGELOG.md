@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-27
+
 ### Breaking
 
 - A documentation block (`docs` in `ci/preflight.json`) takes no `want_import`: an example that shows its imports itself says `"imports": []`. The lint names a key no block takes.

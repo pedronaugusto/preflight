@@ -104,9 +104,10 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, under: Io.Dir, environ: ?*const std.process.Environ.Map, within: Io.Duration, retries: ?*Io.Writer) !Fetched {
     // A release tree's file is looked for here: `zig fetch` takes a path that is not there for a
     // URL, and says what it makes of that one (`D:\...` has the scheme `D`).
-    if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().access(io, at, .{}) catch |err| if (err == error.FileNotFound) return .missing;
+    const local = std.mem.find(u8, at, "://") == null;
+    if (local) Io.Dir.cwd().access(io, at, .{}) catch |err| if (err == error.FileNotFound) return .missing;
     // The project is another directory than this one, which a relative path starts from.
-    const from = if (std.mem.find(u8, at, "://") == null) Io.Dir.cwd().realPathFileAlloc(io, at, a) catch at else at;
+    const from = if (local) Io.Dir.cwd().realPathFileAlloc(io, at, a) catch at else at;
     const program = if (Io.Dir.path.dirname(zig) != null) try fromHere(io, a, zig) else zig;
     var moved: ?std.process.Environ.Map = null;
     if (environ) |map| for ([_][]const u8{ "ZIG_GLOBAL_CACHE_DIR", "ZIG_LIB_DIR" }) |name| {
@@ -149,7 +150,8 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, unde
         if (ran.term == .exited and ran.term.exited == 0) if (try project.fetched(io, a)) |hash| return .{ .hash = hash };
         said = std.mem.trim(u8, ran.stderr, " \t\r\n");
         if (absent(said)) return .missing;
-        failure = tries.read(said);
+        // No network refuses a file of this machine: one Zig cannot unpack is damaged, not cut short.
+        failure = if (local) .other else tries.read(said);
         if (said.len == 0) said = try a.print("zig fetch ended {any} and left no package", .{ran.term});
     }
     return .{ .failed = try a.print("try {d} was its last: {f}: {s}", .{ waits.failed(), std.fmt.alt(waits, .writeStopped), said }) };

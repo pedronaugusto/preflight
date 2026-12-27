@@ -11,6 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const aegis = @import("aegis");
 const conduit = @import("conduit");
+const sigwait = @import("sigwait.zig");
 const Io = std.Io;
 
 /// Whether this program ends the machine itself where a signal ends this program: where
@@ -68,15 +69,13 @@ pub const Machine = struct {
     /// Waits for a signal that ends this program, ends the machine, and then this program by it.
     fn endWith(machine: *Machine, io: Io) void {
         var set = signals();
-        var number: c_int = 0;
-        const failed = std.c.sigwait(&set, &number);
-        if (failed != 0) std.debug.panic("preflight-vm: waiting for the signals that end it: error {d}", .{failed});
+        const signal = sigwait.wait(&set) catch |err| std.debug.panic("preflight-vm: waiting for the signals that end it: {t}", .{err});
         // Never let go: `end` has nothing to do once this program is ending.
         const over = machine.over.acquireUncancelable(io);
         if (!over.value().*) machine.child.kill(io, .kill) catch |err| std.log.err("preflight-vm: the machine is left running: {t}", .{err});
-        const code: u8 = @truncate(128 +% @as(c_uint, @bitCast(number))); // safe: an exit code is a byte, as a shell takes 128 + a signal
+        const code: u8 = @truncate(128 +% @backingInt(signal)); // safe: an exit code is a byte, as a shell takes 128 + a signal
         hold(std.posix.SIG.UNBLOCK);
-        std.posix.raise(@fromBackingInt(@intCast(number))) catch std.process.exit(code); // safe: a signal sigwait returned is one of the set's
+        std.posix.raise(signal) catch std.process.exit(code);
         std.process.exit(code);
     }
 };

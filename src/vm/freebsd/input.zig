@@ -37,3 +37,9 @@ pub fn link(io: std.Io, dir: std.Io.Dir, name: []const u8, buffer: *[std.Io.Dir.
 pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocator, limit: Limit) aegis.own.ReadFileError![]u8 {
     return aegis.own.readFile(io, dir, path, gpa, limit.bytes());
 }
+
+/// What `argv`, a program of the machine's, wrote and how it ended: its words are shown, and
+/// nothing is read from them. Owned by the caller.
+pub fn output(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8) std.process.RunError!std.process.RunResult {
+    return std.process.run(gpa, io, .{ .argv = argv });
+}

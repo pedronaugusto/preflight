@@ -1763,7 +1763,7 @@ test "a job whose step holds the lint fetches first what each build the lint con
     try asking.env.put("STEP", "lint");
     try asking.env.put("BUILD_ARGS", "-Dci-lint=false");
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a);
-    const fetched = try seam.build(a, io, .{ .argv = &.{ program, "fetch", "--zig-exe", zig_exe }, .cwd = .{ .dir = asking.tmp.dir }, .environ_map = &asking.env });
+    const fetched = try seam.build(a, io, .{ .argv = &.{ program, "fetch", "--zig-exe", zig_exe }, .cwd = .{ .dir = asking.tmp.borrow().dir }, .environ_map = &asking.env });
     errdefer std.debug.print("the fetch:\n{s}\n{s}\n", .{ fetched.stdout, fetched.stderr });
     const asked = asking.asked();
     asking.close();
@@ -1788,7 +1788,7 @@ test "the lint alone fetches what another system's build or another job's asks f
     try std.testing.expect(command.succeeded(linted));
     try std.testing.expectEqual(@as(struct { usize, usize }, .{ 2, 1 }), asking.asked());
     // With no package missing, that build still returns there.
-    try edit(a, asking.tmp.dir, "build.zig", "catch return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.", "catch return;\n        if (b.graph.host.result.os.tag != .windows) return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.");
+    try edit(a, asking.tmp.borrow().dir, "build.zig", "catch return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.", "catch return;\n        if (b.graph.host.result.os.tag != .windows) return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.");
     const early = try asking.lint();
     errdefer std.debug.print("returning early:\n{s}\n", .{early.stderr});
     if (builtin.target.os.tag == .windows) return;
@@ -1803,14 +1803,21 @@ test "the lint alone fetches what another system's build or another job's asks f
 /// declares none of preflight's options yet.
 const Asking = struct {
     a: std.mem.Allocator,
-    tmp: std.testing.TmpDir,
+    tmp: Scratch,
     /// The packages as made, and Zig's global cache with what the run compiled.
-    made: std.testing.TmpDir,
-    bare: std.testing.TmpDir,
+    made: Scratch,
+    bare: Scratch,
     cache: linked_cache.LinkedCache,
     server: *PackageServer,
     serving: bool = true,
     env: std.process.Environ.Map,
+
+    /// A test's directory, removed once with all in it.
+    const Scratch = aegis.own.OwnedIo(std.testing.TmpDir, removed);
+
+    fn removed(scratch: *std.testing.TmpDir, _: std.Io) void {
+        scratch.cleanup();
+    }
 
     /// Null where the system refused the links the store is made of. `optional` is refused its
     /// first `refusals` times.
@@ -1861,12 +1868,12 @@ const Asking = struct {
         try env.put("ZIG_GLOBAL_CACHE_DIR", cache.path);
         try env.put("ZIG_LOCAL_CACHE_DIR", try fixtureCache(a));
         try server.start();
-        return .{ .a = a, .tmp = tmp, .made = made, .bare = bare, .cache = cache, .server = server, .env = env };
+        return .{ .a = a, .tmp = .init(tmp), .made = .init(made), .bare = .init(bare), .cache = cache, .server = server, .env = env };
     }
 
     /// The lint's source half over the fixture.
     fn lint(asking: *Asking) !seam.Ran {
-        return seam.build(asking.a, std.testing.io, .{ .argv = try fixtureBuild(asking.a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = asking.tmp.dir }, .environ_map = &asking.env });
+        return seam.build(asking.a, std.testing.io, .{ .argv = try fixtureBuild(asking.a, &.{ "lint", "-Dci-lint=false" }), .cwd = .{ .dir = asking.tmp.borrow().dir }, .environ_map = &asking.env });
     }
 
     /// How often `optional` and `foreign` were asked for.
@@ -1882,9 +1889,9 @@ const Asking = struct {
     fn deinit(asking: *Asking) void {
         asking.close();
         asking.cache.deinit(std.testing.io);
-        asking.made.cleanup();
-        asking.tmp.cleanup();
-        asking.bare.cleanup();
+        asking.made.deinit(std.testing.io);
+        asking.tmp.deinit(std.testing.io);
+        asking.bare.deinit(std.testing.io);
     }
 };
 

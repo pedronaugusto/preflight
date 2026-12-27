@@ -669,14 +669,9 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     for (exported_roots, exported) |*root, module| root.* = module.root;
     var roots_at: ?src.Context.Scratch = if (args.half == .source) null else try c.makeScratch(compiled_roots.step);
     defer if (roots_at) |*made| c.removeScratch(made);
-    // A root given by path is x86_64 Linux's: what the option is given names no system.
-    const given = try a.alloc(checks.glint.Root, args.compiled.len);
-    for (args.compiled, given) |path, *root| root.* = .{ .system = .linux, .path = path };
-    const compiled = if (roots_at == null) given else built: {
-        timer = .begin(c.*, "compiled roots");
-        defer timer.end(c.*, log);
-        break :built try std.mem.concat(a, checks.glint.Root, &.{ try compiledRoots(c, snapshot, args.build_option, workflow.config, roots_at.?.path), given });
-    };
+    if (roots_at != null) timer = .begin(c.*, "compiled roots");
+    const compiled = try typedRoots(c, snapshot, args, workflow.config, if (roots_at) |made| made.path else null);
+    if (roots_at != null) timer.end(c.*, log);
     try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
     if (args.half == .types) return;
     // The build names its packages from its root, under bay the development build's.
@@ -684,6 +679,14 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     try facts.revisions.check(c, &snapshot.config, snapshot.package, build_root, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
+}
+
+/// The roots glint takes types from: those the package's build compiles below `scratch`, where one is
+/// made, and those given by path, x86_64 Linux's, as what `--compiled` is given names no system.
+fn typedRoots(c: *src.Context, snapshot: facts.Snapshot, args: @FieldType(Command, "lint"), config: src.Value, scratch: ?[]const u8) ![]const checks.glint.Root {
+    const given = try c.a.alloc(checks.glint.Root, args.compiled.len);
+    for (args.compiled, given) |path, *root| root.* = .{ .system = .linux, .path = path };
+    return std.mem.concat(c.a, checks.glint.Root, &.{ if (scratch) |at| try compiledRoots(c, snapshot, args.build_option, config, at) else &.{}, given });
 }
 
 /// The build the lint reads for `target`, one of ci/workflow.json's: configured as the target's own

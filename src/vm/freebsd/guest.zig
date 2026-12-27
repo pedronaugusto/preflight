@@ -265,7 +265,7 @@ fn writeAccount(io: Io, gpa: std.mem.Allocator, environ: []const [:0]const u8, u
     try dir.writeFile(io, .{ .sub_path = etc ++ "/master.passwd", .data = master });
     const group = try account.withGroup(gpa, .master_passwd, try readFile(io, etc ++ "/group", gpa, .account), user.gid, name);
     try dir.writeFile(io, .{ .sub_path = etc ++ "/group", .data = group });
-    const made = try std.process.run(gpa, io, .{ .argv = &.{ pwd_mkdb, "-p", "-d", etc, etc ++ "/master.passwd" } });
+    const made = try seam.output(gpa, io, &.{ pwd_mkdb, "-p", "-d", etc, etc ++ "/master.passwd" });
     switch (made.term) {
         .exited => |code| if (code == 0) return,
         else => {},
@@ -302,7 +302,7 @@ fn entry(text: [:0]const u8) c.iovec {
 
 /// The program's path `path` in its root, before the first process takes that root.
 fn inRoot(gpa: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    if (!std.fs.path.isAbsolute(path)) return error.RelativePath;
+    if (!Io.Dir.path.isAbsolute(path)) return error.RelativePath;
     return gpa.printSentinel("{s}{s}", .{ new_root, path }, 0);
 }
 
@@ -356,7 +356,7 @@ fn bindAround(io: Io, gpa: std.mem.Allocator, place: Place, scratch: []const [:0
     var entries = dir.iterate();
     while (try entries.next(io)) |found| {
         try names.put(gpa, try gpa.dupe(u8, found.name), {});
-        const child: Place = .{ .path = try std.fs.path.join(gpa, &.{ place.path, found.name }), .resolved = try std.fs.path.join(gpa, &.{ place.resolved, found.name }) };
+        const child: Place = .{ .path = try Io.Dir.path.join(gpa, &.{ place.path, found.name }), .resolved = try Io.Dir.path.join(gpa, &.{ place.resolved, found.name }) };
         // The scratch itself is the machine's memory, which `mountScratch` makes.
         if (isScratch(child.path, scratch)) continue;
         switch (try tree.kindOf(io, dir, found)) {
@@ -445,7 +445,7 @@ fn carry(io: Io, from: Io.Dir, to: Io.Dir, item: Io.Dir.Entry, depth: usize) !vo
 /// Whether a link's `target`, from a directory `depth` below the split directory, names a
 /// path inside it: a relative path that never climbs above it.
 fn staysWithin(target: []const u8, depth: usize) bool {
-    if (std.fs.path.isAbsolute(target)) return false;
+    if (Io.Dir.path.isAbsolute(target)) return false;
     var level: usize = depth;
     var parts = std.mem.tokenizeScalar(u8, target, '/');
     while (parts.next()) |part| {
@@ -494,7 +494,7 @@ fn mountScratch(io: Io, gpa: std.mem.Allocator, path: []const u8) !void {
 /// run stops saying which, rather than run the tests on the share.
 fn checkScratch(io: Io, gpa: std.mem.Allocator, scratch: []const [:0]const u8) !void {
     for (scratch) |path| {
-        const above = std.fs.path.dirname(path) orelse "/";
+        const above = Io.Dir.path.dirname(path) orelse "/";
         var own: c.Stat = undefined;
         var parent: c.Stat = undefined;
         try check(c.fstatat(c.AT.FDCWD, path, &own, 0), error.ScratchUnread);

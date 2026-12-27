@@ -375,3 +375,7 @@ The repro, two members:
 
 When Zig's fetch takes hard links, `base.txz` could replace the OCI image and bring
 FreeBSD's loader with it; the ISO root and PVH boot would not need to change.
+
+## Comments
+
+A comment gives what was seen, the words of the error, the times or the sizes, and never the number of a hosted run or job, which tells its reader nothing and is gone after a while.

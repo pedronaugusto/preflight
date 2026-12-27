@@ -157,7 +157,8 @@ fn lintReported(c: *src.Context, init: std.process.Init, args: @FieldType(Comman
     };
     // What is said without failing (`notes`) is shown: it is there to be seen.
     if (std.meta.isError(outcome) or c.errors != 0 or c.notes != 0) c.report("{s}", .{held.written()});
-    try outcome;
+    const waiting = try outcome;
+    if (c.errors == 0 and waiting.len != 0) c.report("lint: the code of {s} alone is read at the release tier's bar, not here: lint -Dci-release reads it\n", .{try std.mem.join(c.a, ", ", waiting)});
 }
 
 /// `prepare`: the job's git and the package's setup step. The hosted workflow owns the attempt
@@ -573,8 +574,9 @@ fn unwalkedRoots(c: *src.Context, run: []const []const u8, walked: []const []con
     return tests.items;
 }
 
-/// `lint`: the source checks over the repository's files, then the check on the configured build's revisions.
-fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) !void {
+/// `lint`: the source checks over the repository's files, then the check on the configured build's
+/// revisions. The systems whose code waits for the release tier's bar (`Typed.waiting`).
+fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command, "lint")) ![]const []const u8 {
     const a = c.a;
     const config = try c.options(args.config);
     try checks.keys.refuseUnknown(c, args.config, config, .preflight);
@@ -583,7 +585,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     if (args.zig_exe) |zig| c.zig = zig;
     // What the package's sources and its test code are, and how a finding weighs: every check
     // below asks this one policy.
-    var policy = (try checks.lint_policy.read(c, .all)) orelse return;
+    var policy = (try checks.lint_policy.read(c, .all)) orelse return &.{};
     // Each stage that runs a build is a phase, as the source checks are (`lint`).
     const log = checks.phases.Log.init(init.environ_map);
     // A caller other than generate makes would have the hosted runs check other jobs than
@@ -681,23 +683,29 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     var roots_at: ?src.Context.Scratch = if (args.half == .source) null else try c.makeScratch(compiled_roots.step);
     defer if (roots_at) |*made| c.removeScratch(made);
     if (roots_at != null) timer = .begin(c.*, "compiled roots");
-    const compiled = try typedRoots(c, snapshot, args, workflow.config, if (roots_at) |made| made.path else null);
+    const typed = try typedRoots(c, snapshot, args, workflow.config, if (roots_at) |made| made.path else null);
     if (roots_at != null) timer.end(c.*, log);
-    try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = compiled }, log);
-    if (args.half == .types) return;
+    try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = typed.roots }, log);
+    if (args.half == .types) return typed.waiting;
     // The build names its packages from its root, under bay the development build's.
     const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";
     try facts.revisions.check(c, &snapshot.config, snapshot.package, build_root, try checks.manifest.name(c), try checks.manifest.coexist(c));
     try checks.manifest.nested(c);
     try checks.lazy_import.check(c);
+    return typed.waiting;
 }
+
+/// What the lint takes types from, and the systems the package names whose code an everyday lint
+/// leaves to one at the release tier's bar (`everyday_systems`).
+const Typed = struct { roots: []const checks.glint.Root, waiting: []const []const u8 = &.{} };
 
 /// The roots glint takes types from: those the package's build compiles below `scratch`, where one is
 /// made, and those given by path, x86_64 Linux's, as what `--compiled` is given names no system.
-fn typedRoots(c: *src.Context, snapshot: facts.Snapshot, args: @FieldType(Command, "lint"), config: src.Value, scratch: ?[]const u8) ![]const checks.glint.Root {
+fn typedRoots(c: *src.Context, snapshot: facts.Snapshot, args: @FieldType(Command, "lint"), config: src.Value, scratch: ?[]const u8) !Typed {
     const given = try c.a.alloc(checks.glint.Root, args.compiled.len);
     for (args.compiled, given) |path, *root| root.* = .{ .system = .linux, .path = path };
-    return std.mem.concat(c.a, checks.glint.Root, &.{ if (scratch) |at| try compiledRoots(c, snapshot, args.build_option, config, at) else &.{}, given });
+    const made: Typed = if (scratch) |at| try compiledRoots(c, snapshot, args.build_option, config, .at(args.release), at) else .{ .roots = &.{} };
+    return .{ .roots = try std.mem.concat(c.a, checks.glint.Root, &.{ made.roots, given }), .waiting = made.waiting };
 }
 
 /// The build the lint reads for `target`, one of ci/workflow.json's: configured as the target's own
@@ -764,7 +772,29 @@ const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.C
 /// then compiles for.
 const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const u8, named: bool };
 
-/// The builds the compiled roots are made in, one for each system: x86_64 Linux's, with the
+/// The systems whose code an everyday lint takes types from, of those the package names: a landing's
+/// lint, and the desk's. Each costs a compile of the package's API and tests, cold and after a change,
+/// so the others' code is read at the release tier's bar (`-Dci-release`), at which the release and
+/// the nightly tiers run the lint. relic's four systems took 3.8 times the CPU time of Linux alone,
+/// whose 178 s in a cold ci job would so outgrow the job's ten minutes.
+const everyday_systems = [_]std.Target.Os.Tag{.linux};
+
+/// Which systems' code a lint takes types from: `everyday_systems`', or that of every one the
+/// package builds for or runs on.
+const Reads = enum {
+    everyday,
+    every,
+
+    fn at(release: bool) Reads {
+        return if (release) .every else .everyday;
+    }
+
+    fn system(reads: Reads, tag: std.Target.Os.Tag) bool {
+        return reads == .every or std.mem.findScalar(std.Target.Os.Tag, &everyday_systems, tag) != null;
+    }
+};
+
+/// The builds the compiled roots are made in, one for each system of `reads`: x86_64 Linux's, with the
 /// package's tools for it where it builds them for `toolTarget` (`-Dci-roots-target`); each other
 /// system's ci/workflow.json names an x86_64 target of that this host builds, configured as that
 /// target's own build is (`targetBuild`); then every other system the package builds for or runs on, as x86_64 too, with
@@ -773,18 +803,18 @@ const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const 
 /// None is configured as a target another system alone builds (`builtElsewhere`), nor from its entry.
 /// The API roots of each share compiles where their files are apart: one analysis of what they
 /// share, where a compile each paid it again (relic's cold lint, 36 API roots).
-fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value) ![]const RootsBuild {
+fn rootsBuilds(a: std.mem.Allocator, build_option: []const []const u8, config: src.Value, reads: Reads) ![]const RootsBuild {
     const together = "-D" ++ compiled_roots.together ++ "=true";
     var builds: std.ArrayList(RootsBuild) = .empty;
     try builds.append(a, .{ .system = .linux, .named = true, .options = try replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", together, "-D" ++ compiled_roots.tool_target ++ "=true" }) });
     const systems = try declaredSystems(a, config);
     for (systems) |each| {
-        if (!each.named or each.arch != .x86_64 or hasRoots(builds.items, each.system)) continue;
+        if (!each.named or each.arch != .x86_64 or !reads.system(each.system) or hasRoots(builds.items, each.system)) continue;
         const own = try targetBuild(a, build_option, config, each.target);
         if (own.options) |options| try builds.append(a, .{ .system = each.system, .named = true, .options = try replaced(a, options, &.{together}) });
     }
     for (systems) |each| {
-        if (hasRoots(builds.items, each.system) or !hasMachines(each.system) or builtElsewhere(systems, each) != null) continue;
+        if (!reads.system(each.system) or hasRoots(builds.items, each.system) or !hasMachines(each.system) or builtElsewhere(systems, each) != null) continue;
         var options: std.ArrayList([]const u8) = .empty;
         for (try checks.matrix.crossOptions(a, config, each.target)) |option| if (!std.mem.eql(u8, optionName(option), "cpu")) try options.append(a, option);
         const triple = try a.print("-Dtarget=x86_64{s}", .{each.name[std.mem.findScalar(u8, each.name, '-') orelse each.name.len ..]});
@@ -859,23 +889,28 @@ const Partly = struct {
 /// Says which systems' own code has no types: each `partly`, whose roots did not all compile, and
 /// each the package names that no build of `builds` is for. The first is a note of the lint's, which
 /// a passing one shows and a hosted job's summary keeps: code no typed rule read is code unchecked.
-fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const Partly) !void {
+/// Returns the systems this lint left and one at the release tier's bar reads here, which are said at
+/// its end (`lintReported`).
+fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, partly: []const Partly) ![]const []const u8 {
     for (partly) |*each| {
         c.report("lint: some code of {t} alone has no types, so no rule that needs them read it: the package does not all compile for {t} on x86_64 here, and ci/workflow.json names no such target this host builds. The first error: {s}\n", .{ each.system, each.system, each.why() });
         c.notes += 1;
     }
     var without: std.array_hash_map.String(void) = .empty;
     var elsewhere: std.array_hash_map.String([]const u8) = .empty;
+    var waiting: std.array_hash_map.String(void) = .empty;
     const systems = try declaredSystems(c.a, config);
     for (systems) |each| if (!hasRoots(builds, each.system)) {
-        if (builtElsewhere(systems, each)) |system| try elsewhere.put(c.a, @tagName(each.system), system) else try without.put(c.a, @tagName(each.system), {});
+        const name = @tagName(each.system);
+        if (builtElsewhere(systems, each)) |system| try elsewhere.put(c.a, name, system) else if (hasMachines(each.system)) try waiting.put(c.a, name, {}) else try without.put(c.a, name, {});
     };
     for (elsewhere.keys(), elsewhere.values()) |system, on| c.progress("lint: the code of {s} alone has no types on this host: ci/workflow.json has it built on {s} alone\n", .{ system, on });
     if (without.count() != 0) c.progress("lint: the code of {s} alone has no types: glint reads x86_64 code, and no x86_64 machine runs it\n", .{try std.mem.join(c.a, ", ", without.keys())});
+    return waiting.keys();
 }
 
 /// The package's compiled roots, what glint takes its types from: the build's `compiled-roots`
-/// step in each of `rootsBuilds`, so the package picks its modules for each system itself and every
+/// step in each of `rootsBuilds`, those of `reads`, so the package picks its modules for each system itself and every
 /// host decides what CI decides. A tool built for the host is a root only where the host is x86_64
 /// Linux: on another host the roots name each one left out, and the lint says so in one line
 /// (`leftOut`). A root that does not compile for a target ci/workflow.json names ends the lint, as
@@ -884,13 +919,13 @@ fn notTyped(c: *src.Context, config: src.Value, builds: []const RootsBuild, part
 /// graph is this machine's only. They are installed below `scratch`, empty and this run's own, each
 /// system's apart: a test since removed leaves no object there, and a lint of the package beside
 /// this one takes none away.
-fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8, config: src.Value, scratch: []const u8) ![]const checks.glint.Root {
+fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []const []const u8, config: src.Value, reads: Reads, scratch: []const u8) !Typed {
     if (!declares(snapshot, "-Dtarget")) {
         c.fail("lint: glint's types come from the tests compiled for each system the package declares (the build configured with -Dtarget=x86_64-linux, and so on), and the build declares no target option: declare one with `b.standardTargetOptions(.{{}})` and build the tests for it", .{});
-        return &.{};
+        return .{ .roots = &.{} };
     }
     const at = try c.directory().realPathFileAlloc(c.io, scratch, c.a);
-    const builds = try rootsBuilds(c.a, build_option, config);
+    const builds = try rootsBuilds(c.a, build_option, config, reads);
     var roots: std.ArrayList(checks.glint.Root) = .empty;
     var prefixes: std.ArrayList([]const u8) = .empty;
     var partly: std.ArrayList(Partly) = .empty;
@@ -911,9 +946,9 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
         }
         for (try installedRoots(c, prefix)) |path| try roots.append(c.a, .{ .system = build.system, .path = path });
     }
-    try leftOut(c, builds, prefixes.items);
-    try notTyped(c, config, builds, partly.items);
-    return roots.items;
+    const waiting = try notTyped(c, config, builds, partly.items);
+    try leftOut(c, builds, prefixes.items, waiting);
+    return .{ .roots = roots.items, .waiting = waiting };
 }
 
 /// The roots installed below `prefix`, in the order of their names. A build with no test for its
@@ -936,9 +971,10 @@ fn installedRoots(c: *src.Context, prefix: []const u8) ![]const []const u8 {
 /// and tools the roots left out on this host, each built for a target the host chose
 /// (`b.graph.host`) that is not x86_64 Linux here, whose sites a hosted x86_64 Linux runner decides
 /// and this host does not (Linux's build says them, whose tools are the runner's); which are built
-/// only for a target no build here is for, whose sites no host decides; and which tests outside the
+/// only for a target no build here is for, whose sites no host decides, but for one of the systems
+/// `waiting` for the release tier's bar; and which tests outside the
 /// tests' step have their root file read from another test, with other modules, options or filters.
-fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []const u8) !void {
+fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []const u8, waiting: []const []const u8) !void {
     var other: std.array_hash_map.String(void) = .empty;
     var differing: std.array_hash_map.String(void) = .empty;
     for (builds, prefixes) |build, prefix| {
@@ -947,10 +983,13 @@ fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []cons
             if (names.len != 0) c.progress("lint: {d} host-chosen tool root{s} ({s}) {s} typed only on an x86_64-linux host; preflight.toolTarget(b) types them everywhere\n", .{ names.len, if (names.len == 1) "" else "s", try std.mem.join(c.a, ", ", names), if (names.len == 1) "is" else "are" });
         }
         for (try noted(c, prefix, compiled_roots.other_target)) |line| {
-            // One built for a target another build here is for is read there.
-            for (builds) |reading| {
-                if (std.mem.endsWith(u8, line, try c.a.print(", x86_64-{t})", .{reading.system}))) break;
-            } else try other.put(c.a, line, {});
+            // One built for a target another build here is for is read there, or at the release bar.
+            const read = for (builds) |reading| {
+                if (std.mem.endsWith(u8, line, try c.a.print(", x86_64-{t})", .{reading.system}))) break true;
+            } else for (waiting) |system| {
+                if (std.mem.endsWith(u8, line, try c.a.print(", x86_64-{s})", .{system}))) break true;
+            } else false;
+            if (!read) try other.put(c.a, line, {});
         }
         for (try noted(c, prefix, compiled_roots.differing)) |line| try differing.put(c.a, line, {});
     }
@@ -1441,9 +1480,11 @@ fn fetchJob(c: src.Context, step: []const u8, build_args: []const u8) !usize {
     return if (facts.hasStep(built, checks.graph.step)) try fetchGraph(c) else 0;
 }
 
-/// What a run of the lint in a configured build says it configures: its half and its options.
+/// What a run of the lint in a configured build says it configures: its half, the systems it takes
+/// types from and its options.
 const LintRun = struct {
     half: Half,
+    reads: Reads,
     build_option: []const []const u8,
 
     fn of(a: std.mem.Allocator, words: []const ?[]const u8) !LintRun {
@@ -1455,7 +1496,10 @@ const LintRun = struct {
             if (std.mem.eql(u8, name, "--half")) half = std.meta.stringToEnum(Half, given) orelse return error.UnknownHalf;
             if (std.mem.eql(u8, name, "--build-option")) try options.append(a, given);
         }
-        return .{ .half = half, .build_option = options.items };
+        const release = for (words) |word| {
+            if (std.mem.eql(u8, word orelse continue, "--release")) break true;
+        } else false;
+        return .{ .half = half, .reads = .at(release), .build_option = options.items };
     }
 };
 
@@ -1489,7 +1533,7 @@ fn fetchLint(c: src.Context, run: LintRun) !void {
     if (declares(fetching.base.?, "-Dtarget")) for (try checks.matrix.unmapped(c.a, workflow.config, named.items, builtin.target.os.tag, builtin.target.cpu.arch)) |system| {
         _ = try fetching.read(try systemOptions(c.a, run.build_option, workflow.config, system));
     };
-    if (run.half != .source) for (try rootsBuilds(c.a, run.build_option, workflow.config)) |build| {
+    if (run.half != .source) for (try rootsBuilds(c.a, run.build_option, workflow.config, run.reads)) |build| {
         _ = try fetching.build(build.options);
     };
 }

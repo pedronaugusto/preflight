@@ -488,7 +488,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try std.testing.expectEqual(null, std.mem.find(u8, unreached.stderr, "P007: src/sample.zig:"));
 }
 
-test "lint-types decides the code of every system the package names: a module only Windows' build adds, one only a Mac's does, named for arm64 alone, and a branch only Windows compiles, each named with its system; a system with none is named" {
+test "lint-types reads Linux's code alone and says at its end which systems it left; at the release bar it decides every system's: a module only Windows' build adds, one only a Mac's does, named for arm64 alone, and a branch only Windows compiles, each named with its system; a system with none is named" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -506,14 +506,30 @@ test "lint-types decides the code of every system the package names: a module on
         \\    if (target.result.os.tag == .macos) _ = b.addModule("metal", .{ .root_source_file = b.path("src/metal.zig"), .target = target, .optimize = .debug });
         \\    if (target.result.os.tag == .windows) _ = b.addModule("port", .{ .root_source_file = b.path("src/port.zig"), .target = target, .optimize = .debug });
         \\    _ = b.addModule("branch", .{ .root_source_file = b.path("src/branch.zig"), .target = target, .optimize = .debug });
+        \\    b.step("port-tool", "A tool for Windows alone").dependOn(&b.addExecutable(.{ .name = "port-tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/port_tool.zig"), .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows }), .optimize = .debug }) }).step);
         \\
     );
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\": [\"x86_64-linux-gnu\", \"x86_64-windows-gnu\", {\"target\": \"aarch64-macos\", \"cpu\": \"apple_m1\"}, \"wasm32-freestanding\"], \"systems\": [\"x86_64-linux\", \"x86_64-windows\", \"aarch64-macos\"]}\n" });
     const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/port_tool.zig", .data = try std.mem.concat(a, u8, &.{ "pub fn main() void {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n", conversion }) });
+    // An everyday lint passes them all, and its last word names the systems it did not read: not as
+    // code no host reads, which the tool built for Windows alone would be.
+    const everyday = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    {
+        errdefer std.debug.print("{s}", .{everyday.stderr});
+        try std.testing.expect(command.succeeded(everyday));
+        try std.testing.expectEqual(null, std.mem.find(u8, everyday.stderr, "P007: src/"));
+        try std.testing.expectEqual(null, std.mem.find(u8, everyday.stderr, "typed on no host"));
+        const waiting = "lint: the code of windows, macos alone is read at the release tier's bar, not here: lint -Dci-release reads it\n";
+        const at = std.mem.find(u8, everyday.stderr, waiting) orelse return error.TestExpectedSystems;
+        try std.testing.expectEqual(null, std.mem.findPos(u8, everyday.stderr, at + waiting.len, "lint: "));
+        try std.testing.expectEqual(1, std.mem.count(u8, everyday.stderr, "is read at the release tier's bar"));
+    }
+    const types = try buildFixture(a, tmp.dir, &.{ "lint-types", "-Dci-release" });
     errdefer std.debug.print("{s}", .{types.stderr});
-    for ([_][2][]const u8{ .{ "P007: src/port.zig:", " (on windows)" }, .{ "P007: src/metal.zig:", " (on macos)" }, .{ "P007: src/branch.zig:", " (on windows)" } }) |expected| {
+    try std.testing.expectEqual(null, std.mem.find(u8, types.stderr, "is read at the release tier's bar"));
+    for ([_][2][]const u8{ .{ "P007: src/port.zig:", " (on windows)" }, .{ "P007: src/port_tool.zig:", " (on windows)" }, .{ "P007: src/metal.zig:", " (on macos)" }, .{ "P007: src/branch.zig:", " (on windows)" } }) |expected| {
         const site, const system = expected;
         const at = std.mem.find(u8, types.stderr, site) orelse return error.TestExpectedFinding;
         const line = types.stderr[at .. std.mem.findScalarPos(u8, types.stderr, at, '\n') orelse types.stderr.len];
@@ -1233,7 +1249,7 @@ test "lint-types names each system whose code does not all compile, with its fir
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = expected.workflow });
         const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
         try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
-        const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+        const types = try buildFixture(a, tmp.dir, &.{ "lint-types", "-Dci-release" });
         errdefer std.debug.print("{s}", .{types.stderr});
         const at = std.mem.find(u8, types.stderr, expected.said) orelse return error.TestExpectedSystem;
         const line = types.stderr[at .. std.mem.findScalarPos(u8, types.stderr, at, '\n') orelse types.stderr.len];

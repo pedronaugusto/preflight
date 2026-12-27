@@ -180,7 +180,8 @@ structure, namespace layout, package paths, and the documented snippets). The
 hosted test jobs run `ci-test`, the tests alone, on each system; the source checks, which
 read the same files on every system, run once. The lint has two halves: `lint -Dci-lint=false`
 runs every source check but glint's, the configures of the hosted jobs' builds among them, and
-`lint-types` compiles the roots glint takes its types from and runs glint's lint over them.
+`lint-types` compiles the roots glint takes its types from, Linux's or with `-Dci-release` every
+system's, and runs glint's lint over them.
 `lint` runs both; the hosted plan runs the source half in the source checks and the types half
 after the documented snippets, in their job (both in the nightly's source checks), as a cold
 compile of the roots and the configures together outran one job of relic's.
@@ -436,15 +437,19 @@ module only one of them adds is read on every run.
 **Types.** What a rule decides by a type (P007 to P009, Z011 on a call through a value, most rules
 a package declares) it takes from the compiler, never from a guess: the lint compiles the package's
 tests, its exported modules, its programs and its build scripts as objects, which are never linked
-or run, and glint reads them. It does so for x86_64 Linux and for each other system the package
-builds for or runs on, on every host alike, so a wrong call in code only Windows or macOS compiles
-fails the lint on Linux. A finding that does not hold on every system says where it does:
-`(on windows)`. The objects are x86_64 code, all that Zig writes in a form glint reads: a system
+or run, and glint reads them. An everyday lint, the desk's and the ci tier's, does so for x86_64
+Linux alone, on every host alike, and its last line names the systems whose own code it left. With
+`-Dci-release`, as the release and nightly tiers run it, the lint reads the code of every system the
+package builds for or runs on, so a wrong call in code only Windows or macOS compiles fails it on
+Linux: that night or at the release's run, and at the desk where you ask for it. A finding that
+does not hold on every system says where it does: `(on windows)`, and `fix -Dci-release` mends
+those glint can. The objects are x86_64 code, all that Zig writes in a form glint reads: a system
 named for arm64 alone is compiled as x86_64 too, with its target's own `args`. An x86_64 target
 `targets` names has to compile, or the lint fails; for another system, what does not compile is
 said, and its code goes without types. A package whose Windows build is MSVC's alone names
 `x86_64-windows-msvc` in `targets`, as the system by itself is GNU's. Each system costs a compile
-of the package's API and tests, and their objects are in memory one system at a time.
+of the package's API and tests, which is why the everyday lint reads one, and their objects are in
+memory one system at a time.
 Some code no root compiles: what only another processor compiles (an arm64 branch), and a generic
 function nothing instantiates. A rule's sites there are counted as `not reached`, neither found nor passed, and a
 passing lint prints that count too for a rule whose findings fail it.
@@ -1361,7 +1366,10 @@ declarative inputs, their generated caller and its plan file, never copied plann
 preflight verifies; it neither versions, tags nor pushes. A package releases with bay
 (`bay release`), which writes the release from `CHANGELOG.md`'s `[Unreleased]` section and
 tags it only once every job of the release tier ran green on the head it is cut from (`ci/plan.json`
-names the tiers, their jobs and each run's proof). The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
+names the tiers, their jobs and each run's proof). Before you ask for that run, run the package's
+tests and lint at its bar, `zig build ci -Dci-release` (`bay ci -Dci-release`): the everyday lint
+reads Linux's code alone, and what only another system's holds would fail the run first. That run is what
+holds a release to it; nothing at the desk does. The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
 in seconds what a release needs beside that run, each refusal naming its fix:
 
 1. the caller and `.gitattributes` are what `generate` makes for the package's pins and
@@ -1635,7 +1643,8 @@ baseline on ARM and the Mac), so what one model compiled the next finds; before 
 2 GiB, named in its summary. These, the held git, a test
 machine's packages (its emulator's, by the packages the runner has) and the package's external tools are saved
 by runs on main alone, the scheduled nightly and a dispatched release, whose jobs build the
-ci tier's kinds on each system, and every branch restores main's: a `land/` branch's and a
+ci tier's kinds on each system (all but the ci lint's, which reads fewer systems than theirs and
+which the weekly ci run saves), and every branch restores main's: a `land/` branch's and a
 pull request's jobs restore the runner instead of compiling it, and the tools instead of
 building them. A run elsewhere saves nothing, since GitHub keeps a branch's caches for that
 branch alone and they crowded main's out of the repository's 10 GB. The tools are keyed by

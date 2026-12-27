@@ -311,7 +311,9 @@ pub const Job = struct {
     /// What the job's compile cache is keyed on (the setup action's compile key, beside its
     /// step): its arguments less those that change only how its steps run (`run_only_flags`),
     /// the targets it builds and its directory. A release run's source checks, which run at the
-    /// release bar (`-Dci-release`), compile what a ci run's do, and save the key it restores.
+    /// release bar (`-Dci-release`), compile what a ci run's do, and save the key it restores. The
+    /// lint's types half compiles every system's roots at that bar and Linux's below it, so a job
+    /// that holds it there has a key of its own.
     /// Null only while `key` hashes the job, so that a job's `cache_key` is as it was.
     compile_key: ?[]const u8 = null,
     /// `compile`: the job compiles a suite job's tests and runs none (`compiledApart`).
@@ -668,9 +670,13 @@ fn key(a: std.mem.Allocator, job: Job) ![]const u8 {
     return a.print("{x}", .{hash[0..8]});
 }
 
-/// The build options that change how a build's steps run and nothing it compiles:
-/// `-Dci-release` passes `--release` to the source checks' run (build.zig).
-const run_only_flags = [_][]const u8{ "-Dci-release", compile_only_flag };
+/// What the release and the nightly tiers' source checks run with: `--release` to their run
+/// (build.zig), at which the lint's types half reads every system's code.
+const release_flag = "-Dci-release";
+
+/// The build options that change how a build's steps run and nothing it compiles. The release
+/// bar's changes what one step compiles, the lint's types half, which `compileKey` asks for by name.
+const run_only_flags = [_][]const u8{ release_flag, compile_only_flag };
 
 /// What a compile apart builds with beside its suite job's own arguments (`-Dci-compile-only`,
 /// build.zig): it runs none of them.
@@ -698,6 +704,9 @@ fn compileKey(a: std.mem.Allocator, job: Job) ![]const u8 {
         hasher.update("\x00");
         hasher.update(part);
     }
+    // Every system's roots, where a leg of the job compiles them. Under one key a run on main kept
+    // whichever tier's it saved first, and the release's compiled the other systems' each time.
+    for (job.then orelse &.{}) |leg| if (std.mem.eql(u8, leg.step, types_step) and std.mem.find(u8, leg.args, release_flag) != null) hasher.update("\x00every system\x00");
     // The targets a cross compile builds whole, where it has any: hashed only then, so that
     // every other job's key is as it was.
     if (job.built) |built| {
@@ -2889,20 +2898,23 @@ fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier, bar: Tier) !Job 
         .os = hosts[0],
         .name = "source checks",
         .step = "lint",
-        .args = try a.print("-Dci-lint=false{s}{s}", .{ if (bar == .release) " -Dci-release" else "", try buildArgs(a, src.get(config, "build_args")) }),
+        .args = try a.print("-Dci-lint=false{s}{s}", .{ if (bar == .release) " " ++ release_flag else "", try buildArgs(a, src.get(config, "build_args")) }),
     });
     if (tier == .nightly) job.then = try a.dupe(Job.Folded, &.{try typesLeg(a, config, bar)});
     return job;
 }
 
-/// The lint's types half (`lint-types`: the compiled roots for x86_64-linux and glint over
-/// them), at the bar of the source checks beside it. A leg of the snippets job, the one job
+/// The step of the lint's types half.
+const types_step = "lint-types";
+
+/// The lint's types half (`lint-types`: the compiled roots and glint over them, x86_64 Linux's in
+/// the ci tier and every system's the package names in the others), at the bar of the source checks beside it. A leg of the snippets job, the one job
 /// of every ci and release plan with minutes to spare (relic's ran 137 s cold of ten).
 fn typesLeg(a: std.mem.Allocator, config: src.Value, bar: Tier) !Job.Folded {
     return .{
         .directory = "",
-        .step = "lint-types",
-        .args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ if (bar == .release) " -Dci-release" else "", try buildArgs(a, src.get(config, "build_args")) }), " "),
+        .step = types_step,
+        .args = std.mem.trimStart(u8, try a.print("{s}{s}", .{ if (bar == .release) " " ++ release_flag else "", try buildArgs(a, src.get(config, "build_args")) }), " "),
         .setup = false,
     };
 }
@@ -6663,7 +6675,7 @@ test "a compile is keyed on what changes it: release's source checks save the ke
     // main saves each key a landing's ci run restores, the source checks' though release's
     // run them at its bar (`-Dci-release`, which only the checks' run takes). macOS's and
     // Windows' Debug suites are the ci tier's alone (`suiteMode`): the weekly ci run on main
-    // saves their keys.
+    // saves their keys, and that of the snippets' job, whose lint reads Linux's code alone in ci.
     for (ci) |job| {
         try std.testing.expect(job.compile_key.?.len == 16);
         const same = for (release) |other| {
@@ -6673,9 +6685,13 @@ test "a compile is keyed on what changes it: release's source checks save the ke
             if (!ci_only) return error.NoReleaseJob;
             continue;
         };
-        try std.testing.expectEqualStrings(job.compile_key.?, same.compile_key.?);
+        try std.testing.expectEqual(std.mem.eql(u8, job.step, "snippets"), !std.mem.eql(u8, job.compile_key.?, same.compile_key.?));
         if (std.mem.eql(u8, job.step, "lint")) try std.testing.expect(!std.mem.eql(u8, job.args, same.args));
     }
+    // The nightly's source checks hold the types half, so theirs is not ci's, which hold none.
+    const nightly = (try plan(a, plain, .nightly))[0];
+    for ([_]Job{ ci[0], nightly }) |job| try std.testing.expectEqualStrings("source checks", job.name);
+    try std.testing.expect(!std.mem.eql(u8, ci[0].compile_key.?, nightly.compile_key.?));
     // A package's own flag changes what is compiled: ci's suites given suite_args are keys of
     // their own, and the source checks, which take none, are not.
     for (try plan(a, quick, .ci), ci) |given, none| {

@@ -438,10 +438,11 @@ module only one of them adds is read on every run.
 a package declares) it takes from the compiler, never from a guess: the lint compiles the package's
 tests, its exported modules, its programs and its build scripts as objects, which are never linked
 or run, and glint reads them. An everyday lint, the desk's and the ci tier's, does so for x86_64
-Linux alone, on every host alike, and its last line names the systems whose own code it left. With
-`-Dci-release`, as the release and nightly tiers run it, the lint reads the code of every system the
-package builds for or runs on, so a wrong call in code only Windows or macOS compiles fails it on
-Linux: that night or at the release's run, and at the desk where you ask for it. A finding that
+Linux and for Windows, where the package builds for it or runs on it, on every host alike: a wrong call
+in code only Windows compiles fails it on Linux. Its last line names the systems whose own code it
+left. With `-Dci-release`, as the release and nightly tiers run it, the lint reads the code of every
+system the package builds for or runs on, so a wrong call in code only macOS or FreeBSD compiles fails
+it that night or at the release's run, and at the desk where you ask for it. A finding that
 does not hold on every system says where it does: `(on windows)`, and `fix -Dci-release` mends
 those glint can. The objects are x86_64 code, all that Zig writes in a form glint reads: a system
 named for arm64 alone is compiled as x86_64 too, with its target's own `args`. An x86_64 target

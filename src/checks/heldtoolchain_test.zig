@@ -721,7 +721,7 @@ test "a toolchain record is a release's tag and each runner's package hash, else
     try std.testing.expect(std.mem.find(u8, heldtoolchain.problem, "macos") != null);
 }
 
-test "a toolchain fetch that never answers ends within its budget, each try bounded, and says so" {
+test "a toolchain fetch that never answers or is turned away ends within its budget, each try bounded, and says which try was its last and why" {
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -735,8 +735,14 @@ test "a toolchain fetch that never answers ends within its budget, each try boun
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     const fetched = try held.fetch(io, a, waiting, "https://example.invalid/toolchain.tar.gz", tmp.dir, null, .fromMilliseconds(900), null);
     try std.testing.expect(started.durationTo(.now(io, .awake)).raw.nanoseconds < 4 * std.time.ns_per_s);
-    try std.testing.expect(std.mem.startsWith(u8, fetched.failed, "no answer in "));
+    try std.testing.expect(std.mem.startsWith(u8, fetched.failed, "try 1 was its last: no time for another in "));
+    try std.testing.expect(std.mem.find(u8, fetched.failed, ": no answer in ") != null);
     try std.testing.expectEqual(@as(usize, 0), try entriesOf(io, tmp.dir, ".zig-cache"));
+    // A server that turns it away is waited out as the network's refusal is, a 403 too: the first
+    // wait is the refusal's, longer than the time here, where another failure's 5 s would fit.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = "#!/bin/sh\necho \"error: bad HTTP response code: '403 Forbidden'\" >&2\nexit 1\n", .flags = .{ .permissions = .executable_file } });
+    const refused = try held.fetch(io, a, waiting, "https://example.invalid/toolchain.tar.gz", tmp.dir, null, .fromSeconds(9), null);
+    try std.testing.expectEqualStrings("try 1 was its last: no time for another in the 9 s they have without a package: error: bad HTTP response code: '403 Forbidden'", refused.failed);
 }
 
 test "a toolchain fetch leaves its archive in Zig's cache and nothing it unpacked, there or where it ran, a package already held included" {

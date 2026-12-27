@@ -144,7 +144,7 @@ pub fn hashesOf(c: *src.Context, directory: []const u8, labels: []const []const 
         switch (try held.fetch(c.io, c.a, c.zig, at, c.directory(), c.environ_map, try command.refusalsWithin(c.*), null)) {
             .hash => |hash| try hashes.append(c.a, .{ .key = label, .value = .{ .string = hash } }),
             .missing => c.fail("toolchains: {s} is not there: the run offers every toolchain it names", .{at}),
-            .failed => |said| c.fail("toolchains: {s} has no package hash: {s}", .{ at, said }),
+            .failed => |ended| c.fail("toolchains: {s} has no package hash, and {s}", .{ at, ended }),
         }
     }
     if (c.errors != before) return error.CheckFailed;

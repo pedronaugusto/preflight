@@ -31,7 +31,8 @@ pub fn location(a: std.mem.Allocator, base: []const u8, tag: []const u8, runner:
 
 /// What `zig fetch` made of an asset: its package hash; `missing`, the release holding no such
 /// asset (Zig's 404, or no such file in a release tree in a directory), which no retry changes;
-/// or what Zig said where it failed otherwise.
+/// or, where it failed otherwise, which try was the last, why, and what Zig said on it, to follow
+/// "could not be fetched, and ".
 pub const Fetched = union(enum) { hash: []const u8, missing, failed: []const u8 };
 
 /// The wait before each retry of a fetch the network did not refuse; a refused one waits as
@@ -89,7 +90,7 @@ test "a job's fetch takes a quarter of the job's limit at the most, and never mo
 
 /// `at` fetched by `zig` (`zig fetch`, which hashes what it fetched as a package) with
 /// `environ` (this process's where null; its `ZIG_GLOBAL_CACHE_DIR` names the cache Zig keeps
-/// its archive in): its package hash, or what Zig said on the last try. A hash is
+/// its archive in): its package hash, or how the tries ended (`Fetched`). A hash is
 /// Zig's answer about the bytes, and never asked again. The tries and their waits take `within` at
 /// the most (`fetchSeconds`), each two thirds of it at the most, as packages-fetch's: Zig's
 /// fetch bounds no connection and no read, and a try that waited on one held the job.
@@ -123,7 +124,10 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, unde
         if (failure) |last| {
             const wait = waits.next(last) orelse break;
             // No try is left the time to be made once its wait is over.
-            if (Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) break;
+            if (Io.Timestamp.now(io, .awake).durationTo(end).nanoseconds <= wait.nanoseconds) {
+                waits.stopped = .time;
+                break;
+            }
             if (retries) |w| {
                 try w.print("held-fetch: {s}: {s}\nheld-fetch: try {d} in {f}\n", .{ at, said, waits.failed() + 1, wait });
                 try w.flush();
@@ -148,7 +152,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, at: []const u8, unde
         failure = tries.read(said);
         if (said.len == 0) said = try a.print("zig fetch ended {any} and left no package", .{ran.term});
     }
-    return .{ .failed = said };
+    return .{ .failed = try a.print("try {d} was its last: {f}: {s}", .{ waits.failed(), std.fmt.alt(waits, .writeStopped), said }) };
 }
 
 /// `path` as this process reads it, for a program that runs in another directory.

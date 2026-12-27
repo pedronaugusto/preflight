@@ -1,5 +1,5 @@
 //! How long a failed fetch waits before it is tried again. A network that turns a fetch away (a
-//! server's 429 or 5xx, a connection refused) answers at once, so tries a few seconds apart are
+//! server's 403, 429 or 5xx, a connection refused) answers at once, so tries a few seconds apart are
 //! all turned away within one refusal: clearance's job 157196956939 lost its three to one GitHub
 //! refusal, in 16 s. A refused fetch waits 10 to 20 s, then twice that each time, at random within
 //! the range so jobs refused together do not come back together, for as long as the tries may take.
@@ -175,9 +175,11 @@ fn statusRefuses(text: []const u8) bool {
     return refuses(std.fmt.parseInt(u10, text[0..@min(text.len, 3)], 10) catch return false);
 }
 
-/// Whether an HTTP status says to come back later: too many requests, or the server's own failure.
+/// Whether an HTTP status says to come back later: too many requests, the server's own failure, or
+/// a 403, which GitHub answers in passing for a release's asset that is there (strand-schema's run
+/// 52072933531: three in 20 s, and the file a minute later). One that stays costs the tries' time.
 pub fn refuses(status: u10) bool {
-    return status == 429 or (status >= 500 and status < 600);
+    return status == 403 or status == 429 or (status >= 500 and status < 600);
 }
 
 /// What a `Retry-After` header asks for, given in seconds; null for a date, which the waits here
@@ -269,6 +271,7 @@ test "Zig's and git's words for a network that refused are read, and a missing p
     for ([_][]const u8{
         "/w/build.zig.zon:9:20: error: unable to discover remote git server capabilities: ProtocolError\n            .url = \"git+https://github.com/o/r#abc\",\nbay: could not fetch r as it is pinned\n",
         "error: bad HTTP response code: '503 Service Unavailable'\n",
+        "error: bad HTTP response code: '403 Forbidden'\n",
         // The connection cut as the package came in.
         "error: unable to unpack git files: ReadFailed\n",
         "error: unable to unpack tarball to temporary directory: UnexpectedEndOfStream\n",

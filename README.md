@@ -1633,7 +1633,7 @@ job off the default branch, a landing's or a pull request's, which saves nothing
 before it (`after_tests_unsaved_s`).
 Each job fetches what its own build asks for: it configures the build with the
 job's arguments (`zig build --list-steps`) and builds nothing. A fetch that fails is tried three
-times, 5 and then 10 s apart. One the network refused (a 429, a 5xx, a connection turned away, in
+times, 5 and then 10 s apart. One the network refused (a 403, a 429, a 5xx, a connection turned away, in
 Zig's words or git's) waits 10 to 20 s, then twice that each time, at random within the range so
 that jobs refused together come back apart, for up to 300 s or a quarter of the job's limit; a
 `Retry-After` is kept to where preflight reads the answer itself. A try that brought a package

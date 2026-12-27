@@ -478,7 +478,8 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
         c.fail("measured: {s} holds no timings-<tier>-<key> artifact: gh run download RUN -p 'timings-*' -D {s}", .{ args.artifacts, args.artifacts });
         return error.CheckFailed;
     }
-    const sizes = try checks.measured.measure(a, inputs, plans.items, artifacts.items);
+    const written = try checks.measured.writable(a, inputs, plans.items, artifacts.items, try checks.measured.measure(a, inputs, plans.items, artifacts.items));
+    const sizes = written.sizes;
     for (sizes.left) |why| c.report("measured: left out: {s}\n", .{why});
     // How old the seed in force has grown, for whoever runs this to see, beside what another gives.
     const in_force = checks.matrix.shardsSeed(inputs.lock);
@@ -487,10 +488,7 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
         if (deal.chosen) |by| c.report(", {d}.{d:0>3} with {s}", .{ by / 1000, by % 1000, try seedName(a, sizes.seed.?) });
         c.report("\n", .{});
     }
-    checks.measured.accepted(a, inputs, plans.items, sizes) catch |err| {
-        c.report("measured: nothing written: a tier's plan refuses the sizes measured\n", .{});
-        return err;
-    };
+    if (written.refused != null) c.report("measured: a tier's plan refuses the sizes measured, and none is written; the shards' seed adds no job, and is kept or written alone\n", .{});
     const changed = try checks.measured.apply(a, inputs, plans.items, sizes);
     const path = try checks.lock.path(a, args.config);
     var any = false;
@@ -501,8 +499,9 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
         any = true;
         c.report("measured: {s}: {s} -> {s}\n", .{ key, before, after });
     }
-    if (!any) return c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
-    _ = try checks.lock.write(c.*, args.config, changed);
+    if (any) _ = try checks.lock.write(c.*, args.config, changed);
+    if (written.refused) |err| return err;
+    if (!any) c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
 }
 
 /// A shards' seed as `measured` says it.

@@ -619,11 +619,29 @@ fn modeOf(a: std.mem.Allocator, modes: *std.ArrayList(matrix.Mode), sharded: ?ma
     if (std.mem.findScalar(matrix.Mode, modes.items, entry.mode) == null) try modes.append(a, entry.mode);
 }
 
+/// What `measured` writes: `sizes`, or the seed alone with why the rest is `refused`.
+pub const Written = struct { sizes: Sizes, refused: ?anyerror = null };
+
+/// `sizes_` where every tier's plan takes them (`accepted`). Where one refuses them, the seed alone,
+/// chosen again for the shards each suite keeps: it deals tests and adds no job to any plan.
+pub fn writable(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, artifacts: []const Artifact, sizes_: Sizes) !Written {
+    accepted(a, inputs, plans, sizes_) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            // What this choice leaves out, `sizes_` has said.
+            var said: std.ArrayList([]const u8) = .empty;
+            const alone = try dealsOf(a, inputs, plans, artifacts, &.{}, &said);
+            return .{ .sizes = .{ .legs = &.{}, .options = &.{}, .shards = &.{}, .seed = alone.seed, .deals = alone.deals, .left = sizes_.left }, .refused = err };
+        },
+    };
+    return .{ .sizes = sizes_ };
+}
+
 /// Refuses `sizes` whose plan is refused in any tier of `plans`, the lock with them in it
 /// (`matrix.problem` says why): a leg a longer setup leaves no job for, or more jobs than
 /// `at_most` gives a tier. They are never written, as every command plans the file first, this one too, and a
 /// person splits the leg or the suite.
-pub fn accepted(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !void {
+fn accepted(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan, sizes_: Sizes) !void {
     var sized = inputs;
     sized.lock = try apply(a, inputs, plans, sizes_);
     for (plans) |each| _ = try matrix.plan(a, sized, each.tier);
@@ -841,6 +859,39 @@ test "the seed chosen deals every suite's tests evenly in the shards it has, is 
     const kept = try measure(a, written, &.{again}, later.items);
     try std.testing.expectEqual(@as(?u32, seed), kept.seed);
     for (kept.deals) |deal| try std.testing.expectEqual(@as(?u64, deal.now), deal.chosen);
+}
+
+test "sizes a tier's plan refuses are not written, and the seed is, chosen for the shards each suite keeps" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"hardened\":true,\"shards\":{\"windows\":2},\"legs_seconds\":{\"coverage\":100}}");
+    const plans = [_]Plan{.{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) }};
+    var lines: std.ArrayList(times.Line) = .empty;
+    for (0..40) |i| try lines.append(a, testLine(try a.print("suite.test.case {d}", .{i}), if (i % 8 == 0) 9.5 else 0.25, 1100, null));
+    var artifacts: std.ArrayList(Artifact) = .empty;
+    try dealtArtifacts(a, &artifacts, plans[0], "test (windows-latest", lines.items, &.{});
+    var alone: std.ArrayList([]const u8) = .empty;
+    const in_two = try dealsOf(a, inputs, &plans, artifacts.items, &.{}, &alone);
+    const seed = in_two.seed orelse return error.TestUnexpectedResult;
+    try std.testing.expect(seed != 0);
+    // A leg no job holds, measured with a count of Windows' shards that would go in with it.
+    const legs = [_]Entry{.{ .name = "coverage", .seconds = 5000 }};
+    const shards = for (plans[0].jobs) |job| {
+        if (job.sharded) |entry| if (std.mem.eql(u8, entry.host, "windows")) break [_]Shard{.{ .sharded = entry, .count = 5 }};
+    } else return error.TestUnexpectedResult;
+    const in_five = try dealsOf(a, inputs, &plans, artifacts.items, &shards, &alone);
+    try std.testing.expect(in_five.seed.? != seed);
+    const refused = try writable(a, inputs, &plans, artifacts.items, .{ .legs = &legs, .options = &.{}, .shards = &shards, .seed = in_five.seed, .deals = in_five.deals, .left = &.{} });
+    try std.testing.expectEqual(@as(?anyerror, error.LegPastEveryJob), refused.refused);
+    try std.testing.expectEqual(@as(?u32, seed), refused.sizes.seed);
+    const written = try apply(a, inputs, &plans, refused.sizes);
+    try std.testing.expectEqualStrings(try a.print("{d}", .{seed}), written.size(matrix.seed_key).number);
+    for ([_][]const u8{ "legs_seconds", "shards" }) |key| try std.testing.expectEqualStrings(try src.writeJson(a, inputs.lock.size(key), .{}), try src.writeJson(a, written.size(key), .{}));
+    // Sizes every plan takes are written whole.
+    const taken = try writable(a, inputs, &plans, artifacts.items, .{ .legs = &.{.{ .name = "coverage", .seconds = 120 }}, .options = &.{}, .shards = &.{}, .seed = seed, .left = &.{} });
+    try std.testing.expectEqual(@as(?anyerror, null), taken.refused);
+    try std.testing.expectEqual(@as(usize, 1), taken.sizes.legs.len);
 }
 
 test "a binary no shard divides weighs on the first shard, whatever the seed" {

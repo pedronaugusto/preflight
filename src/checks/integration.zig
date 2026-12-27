@@ -1571,12 +1571,14 @@ test "the lint judges the package and not a run's selection: under -Dsuite=quick
     try std.testing.expectEqualStrings(try findingLines(a, whole.stderr), try findingLines(a, quick.stderr));
 }
 
-/// What a lint reports of the package: its output less the phases' timings, which differ between runs.
+/// What a lint reports of the package: its output less the phases' timings and the lines that name
+/// a build silent for a while, which differ between runs.
 fn findingLines(a: std.mem.Allocator, output: []const u8) ![]const u8 {
     var kept: std.ArrayList(u8) = .empty;
     var lines = std.mem.tokenizeAny(u8, output, "\r\n");
     while (lines.next()) |line| {
         if (std.mem.find(u8, line, "phase") != null) continue;
+        if (std.mem.find(u8, line, "` has printed nothing for ") != null) continue;
         try kept.appendSlice(a, line);
         try kept.append(a, '\n');
     }
@@ -1832,18 +1834,17 @@ test "the lint alone fetches what another system's build or another job's asks f
     try std.testing.expect(command.succeeded(linted));
     try std.testing.expectEqual(@as(struct { usize, usize }, .{ 2, 1 }), asking.asked());
     // With no package missing, that build still returns there.
-    try edit(a, asking.tmp.borrow().dir, "build.zig", "catch return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.", "catch return;\n        if (b.graph.host.result.os.tag != .windows) return;\n        b.getInstallStep().dependOn(&b.addInstallFile(foreign.");
+    try edit(a, asking.tmp.borrow().dir, "build.zig", "b.getInstallStep().dependOn(&b.addInstallFile(foreign.path(\"word.txt\"), \"foreign.txt\").step);", "_ = foreign;\n        return;");
     const early = try asking.lint();
     errdefer std.debug.print("returning early:\n{s}\n", .{early.stderr});
-    if (builtin.target.os.tag == .windows) return;
     try std.testing.expect(!command.succeeded(early));
-    try std.testing.expect(std.mem.find(u8, early.stderr, "lint: the build for x86_64-windows declares none of preflight's options") != null);
+    try std.testing.expect(std.mem.find(u8, early.stderr, "lint: the build for " ++ Asking.foreign_system.name ++ " declares none of preflight's options") != null);
     try std.testing.expect(std.mem.find(u8, early.stderr, "built_on") == null);
 }
 
 /// A fixture with two lazy packages its own build never asks for, served on this machine to a
 /// package store of the test's own: `optional`, which another job's option asks for, and `foreign`,
-/// which the build for Windows does, returning before `addCi` until it is there, so that build
+/// which the build for `foreign_system` does, returning before `addCi` until it is there, so that build
 /// declares none of preflight's options yet.
 const Asking = struct {
     a: std.mem.Allocator,
@@ -1855,6 +1856,13 @@ const Asking = struct {
     server: *PackageServer,
     serving: bool = true,
     env: std.process.Environ.Map,
+
+    /// A system that is never this host's: a package its own host's build asks for is every
+    /// consumer's there, and the consumer check refuses it.
+    const foreign_system: struct { tag: std.Target.Os.Tag, name: []const u8 } = if (builtin.target.os.tag == .windows)
+        .{ .tag = .macos, .name = "aarch64-macos" }
+    else
+        .{ .tag = .windows, .name = "x86_64-windows" };
 
     /// A test's directory, removed once with all in it.
     const Scratch = aegis.own.OwnedIo(std.testing.TmpDir, removed);
@@ -1897,12 +1905,13 @@ const Asking = struct {
             \\        const optional = b.dependencyLazy("optional", .{}) catch return;
             \\        b.getInstallStep().dependOn(&b.addInstallFile(optional.path("word.txt"), "word.txt").step);
             \\    }
-            \\    if (target.result.os.tag == .windows) {
+            \\    if (target.result.os.tag == .foreign_system) {
             \\        const foreign = b.dependencyLazy("foreign", .{}) catch return;
             \\        b.getInstallStep().dependOn(&b.addInstallFile(foreign.path("word.txt"), "foreign.txt").step);
             \\    }
             \\    preflight.addCi(b, b, .{
         );
+        try edit(a, tmp.dir, "build.zig", ".foreign_system", "." ++ @tagName(foreign_system.tag));
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"systems\": [\"x86_64-linux\", \"aarch64-macos\", \"x86_64-windows\"], \"jobs\": [{\"name\": \"worded\", \"step\": \"check\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"], \"args\": [\"-Dword=true\"]}]}\n" });
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.lock.json", .data = "{\"schema_version\": 1, \"measured\": {\"options_seconds\": {\"word=true\": null, \"word=false\": null}}}" });
         const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });

@@ -2278,6 +2278,38 @@ test "the lint refuses on every host a test run that a suite compiled apart cann
     }
 }
 
+test "the lint configures a hosted job's build with every value it gives a list option, its own step's and those of a build within it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // The step stands only where both values came, as a package that builds what the list names.
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+        \\    const configurations = b.option([]const []const u8, "configuration", "A configuration to build, repeated") orelse &.{};
+        \\    const listed = b.step("listed", "Build the configurations given");
+        \\    if (configurations.len != 2) listed.dependOn(&b.addFail(b.fmt("listed: {d} configurations, not 2", .{configurations.len})).step);
+        \\    const within = b.addSystemCommand(&.{ "again", "--step", "listed", "--build-arg", "-Dconfiguration=c", "--build-arg", "-Dconfiguration=d" });
+        \\    b.step("within", "Build the configurations in a build within this one").dependOn(&within.step);
+        \\    preflight.addCi(b, b, .{
+    );
+    const jobs = "{{\"jobs\": [{{\"name\": \"listing\", \"step\": \"listed\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"], \"args\": [\"-Dconfiguration=a\"{s}]}}, {{\"name\": \"nesting\", \"step\": \"within\", \"os\": [\"ubuntu-latest\"], \"tiers\": [\"ci\"], \"args\": [\"-Dconfiguration=a\"]}}]}}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = try a.print(jobs, .{", \"-Dconfiguration=b\""}) });
+    const both = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    errdefer std.debug.print("{s}\n", .{both.stderr});
+    try std.testing.expect(std.mem.find(u8, both.stderr, "configurations, not 2") == null);
+    // One value is one, and refused: the steps above were read.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = try a.print(jobs, .{""}) });
+    const one = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
+    errdefer std.debug.print("with one value:\n{s}\n", .{one.stderr});
+    try std.testing.expect(!command.succeeded(one));
+    try std.testing.expect(std.mem.find(u8, one.stderr, "lint: the ci tier's job `listing") != null);
+    try std.testing.expect(std.mem.find(u8, one.stderr, "listed: 1 configurations, not 2") != null);
+    try std.testing.expect(std.mem.find(u8, one.stderr, "job `nesting") == null);
+}
+
 test "a package whose suites compile apart lints on a machine of another architecture than its runners', whose CPU the plan names" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

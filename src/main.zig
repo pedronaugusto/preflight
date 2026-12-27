@@ -780,7 +780,7 @@ fn compiledRoots(c: *src.Context, snapshot: facts.Snapshot, build_option: []cons
 /// are apart: one analysis of what they share, where a compile each paid it again (relic's cold
 /// lint, 36 API roots).
 fn rootsOptions(a: std.mem.Allocator, build_option: []const []const u8) ![]const []const u8 {
-    return merged(a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" });
+    return replaced(a, build_option, &.{ "-Dtarget=x86_64-linux", "-D" ++ compiled_roots.together ++ "=true", "-D" ++ compiled_roots.tool_target ++ "=true" });
 }
 
 /// Says what no root read, a line for each reason: which tests and tools the roots left out on this
@@ -873,10 +873,14 @@ fn hostedSteps(a: std.mem.Allocator, base: facts.Snapshot, workflow: checks.matr
                 try passed.append(a, .{ .token = token, .build = .undeclared });
                 continue;
             }
-            if (!takesList(base, token)) for (declared.items) |given| {
-                if (std.mem.eql(u8, optionName(given), optionName(token))) try passed.append(a, .{ .token = token, .build = .{ .again = given } });
-            };
-            try declared.append(a, token);
+            // Reported, and its last value read: given twice, the build would not configure at all.
+            const before = if (takesList(base, token)) null else for (declared.items) |*given| {
+                if (std.mem.eql(u8, optionName(given.*), optionName(token))) break given;
+            } else null;
+            if (before) |given| {
+                try passed.append(a, .{ .token = token, .build = .{ .again = given.* } });
+                given.* = token;
+            } else try declared.append(a, token);
         }
         // A compile apart records its runs, as `preflight run` has it do (`recording`): the build
         // refuses there each run its suite's jobs could not replay (`recording.zig`).
@@ -893,7 +897,7 @@ fn hostedSteps(a: std.mem.Allocator, base: facts.Snapshot, workflow: checks.matr
             .job = .{ .tier = tier, .name = job.name, .here = runsHere(job.os) },
             .step = each.step,
             // A job's CPU is its runner's, which this machine may be another architecture than.
-            .options = if (elsewhere) null else try merged(a, &.{}, try checks.matrix.optionsOn(a, declared.items, job.os, builtin.target.cpu.arch)),
+            .options = if (elsewhere) null else try checks.matrix.optionsOn(a, declared.items, job.os, builtin.target.cpu.arch),
             .passed = passed.items,
         });
     };
@@ -944,23 +948,9 @@ fn takesList(snapshot: facts.Snapshot, token: []const u8) bool {
     return false;
 }
 
-/// `options` and then `later`, each option named once, its last value kept: Zig reads an option
-/// given twice as a list, which a boolean refuses.
-fn merged(a: std.mem.Allocator, options: []const []const u8, later: []const []const u8) ![]const []const u8 {
-    var all: std.ArrayList([]const u8) = .empty;
-    for ([_][]const []const u8{ options, later }) |list| for (list) |token| {
-        for (all.items) |*given| {
-            if (std.mem.eql(u8, optionName(given.*), optionName(token))) {
-                given.* = token;
-                break;
-            }
-        } else try all.append(a, token);
-    };
-    return all.toOwnedSlice(a);
-}
-
-/// `later`, whole, after the `options` it does not name: an option it gives twice is a list's
-/// values, each kept.
+/// `later`, whole, after the `options` it does not name: an option either gives twice is a list's
+/// values, each kept, and one both give is `later`'s, for Zig reads an option given twice as a
+/// list, which a boolean refuses.
 fn replaced(a: std.mem.Allocator, options: []const []const u8, later: []const []const u8) ![]const []const u8 {
     var all: std.ArrayList([]const u8) = .empty;
     for (options) |token| {
@@ -1011,7 +1001,7 @@ const Refusing = struct {
         const found = try facts.refusals(c.a, snapshot, name);
         for (found.build) |message| c.fail("lint: the {t} tier's job `{s}` builds `{s}`, which the build refuses: {s}", .{ job.tier, job.name, name, message });
         if (job.here) for (found.host) |message| c.fail("lint: the {t} tier's job `{s}` builds `{s}`, which this machine's build refuses: {s}", .{ job.tier, job.name, name, message });
-        for (found.nested) |nested| try refusing.step(job, try merged(c.a, options, nested.options), nested.step);
+        for (found.nested) |nested| try refusing.step(job, try replaced(c.a, options, nested.options), nested.step);
     }
 };
 
@@ -1376,7 +1366,7 @@ const Fetching = struct {
         if ((try fetching.steps.getOrPut(c.a, try c.a.print("{s}\x00{s}", .{ try std.mem.join(c.a, " ", options), name }))).found_existing) return;
         if (!try fetching.read(options)) return;
         const snapshot = try facts.readAgain(c, c.zig, options, fetching.base.?);
-        for ((try facts.refusals(c.a, snapshot, name)).nested) |nested| try fetching.step(try merged(c.a, options, nested.options), nested.step);
+        for ((try facts.refusals(c.a, snapshot, name)).nested) |nested| try fetching.step(try replaced(c.a, options, nested.options), nested.step);
     }
 };
 
@@ -2167,7 +2157,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (values) |value| {
         // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
-        const given = try merged(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
+        const given = try replaced(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
         const argv = try c.buildWith(shares.jobs, try std.mem.concat(c.a, []const u8, &.{ &.{"ci-check"}, given }));
         try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv, .options = given });
     }

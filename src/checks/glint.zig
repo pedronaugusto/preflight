@@ -269,6 +269,13 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
 /// none, which all do or none does.
 pub const Root = struct { system: ?std.Target.Os.Tag = null, path: []const u8 };
 
+/// The systems whose code an everyday lint takes types from, of those the package names: a landing's
+/// lint, and the desk's. Each costs a compile of the package's API and tests, cold and after a change,
+/// so the others' code is read at the release tier's bar (`-Dci-release`), at which the release and
+/// the nightly tiers run the lint. After a line more in one file relic's lint took 98 s of CPU for
+/// Linux alone, 180 with Windows, 275 with macOS and 349 with FreeBSD.
+pub const everyday_systems = [_]std.Target.Os.Tag{.linux};
+
 /// glint's report over `project`, each system judged with its own roots, which are read when its
 /// turn comes and let go after it, so a run holds one system's at a time (relic's three together
 /// are 9 GB of objects). Null where a root was not read, which is said.

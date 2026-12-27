@@ -312,7 +312,7 @@ pub const Job = struct {
     /// step): its arguments less those that change only how its steps run (`run_only_flags`),
     /// the targets it builds and its directory. A release run's source checks, which run at the
     /// release bar (`-Dci-release`), compile what a ci run's do, and save the key it restores. The
-    /// lint's types half compiles every system's roots at that bar and Linux's below it, so a job
+    /// lint's types half compiles every system's roots at that bar and the everyday systems' below it, so a job
     /// that holds it there has a key of its own.
     /// Null only while `key` hashes the job, so that a job's `cache_key` is as it was.
     compile_key: ?[]const u8 = null,
@@ -2907,7 +2907,7 @@ fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier, bar: Tier) !Job 
 /// The step of the lint's types half.
 const types_step = "lint-types";
 
-/// The lint's types half (`lint-types`: the compiled roots and glint over them, x86_64 Linux's in
+/// The lint's types half (`lint-types`: the compiled roots and glint over them, the everyday systems' in
 /// the ci tier and every system's the package names in the others), at the bar of the source checks beside it. A leg of the snippets job, the one job
 /// of every ci and release plan with minutes to spare (relic's ran 137 s cold of ten).
 fn typesLeg(a: std.mem.Allocator, config: src.Value, bar: Tier) !Job.Folded {
@@ -6675,7 +6675,7 @@ test "a compile is keyed on what changes it: release's source checks save the ke
     // main saves each key a landing's ci run restores, the source checks' though release's
     // run them at its bar (`-Dci-release`, which only the checks' run takes). macOS's and
     // Windows' Debug suites are the ci tier's alone (`suiteMode`): the weekly ci run on main
-    // saves their keys, and that of the snippets' job, whose lint reads Linux's code alone in ci.
+    // saves their keys, and that of the snippets' job, whose lint reads fewer systems' code in ci.
     for (ci) |job| {
         try std.testing.expect(job.compile_key.?.len == 16);
         const same = for (release) |other| {

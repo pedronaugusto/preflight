@@ -448,7 +448,7 @@ named for arm64 alone is compiled as x86_64 too, with its target's own `args`. A
 `targets` names has to compile, or the lint fails; for another system, what does not compile is
 said, and its code goes without types. A package whose Windows build is MSVC's alone names
 `x86_64-windows-msvc` in `targets`, as the system by itself is GNU's. Each system costs a compile
-of the package's API and tests, which is why the everyday lint reads one, and their objects are in
+of the package's API and tests, which is why the everyday lint does not read every one, and their objects are in
 memory one system at a time.
 Some code no root compiles: what only another processor compiles (an arm64 branch), and a generic
 function nothing instantiates. A rule's sites there are counted as `not reached`, neither found nor passed, and a
@@ -1368,7 +1368,7 @@ preflight verifies; it neither versions, tags nor pushes. A package releases wit
 tags it only once every job of the release tier ran green on the head it is cut from (`ci/plan.json`
 names the tiers, their jobs and each run's proof). Before you ask for that run, run the package's
 tests and lint at its bar, `zig build ci -Dci-release` (`bay ci -Dci-release`): the everyday lint
-reads Linux's code alone, and what only another system's holds would fail the run first. That run is what
+leaves some systems' code, and what only theirs holds would fail the run first. That run is what
 holds a release to it; nothing at the desk does. The gate (`zig build gate`, `bay gate` under bay), a step `addCi` adds, checks
 in seconds what a release needs beside that run, each refusal naming its fix:
 

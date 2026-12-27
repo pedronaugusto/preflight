@@ -696,7 +696,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
 }
 
 /// What the lint takes types from, and the systems the package names whose code an everyday lint
-/// leaves to one at the release tier's bar (`everyday_systems`).
+/// leaves to one at the release tier's bar (`checks.glint.everyday_systems`).
 const Typed = struct { roots: []const checks.glint.Root, waiting: []const []const u8 = &.{} };
 
 /// The roots glint takes types from: those the package's build compiles below `scratch`, where one is
@@ -772,14 +772,7 @@ const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.C
 /// then compiles for.
 const RootsBuild = struct { system: std.Target.Os.Tag, options: []const []const u8, named: bool };
 
-/// The systems whose code an everyday lint takes types from, of those the package names: a landing's
-/// lint, and the desk's. Each costs a compile of the package's API and tests, cold and after a change,
-/// so the others' code is read at the release tier's bar (`-Dci-release`), at which the release and
-/// the nightly tiers run the lint. relic's four systems took 3.8 times the CPU time of Linux alone,
-/// whose 178 s in a cold ci job would so outgrow the job's ten minutes.
-const everyday_systems = [_]std.Target.Os.Tag{.linux};
-
-/// Which systems' code a lint takes types from: `everyday_systems`', or that of every one the
+/// Which systems' code a lint takes types from: `checks.glint.everyday_systems`', or that of every one the
 /// package builds for or runs on.
 const Reads = enum {
     everyday,
@@ -790,7 +783,7 @@ const Reads = enum {
     }
 
     fn system(reads: Reads, tag: std.Target.Os.Tag) bool {
-        return reads == .every or std.mem.findScalar(std.Target.Os.Tag, &everyday_systems, tag) != null;
+        return reads == .every or std.mem.findScalar(std.Target.Os.Tag, &checks.glint.everyday_systems, tag) != null;
     }
 };
 

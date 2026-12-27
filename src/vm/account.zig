@@ -3,8 +3,7 @@
 //! (each first process's `makeHome`) and the machine's shell, and a group for its gid. A
 //! system's own user has one: a program that looks itself up (ssh-keygen's signing reads
 //! the user's home and name from it, git's ident its name) finds it, as on the host. Without
-//! one, ssh-keygen on the riscv64 machine ended "No user exists for uid 1001" (relic's
-//! release run 47158037236).
+//! one, ssh-keygen on the riscv64 machine ended "No user exists for uid 1001".
 //!
 //! Both machines' first processes (vm/guest.zig, vm/freebsd/guest.zig) write it before the
 //! program starts, each in its system's format: Alpine's musl reads /etc/passwd and

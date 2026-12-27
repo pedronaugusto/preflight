@@ -172,7 +172,7 @@ test "a workflow YAML refuses, and a uses naming no string, are errors at their 
 
 test "a key given twice in one mapping refuses, as GitHub refuses the file, at the second one's line" {
     // preflight a6b784b's setup action gave `compiled-count` two `default:` lines; every job of
-    // its ci 50159536078 failed to load the action, and no local check read the file so.
+    // its ci failed to load the action, and no local check read the file so.
     const text = "inputs:\n  compiled-count:\n    description: The archives\n    default: ''\n    default: ''\n  replay:\n    default: ''\n";
     try expectUnreadable(text, "a key is given twice");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

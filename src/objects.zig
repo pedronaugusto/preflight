@@ -378,7 +378,7 @@ const Projection = struct {
         // keeps its first source as its own object's, which otherwise has nothing to compile
         // (a C library's: ztreesitter's grammars with a scanner).
         // Analyzed alone (`-fno-emit-bin`, the release tier's cross job) the compile still merges
-        // them, and fails so: relic's x86_64-windows-gnu check of cloak (run 47720115330).
+        // them, and fails so: relic's x86_64-windows-gnu check of cloak.
         const apart = coff(copy) and sourceCount(original) + @intFromBool(original.root_source_file != null) > 1;
         // Zig's analysis alone reads no C: a Zig module's sources compile once, apart from it. A
         // module with no target of its own takes its importer's, and keeps them.

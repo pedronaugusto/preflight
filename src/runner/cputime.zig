@@ -314,9 +314,9 @@ const Linux = struct {
     /// The `/proc/<pid>/stat` line of the process `name` names, or null for one that ended
     /// since the listing. A process ends between the listing and the read in more ways than one
     /// errno says: procfs answers the open with ENOENT (Zig's FileNotFound), or with ENOTDIR
-    /// once the entry being torn down is no directory (conduit's nightly run 46422883802 on the
-    /// riscv64 kernel), or, once the file is open, the read with ESRCH (bay's nightly run
-    /// 46188321682), which Zig's reader takes for an unexpected errno. So a failed open or read
+    /// once the entry being torn down is no directory (conduit's nightly run on the
+    /// riscv64 kernel), or, once the file is open, the read with ESRCH,
+    /// which Zig's reader takes for an unexpected errno. So a failed open or read
     /// is asked again of the listing: a process whose `/proc/<pid>` is gone, or no longer a
     /// directory, has ended, whatever the errno; one still there is a reading that failed. The
     /// read is the system's own here, its errno read. Only Linux has the `/proc` it is given, but

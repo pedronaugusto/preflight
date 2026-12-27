@@ -55,7 +55,7 @@ fn afterGate(a: std.mem.Allocator, dir: std.Io.Dir, lines: []const u8) !void {
 /// Links the fixture's `zig-pkg` to preflight's own. Zig copies every package a build uses into
 /// its package's `zig-pkg`, preflight's whole tree of them (1.1 GB) for each fixture, and builds
 /// each again from the copy: seven of a fixture's first build's seconds on a Mac at rest, in
-/// every test that builds one, which made the macOS suite's jobs overrun (nightly 46100567386).
+/// every test that builds one, which made the macOS suite's jobs overrun.
 /// Linked, a package is fetched once and compiled once: Zig writes each package under a name of
 /// its own and renames it to its hash, so builds fetching into the link at once do not race.
 /// The fixture's cleanup (`deleteTree`) removes the link and not what it names, which a test
@@ -1732,7 +1732,7 @@ test "the lint configures the nightly machines' jobs and asks for none of a mach
     // The fixture's packages are preflight's but the machines', and but the machines' host side's
     // codecs (warp, hold), which a configure on a host the toolchain carries no preflight-vm for
     // compiles: preflight's own packages hold them only once some build has unpacked them there,
-    // so the test passed or failed by which test ran first (Windows, nightly 50246776658).
+    // so the test passed or failed by which test ran first (Windows).
     try fixture(a, tmp.dir);
     try ownPackages(a, tmp.dir, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
     for (machines) |hash| try linked_cache.unlink(std.testing.io, tmp.dir, try std.Io.Dir.path.join(a, &.{ "zig-pkg", hash }));
@@ -2301,7 +2301,7 @@ test "the build of the lint's checks takes the preflight the lint's was given, a
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // `check-consumer` runs preflight's program (`fetch-consumer`), which a build not given one
-    // compiles: three minutes of every hosted source checks job (reactor's run 49590106607).
+    // compiles: three minutes of every hosted source checks job.
     // `holds-preflight` fails where this build would compile it, and compiles nothing itself.
     try edit(a, tmp.dir, "build.zig", "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n",
         \\    preflight.addConsumerCheck(b, b, .{ .package = "preflight_sample", .program = b.path("ci/consumer.zig") });
@@ -2499,8 +2499,8 @@ test "ci-check compiles the package, a program only a step of its own runs among
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // The sample has a `check` of its own, which preflight's compiles of the other targets and of
-    // the options' values join: each of warp's 19 cross builds compiled preflight so (nightly run
-    // 49711383016). `holds-program` fails by what `ci-check` depends on, and compiles none of it.
+    // the options' values join: each of warp's 19 cross builds compiled preflight so.
+    // `holds-program` fails by what `ci-check` depends on, and compiles none of it.
     // The tools, each on a step of its own, are more than the list of `ci-check`'s objects has
     // room for as it is walked: one object each, and none of an object.
     const consumer = "    preflight.addConsumerCheck(b, b, .{ .package = \"preflight_sample\", .program = b.path(\"ci/consumer.zig\") });\n";
@@ -2587,10 +2587,10 @@ test "a program for this machine that imports the package's modules is no part o
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // visor's shape, on its release run 51909153821: the consumer's program reaches a call into
+    // visor's shape, on its release run: the consumer's program reaches a call into
     // Windows' ntdll, which a root for another system cannot import. The call alone goes unnoticed
-    // where the machine's code is position independent, and another processor's shows in std alone
-    // (parley's run 51909564926), so each root compares its system and processor with its module's.
+    // where the machine's code is position independent, and another processor's shows in std alone,
+    // so each root compares its system and processor with its module's.
     const sample = try tmp.dir.readFileAlloc(io, "src/sample.zig", a, .limited(1 << 20));
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{
         sample,
@@ -2853,7 +2853,7 @@ test "hosted output appends to existing records" {
     _ = env.swapRemove("GITHUB_STEP_SUMMARY");
     // The held checks, as every fixture build takes them: the claim is the program's, and
     // preflight's root build compiled it from cold in the fixtures' cache for it, two minutes
-    // of a hosted shard (nightly 46124664981).
+    // of a hosted shard.
     const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"setup"}), .cwd = .{ .path = root }, .environ_map = &env });
     if (result.term != .exited or result.term.exited != 0) std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(result.term == .exited and result.term.exited == 0);
@@ -3358,7 +3358,7 @@ test "check analyzes the builds the hardened, fuzzing, ThreadSanitizer and cover
     if (!command.succeeded(plain)) std.debug.print("{s}\n", .{plain.stderr});
     try std.testing.expect(command.succeeded(plain));
     const result = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false" });
-    // Zig names the file with the host's separator (`src\shared.zig` on Windows, nightly 50294546865).
+    // Zig names the file with the host's separator (`src\shared.zig` on Windows).
     const named = std.mem.find(u8, result.stderr, "shared.zig:1:1: error: file exists in modules") != null and std.mem.find(u8, result.stderr, "preflight_quarantine") != null;
     if (command.succeeded(result) or !named) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
@@ -3960,7 +3960,7 @@ const replayed_build =
     \\    const optimize = b.standardOptimizeOption(.{});
     \\    const package = b.dependency("preflight_sample", .{ .target = target, .optimize = optimize });
     \\    const step = b.step("test", "Run the sample tests");
-    \\    // relic's helpers (ci 49490306037): its macOS shard 2/2 compiled the programs its run names
+    \\    // relic's helpers: its macOS shard 2/2 compiled the programs its run names
     \\    // for 3.5 minutes before its tests, as the compile carried none of them.
     \\    const helper = b.addExecutable(.{ .name = "sample-helper", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/helper.zig"), .target = target, .optimize = optimize }) });
     \\    const caller = b.addExecutable(.{ .name = "sample-caller", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/caller.zig"), .target = target, .optimize = optimize }) });
@@ -4073,7 +4073,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
     // Developed with bay, as every package of the family is: its development build has the
     // package as `../..` from its own directory, so each path in it goes through there and back
-    // (relic's ci 49775577887, which refused the first).
+    // (which refused the first).
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = replayed_build });
     const manifest = try seam.packageFile(io, tmp.dir, "build.zig.zon", a);
     const wired = try std.mem.replaceOwned(u8, a, manifest, ".dependencies = ", ".dependencies = .{}, .dev_dependencies = ");
@@ -4299,7 +4299,7 @@ test "the ThreadSanitizer job replays the runs its compile recorded, with no Zig
     // Where Zig ships ThreadSanitizer's runtime (`hardened.sanitized`).
     if ((builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) or (builtin.target.cpu.arch != .x86_64 and builtin.target.cpu.arch != .aarch64)) return error.SkipZigTest;
     // The package names a step of its own for ThreadSanitizer, holding a run of the tests, or
-    // not: parley's `unit` (nightly 50303159764) compiled apart recorded `ci-test`'s runs, which
+    // not: parley's `unit` compiled apart recorded `ci-test`'s runs, which
     // the ThreadSanitizer run's build never ran, and its job found none to replay.
     for ([_]bool{ false, true }) |own_step| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -4475,7 +4475,7 @@ fn recordedShare(a: std.mem.Allocator, dir: std.Io.Dir, part: ?[]const u8, helpe
         try names.append(a, try a.dupe(u8, entry.name));
         // The program is the run's first argument that names it, after the bound that wraps it,
         // by its name without the system's executable suffix: Windows names it helper-0.exe
-        // (preflight's nightly 50178829906 counted none there).
+        // (preflight's nightly counted none there).
         for (try recordedArgv(a, carried.dir, try std.Io.Dir.path.join(a, &.{ "preflight-runs/0/tests", entry.name }))) |arg| {
             const name = std.Io.Dir.path.basename(arg);
             if (std.mem.eql(u8, if (std.mem.endsWith(u8, name, builtin.target.exeFileExt())) name[0 .. name.len - builtin.target.exeFileExt().len] else name, helper)) {
@@ -4845,7 +4845,7 @@ test "a compile for a machine's target records its run through the runner's preb
     // A run as `vm.zig`'s Machine.wrap makes one with a prebuilt host side: its path first, as a
     // file the run reads, its command and the image a run of it makes, then the tests. The path
     // is escaped as a Zig string: Windows writes `D:\a\...`, no escape Zig has, and the build
-    // did not compile (preflight's nightly 50178829906).
+    // did not compile.
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n", try a.print(
         \\    const machine_tool = b.graph.cwdRelativePath("{f}");
         \\    const make_image = b.addSystemCommand(&.{{"{f}"}});
@@ -5152,7 +5152,7 @@ test "the fuzz job's sessions run on the store a compile apart carried, packed a
     try std.testing.expectEqual(made, try testBinaries(a, store, binary));
     // The job's sessions build there with other options than its compile, so Zig configures again
     // in a cache whose configure script it finds compiled: strand's failed there "configuration
-    // failed: FileNotFound" (nightly 50226820289). They find the input, and compile no test.
+    // failed: FileNotFound". They find the input, and compile no test.
     const job = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{"ci-fuzz"}), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (std.mem.find(u8, job.stderr, "ci-fuzz: 1 finding(s) in session 1; ") == null) std.debug.print("{s}\n", .{job.stderr});
     try std.testing.expect(std.mem.find(u8, job.stderr, "configuration failed") == null);
@@ -5202,7 +5202,7 @@ test "the hardened-fuzz compile job and its campaign's job, carried as a hosted 
     try env.put("ZIG_LOCAL_CACHE_DIR", local);
     // The compile job: the campaign's builds, plain and as Zig's --fuzz rebuilds them, compiled
     // and none of it run. It fuzzes nothing, so it leaves no report (`v`): an upload of one
-    // there found no files and failed relic's compile (nightly 50059428287).
+    // there found no files and failed relic's compile.
     var compile = try env.clone(a);
     try compile.put("BUILD_ARGS", "-Doptimize=safe -Dci-lint=false -Dci-compile-only=true");
     const compiled = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &compile });
@@ -5246,7 +5246,7 @@ test "the hardened campaign on the tests fuzzes the package's property tests alo
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // relic's (nightly 50201968210): its campaign on the tests ran its whole hardened suite
+    // relic's: its campaign on the tests ran its whole hardened suite
     // first, as Zig's --fuzz runs each test of each binary once before it fuzzes, from 136 s to
     // 816 s, and its deadline came before the first input; and relic's suite is one binary that
     // imports shakedown, its plain tests beside its properties. The hardened run runs the suite.
@@ -5631,7 +5631,7 @@ test "a test's environment holds none of preflight's controls, so a build it sta
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     try env.put("PREFLIGHT_SHARD", "1/1");
-    // Every control, not the shard alone: Windows' C runtime kept them all (nightly 49954073982).
+    // Every control, not the shard alone: Windows' C runtime kept them all.
     try env.put("PREFLIGHT_ANY_CONTROL", "1");
     const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result)) std.debug.print("{s}", .{result.stderr});
@@ -5743,7 +5743,7 @@ test "the watchdog names a stalled test that has put a file at its process's std
     // A test may hold descriptor 2 itself, as conduit's do to hand a child this process's own
     // descriptors crossed. The watchdog's line goes to the runner's own copy of stderr, taken
     // when it started: written to descriptor 2 it went into the test's file, and the run showed a
-    // bare exit 1 (conduit's fuzz job, run 46422883802). Windows lends no standard handle so.
+    // bare exit 1 (conduit's fuzz job). Windows lends no standard handle so.
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -5776,7 +5776,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // A test may count its process's descriptors to show it leaks none, as airlock's do. The
     // watchdog reads the tree's CPU time every eighth of the bound; on Linux that reading opens
     // /proc and each process's stat, and made in the tests' process it moved their count: airlock
-    // 0.8.0's release run, "expected 15, found 13" (run 46459979916). Windows has no descriptors
+    // 0.8.0's release run, "expected 15, found 13". Windows has no descriptors
     // to count so. What the runner holds of its supervisor is closed on exec: a child a test starts
     // holds none of it, as conduit's spawn tests and any test of a child's descriptors take it.
     // The bound is 1 s and the counting 5 s, so the watchdog reads forty times, every 125 ms: a
@@ -5786,7 +5786,7 @@ test "a test's process holds the same descriptors while the watchdog reads its t
     // half the time, 5 ms on and 5 ms asleep: about 2.5 s of CPU time, half the 5 s a test of a
     // 1 s bound may use before the watchdog ends it as spinning, and 500 ms in each second, five
     // times the floor. Counting the whole 5 s used all 5 s of it, and a musl Debug run whose
-    // reading came after that ended it so (nightly 50414008698, "used 5s of CPU time").
+    // reading came after that ended it so ("used 5s of CPU time").
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -5888,7 +5888,7 @@ test "a process a test leaves holding the tests' output is named at once, and a 
     });
     const left = try gate(a, tmp.dir, &.{});
     // What the runner listed, when it is not what is asked below (a hosted macOS run named no
-    // `sleep`, 43794141206).
+    // `sleep`).
     if (std.mem.find(u8, left.stderr, ": sleep 12") == null) std.debug.print("{s}", .{left.stderr});
     try std.testing.expect(!command.succeeded(left));
     try std.testing.expect(std.mem.find(u8, left.stderr, "a line on the test's stdout") != null);
@@ -6886,7 +6886,7 @@ test "a fuzz input's group tasks on std.testing.io are freed before its leaks ar
     try fixture(a, tmp.dir);
     // Each input awaits group tasks, as warp's parallel decoders do: a task wakes its
     // awaiter before it frees itself on its worker, so an input's leaks counted while
-    // the Io's threads live found tasks still held (warp's nightly 47483561216).
+    // the Io's threads live found tasks still held.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
         \\const std = @import("std");
         \\fn nothing() void {}
@@ -7083,8 +7083,8 @@ test "a coverage build compiles a branch where Zig evaluates at compile time by 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // shuttle's shapes (nightly 49518400517): an `if` as a local's type (src/Pool.zig:128) and in
-    // an assembly template (src/arch/aarch64.zig:94); reactor's (49536347696): as `@call`'s
+    // shuttle's shapes: an `if` as a local's type (src/Pool.zig:128) and in
+    // an assembly template (src/arch/aarch64.zig:94); reactor's: as `@call`'s
     // modifier, a local used only further along the call (src/runtime/slots.zig:188, 197). A
     // counter there was refused, "redundant '@inComptime' in comptime scope", and with it the
     // local as unused.
@@ -7154,7 +7154,7 @@ test "a coverage build compiles a loop that takes the whole default branch quota
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // aegis's shapes (nightly 49637906720): a function a test calls at compile time
+    // aegis's shapes: a function a test calls at compile time
     // (src/parts.zig:220) and an inline one that unrolls a loop (src/state/machine.zig:29). 999
     // times round is the most the default 1000 branches take in either, called by a function that
     // does no more, so one more anywhere in a loop is refused: "evaluation exceeded 1000 backwards branches".
@@ -7845,7 +7845,7 @@ test "owner cross objects retain SDK declarations and validate every artifact" {
     }
     // The cross compiles, which compile the same from any host, and the macOS benchmark's
     // ReleaseFast build run on one host, the Mac; the other hosts keep the native legs. On
-    // Windows they were most of this test's 149 s (nightly run 46212325903), proving nothing
+    // Windows they were most of this test's 149 s, proving nothing
     // of Windows.
     if (builtin.target.os.tag == .macos) {
         // One macOS target holds the SDK's declarations as another does: aarch64-macos proved
@@ -8984,7 +8984,7 @@ test "a module the package exports that is another package's is named and left o
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    // visor's shape: it hands its users morse's own module (release run 51909153821). Here the
+    // visor's shape: it hands its users morse's own module. Here the
     // package is one beside the fixture, whose module's root is a file and whose build makes another's.
     try tmp.dir.createDirPath(io, "handed/src");
     try tmp.dir.writeFile(io, .{ .sub_path = "handed/build.zig.zon", .data = ".{ .name = .handed, .version = \"0.1.0\", .fingerprint = 0x3745ab065d2c3b4a, .minimum_zig_version = \"0.17.0\", .paths = .{\"\"} }\n" });
@@ -9048,7 +9048,7 @@ test "a program's package, which exports no module, passes the release tier's AP
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // retrofit 0.1.0's shape: a program, and no module (b.addModule) of its own to export. Its
-    // release run 50476958558 failed at this step.
+    // release run failed at this step.
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data =
         \\const std = @import("std");
         \\const preflight = @import("preflight");

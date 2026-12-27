@@ -69,7 +69,7 @@ runs:
       run: zig run .preflight/src/published_fetch.zig -- "$NAME" "$COMMIT" .preflight-bin
     # The packages that build asks for, fetched first with each try bounded and a failed one made
     # again, so the build never goes to the network: one DNS miss in Zig's own fetch ended
-    # shuttle's nightly 49518400517, its four other toolchains cancelled with it.
+    # shuttle's nightly, its four other toolchains cancelled with it.
     - name: Fetch what the toolchain's build asks for
       if: inputs.held == '' && steps.cache-maker.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
       shell: bash
@@ -127,8 +127,8 @@ runs:
     # each, its own toolchain's among them, under the key the maker action restores for that
     # machine: a job takes the one compiled on its machine from the cache, about 74% of them by
     # those runs' mix of machines, and nothing grows the toolchain every job restores. The x64
-    # Windows runners alike: 31 jobs of 12-18 (25 in nine member runs, 6 in preflight's nightly
-    # 50305039379) on five models, znver4 9, znver5 7, znver3 7, emeraldrapids 7, icelake_server
+    # Windows runners alike: 31 jobs of 12-18 (25 in nine member runs, 6 in preflight's nightly)
+    # on five models, znver4 9, znver5 7, znver3 7, emeraldrapids 7, icelake_server
     # 1; the toolchain's Maker served 3 and a Windows job compiles its own in 99-122 s. Six serve
     # about 79% by that mix. Kept from this Linux job under the path the maker action names for a
     # Windows job, written alike on both (keep-maker).

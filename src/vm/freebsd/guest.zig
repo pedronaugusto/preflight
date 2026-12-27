@@ -339,7 +339,7 @@ const Splits = std.array_hash_map.String(Split);
 /// makes or removes an entry in `.zig-cache/tmp`, which its build does throughout, the
 /// machine's next lookup of it is a new vnode, and nullfs's above it is new too: a tmpfs
 /// mounted on the old one is no longer crossed, and the program's writes reached 9p
-/// (reactor's FIFO and shakedown's shared mapping, run 43867718536). What the program makes
+/// (reactor's FIFO and shakedown's shared mapping). What the program makes
 /// in a split directory is carried to the host when it ends (`copyBack`).
 fn bindAround(io: Io, gpa: std.mem.Allocator, place: Place, scratch: []const [:0]const u8, owner: User, split: *Splits) !void {
     if (!holdsScratch(place.path, scratch)) return bind(io, gpa, place.path, place.resolved);

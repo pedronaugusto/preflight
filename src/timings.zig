@@ -156,7 +156,7 @@ pub const Timed = struct {
 /// One process's file of test times, in the directory `tests_variable` names, or none outside
 /// a hosted job: the directory read at the process's start (`read`), before the runner takes
 /// preflight's controls out of the tests' environment, which on Windows is the process's own
-/// (nightly 50679133023: every Windows runner wrote no time); the file opened at its first
+/// (every Windows runner wrote no time); the file opened at its first
 /// test, so a process that runs none (a dispatcher) leaves no file. A line lost is evidence lost and no test's failure, so a write that fails ends the
 /// file and nothing else. Each line is written as its test ends: a job its deadline ends keeps
 /// the times of what ran.

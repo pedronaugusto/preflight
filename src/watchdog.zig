@@ -234,9 +234,9 @@ pub const after_tests_s = 180;
 /// What a job that saves nothing after its tests does then, before the host's
 /// limit (`PREFLIGHT_SAVES=false`, zig.yml's ci jobs off the default branch:
 /// a landing's and a pull request's, which save no cache): its steps' ends and
-/// the runner's cleanup, 4 s in hull's ci job (49885131233), where a main
+/// the runner's cleanup, 4 s in hull's ci job, where a main
 /// job's steps after its save took 15 s at the 99th of 575 and 63 s at most.
-/// The 180 s a save needs cost hull's cold Linux job its tests (ci 49973723720).
+/// The 180 s a save needs cost hull's cold Linux job its tests.
 pub const after_tests_unsaved_s = 60;
 
 /// What `jobDeadline` fails with: a job that sets one of its start and limit

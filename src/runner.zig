@@ -112,7 +112,7 @@ pub fn fuzz(
 /// but keeps the test's Io, whose threads outlive the input: a task of an `Io.Group`
 /// wakes its awaiter and only then frees itself on its worker, so a group the input
 /// awaited could still hold its task when the input's leaks were counted, and that
-/// free then went to the next input's allocator (warp's nightly 47483561216, bzip2's
+/// free then went to the next input's allocator (bzip2's
 /// and snappy's parallel decoders). Ending the Io joins its threads first.
 fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.testing.Smith) anyerror!void) type {
     return struct {
@@ -364,7 +364,7 @@ const Fuzzing = if (builtin.fuzz) struct {
 /// 2, closed on exec), not descriptor 2 itself, which a test may hold for the length of a test.
 /// conduit's tests that hand a child this process's own descriptors put files at 1 and 2, and a
 /// watchdog's line written to 2 then went into the test's file: its end showed as a bare exit 1
-/// (conduit's fuzz job, run 46422883802). Null before `main` takes it, and in a fuzzing build.
+/// (conduit's fuzz job). Null before `main` takes it, and in a fuzzing build.
 var diagnostics: ?std.Io.File = null;
 
 fn diagnosticsFile() std.Io.File {
@@ -661,8 +661,8 @@ const FuzzNames = struct {
 /// build a test starts is a run of its own. One that inherited the shard ran its share of its
 /// tests alone and passed with the rest unrun. The process's own environment is the same one:
 /// what starts a child with no map of its own hands it that, as conduit does, and libc's
-/// `getenv` reads it (a test's `check` skipped the targets its hosted job leaves to others,
-/// nightly 49769378016). On Windows there is no other.
+/// `getenv` reads it (a test's `check` skipped the targets its hosted job leaves to others).
+/// On Windows there is no other.
 ///
 /// The run's paths (`--preflight-env=NAME=PATH`, `given_flag`) join it, each as NAME.
 fn testsEnviron(environ: std.process.Environ) std.process.Environ {
@@ -709,7 +709,7 @@ fn processVariables(gpa: std.mem.Allocator, env: *const std.process.Environ.Map)
 /// which the tests' environment is there. Where the tests link libc, its runtime keeps a copy of
 /// that environment, made as the process started, which its `getenv` reads: the copy is changed
 /// too (`_wputenv_s`, an empty value taking a name out), as Windows' own block alone left every
-/// control in it (a test's build ran its shard's share, nightly 49954073982).
+/// control in it (a test's build ran its shard's share).
 fn setProcessVariable(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
     const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err });
     const wide_value: ?[*:0]const u16 = if (value) |text| (std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ name, err })).ptr else null;
@@ -1035,7 +1035,7 @@ const Supervisor = struct {
     /// supervisor, outside the tree. Taken in the tests' process, Linux's
     /// reading opened /proc and each process's stat there, and a test that
     /// counted its process's descriptors saw them move under it (airlock
-    /// 0.8.0's leak tests, run 46459979916: "expected 15, found 13"). The
+    /// 0.8.0's leak tests: "expected 15, found 13"). The
     /// tests' process asks with a byte; the answer is the tree's CPU time and
     /// its time waiting for a processor, in nanoseconds, eight bytes
     /// little-endian each, the first `unread` for a reading that failed, which the supervisor says on its stderr.
@@ -1201,8 +1201,7 @@ const Supervisor = struct {
     /// must have before the result of the failed test that wrote it. The build takes results and
     /// output from two pipes, and gives a result what it has read of the output by then; the
     /// output comes through the supervisor, so the result was there first: a failure was reported
-    /// with none of its words or half of them, and the rest stood under the next failed test
-    /// (nightly 49769378016).
+    /// with none of its words or half of them, and the rest stood under the next failed test.
     fn awaitRead() !void {
         const end = heard orelse return;
         {
@@ -1655,7 +1654,7 @@ var first_not_run: []const u8 = "";
 /// Whether the time a job has for its tests is over. The build starts a process again for each
 /// test after one that ended its own, so a test the watchdog then ended for having no time to
 /// start cost a process each, 8 s on a virtual machine, and read as a failure of its own: relic's
-/// FreeBSD job was at its 24th when the host cancelled it (158838148490).
+/// FreeBSD job was at its 24th when the host cancelled it.
 fn timeOver() bool {
     const left = bound.bound(io, null, job_deadline).job orelse return false;
     return left.nanoseconds == 0;

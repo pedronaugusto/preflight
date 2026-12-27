@@ -157,7 +157,7 @@ fn importsShakedown(b: *std.Build, root: *std.Build.Module) bool {
 /// `std.testing.fuzz` or shakedown's `check`, read from the files' syntax as the build
 /// configures (`fuzz_calls.tests`). Zig's `--fuzz` runs every test of each binary once before it
 /// fuzzes, to find the fuzz tests: relic's whole ReleaseSafe suite (136 s to 816 s) ran first and
-/// left the campaign's deadline no time for an input (nightly 50201968210). The runner reports
+/// left the campaign's deadline no time for an input. The runner reports
 /// the rest skipped (`runner.zig`); a call the scan cannot see, in a helper, the lint refuses
 /// (`checks/fuzz.zig`). Every file and directory read is declared to the configuration cache.
 pub fn scanned(b: *std.Build, package: *std.Build) []const []const u8 {

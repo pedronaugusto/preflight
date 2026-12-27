@@ -21,8 +21,8 @@ const Half = @import("cli.zig").Half;
 const lint_alone = @import("preflight_program_options").lint_alone;
 
 /// A system call's error no std mapping names is printed with its number and where it came
-/// from, as a Debug build prints it; its error alone is `Unexpected` (warp's release run
-/// 47731935188, `api-docs` on Linux).
+/// from, as a Debug build prints it; its error alone is `Unexpected`
+/// (`api-docs` on Linux).
 pub const std_options: std.Options = .{ .unexpected_error_tracing = true };
 
 pub fn main(init: std.process.Init) !void {
@@ -600,7 +600,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     if (try checks.caller.plansHere(c)) if (try checks.matrix.unlistedOptions(a, try declaredOptionValues(c.*, snapshot, workflow.config), workflow.lock)) |problem| c.fail("ci/preflight.lock.json: {s}; run `{s}`, which lists them", .{ problem, c.stepCommand("generate") });
     if (args.half != .types) {
         // A configure for each set of options the hosted jobs pass: relic's cold source checks
-        // spent 81 s here unnamed (run 49436967923).
+        // spent 81 s here unnamed.
         timer = .begin(c.*, "the hosted jobs' configured builds");
         try hostedRefusals(c, snapshot, args.build_option, workflow);
         timer.end(c.*, log);
@@ -2145,7 +2145,7 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     const built = try namedTargets(c, targets, env.get("PREFLIGHT_BUILT") orelse "");
     var kinds: std.ArrayList(struct { target: NamedTarget, kind: CrossBuild }) = .empty;
     // The builds to objects first, each about four checks' time (`matrix.cross_object_weight`):
-    // started last, one ran alone past the job's minutes after the checks (warp 47731935188).
+    // started last, one ran alone past the job's minutes after the checks.
     for (built) |target| try kinds.append(c.a, .{ .target = target, .kind = cross_object });
     for (checked) |target| for (cross_checks) |kind| try kinds.append(c.a, .{ .target = target, .kind = kind });
     // Memory unread runs as many at once as the cores; a build the system kills runs again alone.

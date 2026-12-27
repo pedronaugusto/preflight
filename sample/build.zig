@@ -57,7 +57,7 @@ const Handshake = struct {
     /// `change` starts once everything the tests' run needs is built: the tests, and the
     /// machine's image and runner, which `addCi` puts in front of the run (-Dci-vm). Its
     /// bound then counts the machine's boot and the tests alone: started with the build, a
-    /// cold one used it up (preflight's run 44308680866: 741 s to build, the bound 600).
+    /// cold one used it up (741 s to build, the bound 600).
     fn afterMachine(sides: Handshake) void {
         for (sides.run_tests.step.dependencies.items) |needed| {
             for (sides.change.step.dependencies.items) |had| {
@@ -75,7 +75,7 @@ const Handshake = struct {
 /// One run holds the tests and their host's side, which answer each other through the channel:
 /// the tests are `unsharded`, run whole on shard 1/n, and the host's side acts there alone
 /// (ci/machine.zig). Split, a shard without the tests left `change` waiting on a test that never
-/// ran and `check` reading what none made (nightly run 46034286893).
+/// ran and `check` reading what none made.
 fn machineSide(b: *std.Build, step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?Handshake {
     const tests = b.addTest(.{ .name = "machine-tests", .root_module = b.createModule(.{
         .root_source_file = b.path("src/testing/machine.zig"),

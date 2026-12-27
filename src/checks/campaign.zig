@@ -16,7 +16,7 @@ const fuzzed = @import("fuzzed.zig");
 /// (the integration test's campaign exited in the second its own deadline came). The gate's bound ends
 /// the job's build at the deadline itself, a hard stop for a hang: a campaign that ran to it
 /// was killed there with the build and failed as a job out of time, as warp's hardened fuzz
-/// campaign was on its nightly (46968648297), where it is meant to pass on what it fuzzed.
+/// campaign was on its nightly, where it is meant to pass on what it fuzzed.
 pub const ending_margin: budget.Span = .literal("30s");
 
 /// Runs `argv`, a build of a step with `--fuzz=<limit>`, in `cwd` on the local
@@ -46,7 +46,7 @@ pub fn run(c: *src.Context, cache_path: []const u8, cwd: []const u8, step: []con
     // `--fuzz` counts runs, never time: a hosted job's campaign ends `ending_margin` before the
     // job's deadline (`PREFLIGHT_DEADLINE`, the job's limit less its report), whatever its runs
     // cost, and is judged on what the fuzzer ran by then (warp's, chronicle's and strand's
-    // campaigns were cancelled at their 20 minutes, 43783174223, 43783866546).
+    // campaigns were cancelled at their 20 minutes).
     const given = env.get("PREFLIGHT_DEADLINE");
     const job = deadline.left(c.io, given) catch |err| switch (err) {
         error.InvalidDeadline => {

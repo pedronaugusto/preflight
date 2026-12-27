@@ -218,8 +218,8 @@ fn capture(c: src.Context, argv: []const []const u8) !Snapshot {
         try protocol.writer.writeAll(body);
         if (header.tag == .bsp_configuration_failed) {
             // build.zig's own compile errors are this message's body, not the build's stderr,
-            // which under `--listen` says only "TODO stay running…" (preflight's nightly
-            // 50178829906: a fixture's build.zig that did not compile on Windows, named nowhere).
+            // which under `--listen` says only "TODO stay running…"
+            // (a fixture's build.zig that did not compile on Windows, named nowhere).
             // Read before the stderr below, whose reads may move this body's buffer.
             const compiled = try configureErrors(c.a, body);
             // What the build wrote to stderr says the rest; it ends after saying so.
@@ -854,8 +854,7 @@ test "a build.zig that does not compile is named by its errors, which a build un
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     // A path written into a string literal as Windows writes it, as a fixture's once was: `\a`
-    // is no escape Zig has. Its stderr said only "TODO stay running…" (preflight's nightly
-    // 50178829906).
+    // is no escape Zig has. Its stderr said only "TODO stay running…".
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {\n    _ = \"D:\\a\\_temp\";\n}\n" });
     var held: Io.Writer.Allocating = .init(a);
     const c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir), .held = &held };

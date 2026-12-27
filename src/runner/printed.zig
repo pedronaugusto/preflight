@@ -1,7 +1,7 @@
 //! What a test printed, on its way to the build: text as it comes, and a count in place of bytes
 //! that are no text. A failed comparison prints what it compared, and one of a slice into freed
-//! memory printed 80 MB of it into a hosted job's log, whose failure no one could then find
-//! (nightly 49719822960). Std alone, as the runner.
+//! memory printed 80 MB of it into a hosted job's log, whose failure no one could then find.
+//! Std alone, as the runner.
 const std = @import("std");
 
 pub const Printed = struct {

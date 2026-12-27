@@ -195,8 +195,8 @@ test "Zig's Maker is compiled before the tries and outside their limit: a cold f
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     // A zig whose first build compiles its Maker, longer than a try may take, and keeps it only
-    // once that build ends, as Zig does; a build that finds it made answers at once (warp's ci
-    // 50080053531: a Windows toolchain job's tries each ran out compiling it, and kept nothing).
+    // once that build ends, as Zig does; a build that finds it made answers at once
+    // (a Windows toolchain job's tries each ran out compiling it, and kept nothing).
     const made = try std.Io.Dir.path.join(a, &.{ root, "maker-made" });
     try tmp.dir.writeFile(io, .{ .sub_path = "cold", .data = try a.print("#!/bin/sh\nif [ ! -f '{s}' ]; then sleep 4; touch '{s}'; fi\nexit 0\n", .{ made, made }), .flags = .{ .permissions = .fromMode(0o755) } });
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "cold" }), "--limit", "2", "--within", "20", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
@@ -218,7 +218,7 @@ test "the tries' budget starts once Zig's Maker is compiled: a slow compile leav
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    // preflight's ci 50426510644: a macOS toolchain job's Maker compile took 94 s of its 150, its
+    // preflight's ci: a macOS toolchain job's Maker compile took 94 s of its 150, its
     // first try no answer in the 56 s left, and no second try was made. Here the Maker takes 3 s
     // of a 4 s budget; the first try gets no answer, the second fetches at once.
     const asked = try std.Io.Dir.path.join(a, &.{ root, "asked" });

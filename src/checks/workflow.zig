@@ -147,7 +147,7 @@ pub fn pinned(c: src.Context, manifest_path: []const u8) !Pin {
 
 /// Whether the manifest at `manifest_path` pins preflight at `ref`, the commit whose preflight
 /// the caller's run builds and runs. A re-pin whose caller was not made again runs an older
-/// preflight than the package's build calls (shakedown's run 43546396875: `lint --skip-glint`
+/// preflight than the package's build calls (`lint --skip-glint`
 /// unknown to the caller's 132fb179, the build pinning c2f1d775), so a run refuses it by name
 /// before anything is built. A manifest naming preflight by path (preflight's own sample) runs
 /// the preflight it sits in, and is not compared. The toolchain the lock beside the

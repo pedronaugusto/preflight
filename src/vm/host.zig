@@ -375,7 +375,7 @@ fn runUser() described.User {
 /// Ends a run whose machine reported the program's ending: one that passed leaves nothing; one
 /// that did not is named, with its run directory kept, the machine's console among it, as the
 /// job keeps it for the hosted run's artifacts. A test run on FreeBSD failed with nothing
-/// else said (release run 45273561514): its build's summary never printed, and its directory,
+/// else said: its build's summary never printed, and its directory,
 /// gone, held the only account of it.
 fn endRun(io: Io, gpa: std.mem.Allocator, run_path: []const u8, ending: Ending) !void {
     if (std.meta.eql(ending, Ending{ .exited = 0 })) return removeRun(io, gpa, run_path);
@@ -398,7 +398,7 @@ test "a path a run's arguments name that the host has no entry at yet is made in
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // A replay's caches, as cloak nightly 49950597936's: the tests' cache inside them, and
+    // A replay's caches, as one nightly's: the tests' cache inside them, and
     // the run's records beside it, which the run makes.
     try tmp.dir.createDirPath(io, "caches/local");
     try tmp.dir.createDirPath(io, "package/zig-out/bin");
@@ -734,7 +734,7 @@ const Mounted = struct { path: []const u8, memory: bool };
 /// host has is bound, and the program makes it there as it would on the host. Left unbound,
 /// the machine had no such directory: the run's records under a replay's caches
 /// (`--preflight-records`) were made in a directory the machine itself made, as root, for a
-/// bind beneath it, and the tests' process ended on AccessDenied (cloak nightly 49950597936).
+/// bind beneath it, and the tests' process ended on AccessDenied.
 ///
 /// What the build made in a scratch directory for this run is the host's, over the machine's
 /// memory there: a temporary input, a directory it takes the program's output from, or the one

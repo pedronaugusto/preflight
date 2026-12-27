@@ -152,7 +152,7 @@ fn dealsLinks(plans: []const Plan) bool {
 
 /// Whether `setup_seconds` sizes `job`: one that holds Linux legs or option values. A job of
 /// another kind or host says nothing of it: a Windows job's setup took 163 s where the Linux
-/// legs' took 32 (nightly 50870121013).
+/// legs' took 32.
 fn sizedBySetup(job: matrix.Job) bool {
     return job.leg != null or std.mem.eql(u8, job.step, "ci-options");
 }
@@ -209,7 +209,7 @@ fn passedSeconds(steps: []const times.Ran, first: usize, end: usize) f64 {
 /// Raises `entries`, the sizes measured cold, to what a run took at the `least`: a leg or value
 /// measured cold holds that too, and one that was not is written only where the least is past its
 /// committed size, in `section` of the lock. A restored compile cache makes a step
-/// shorter, so what it took lowers nothing (cloak's nightly 50981713921: ReleaseFast took 437 s
+/// shorter, so what it took lowers nothing (ReleaseFast took 437 s
 /// of a restored cache, 298 committed, and its job was cut). One with no committed size is
 /// `unmeasured`: left so, or written at its least.
 fn raise(a: std.mem.Allocator, entries: *std.ArrayList(Entry), least: []const Entry, section: src.Value, unmeasured: enum { left, written }, left: *std.ArrayList([]const u8)) !void {

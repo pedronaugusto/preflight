@@ -397,7 +397,7 @@ pub const git_config =
 /// git's CFLAGS: optimized without debug information, as its libraries are, with its own
 /// assert()s kept, as distributions and Homebrew build it. zig cc defines NDEBUG at -O2,
 /// which compiled git's asserts out, and relic's merge-ort tests pin where git's assert
-/// stops a merge (relic's run 44118395187, ubuntu Debug 1/2): `-UNDEBUG`. The libraries
+/// stops a merge: `-UNDEBUG`. The libraries
 /// (`environment`) keep theirs.
 pub fn gitCflags(a: std.mem.Allocator, p: Platform, in: Inputs, prefix: []const u8) ![]const u8 {
     const sdk = if (p.kind == .macos) try a.print(" -idirafter {s}/usr/include -F{s}/System/Library/Frameworks", .{ in.sdk.?, in.sdk.? }) else "";
@@ -577,7 +577,7 @@ pub fn build(c: *src.Context, environ: *const std.process.Environ.Map, held: Hel
         // One time for every file: a package's files carry the time they were unpacked, in no
         // order, so make took a release's generated Makefile.in and configure for older than
         // what they are generated from and ran automake and autoconf, which a runner has not
-        // (LibreSSL's make, exit 127, on every Linux and macOS job of run 43773076157).
+        // (LibreSSL's make, exit 127, on every Linux and macOS job).
         try run(c, environ, work, &.{ "find", to, "-exec", "touch", "-h", "-t", "200001010000", "{}", "+" });
     }
     const prefix = try std.Io.Dir.path.join(c.a, &.{ work, "prefix" });
@@ -687,7 +687,7 @@ fn run(c: *src.Context, environ: *const std.process.Environ.Map, cwd: []const u8
 /// platform's base alone, each library once.
 /// Fails unless the curl the build made speaks HTTP/2, as its `curl-config --features` says:
 /// curl configured without nghttp2 builds and links all the same, and git's
-/// `http.version=HTTP/2` then falls back to HTTP/1.1 (relic's HTTP/2 fetch, run 43807094616).
+/// `http.version=HTTP/2` then falls back to HTTP/1.1 (relic's HTTP/2 fetch).
 fn speaksHttp2(c: *src.Context, prefix: []const u8) !void {
     const config = try std.Io.Dir.path.join(c.a, &.{ prefix, "bin", "curl-config" });
     const said = try seam.run(c.a, c.io, .{ .argv = &.{ "sh", config, "--features" } }, .line);
@@ -734,8 +734,8 @@ fn check(c: *src.Context, held: Held, p: Platform, out: []const u8) !void {
 /// there) from its portable build checked against the configuration's hash and kept beside it,
 /// and returns that directory, whose `cmd\git.exe` runs it. No installer runs: an installer
 /// refuses to put an older release beside the runner's newer Git ("InitializeSetup returned
-/// False", every Windows job of run 43794141206), and one over it cannot replace the programs
-/// of the bash running the job's steps (run 43773076157). One the store kept is used as it is.
+/// False", every Windows job of a run), and one over it cannot replace the programs
+/// of the bash running the job's steps. One the store kept is used as it is.
 /// It is unpacked under a name of its own and moved into place once its git answers, so the
 /// store holds it whole or not at all.
 pub fn installWindows(c: *src.Context, environ: *const std.process.Environ.Map, held: Held, arch: std.Target.Cpu.Arch, store: []const u8) ![]const u8 {
@@ -1060,7 +1060,7 @@ test "git is made with zig cc for the platform, the host asked nothing, and the 
     // Neither curl nor iconv is left out: HTTP and HTTPS, and every encoding the platform has.
     for (git) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "NO_CURL") and !std.mem.startsWith(u8, arg, "NO_ICONV") and !std.mem.startsWith(u8, arg, "NO_OPENSSL"));
     for (made) |step| try std.testing.expect(std.mem.startsWith(u8, step.cwd, "/w" ++ std.Io.Dir.path.sep_str));
-    // nghttp2's library, then curl over it: git speaks HTTP/2 (relic's HTTP/2 fetch, run 43807094616).
+    // nghttp2's library, then curl over it: git speaks HTTP/2 (relic's HTTP/2 fetch).
     const nghttp2 = made[5];
     try std.testing.expectEqualStrings(try work(a, "nghttp2"), nghttp2.cwd);
     try std.testing.expect(isOneOf("--host=riscv64-linux-musl", nghttp2.argv) and isOneOf("--enable-lib-only", nghttp2.argv) and isOneOf("--disable-shared", nghttp2.argv));

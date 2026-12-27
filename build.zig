@@ -62,7 +62,7 @@ pub fn build(b: *std.Build) void {
 /// with the project developed with bay after it; Linux in four jobs (`1-2/7` in hardened-tsan,
 /// `3/7` in hardened-fuzz, `4-5/7` in the release legs' job, `6-7/7` in the musl Debug suite).
 ///
-/// Dealt by each test's time on Windows in nightly 51940020055, brought to the slowest runner the
+/// Dealt by each test's time on Windows in one nightly, brought to the slowest runner the
 /// jobs met there, a znver3. The runners' processors take the same tests in different times
 /// (Windows, about 600 tests in four nightlies): znver5 1.00, graniterapids 1.12, znver4 1.20,
 /// emeraldrapids 1.23, znver3 1.41, icelake_server 1.45.
@@ -72,7 +72,7 @@ pub fn build(b: *std.Build) void {
 /// binary's tests are over 7.5 minutes. Each has a cache of its own for its fixtures' builds
 /// (`beside_cache`). Each job's build runs with `-j64` (`ci/workflow.json`): with the default three
 /// slots of a runner, the thread that ran the first binary could be the one to start the second's
-/// warm run, which then waited for the first's end (nightly 51946480336, hardened-tsan).
+/// warm run, which then waited for the first's end (hardened-tsan).
 ///
 /// A test added to integration.zig joins a part here, which a test in checks.zig holds every one of
 /// them to. A warm run that serves one test runs only in the part that holds it.
@@ -323,7 +323,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The integration tests build fixture packages, a heavy leg the nightly tier runs, as it
     // runs riscv64 and FreeBSD: a run without them (the release tier's, the ci tier's smoke)
     // leaves out their tests and the warm runs below, which took most of a ci run's ten minutes
-    // before any test ran (push run 46035883604).
+    // before any test ran.
     const fixtures = b.option(bool, "fixtures", "Run the integration tests, which build fixture packages, and warm their fixtures first; false leaves both out (the release tier's run)") orelse true;
     // One fixed part of them (`suite_parts`), as a nightly job runs it: the suite compiled with
     // that part's names, and the units in a binary of their own beside the first part.
@@ -408,7 +408,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // The fixtures' builds share one cache (integration.zig's fixtureCache), and the first lint
     // in it compiles preflight's checks, runner and tools from cold: here, before any test's
     // watchdog, by the sample's own lint, where it was the cost of whichever test met it first
-    // (preflight's own suite on Windows, release run 44384954419, past its 300 s).
+    // (preflight's own suite on Windows, past its 300 s).
     // Named for its bound (`run_bounds` below): Zig names a command's run by its path.
     const warm = warmLint(b, package, package_root, fixtures_cache, "warm the fixtures' cache", held_checks);
     // A run that holds the program builds none: the tests that build the package take it.
@@ -457,7 +457,7 @@ pub fn dev(b: *std.Build, _: type) void {
     if (fixtures) if (with_developed) |held| held.run.step.dependOn(&warm_developed.step);
     // And ThreadSanitizer's runtime, which a TSan test compiles from cold (C++ the size of a
     // package: 17 s of the consumer test's 33 s on a Mac at rest, most of its 149 s on a hosted
-    // macOS runner, nightly run 46172530602), by the sample's own hardened ThreadSanitizer run:
+    // macOS runner), by the sample's own hardened ThreadSanitizer run:
     // here, beside the compile of the suite, where it was the test's own time. On the hosts
     // whose TSan the test runs.
     const host = b.graph.host.result;
@@ -537,7 +537,7 @@ pub fn dev(b: *std.Build, _: type) void {
     // Each of the suite's binaries runs in one process in a hosted job, never on the job's workers
     // (`parts.zig`): a binary's tests share one fixtures' cache, and in one cache four at once took
     // 16 to 22 times each one's time alone (Windows' "lint takes a test root kept beside the
-    // package" 24 s alone, 549 s among four, nightly runs 49762848675 and 49798527437; Linux's 7 s
+    // package" 24 s alone, 549 s among four, in two nightly runs; Linux's 7 s
     // and 117 s): `beside_cache` says why. The units of a part's job, a binary of their own, still
     // take the workers.
     const unsharded: []const *std.Build.Step.Compile = if (beside) |compiled| b.allocator.dupe(*std.Build.Step.Compile, &.{ tests, compiled }) catch @panic("OOM") else &.{tests};

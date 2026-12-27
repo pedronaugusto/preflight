@@ -183,7 +183,7 @@ runs every source check but glint's, the configures of the hosted jobs' builds a
 `lint-types` compiles the roots glint takes its types from and runs glint's lint over them.
 `lint` runs both; the hosted plan runs the source half in the source checks and the types half
 after the documented snippets, in their job (both in the nightly's source checks), as a cold
-compile of the roots and the configures together outran one job (relic's, run 49436967923).
+compile of the roots and the configures together outran one job of relic's.
 Compiled caches never skip test execution: each gate runs the test binaries even
 when their build products are already available.
 
@@ -916,7 +916,7 @@ the coverage leg reports from the counters its replayed runs dump. A leg that fa
 by name once the others ran. The ThreadSanitizer job (`hardened-tsan`) replays its compile's runs
 as a suite job does. A leg built again compiled each binary that reaches C or assembly
 sources again, as Zig keys those by the files' identity on disk, never the same in two jobs
-(parley's nightly 50224599832, 9 of its 20 minutes). A package with a `before_tests_step` builds
+(9 of its 20 minutes). A package with a `before_tests_step` builds
 the same step with the same arguments instead, and finds the compiles of its Zig sources there.
 Zig's cache digest takes each input's path as
 its system writes it, so Linux and Windows compile on their own runners, and macOS on Linux for
@@ -1004,7 +1004,7 @@ machine, `riscv64` or `freebsd` (relic's `{"linux": {"ReleaseFast": 2}, "riscv64
 Each suite job compiled apart takes its own compiles and no other's: its matrix entry holds how
 many (`compiles`), and its unpack refuses fewer, naming the compile that made none. A compile
 that fails fails its own suites, and the run's other suites take theirs and run; the run's proof
-still needs every compile. Every suite job of relic's nightly 50059428287 was skipped for one
+still needs every compile. Every suite job of relic's nightly was skipped for one
 compile's red, as each waited on every compile.
 
 A compile job holds a runner as every other; a package without

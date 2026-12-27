@@ -243,8 +243,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
         if (!program.import_table.contains(name)) program.addImport(name, module);
     };
     // Built for the target its modules are: one object holds a single system's code, and a root for
-    // this machine over modules for Windows met their imports as this machine's (visor's release run
-    // 51909153821). The lint configures the build for x86_64 Linux, so glint reads its types on every host.
+    // this machine over modules for Windows met their imports as this machine's.
+    // The lint configures the build for x86_64 Linux, so glint reads its types on every host.
     program.resolved_target = for (compiled.reachedBy(b, program)) |module| {
         if (module.resolved_target) |target| break target;
     } else compiled.toolTarget(b);

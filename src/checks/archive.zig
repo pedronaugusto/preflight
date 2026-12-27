@@ -1,7 +1,7 @@
 //! A directory as one tar and back, for what a hosted job hands another through an artifact:
 //! what a compile apart made (`preflight compiled`). An
 //! artifact's own archive keeps no file's mode, and a program it held could not be run ("failed
-//! to execve with AccessDenied", warp's 49393059125), so each file travels with its mode and its
+//! to execve with AccessDenied"), so each file travels with its mode and its
 //! time. Files stream through, never held whole: a compile's caches hold test binaries of
 //! hundreds of MB. The archive names its members with `/` and is opened by its path, never
 //! through a shell, so Windows' "D:" is a drive (GNU tar read it as a remote host).
@@ -144,7 +144,7 @@ pub fn unpack(c: src.Context, archive: []const u8, into: []const u8) !void {
     // Each cache's scratch directory, which no archive carries: Zig 0.17, configuring again in a
     // cache whose configure script it finds compiled, makes nothing there first and fails
     // "configuration failed: FileNotFound" without it. strand's fuzz sessions build on the
-    // compile apart's store cache with other options than its compile (nightly 50226820289),
+    // compile apart's store cache with other options than its compile,
     // and the setup makes only the local and global caches' own.
     const listed = seam.packageFile(c.io, to, caches_member, c.a) catch |err| switch (err) {
         error.FileNotFound => return,

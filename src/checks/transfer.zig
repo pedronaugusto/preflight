@@ -102,7 +102,7 @@ fn watchQuiet(io: std.Io, count: *const aegis.Atomic(Received), quiet: std.Io.Du
 /// for the body's (std/http.zig `contentLengthStream` passes the connection's EndOfStream up,
 /// which `streamRemaining` reads as the end), so a connection cut mid-body came back as a
 /// shorter body, whole to `std.http.Client.fetch`, which its hash then refused as a pin it is
-/// not: relic's release run 44118395187, 3 of 14 Windows shards on one URL and one pin. A body
+/// not: relic's release run, 3 of 14 Windows shards on one URL and one pin. A body
 /// shorter than its response states is the transfer's failure (`error.ShortBody`), its bytes
 /// named. A chunked body states no length; GitHub's release downloads state theirs.
 fn read(c: *const src.Context, request: Request, received_so_far: ?*aegis.Atomic(Received)) anyerror!Answer {

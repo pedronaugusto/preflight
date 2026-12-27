@@ -259,8 +259,8 @@ fn apply(b: *std.Build, step: *std.Build.Step, options: Options, seen: *std.Auto
 
 /// A fuzzing session's build (`-Dci-fuzzing`): every test that `roots` build is built with LLVM.
 /// Zig's fuzzer reads a test's coverage from the PCs its instrumentation lists, and the
-/// self-hosted x86_64 backend lists none: the fuzzer stops on an empty coverage file
-/// (uplink's run 43494285972). A fuzzing build that `--fuzz` rebuilds keeps the backend.
+/// self-hosted x86_64 backend lists none: the fuzzer stops on an empty coverage file.
+/// A fuzzing build that `--fuzz` rebuilds keeps the backend.
 /// `roots` are the tests' step and the step fuzzed, last, whose test binaries run once each
 /// (`oneRunEach`). `instrumented`: each test's root module is built as `--fuzz` rebuilds it
 /// (`Options.fuzz_instrumented`), a compile apart's alone, as such a test fails run plainly.

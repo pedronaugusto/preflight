@@ -3,7 +3,7 @@
 //! An entry's kind is what its directory says, and where it says none (DT_UNKNOWN, which
 //! any file system may give), what lstat says. FreeBSD's cd9660, the machine's root, names
 //! no entry's kind: a copy that took the listing's word refused /etc's first entry, and the
-//! machine ended without running its program (warp's nightly 47618118364: "/etc/X11: a
+//! machine ended without running its program ("/etc/X11: a
 //! unknown, which the copy does not make").
 const std = @import("std");
 const Io = std.Io;

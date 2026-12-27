@@ -133,8 +133,8 @@ test "a pin whose archive holds one top directory is fetched as a build fetches 
     const archived = try seam.build(a, io, .{ .argv = &.{ carry, "pack", "top", "dep.tar.gz" }, .cwd = .{ .path = root } });
     try std.testing.expect(archived.term == .exited and archived.term.exited == 0);
     // `file:` and the path, never `file://`: Zig opens the URL's path as it is, and on Windows
-    // `file://D:\a\x` is no URL, `D:` read as a host and its port (InvalidPort, nightly
-    // 50283525253), where `file:D:/a/x` is the path, as `file:/tmp/x` is elsewhere.
+    // `file://D:\a\x` is no URL, `D:` read as a host and its port (InvalidPort),
+    // where `file:D:/a/x` is the path, as `file:/tmp/x` is elsewhere.
     const url = try a.print("file:{s}/dep.tar.gz", .{try slashed(a, root)});
     // Its hash, from `zig fetch` into a store of its own: the copy that one keeps is the one at
     // fault, and nothing reads it.

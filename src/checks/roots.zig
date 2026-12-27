@@ -442,7 +442,7 @@ test "a path is in the place it leads to, however it is written: through bay's o
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    // relic's ci 49775577887: bay's development build has the package as `../../.`.
+    // relic's ci: bay's development build has the package as `../../.`.
     const compile: Roots = .{ .cache = "/opt/caches", .package = "/w/my relic", .preflight = "/w/preflight", .packages = &.{"/w/my relic/zig-pkg/dep-1.0.0-abc"} };
     const job: Roots = .{ .cache = "/job/caches", .package = "/job/relic", .preflight = "/job/preflight" };
     const dep = try a.print("/job/caches/preflight-runs/packages/{s}", .{try carriedName(a, compile.packages[0])});

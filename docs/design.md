@@ -162,7 +162,7 @@ waited on a run that might move it; a fixed matrix is read once and holds. prefl
 account: how many runners there are, and what else asks for them, is the package's to say, by tier
 (`at_most` in `ci/workflow.json`), and with no number no plan is refused for its size. A run that
 asks for more than its account gives queues until GitHub cancels the jobs it never gave a runner
-(almanac 44324896023, strand 44137916154), so a plan past the number is refused by name, at
+(seen twice), so a plan past the number is refused by name, at
 `generate`, never queued.
 
 Since a landing reads its run after it pushes, a refusal the hosted run makes before it runs
@@ -231,7 +231,7 @@ on exec there: a byte asks, and sixteen bytes answer, the tree's CPU time and it
 waiting for a processor (Linux's run delay, macOS's runnable time) in nanoseconds, read by the tests' process's id (POSIX) or the job that holds it (Windows). Read in the
 tests' process, Linux's reading opened `/proc` and each process's stat there, and a test
 that counted its process's descriptors saw them move under it (airlock 0.8.0's leak
-tests, release run 46459979916); read outside, the tests' process holds the same
+tests); read outside, the tests' process holds the same
 descriptors through a test, and a child a test starts holds none of the supervisor's.
 Another byte asks what the tree is made of, and its text answers, after its length: what
 the tree used, what of it processes that have ended used, and each live process with its

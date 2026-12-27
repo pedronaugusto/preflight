@@ -143,8 +143,8 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
         .target = target,
         .optimize = .safe,
         // A failure names where it came from: the error's return trace beside its name, as a
-        // Debug build prints it. A hosted job's "error: Unexpected" alone named nothing (warp's
-        // release run 47731935188, `api-docs` on Linux).
+        // Debug build prints it. A hosted job's "error: Unexpected" alone named nothing
+        // (`api-docs` on Linux).
         .error_tracing = true,
         // The planner weighs tests as the runner does, through its order module, which links std alone.
         .imports = &.{ .{ .name = "gantry", .module = gantry }, .{ .name = "glint", .module = glint.module("glint") }, .{ .name = "ensign", .module = ensign.module("ensign") }, .{ .name = "conduit", .module = conduit.module("conduit") }, .{ .name = "strand", .module = strand.module("strand") }, .{ .name = "hold", .module = hold.module("hold") }, .{ .name = "warp", .module = warp.module("warp") }, .{ .name = "changelog", .module = bay.module("changelog") }, .{ .name = "aegis", .module = aegis }, .{ .name = "almanac", .module = almanac }, .{ .name = "preflight_order", .module = b.createModule(.{ .root_source_file = pkg.path("src/order.zig") }) }, .{ .name = "preflight_project_rules", .module = rules }, .{ .name = "preflight_program_options", .module = options.createModule() } },
@@ -655,8 +655,8 @@ const Steps = struct {
         run.has_side_effects = true;
         check.dependOn(&run.step);
         // The planned options job (`ci-options`): the compile of each value alone, in a job of
-        // its own; beside a job's work it ran that job out of its minutes (relic's ci job
-        // 153945113842, glint's ci 50605014337).
+        // its own; beside a job's work it ran that job out of its minutes
+        // (glint's ci).
         const alone = executable.run(b);
         alone.addArgs(&.{ "options", "--zig-exe", b.graph.zig_exe, "--planned" });
         // A tier that deals them into parts: this job's part of them; one that leaves values
@@ -749,8 +749,8 @@ fn addCommandSteps(b: *std.Build, package: *std.Build, executable: Tool, config:
 /// it is not `ci-test` (null). The ThreadSanitizer run's build (`-Dci-tsan`) runs the package's
 /// own step for it in place of `ci-test` where it names one (`Hardened.tsan_step`,
 /// `hardened.testsAlone`). Its compile recorded `ci-test`'s runs, which that build never ran:
-/// parley's `unit` compile recorded nothing, and its job found no runs to replay (nightly
-/// 50303159764), where strand's, whose step is its tests, replayed.
+/// parley's `unit` compile recorded nothing, and its job found no runs to replay,
+/// where strand's, whose step is its tests, replayed.
 const Recorded = struct {
     step: ?*std.Build.Step,
     tests: []const *std.Build.Step,

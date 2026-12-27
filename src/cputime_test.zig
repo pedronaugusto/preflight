@@ -76,7 +76,7 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     // takes off this thread's time after its whole walk of `/proc`, where the tree held it only
     // up to the walk's reading of this process: with a busy system's hundreds of processes
     // (Linux's suite parts, the fixtures' builds beside it), the rest of the walk is taken off
-    // uncounted, tens of milliseconds a reading (nightly 46497202045, part 1).
+    // uncounted, tens of milliseconds a reading (part 1).
     const from = try cpu_time.tree(io, std.testing.allocator, root);
     var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", spin }, .request_resource_usage_statistics = true });
     const term = try child.wait(io);
@@ -89,7 +89,7 @@ test "a child's CPU time stays in the tree once it has ended and been waited for
     // child times). Not the limit that ended it: Linux holds RLIMIT_CPU to whole ticks, each
     // charged to whichever task held the CPU when it fired, and reports a reaped child's time
     // as the scheduler measured it, so a spin on a loaded system takes ticks it ran only part
-    // of and is ended with less than a second run (870 ms, nightly 46925684235, part 2).
+    // of and is ended with less than a second run (870 ms).
     const usage = child.resource_usage_statistics.rusage orelse return error.TestUnexpectedResult;
     const used = nsOf(usage.utime) +| nsOf(usage.stime);
     // A child that ran, so a tree that drops it fails: half its soft limit at least.
@@ -205,7 +205,7 @@ test "a process whose /proc entry is gone, or no directory, when its stat is rea
     var proc = std.testing.tmpDir(.{});
     defer proc.cleanup();
     // A /proc of the test's own, its processes as procfs leaves them mid-walk: 100 torn down to an
-    // entry that is no directory (ENOTDIR at the open, conduit's riscv64 nightly 46422883802), 200
+    // entry that is no directory (ENOTDIR at the open, conduit's riscv64 nightly), 200
     // gone since the listing (ENOENT), 300 alive, and 400 still there with a stat no read gets.
     try proc.dir.writeFile(io, .{ .sub_path = "100", .data = "" });
     try proc.dir.createDirPath(io, "300");

@@ -117,12 +117,12 @@ runs:
         echo "PREFLIGHT_GIT_STORE=${RUNNER_TEMP}/preflight-git" >> "$GITHUB_ENV"
         # Zig 0.17 writes a configuration into the package cache's tmp/ without making it (Maker's
         # configure), and a run that finds its configure script compiled in a restored cache
-        # makes nothing else there first: "configuration failed: FileNotFound" (comlink's ci
-        # 47667724838). The restore keeps only what Zig addresses by content, so tmp/ is made here.
+        # makes nothing else there first: "configuration failed: FileNotFound".
+        # The restore keeps only what Zig addresses by content, so tmp/ is made here.
         mkdir -p "$ZIG_LOCAL_CACHE_DIR/tmp" "$global"
         # When the job started, near enough, and its limit: the deadline its test runners keep.
         # Both are the job's, for every later step, as any may run preflight, which refuses
-        # one without the other (the release source checks' API docs, warp's 47725080938).
+        # one without the other (the release source checks' API docs).
         [ -n "${PREFLIGHT_STARTED:-}" ] || echo "PREFLIGHT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
         echo "PREFLIGHT_JOB_TIMEOUT=$JOB_TIMEOUT" >> "$GITHUB_ENV"
         echo "PREFLIGHT_SAVES=$SAVES" >> "$GITHUB_ENV"
@@ -136,7 +136,7 @@ runs:
     # Zig's Maker for this machine, beside the global cache, and Zig's own account of the machine,
     # which keys every cache of what Zig builds: keyed on the CPU's name alone, the jobs on a
     # runner image's next macOS version restored the last one's, and the week's first save kept
-    # them cold (warp's macOS 26.7.2 cache on 26.7.3, 49318216413).
+    # them cold (warp's macOS 26.7.2 cache on 26.7.3).
     - uses: ./.preflight/.github/actions/maker
       id: maker
       if: inputs.replay != 'true'
@@ -176,7 +176,7 @@ runs:
         # longer names is pruned before the fetch (below): Zig compiles the build script of
         # every package it finds here, asked for or not. The sources are not the Zig's that
         # fetched them, so the verified releases share them (a job building with 0.17.1 found
-        # none of 0.17.0's under a key naming its Zig, nightly run 46286474880); the Zig
+        # none of 0.17.0's under a key naming its Zig); the Zig
         # master leg keeps its own and never meets a script written for another Zig. A test
         # machine's jobs keep one too: an entry is saved once, by whichever job ends first, so
         # under one key the machine's kernel, image and Zig were in none and each nightly fetched
@@ -189,7 +189,7 @@ runs:
     # runtime for each target, which Zig builds on first use. Each kind of job keeps
     # its own, renewed weekly: one key for every kind let the first job of a week save
     # what it alone had built, and every other kind lost the race to save its own
-    # ("Unable to reserve cache", cloak's ci 46517243697). A new kind falls back to the
+    # ("Unable to reserve cache", cloak's ci). A new kind falls back to the
     # newest of any kind. A job of a run on main saves it on a miss, whatever its outcome,
     # and every branch restores main's: the scheduled nightly run and a dispatched release
     # run, whose jobs build the ci tier's kinds on each system (`ci-test`). A run on a land/
@@ -212,7 +212,7 @@ runs:
         restore-keys: |
           zig-products-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ inputs.build-key }}-
     # What the package's own build compiled (.zig-cache: its tests, programs and objects),
-    # four minutes of strand's macOS Debug job on every run (ci 46527913866). Each kind of
+    # four minutes of strand's macOS Debug job on every run. Each kind of
     # job, with its arguments, keeps its own, renewed weekly and falling back to the newest
     # earlier entry of its kind: Zig's cache is addressed by content, so what a run finds
     # only spares it work. The save prunes what no run made in 14 days and saves nothing
@@ -220,7 +220,7 @@ runs:
     # runner kind's CPU (`-Dcpu`, the planner's `kindCpu`), so what another machine of the kind
     # saved is this one's but for its build script's and its tools' native objects, and the
     # hosted x86_64 runners are of five CPU models or more, of which the cache held one: hull's
-    # ci Linux job, on a znver4, compiled its tests for 3m50 of its 7 minutes (49973723720).
+    # ci Linux job, on a znver4, compiled its tests for 3m50 of its 7 minutes.
     # A job that restored another machine's saves its own. It is every directory Zig keeps there by content: the objects (o), the manifests
     # that name them (h), the ZIR (z) and the configurations (c), each manifest's output with it,
     # as a manifest restored without its configuration is a hit on a file that is not there.

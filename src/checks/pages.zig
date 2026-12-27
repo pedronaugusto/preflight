@@ -114,8 +114,8 @@ pub fn apiDocs(c: *src.Context, out: []const u8, modules: Modules) !?Archived {
     }
     const tracked = try sources.tracked(c) orelse return null;
     // Iterable, as `pack` walks it: a directory opened without `.iterate` is an O_PATH handle
-    // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected: warp's
-    // release run 47731935188), though macOS reads it.
+    // on Linux, which a walk cannot read (lseek's EBADF, std's error.Unexpected),
+    // though macOS reads it.
     var into = try std.Io.Dir.cwd().createDirPathOpen(c.io, tree, .{ .open_options = .{ .iterate = true } });
     defer into.close(c.io);
     var names: std.ArrayList([]const u8) = .empty;
@@ -330,7 +330,7 @@ fn docsVersion(c: *src.Context, given: std.Io.Dir) !?[]const u8 {
 /// enabled Pages (Settings, Pages, source GitHub Actions), and 404 where none did. A site built
 /// for a repository with none is uploaded all the same and deployed nowhere: its deploy was
 /// refused, "Ensure GitHub Pages has been enabled", in every nightly of a package that had not
-/// (preflight's 50414008698, where no package of the family had). Any other answer is unread,
+/// (where no package of the family had). Any other answer is unread,
 /// which is no reason to skip a deploy: asked again after each of `waits`, the last fails the run.
 pub fn deploys(c: *src.Context, repository: []const u8, waits: []const std.Io.Duration) !bool {
     const what = try c.a.print("whether {s} publishes a site", .{repository});
@@ -744,7 +744,7 @@ test "a nightly whose latest release carries no docs publishes its coverage alon
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = std.testing.io;
-    // airlock's nightly 50432227484: its latest release carried no docs archive, and gh said so.
+    // airlock's nightly: its latest release carried no docs archive, and gh said so.
     try tmp.dir.createDirPath(io, "bin");
     try tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data = "#!/bin/sh\necho 'no assets to download' >&2\nexit 1\n", .flags = .{ .permissions = .fromMode(0o755) } });
     try tmp.dir.createDirPath(io, "package");
@@ -1042,7 +1042,7 @@ test "a release of a package that exports no module publishes its coverage alone
     const io = std.testing.io;
     try tmp.dir.createDirPath(io, "package");
     try tmp.dir.writeFile(io, .{ .sub_path = "package/build.zig.zon", .data = ".{ .name = .retrofit, .version = \"0.1.0\", .fingerprint = 0x1, .paths = .{\"\"} }\n" });
-    // The source checks job's part: none, by design (retrofit 0.1.0's release run 50476958558).
+    // The source checks job's part: none, by design.
     try tmp.dir.createDirPath(io, "in");
     try tmp.dir.writeFile(io, .{ .sub_path = "in/" ++ no_docs, .data = "none\n" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);

@@ -2,13 +2,13 @@
 //! cancels a job it queued and no runner took ("The job was not acquired by Runner of type
 //! hosted even after multiple attempts"), and the job ends cancelled, with no runner and no
 //! step; its gate result is then `cancelled`, which no later job reads as red, so a release
-//! run could end with a platform's tests never run and nothing failing by name (hull's run
-//! 43891655054, cairn's 43896073872, strand's 43877949215: macOS jobs queued 78 to 111
+//! run could end with a platform's tests never run and nothing failing by name
+//! (macOS jobs queued 78 to 111
 //! minutes). The job reads the run's jobs from the Actions API itself (the token's
 //! `actions: read`) and fails on each such job, with the minutes it was queued. The run is
 //! never retried: a person dispatches it again, who sees why. A read of the listing that
 //! GitHub answers 5xx is asked again, a bounded number of times: one 502 to a shell
-//! `gh api` call turned relic's all-green gate red (run 47230952269).
+//! `gh api` call turned relic's all-green gate red.
 const std = @import("std");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
@@ -172,7 +172,7 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // hull's run 43891655054, attempt 1, as the API listed it, in two pages; a job a runner
+    // hull's run, attempt 1, as the API listed it, in two pages; a job a runner
     // took and then cancelled, a skipped job and a green one beside them.
     const listing =
         \\[{"total_count":7,"jobs":[

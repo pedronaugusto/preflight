@@ -15,11 +15,11 @@
 //! where it runs, and nothing in an evaluation at compile time: `if (!@inComptime())` before the
 //! store, both written in the code itself. No call is made, as Zig counts each call it evaluates
 //! or inlines against the evaluation's branch quota: a counter that was a call had a loop that
-//! fits the default 1000 in the package's source exceed it (aegis's nightly 49637906720:
-//! src/parts.zig:220, src/state/machine.zig:29).
+//! fits the default 1000 in the package's source exceed it
+//! (src/parts.zig:220, src/state/machine.zig:29).
 //! Zig refuses `@inComptime` where it evaluates at compile time by syntax ("redundant
 //! '@inComptime' in comptime scope"): a `comptime` block, a declaration's type, an
-//! assembly template, `@call`'s modifier (shuttle's nightly 49518400517, reactor's 49536347696). Zig says where that
+//! assembly template, `@call`'s modifier. Zig says where that
 //! is, not a list here: each file instrumented is lowered by std's AstGen, and the block or branch
 //! of a counter it refuses holds none (`refused`). Nor does code no run reaches: `@TypeOf`'s
 //! operand, a switch prong's items, a naked function's body, the body of a function that returns a `type` or a comptime
@@ -82,8 +82,7 @@ const Walk = struct {
     statements: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
     /// The statements among those that the source's next token may end: a block's, and an arm
     /// one of them ends with. A loop that is a value has a body that is a statement, and the `;`
-    /// after it is not the body's (`var s = while (true) break x;`, shakedown's nightly
-    /// 49703180333).
+    /// after it is not the body's (`var s = while (true) break x;`, shakedown's nightly).
     ended: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,
     /// The branches whose arms are counted: each arm a block, as it was or wrapped.
     branches: std.AutoHashMapUnmanaged(Ast.Node.Index, void) = .empty,

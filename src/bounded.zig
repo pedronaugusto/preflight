@@ -52,8 +52,7 @@ pub const Command = struct {
 /// how long it has printed nothing and has run, the CPU time its processes used since the last
 /// line, and their command lines. A wait the run's bound lets go on (a transfer trickling, a
 /// compile with nothing to say) is then never silent: preflight's fetch once printed nothing
-/// for 305 s inside a bay fetching a package, and the job's log never said which (relic's ci
-/// 50379205725).
+/// for 305 s inside a bay fetching a package, and the job's log never said which.
 pub const Quiet = struct {
     first: std.Io.Duration = .fromSeconds(30),
     every: std.Io.Duration = .fromSeconds(60),

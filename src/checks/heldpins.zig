@@ -20,7 +20,7 @@
 //!
 //! A fetch is bounded (`Patience`) and tried again, naming the remote each time: an unbounded one
 //! waited curl's 300 s on a connection that never came, then failed the job on its first try
-//! (conduit's pinned job 155522968217, aegis's remote).
+//! (aegis's remote).
 const std = @import("std");
 const aegis = @import("aegis");
 const gantry = @import("gantry");
@@ -495,7 +495,7 @@ test "a remote that accepts and never answers fails its pin by name in seconds: 
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // conduit's pinned job 155522968217: aegis's remote never answered, and the unbounded clone
+    // conduit's pinned job: aegis's remote never answered, and the unbounded clone
     // waited curl's 300 s, then failed the job on its first try.
     const address: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
     var silent: Silent = .{ .server = .init(try address.listen(io, .{})) };

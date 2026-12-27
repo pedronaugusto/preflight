@@ -184,14 +184,14 @@ pub const backoff = [_]std.Io.Duration{ Wait.literal("5s").toIoDuration(), Wait.
 
 /// How long an attempt of a fetch may make no progress (its tree uses no CPU time) before it is
 /// ended and tried again: a fetch stalled on the network waits, silent, until the job's time
-/// runs out (warp's documented snippets, run 46899732754: 588 s in its fetch, where every
+/// runs out (588 s in its fetch, where every
 /// other job's took 15 to 33 s from the same packages).
 pub const stall = stall_wait.toIoDuration();
 const stall_wait = Wait.literal("60s");
 
 /// How long an attempt that only waits on the network, a git's, may make no progress (its tree
 /// uses no CPU time) before it is ended and tried again. git leaves a connection that never
-/// completes to curl, whose own bound is 300 s: conduit's pinned job 155522968217 waited that
+/// completes to curl, whose own bound is 300 s: conduit's pinned job waited that
 /// for aegis's remote in `preflight pin`, then failed red, on its first try.
 pub const net_stall = net_stall_wait.toIoDuration();
 const net_stall_wait = Wait.literal("30s");

@@ -1,8 +1,8 @@
 //! The order a compile apart (`-Dci-compile-only`) starts its compiles in. Zig's build runner
 //! starts ready steps in an order it shuffles by its seed, as many at once as `-j` says, so a
 //! suite's compile, most of its job, began behind whichever others came first: relic's ReleaseSafe
-//! suite took 8 of its Linux job's 13 minutes and began 4 to 5 minutes in, behind seventeen others
-//! (release run 49664909515), and the same commit met its watchdog or not by the seed.
+//! suite took 8 of its Linux job's 13 minutes and began 4 to 5 minutes in, behind seventeen others,
+//! and the same commit met its watchdog or not by the seed.
 //!
 //! The order is the package's to declare (`Config.compiles`), not measured: the compiles it names
 //! `first` start at once, and the rest wait on one another in chains, the ones it names `then`

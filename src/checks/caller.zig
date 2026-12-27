@@ -514,7 +514,7 @@ pub fn lintCaller(c: *src.Context, build: ?Build) !void {
     if (!inside.ok) return;
     // Every workflow and action of the repository, read as the gate reads them: a file GitHub
     // cannot load (a key given twice) fails every job of a run at load, and only the gate read
-    // them, on GitHub (preflight a6b784b's setup action, its ci 50159536078).
+    // them, on GitHub (preflight a6b784b's setup action).
     pinnedActions(c, try must(c, &.{ "rev-parse", "--show-toplevel" })) catch |err| switch (err) {
         error.CallerRefused => {},
         else => return err,

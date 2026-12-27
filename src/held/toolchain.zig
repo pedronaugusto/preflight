@@ -238,7 +238,7 @@ pub const Unpacked = union(enum) { programs, stray: []const u8 };
 /// named by the hash at its top: that tree, the one the hash is of, unpacked into `into`, each of
 /// `runner`'s programs executable. Zig writes its copy with no file's mode (each 0664, where the
 /// asset holds each program 0755), so a program taken from it ran as no program at all
-/// (parallax's pinned job 155708443687: `.preflight-bin/linux/preflight: Permission denied`);
+/// (`.preflight-bin/linux/preflight: Permission denied`);
 /// the mode is given here, and only to the runner's programs (`toolchain_name.Runner.programs`),
 /// the asset's whole content (`carry release`). Each entry is checked before any is written
 /// (`tar_files.files`): one that is none of them, a link or a directory among them, is refused,

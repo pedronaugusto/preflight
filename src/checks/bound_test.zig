@@ -300,7 +300,7 @@ test "a fetch that prints nothing is named while it waits, and again each interv
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     // A bay waiting on a sleep it started, printing nothing: a fetch whose connection trickles
-    // (relic's ci 50379205725: 305 s, and the log never said in what).
+    // (305 s, and the log never said in what).
     const result = try quietFetch(arena.allocator(), "300,500", "sleep 1.6");
     errdefer std.debug.print("{s}", .{result.stderr});
     const named = "preflight: `fetch` has printed nothing for ";

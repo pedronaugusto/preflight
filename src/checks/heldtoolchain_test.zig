@@ -193,7 +193,7 @@ fn runStep(a: std.mem.Allocator, text: []const u8, words: []const u8, program: [
 }
 
 // The nightly tier's toolchain jobs on 6035884 built `.preflight-bin/windows` and packed
-// `.preflight-bin/windows-zig-0.17.1` (49583188639): the label had gained its Zig, and a shell
+// `.preflight-bin/windows-zig-0.17.1`: the label had gained its Zig, and a shell
 // made a path of it. Each step here is the workflow's own line, run.
 test "a planned nightly's toolchains agree from step to step: each is packed for the release from where it is built, as the asset its upload names, and fetched back to where its jobs take it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -468,7 +468,7 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     // A cache entry is its OS's alone but where its path is written alike and both say so. The
     // path lies in the workspace, no part of it `.` or `..`, which the cache refuses with a
     // warning alone, the step green: under `../../_temp` every Windows job compiled its own
-    // Maker, 84 to 103 s, and kept none (conduit's main 50788164503).
+    // Maker, 84 to 103 s, and kept none.
     const path = try given(a, kept, "        path: ", "", "");
     try std.testing.expect(!std.Io.Dir.path.isAbsolute(path) and std.mem.findAny(u8, path, "$~\\") == null);
     var parts = std.mem.splitScalar(u8, path, '/');

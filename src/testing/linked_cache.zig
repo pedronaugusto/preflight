@@ -79,7 +79,7 @@ pub const LinkedCache = struct {
 
 /// Removes the directory link `path` as the system made it: a file link (POSIX's) by unlinking
 /// it, a directory link (Windows') by removing it as a directory, which removes the link and
-/// never what it names (nightly run 46185923570 refused `deleteFile` on Windows: IsDir).
+/// never what it names (Windows refuses `deleteFile` there: IsDir).
 pub fn unlink(io: std.Io, dir: std.Io.Dir, path: []const u8) !void {
     dir.deleteFile(io, path) catch |err| switch (err) {
         // No link: the system refused one, or none was made.

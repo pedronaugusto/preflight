@@ -23,7 +23,7 @@ pub const step_name = "ci-api-docs";
 /// modules"). A module that is another package's (`compiled.dependencyOf`) is left out and named:
 /// that package documents it. A package that exports none of its own, a program's, has no docs to
 /// publish: the step says so and passes, recording none in their place (`pages.no_docs`), and its
-/// release attaches no archive (retrofit 0.1.0's release run 50476958558 failed here).
+/// release attaches no archive (one such package's release failed here).
 pub fn add(b: *std.Build, package: *std.Build, tool: Tool) void {
     const run = tool.run(b);
     // In the package's directory, where the site's parts go.

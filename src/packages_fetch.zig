@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
     compileMaker(a, io, given.zig, init.environ_map);
     // From here: the Maker's compile is the job's, not the tries'. Counted from before it, a cold
     // compile took most of the budget and left the first try what remained and no second one
-    // (preflight's ci 50426510644, a macOS toolchain job: "1 of 3 tries within 150 s: no answer
+    // (a macOS toolchain job: "1 of 3 tries within 150 s: no answer
     // in 56 s", the Maker's compile the other 94 s).
     const store = init.environ_map.get("ZIG_GLOBAL_CACHE_DIR");
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ given.zig, "build" }, given.build, &.{"--list-steps"} });
@@ -88,7 +88,7 @@ pub fn main(init: std.process.Init) !void {
 /// Zig's Maker compiled into the job's global cache by a build of nothing, which asks for no
 /// package: cold, it is most of a first `zig build` (74 to 107 s on a hosted Windows runner), and
 /// inside a try it outlasted the try's limit, sized for the network, and a try cut short keeps
-/// none of it, so every try compiled it again (warp's ci 50080053531: its Windows toolchain job's
+/// none of it, so every try compiled it again (a Windows toolchain job's
 /// two tries each ended "no answer in 100 s" and failed the run). Here it is bounded by the job
 /// alone, and the tries are the network's.
 fn compileMaker(a: std.mem.Allocator, io: std.Io, zig: []const u8, env: *const std.process.Environ.Map) void {

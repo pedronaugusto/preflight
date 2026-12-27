@@ -3,7 +3,7 @@
 //! (`order.assign`); a run that is no test binary's (an example, a contract program, a check
 //! made of a command) holds nothing to divide, so every shard compiled and ran it whole:
 //! relic's net contract compiled on each of its macOS shards, and on shard 1 its watchdog
-//! ended the job compiling it (ci 49358014588). Each such run now runs on one shard, by its
+//! ended the job compiling it. Each such run now runs on one shard, by its
 //! name, and the other shards' `ci-test` leaves it out, its compile with it. `preflight run`
 //! names the job's shard (`-Dci-shard=i/n`, its `PREFLIGHT_SHARD`), an option and not the
 //! environment: Zig's configuration cache keeps what a build reads of the environment.

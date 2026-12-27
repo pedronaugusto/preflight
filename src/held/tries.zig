@@ -1,6 +1,6 @@
 //! How long a failed fetch waits before it is tried again. A network that turns a fetch away (a
 //! server's 403, 429 or 5xx, a connection refused) answers at once, so tries a few seconds apart are
-//! all turned away within one refusal: clearance's job 157196956939 lost its three to one GitHub
+//! all turned away within one refusal: a hosted job lost its three to one GitHub
 //! refusal, in 16 s. A refused fetch waits 10 to 20 s, then twice that each time, at random within
 //! the range so jobs refused together do not come back together, for as long as the tries may take.
 //! A fetch that failed any other way (it stalled, its build is wrong) keeps the caller's own short
@@ -176,8 +176,8 @@ fn statusRefuses(text: []const u8) bool {
 }
 
 /// Whether an HTTP status says to come back later: too many requests, the server's own failure, or
-/// a 403, which GitHub answers in passing for a release's asset that is there (strand-schema's run
-/// 52072933531: three in 20 s, and the file a minute later). One that stays costs the tries' time.
+/// a 403, which GitHub answers in passing for a release's asset that is there (three in 20 s, and
+/// the file a minute later). One that stays costs the tries' time.
 pub fn refuses(status: u10) bool {
     return status == 403 or status == 429 or (status >= 500 and status < 600);
 }

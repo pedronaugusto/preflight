@@ -134,8 +134,8 @@ jobs:
           ref: ${{ inputs.preflight-ref }}
           path: .preflight
       # Zig, each try bounded: setup-zig takes Zig's community mirrors in a random order and waits on
-      # one that does not answer until its connection times out, seven minutes of almanac's ci
-      # 49588347683. A try that stalls ends, and the next takes the mirrors in another order. An
+      # one that does not answer until its connection times out, seven minutes of almanac's ci.
+      # A try that stalls ends, and the next takes the mirrors in another order. An
       # action's own steps can have no limit, so each job installs Zig itself.
       # `<runner>-zig-<version>` is built with that Zig, one verified release each
       # (src/zig_version.zig's `releases`) and no other, which the build refuses any other Zig to make.
@@ -202,8 +202,8 @@ jobs:
   # and the toolchain jobs all run on Linux, so preflight's own release run compiles one on each
   # runner kind and keeps it ninety days, `zig-maker-<commit>-<runner>`, beside the toolchain it
   # publishes. The release run alone: members pin released preflights, and a release's commit has
-  # had one. In the ci and nightly runs too they were 13 of a landing's 27 jobs (50870000632) and
-  # 15 of a nightly's 42 (50697251354), a macOS runner in each, which GitHub gives five of. A
+  # had one. In the ci and nightly runs too they were 13 of a landing's 27 jobs and
+  # 15 of a nightly's 42, a macOS runner in each, which GitHub gives five of. A
   # member's toolchain job takes it into the toolchain (the toolchain action), and its jobs on
   # the same machine take it from there (the maker action): a macOS job took the run's Maker 24
   # times in 24 on e01dad4, an ARM one 17 in 21. No job waits on
@@ -663,7 +663,7 @@ jobs:
           tools-key: ${{ steps.setup.outputs.tools-key }}
           tools-hit: ${{ steps.setup.outputs.tools-hit }}
       # The campaign's report and its tapes: a compile of the campaign's builds fuzzes nothing
-      # and has none (relic's nightly 50059428287 failed its compile on this upload).
+      # and has none (relic's nightly failed its compile on this upload).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && matrix.step == 'hardened-fuzz' && matrix.operation != 'compile'
         timeout-minutes: 5
@@ -822,7 +822,7 @@ jobs:
   compiled:
     needs: [toolchain, pinned, compile]
     # Whatever a compile's outcome: each suite job takes its own compiles (`compiles`), and one
-    # whose compile failed fails by name, where every suite job of relic's nightly 50059428287
+    # whose compile failed fails by name, where every suite job of relic's nightly
     # was skipped for one compile's red. The proof still needs every compile green.
     if: always() && contains(fromJSON('["success","failure"]'), needs.compile.result)
     name: ${{ matrix.name }}
@@ -848,7 +848,7 @@ jobs:
     permissions:
       contents: read
     # An advisory job never fails: a job-level continue-on-error still concludes a called
-    # workflow's run "failure" (ensign's 45437116488, red on this job alone), and a release
+    # workflow's run "failure" (red on this job alone), and a release
     # needs the nightly run's "success". So every step that can fail continues, each step that needs
     # an earlier one runs only where it passed, and the report names each outcome in the
     # summary and as a warning. All step budgets total 113 minutes, 143 with the held git's
@@ -1043,7 +1043,7 @@ jobs:
   # After every job of the gate: the jobs GitHub never gave a runner. A job queued until GitHub cancelled it ("not
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is
   # no job's red, and the run could end with a platform's tests never run
-  # and nothing failing by name (hull 43891655054, cairn 43896073872, strand 43877949215).
+  # and nothing failing by name.
   # This job names each, with its minutes queued, and fails; the run is never retried. preflight
   # reads the jobs from the API with the token's actions: read, asking a 5xx again.
   # Then, in the nightly, which alone runs the tests on every system the package names, each test

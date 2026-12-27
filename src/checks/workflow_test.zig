@@ -133,7 +133,7 @@ test "a release run offers its API docs' archive alone, which bay release attach
     const from = std.mem.findLast(u8, body[0..start], "      - ") orelse return error.MissingDocsOffer;
     const step = body[from .. std.mem.findPos(u8, body, start, "      - ") orelse body.len];
     // Only where the step wrote docs: a package that exports no module has none to offer, and
-    // its release attaches no archive (retrofit 0.1.0's release run 50476958558).
+    // its release attaches no archive.
     try contains(step, "        if: steps.api_docs.outcome == 'success' && steps.api_docs.outputs.docs == 'true'\n");
     try contains(step, "          path: " ++ released_directory ++ "/.zig-cache/preflight-pages/api-docs.tar.gz\n");
     try contains(step, "          if-no-files-found: error\n");
@@ -723,7 +723,7 @@ test "the fuzz job: dispatched alone or in the nightly tier, its corpora cached,
     try contains(gate, "      - name: Save the fuzz corpora\n        if: always() && " ++ on_main ++ " && matrix.step == 'ci-fuzz' && matrix.operation != 'compile'\n");
     // Every step that keeps what a fuzz run made skips the compile of its builds, which fuzzes
     // nothing: an upload of the campaign's report there found no files and failed relic's
-    // hardened-fuzz compile (nightly 50059428287), and the suites that took its caches with it.
+    // hardened-fuzz compile, and the suites that took its caches with it.
     var conditions = std.mem.splitSequence(u8, gate, "\n        if: ");
     _ = conditions.next();
     var fuzz_steps: usize = 0;
@@ -797,7 +797,7 @@ test "a job that makes a machine's image restores the held git's store and saves
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's nightly 50379256441: its riscv64 and FreeBSD compiles, set up for nothing, built
+    // relic's nightly: its riscv64 and FreeBSD compiles, set up for nothing, built
     // each machine's git in every run (9m41s, 5m50s) and never restored the store.
     const body = try job(try read(a, ".github/workflows/zig.yml"), "gate");
     const step = struct {
@@ -825,7 +825,7 @@ test "every step of a job set up has the job's deadline whole: the setup writes 
     defer arena.deinit();
     const a = arena.allocator();
     // preflight refuses a start without a limit (`watchdog.jobDeadline`), and any step may run
-    // it: the release source checks' API docs ran with the start alone (warp's 47725080938).
+    // it: the release source checks' API docs ran with the start alone.
     const setup = try read(a, ".github/actions/setup/action.yml");
     try contains(setup, "  job-timeout:\n");
     try contains(setup[std.mem.find(u8, setup, "  job-timeout:\n").?..], "    required: true\n");
@@ -977,11 +977,11 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     const action = try read(a, ".github/actions/maker/action.yml");
     // No maker job: a Maker compiled on one machine is of no use on another of the run's CPU
     // models, and every job waited for the maker matrix, its macOS leg queued for its runner
-    // (probe's ci 50044022920: the gate began at 14.2 of 19.7 minutes).
+    // (the gate began at 14.2 of 19.7 minutes).
     try std.testing.expectError(error.MissingJob, job(zig, "maker"));
     // The Maker is compiled where it runs: preflight's own release run, the one members' pins
     // name, compiles one on each runner kind and publishes it (the toolchain jobs cross-build on
-    // Linux, which can make none for macOS or ARM: warp's ci 50091364381), and no job needs that
+    // Linux, which can make none for macOS or ARM), and no job needs that
     // one.
     const makers = try job(zig, "makers");
     try contains(makers, "    if: github.repository == 'pedronaugusto/preflight' && inputs.tier == 'release'\n");
@@ -1015,11 +1015,11 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try contains(setup, "      run: preflight maker place --dir .preflight-maker/zig-maker --into \"$ZIG_GLOBAL_CACHE_DIR\"\n");
     // No shell names the machine or moves the Maker: Zig's account of the machine written into
     // a Git Bash pipe on Windows failed (WriteFailed), and an artifact's own archive keeps no
-    // mode (warp's 49393059125).
+    // mode.
     for ([_][]const u8{ "zig targets", "cksum", "awk ", "tar -", "cp -R", "chmod" }) |shell| try std.testing.expect(std.mem.find(u8, action, shell) == null);
     for ([_][]const u8{ zig, setup }) |text| try std.testing.expect(std.mem.find(u8, text, "zig targets") == null);
     // The machine's own Maker first, kept by Zig's account of the machine; else the one the
-    // toolchain carries, compiled where it was built (warp's ci 50079996026: a macOS shard that
+    // toolchain carries, compiled where it was built (a macOS shard that
     // compiled its own ran out of its 7 minutes); else compiled in the job; and kept on main for
     // the next run's jobs on that machine.
     const key = "        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ inputs.zig-version }}-${{ steps.native.outputs.native }}\n";
@@ -1033,7 +1033,7 @@ test "every job takes Zig's Maker for its own machine before its first zig build
     try contains(action, "      if: inputs.zig-version != 'master' && steps.cache.outputs.cache-hit != 'true' && steps.take.outputs.taken != 'true'\n      shell: bash\n      run: preflight maker compile");
     try contains(action, "      if: always() && " ++ on_main ++ " && (steps.take.outputs.taken == 'true' || steps.compile.outcome == 'success')\n");
     // A failed compile fails its own suites (their unpack's count), not every suite of the run:
-    // relic's nightly 50059428287 skipped every suite job for its hardened-fuzz compile's red.
+    // relic's nightly skipped every suite job for its hardened-fuzz compile's red.
     try contains(try job(zig, "compiled"), "    if: always() && contains(fromJSON('[\"success\",\"failure\"]'), needs.compile.result)\n");
     // The Maker is found before the caches it keys and placed in Zig's global cache before the
     // fetch, the first `zig build`.
@@ -1052,7 +1052,7 @@ test "a suite job that replays its compile's runs starts no Zig build: no Maker,
     const a = arena.allocator();
     const setup = try read(a, ".github/actions/setup/action.yml");
     const zig = try read(a, ".github/workflows/zig.yml");
-    // relic's Windows shard 2/3 (ci 49490306037): the maker action compiled Zig's Maker for
+    // relic's Windows shard 2/3: the maker action compiled Zig's Maker for
     // 107 s on a CPU the run's Maker was not built for, and the build met its watchdog.
     for ([_][]const u8{
         "    - uses: ./.preflight/.github/actions/maker\n      id: maker\n",
@@ -1430,8 +1430,8 @@ test "the pages job checks out the package's manifest by a pattern anchored at t
     const end = std.mem.findScalarPos(u8, body, start, '\n') orelse body.len;
     const pattern = body[start + key.len .. end];
     // git reads a non-cone pattern as .gitignore does: `./build.zig.zon`, which the default
-    // directory `.` made, names nothing, and the job found no manifest (airlock's nightly
-    // 50432227484, `preflight pages` failing FileNotFound). The default directory's pattern is the
+    // directory `.` made, names nothing, and the job found no manifest
+    // (`preflight pages` failing FileNotFound). The default directory's pattern is the
     // root's manifest, a subdirectory's that directory's, each anchored.
     try contains(pattern, "inputs.working-directory == '.'");
     try contains(pattern, "&& '/build.zig.zon' ||");

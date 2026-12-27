@@ -57,9 +57,9 @@ pub fn describe(a: std.mem.Allocator, target: *const std.Target) !Machine {
 /// each runner kind and publishes, once a commit, and a member's toolchain job joins to the
 /// toolchain, so the jobs on a machine like its own take it and compile none. A Maker is native
 /// code for the machine that compiles it, and the toolchain jobs cross-build on Linux, so the
-/// toolchain cannot make one for macOS or ARM itself (warp's ci 50091364381). Every member's
-/// first run with no maker job compiled it in each macOS and ARM job (warp's ci 50079996026:
-/// about 90 s of a macOS Debug shard's 7 minutes, which then ran out).
+/// toolchain cannot make one for macOS or ARM itself. Every member's
+/// first run with no maker job compiled it in each macOS and ARM job
+/// (about 90 s of a macOS Debug shard's 7 minutes, which then ran out).
 pub fn carry(c: src.Context, env: *const std.process.Environ.Map, zig: []const u8, programs: []const u8, self: Machine) !void {
     const cwd = std.Io.Dir.cwd();
     const dir = try std.Io.Dir.path.join(c.a, &.{ programs, carried });
@@ -183,7 +183,7 @@ test "a machine's key changes with each part of Zig's cache digest it holds, and
     const flipped: std.Target.Cpu.Feature.Set.Index = 0;
     if (other_features.cpu.features.isEnabled(flipped)) other_features.cpu.features.removeFeature(flipped) else other_features.cpu.features.addFeature(flipped);
     try std.testing.expect(!std.mem.eql(u8, self.key, (try describe(a, &other_features)).key));
-    // Another version of the system: macOS 26.7.2 against 26.7.3, warp's 49318216413.
+    // Another version of the system: macOS 26.7.2 against 26.7.3.
     var other_version = base;
     switch (other_version.os.versionRange()) {
         .semver => other_version.os.version_range.semver.min.patch +%= 1,

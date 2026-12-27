@@ -400,7 +400,7 @@ test "the source lint refuses a workflow or action GitHub cannot load: a key giv
     const p = try Package.init();
     defer p.deinit();
     // preflight a6b784b's setup action gave an input two `default:` lines; GitHub failed every
-    // job of its ci 50159536078 at load, and the lint, which read no action, had passed it.
+    // job of its ci at load, and the lint, which read no action, had passed it.
     try p.write(".github/actions/setup/action.yml", "name: Setup\ninputs:\n  count:\n    description: The count\n    default: ''\n    default: ''\nruns:\n  using: composite\n  steps:\n    - run: true\n      shell: bash\n");
     try p.git(&.{ "add", "-A" });
     try p.git(&.{ "commit", "-q", "-m", "An action with a key given twice" });

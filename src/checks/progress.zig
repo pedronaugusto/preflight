@@ -51,7 +51,7 @@ pub const Printer = struct {
 
     /// Looks every `every` until `stop` cancels it, its one way to end, and then a last time,
     /// wherever the cancel lands: in the wait or in a look. A cancel is given once, and a watcher
-    /// that took one in a look and looked on was never ended: reactor's job (nightly 50310325112)
+    /// that took one in a look and looked on was never ended: reactor's job
     /// passed its tests in 10 s, printed "the tests' progress, at ...: Canceled" and its last
     /// lines, and waited for its watcher until the hosted run's 20 minutes ended it.
     fn watch(printer: *Printer) void {

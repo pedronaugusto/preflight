@@ -237,7 +237,7 @@ pub const Tier = enum {
 /// The minutes a job of `tier` is given, its bound on GitHub. A release or nightly job has
 /// twenty, room for a first run on cold caches (Zig's own products and the external tools are
 /// keyed by the Zig a job builds with, and a cache GitHub evicted is cold for any): preflight's
-/// own macOS suite parts took 13 to 14 minutes so (nightly run 46286474880), where a hang is the
+/// own macOS suite parts took 13 to 14 minutes so, where a hang is the
 /// watchdog's to end, not the job's bound. A dispatched fuzz run's job is the nightly fuzz job,
 /// its minutes with it, unless the dispatch names its own (zig.yml's gate).
 pub fn jobMinutes(tier: Tier) usize {
@@ -324,7 +324,7 @@ pub const Job = struct {
     /// own compiles' and no other's: its unpack refuses fewer (`preflight compiled unpack
     /// --count`), so a compile that failed fails its own suites by name, and every other suite
     /// of the run takes its own compiles and runs. One failed compile skipped every suite job of
-    /// relic's nightly 50059428287. Null, and absent from the matrix, for the rest.
+    /// relic's nightly. Null, and absent from the matrix, for the rest.
     compiles: ?usize = null,
     /// A suite job compiled apart that replays its compile's recorded runs, its setup step's and
     /// its tests', with no Zig build, Maker, fetch or configure (`compiledApart`,
@@ -362,8 +362,8 @@ pub const Job = struct {
     /// A job that makes its machine's image, and so builds the package's held git for the
     /// machine (`vm.heldGit`): a machine's compile, or its suite where none replays one. The
     /// gate restores and saves the held git's store for it as for a runner's own build: relic's
-    /// riscv64 compile built it in every run, 9m41s of its 19 minutes, and FreeBSD's 5m50s
-    /// (nightly 50379256441), as a compile sets up nothing and so restored no store. Null, and
+    /// riscv64 compile built it in every run, 9m41s of its 19 minutes, and FreeBSD's 5m50s,
+    /// as a compile sets up nothing and so restored no store. Null, and
     /// absent from the matrix, for the rest, and for every job of a package that holds no git.
     guest_git: ?bool = null,
     /// A job of the package's own that names no runner: the package's on any machine, which
@@ -716,13 +716,13 @@ pub const Mode = std.lang.Optimize;
 /// compiles fastest and smallest, and a package whose Debug run is long takes `shards`. relic's
 /// quick suite compiled in 1m03 at a 4.35 GB peak in Debug and in 4m02 at 6.9 GB in ReleaseSafe
 /// (an M3 Max at -j3), and its macOS and Windows ReleaseSafe jobs were still compiling when ci
-/// run 47699890896 ended them at ten minutes: macos-latest is a 3-core M1 with 7 GB. Debug's
-/// run is the longer, about twice ReleaseSafe's (warp's release run 46777988202: 682 against
+/// ended them at ten minutes: macos-latest is a 3-core M1 with 7 GB. Debug's
+/// run is the longer, about twice ReleaseSafe's (682 against
 /// 308 s on macOS, 411 against 188 on Windows), which shards divide. The release tier runs
 /// ReleaseSafe, which keeps every safety check, on every host: macOS's and Windows' suites
 /// here, Linux's beside its Debug one (`releaseSuites`), so no mode loses a host, it moves to the
 /// tier with the minutes. Elsewhere Linux runs Debug and Windows on aarch64 ReleaseSafe, whose
-/// Debug suite ran out at 16 to 18 minutes (nightly run 46654453850).
+/// Debug suite ran out at 16 to 18 minutes.
 fn suiteMode(host: []const u8, tier: Tier) Mode {
     if (tier == .ci or std.mem.startsWith(u8, host, "ubuntu-")) return .debug;
     return .safe;
@@ -757,8 +757,8 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
     // (`legs_seconds`, in pairs where none are measured), and each link is a job of its own, as
     // the release tier runs and measures them, unless the package declares otherwise
     // (`links_in_one_job`): fixed by the file, from the package's measured jobs, never folded to
-    // fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in release
-    // 49907134409 and out of time in one nightly job (49907767939), and four Linux legs in one
+    // fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in a job
+    // of their own and out of time in one, and four Linux legs in one
     // job ran out of a nightly's twenty minutes cold in chronicle, cloak and bay.
     const together = try linksInOneJob(a, inputs.config);
     var jobs = base;
@@ -824,7 +824,7 @@ pub const macos_target = "aarch64-macos";
 /// which takes the option as every other). The fuzz campaigns' builds compile both ways Zig's
 /// `--fuzz` builds a test, plain and instrumented, and fuzz nothing (`hardened.fuzzCompiles`,
 /// `budget.compile`): relic's hardened-fuzz compiled its ReleaseSafe suite for the whole of its
-/// job, and its deadline came before the fuzzer ran an input (nightly 49907767939).
+/// job, and its deadline came before the fuzzer ran an input.
 const compiled_steps = [_][]const u8{ "ci-test", "hardened", "hardened-tsan", "ci-coverage", "hardened-fuzz", "ci-fuzz" };
 
 /// The steps a compile apart's job replays with no Zig (`replay`): the tests, and the hardened,
@@ -850,9 +850,9 @@ fn replaysFolded(then: ?[]const Job.Folded) bool {
 /// suite's compile is the most it asks of a runner: relic's whole suite in ReleaseSafe is one
 /// LLVM module of about 15 minutes on the hosted Linux runner and 10.3 GB at its peak, past the
 /// 7 GB macOS runner, and each shard of a suite compiled it again (relic's release run
-/// 47720115330 ran out of time compiling on every host); in the ci tier's Debug each of its
+/// ran out of time compiling on every host); in the ci tier's Debug each of its
 /// Windows shards compiled relic's seven test programs for 3 to 4.7 minutes against a minute
-/// of tests, and its third ran out (ci 49334049605). For each suite job (each
+/// of tests, and its third ran out. For each suite job (each
 /// host, mode and step; each leg of the Linux legs' job), one compile job builds the job's step
 /// with its arguments and `-Dci-compile-only`, running none of it, and hands on Zig's caches
 /// (`compiled`); the job builds the same step with the same arguments, finds every compile
@@ -899,12 +899,11 @@ fn kindCpus(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: []Job) !void
 /// not the compile's own: the hosted x86_64 runners are znver3, 4 and 5, graniterapids and
 /// emeraldrapids, and a build for the compile's CPU (Zig's native) holds what another lacks, so
 /// each of the suite's jobs found nothing compiled for its own and compiled again (relic's
-/// Windows shard 2/3 ran past its job, ci 49490306037), and a replay would run what its CPU
+/// Windows shard 2/3 ran past its job), and a replay would run what its CPU
 /// cannot. A Mac's compile on Linux names its target, whose CPU is the Mac's baseline. A suite
 /// that compiles in its own job builds for its kind's CPU too, so the compile cache one runner
 /// saved serves the next of its kind, whatever its model: native, hull's ci Linux job found
-/// nothing of main's on a znver4 and compiled its tests for 3m50 of its 7 minutes (ci
-/// 49973723720).
+/// nothing of main's on a znver4 and compiled its tests for 3m50 of its 7 minutes.
 ///
 /// A job takes its compiles by a pattern: the runner they ran on, its compile key and what it
 /// compiles (`compiled`, "compiled-<runner>-<key>-<set>-*", `compiledSet`);
@@ -916,15 +915,15 @@ fn kindCpus(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: []Job) !void
 /// among the caches it carries (`recording.zig`), and the job runs them with no Zig
 /// (`checks/replay.zig`). Building the step again cost each job a Zig, its Maker, a fetch and a
 /// configure: relic's Windows shard 2/3 compiled Zig's Maker for 107 s on a CPU the run's Maker
-/// was not built for and met its watchdog (ci 49490306037), and its macOS shard 2/2 compiled
+/// was not built for and met its watchdog, and its macOS shard 2/2 compiled
 /// the programs its tests' run names (`--preflight-env`) for 3.5 minutes. The setup step's runs
 /// are replayed too, a Mac's among them: its compile on Linux makes each program its runs name
 /// for the Mac (`recording.zig`). The Linux legs' job replays each leg it holds, the hardened
 /// and coverage legs' too (`replayed_steps`), each leg's compiles recording under the leg's
 /// place in the job (`record_suite`): it built each leg on the compiles it unpacked, and Zig
 /// compiled what reached a package's C or assembly sources again, as the job's checkout
-/// extracts the packages anew (parley's ReleaseSafe leg, 9 of its 20 minutes, nightly
-/// 50224599832). A job holding a step no replay runs (a fuzz campaign, a job of the package's
+/// extracts the packages anew (parley's ReleaseSafe leg, 9 of its 20 minutes).
+/// A job holding a step no replay runs (a fuzz campaign, a job of the package's
 /// own), a step other than `ci-test` and a package that builds a step before its tests
 /// (`before_tests_step`) build as before.
 ///
@@ -939,7 +938,7 @@ fn kindCpus(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: []Job) !void
 /// A machine's suite (`-Dci-vm`: riscv64 Linux under QEMU, x86_64 FreeBSD under KVM) compiles
 /// apart whenever it is sharded, or its package compiles apart, minutes or not: each shard compiled the whole suite for the
 /// machine again before its first boot (uplink's riscv64 nightly, 418 s of 595 before it, in
-/// each of its 4 shards, job 152499485395). Its compile, on the Linux runner its shards run
+/// each of its 4 shards). Its compile, on the Linux runner its shards run
 /// on, makes the machine's kernel and image too, set up as they are (`machine`), and each shard
 /// boots them and replays its runs (`recording.zig`). It takes no runner kind's CPU: it builds
 /// for the machine's target. Its compile wave runs before its shards' as every compile's does,
@@ -991,8 +990,7 @@ fn compiledApart(a: std.mem.Allocator, inputs: Inputs, tier: Tier, jobs: *std.Ar
         // key and what they compile (`compiledSet`): each compile's artifact is named once in the
         // run, and a suite's pattern takes its own compiles and no other's. strand's fuzz and
         // hardened-tsan (one key) each uploaded `compiled-ubuntu-latest-<key>-1`, the download
-        // merged the two into one archive, and each job's unpack found 1 of its 2 (nightly
-        // 50191500388).
+        // merged the two into one archive, and each job's unpack found 1 of its 2.
         const pattern = try a.print("compiled-{s}-{s}-{s}", .{ compiled_on, try compileKey(a, job.*), try compiledSet(a, parts.items, job.zig) });
         job.compiled = try a.print("{s}-*", .{pattern});
         var number: usize = 0;
@@ -1117,7 +1115,7 @@ fn everyRunnerHas(os: []const u8, cpu: src.Value) bool {
 /// job's memory or minutes cannot hold them all. relic's two ReleaseSafe suite parts for the Mac
 /// peak at 7.4 GB each: both beside its programs are past a 16 GB runner, and one after the
 /// other about 21 minutes; its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of
-/// their 19 minutes (nightly 50059428287).
+/// their 19 minutes.
 fn compileJobsOf(a: std.mem.Allocator, config: src.Value, job: Job, suite: Job.Folded) !usize {
     // The compile job deals the binaries of `ci-test` (build.zig's `testsOnly`): the runner's
     // suite, a leg of the Linux legs' job that runs it, a machine's suite.
@@ -1197,17 +1195,16 @@ pub fn workSeconds(tier: Tier, setup: u64) u64 {
 /// schedule's, and its build's end after its work (`build_end_seconds`). A plan is the same on
 /// every branch, so it holds the default branch's. Sized by hand before it was measured, 180 for
 /// an options job from relic's job off the default branch, whose watchdog left 56 s, it let
-/// glint's four 285 to 300 s values into a ci job that met its watchdog 277 s into their build
-/// (scheduled ci 50780115901).
+/// glint's four 285 to 300 s values into a ci job that met its watchdog 277 s into their build.
 pub fn jobOwnSeconds(lock: Lock) u64 {
     return setupSeconds(lock) + save_seconds + build_end_seconds;
 }
 
 /// A job's steps before its gate, as the package's cold jobs took them (`setup_seconds`, which
 /// `preflight measured` writes): checkouts, Zig, the setup action's restores and the Maker's
-/// build, and a compile's unpack. Where none is measured, 150: glint's options job 156706048833
+/// build, and a compile's unpack. Where none is measured, 150: glint's options job
 /// took 142 s cold (its Maker, Zig's products, its compile and its tools restored none), relic's
-/// nightly legs job 155693931323 96 s.
+/// nightly legs job 96 s.
 pub fn setupSeconds(lock: Lock) u64 {
     const given = src.integer(lock.size(setup_key)) orelse return default_setup_seconds;
     return @intCast(given); // safe: checkSetupSeconds holds it a whole number from 1
@@ -1351,7 +1348,7 @@ fn macosImage(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
 
 /// The systems whose links share one job (`links_in_one_job` in ci/workflow.json, `macos`,
 /// `windows`): each target's link is a job of its own otherwise, as a link to a system's SDK runs
-/// minutes (relic's Windows links 12 each, release 49907134409).
+/// minutes (relic's Windows links 12 each).
 const LinksTogether = struct { macos: bool = false, windows: bool = false };
 
 fn linksInOneJob(a: std.mem.Allocator, config: src.Value) !LinksTogether {
@@ -1479,7 +1476,7 @@ fn addSuiteArgs(a: std.mem.Allocator, config: src.Value, tier: Tier, jobs: []Job
 /// an option they give takes the place of one `build_args`, the tier or the leg gives. The suite's
 /// compile and what replays it are made of these jobs (`compiledApart`), so both take them, folded
 /// with other legs or not. relic's test past 4 GiB runs in its ReleaseSafe suite so, where a job of
-/// its own compiled the suite again for it (312 s of 443, nightly job 158527374208). A name no tier
+/// its own compiled the suite again for it (312 s of 443). A name no tier
 /// has a suite for is refused: a suite renamed or dropped would lose its flags unsaid.
 fn addNamedSuiteArgs(a: std.mem.Allocator, inputs: Inputs, jobs: []Job) !void {
     const declared = src.get(inputs.config, "suite_args");
@@ -1728,8 +1725,8 @@ fn ciJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: 
     // The compile of each option value (`options`), of a package that lists any, as the lint
     // holds it to (`listsOptions`), runs in jobs of its own (`ci-options`), never beside a job's own
     // work, whose minutes count only that work: beside the Linux suite, glint's four values,
-    // 285 to 300 s each at -j1, ran its Debug job out of its ten minutes (ci 50605014337), and
-    // relic's two beside its suite's compile ran out at 7 (ci job 153945113842). Unmeasured
+    // 285 to 300 s each at -j1, ran its Debug job out of its ten minutes, and
+    // relic's two beside its suite's compile ran out at 7. Unmeasured
     // (null), they compile in one; measured, in the fewest whose parts each fit the
     // tier's job (`optionsTier`), and a value past it alone compiles in the tiers it fits, the
     // tier's jobs told to leave it (`-Dci-options-tier`).
@@ -1839,7 +1836,7 @@ pub fn optionsBudget(lock: Lock, tier: Tier) u64 {
 /// How many values a hosted options job compiles at once: as the cross job's builds share a
 /// runner (`crossShares`), its Linux runner of GitHub's 4 cores and 16 GB runs 4 side by side,
 /// each at -j1. relic's four longest values started together and took 389 to 436 s each, side by
-/// side (ci 50293610370): their measured seconds are their times so, and a part's time is its
+/// side: their measured seconds are their times so, and a part's time is its
 /// values run longest first, each in the first slot free, not their sum.
 pub const options_at_once = 4;
 
@@ -2084,7 +2081,7 @@ test "listed option values compile in jobs of their own, measured or not, whatev
     defer arena.deinit();
     const a = arena.allocator();
     // glint's: no configuration, nothing compiled apart, and four values of 285 to 300 s at
-    // -j1, which ran its Debug suite's job out of its ten minutes beside them (ci 50605014337).
+    // -j1, which ran its Debug suite's job out of its ten minutes beside them.
     const glint_shape =
         \\{"compile_step":"check","hardened":true,"targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"jobs":[{"name":"soundness","step":"soundness","os":["ubuntu-latest"],"tiers":["nightly"],"shards":3}],
@@ -2153,8 +2150,8 @@ test "the lint holds options_seconds to the option values the build declares: ea
 /// ReleaseFast suite on Linux. The release tier adds the links too (`linkJobs`), its own. The
 /// nightly's ReleaseFast suite runs each benchmark once (`--smoke`, `-Dci-bench-smoke=true`),
 /// compiled as it is built to run: the one optimizing compile of the benchmarks, which
-/// outweighed every other object of a target when the cross jobs compiled it for each (cloak's
-/// release run 46115907167: 168 to 267 s a target, beside 14 to 151 s for its other objects).
+/// outweighed every other object of a target when the cross jobs compiled it for each
+/// (168 to 267 s a target, beside 14 to 151 s for its other objects).
 /// It is a runtime check of programs no release ships, so it is the nightly's alone, as the
 /// release tier's artifact checks are the release's: relic's release ReleaseFast suite took
 /// 16.8 of its 19 minutes, its benchmarks' compiles (regressions 4 min, rows 3) beside its
@@ -2195,7 +2192,7 @@ fn hardenedJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), 
     try suiteJobs(a, inputs, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
     if (!try fuzzes(inputs)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
-    // kept, where warp's Debug campaign ran out at 16 to 18 minutes (nightly run 46654453850).
+    // kept, where warp's Debug campaign ran out at 16 to 18 minutes.
     var fuzz = tsan;
     fuzz.name = "hardened-fuzz";
     fuzz.step = "hardened-fuzz";
@@ -2364,7 +2361,7 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
         }
         for (tiers_named.items) |each| wanted = wanted or each == tier;
         // A release-only job runs nightly too: a release run meets nothing for the first time.
-        // One run `within` another runs in the tiers it names alone (aegis's 50183462975).
+        // One run `within` another runs in the tiers it names alone.
         if (tier == .nightly and !wanted and within == null) {
             var release = false;
             var ci = false;
@@ -2551,7 +2548,7 @@ fn hostJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier
 /// that what a kernel does (reaping, pidfds, io_uring, file maps) is a kernel's, not a
 /// user-mode emulator's. Emulated, a suite takes several times as long as on a runner:
 /// `shards.riscv64` splits it, and it runs in ReleaseSafe, safety kept, where warp's and
-/// xenoglyph's Debug suites ran out at 16 to 18 minutes (nightly runs 46654453850, 46603428260).
+/// xenoglyph's Debug suites ran out at 16 to 18 minutes.
 fn emulatedJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job)) !void {
     const name = "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)";
     const own = try legSuiteArgs(a, inputs.config, emulated_host_name);
@@ -2858,8 +2855,8 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
 /// configures and the package's own checks (`lint -Dci-lint=false`, the lint's source
 /// half). Nothing in them runs a test, so they need neither the external tools nor a test
 /// build. The lint's other half, glint over the types its compiled roots give it, is
-/// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes (run
-/// 49436967923: compiled roots 146 s, glint 45 s, the hosted configures 81 s). The release
+/// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes
+/// (compiled roots 146 s, glint 45 s, the hosted configures 81 s). The release
 /// bar (`-Dci-release`) fails on every finding of a rule a package declares; under the family's
 /// policy a landing's does too, and without it a landing prints those its profile reports.
 /// In the nightly, which plans no snippets job, the source checks hold the types leg.
@@ -3024,8 +3021,8 @@ pub fn labelledTarget(a: std.mem.Allocator, targets: []const src.Value, label: [
 /// ReleaseSmall-only error alike, on Zig 0.17.0) but no instruction: inline assembly
 /// compiles only in a build for its CPU, the suites' and the job's own. A target's C and
 /// assembly sources compile once, in its Debug check (`objects.zig`). Full LLVM
-/// builds of each target outran the job (warp's nine at 5.6 min a target, 17 min in, release
-/// run 46777988202), their objects thrown away. A tag cannot skip it. The ci tier has none: its
+/// builds of each target outran the job (warp's nine at 5.6 min a target, 17 min in),
+/// their objects thrown away. A tag cannot skip it. The ci tier has none: its
 /// suites compile the package for each system a landing can break. `out` holds the tier's jobs
 /// planned so far, its suites among them.
 ///
@@ -3034,9 +3031,8 @@ pub fn labelledTarget(a: std.mem.Allocator, targets: []const src.Value, label: [
 /// far, the first of those; each job names its targets in the configuration's order. One job
 /// runs its builds as many at once as the runner holds, its builds to objects first
 /// (main.zig's crossCompile), and a package with more than its minutes hold takes shards:
-/// warp's nine targets, one built to objects, outran one job's 17 minutes (release run
-/// 47725080938), and dealt by their count of builds the job with that build outran them again
-/// (47731935188).
+/// warp's nine targets, one built to objects, outran one job's 17 minutes,
+/// and dealt by their count of builds the job with that build outran them again.
 fn crossJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), tier: Tier) !void {
     const all = try src.items(src.get(inputs.config, "targets"));
     if (tier != .release or all.len == 0) return;
@@ -3110,7 +3106,7 @@ pub const cross_checks_per_target: usize = 2;
 /// Zig's analysis alone, a build to objects its code generation too, through LLVM for the CPUs
 /// it builds (no suite runs on powerpc64 or riscv64). Measured: powerpc64-linux-musl's compile
 /// took 9m14s at -j1, its two checks 2m26s and 2m44s, the job's other checks 3m8s to 4m10s
-/// four at once (warp's release run 47731935188).
+/// four at once.
 pub const cross_object_weight: usize = 4;
 
 /// A target's weight in the cross job, in checks: its checks, and its build to objects where
@@ -3351,7 +3347,7 @@ fn knownSystems(a: std.mem.Allocator) ![]const u8 {
 /// linker are one job per target: Windows' on the Windows runner, and macOS's on a Mac when one
 /// of them links a framework, else on Linux (Zig links any other macOS program there with the
 /// libSystem it ships). One job held a system's links one after another, and relic's two Windows
-/// links outran it (release run 49440296505: 9m03 for the first, the second cut 6m30 in). Every
+/// links outran it (9m03 for the first, the second cut 6m30 in). Every
 /// other target Zig ships a libc for (`shipsLibc`) is linked on Linux within jobs the tier has
 /// there (`dealLinks`), so that no plan holds a job for them: relic's and aegis's release
 /// runs hold the fourteen jobs a release may. The cross job names those Zig ships no libc for
@@ -3911,7 +3907,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         try std.testing.expectEqual(parts, found);
     }
     try std.testing.expectEqual(@as(usize, 0), (try optionsNotes(a, even.lock)).len);
-    // relic's six values, each its seconds side by side (ci 50293610370): the four longest are
+    // relic's six values, each its seconds side by side: the four longest are
     // past ci's 255 alone, and ci compiles the other two in one job, which tells its build to
     // leave the four; the release tier compiles all six in one, 437 s.
     const relic = try parseJson(a,
@@ -3982,7 +3978,7 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     try std.testing.expectError(error.OptionsPastEveryTier, plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":856,\"fast=true\":3}}"), .ci));
     try std.testing.expect(std.mem.startsWith(u8, problem, "options_seconds: slow=true takes 856 s, past every tier's options job (855 s"));
     _ = try plan(a, try parseJson(a, "{\"options_seconds\":{\"slow=true\":855}}"), .release);
-    // glint's ten values (scheduled ci 50780115901): its four 285 to 300 s compile in the release
+    // glint's ten values: its four 285 to 300 s compile in the release
     // tier alone, where a ci job's 255 s holds none of them beside its setup and its save.
     const glint = try parseJson(a,
         \\{"sdk_targets":[],"options_seconds":{"soundness-optimize=debug":300,"soundness-optimize=fast":290,"soundness-optimize=safe":285,"soundness-optimize=small":285,"unit-safe=false":19,"unit-shared=false":16,"unit-proof=true":13,"unit-safe=true":1,"unit-shared=true":1,"unit-proof=false":1}}
@@ -4352,7 +4348,7 @@ test "every compile's archive is named once in a run, and each suite job takes i
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // strand's nightly 50191500388: its ci/workflow.json at b88660d, first (`fuzzed` is what
+    // strand's nightly: its ci/workflow.json at b88660d, first (`fuzzed` is what
     // `plan` reads from its manifest), whose fuzz and hardened-tsan suites, of one compile key,
     // each uploaded `compiled-ubuntu-latest-<key>-1`; the download merged them, and each job's
     // unpack found 1 of its 2. The same with its release legs apart, where the hardened and
@@ -4482,7 +4478,7 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's legs, nightly 50457591628's one job of four (job 155693931323): ReleaseSafe 199 s,
+    // relic's legs, a nightly's one job of four: ReleaseSafe 199 s,
     // ReleaseFast 190, hardened 288, and coverage cut at the deadline after 243, past 247. The
     // release tier's three take 677 s, one job; the nightly's four 927, past the 855 a job
     // gives them where the package measured no setup, two jobs, dealt the longest first: hardened with ReleaseFast, coverage with
@@ -4566,7 +4562,7 @@ test "a package that compiles apart takes every suite job's build from a compile
         \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"hardened":true,"fuzzed":true,
         \\"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"shards":{"macos":1,"windows":1}}
     );
-    // relic's nightly 49907767939: hardened-fuzz compiled its ReleaseSafe suite in its own job and
+    // relic's nightly: hardened-fuzz compiled its ReleaseSafe suite in its own job and
     // ran out before its first input; the fuzz job, the machines' suites in one job and the musl
     // suite compiled in theirs.
     const nightly = try plan(a, inputs, .nightly);
@@ -4651,7 +4647,7 @@ test "each suite job compiled apart takes its own compiles and no other's, so a 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's nightly 50059428287: its hardened-fuzz compile failed, and every suite job of the
+    // relic's nightly: its hardened-fuzz compile failed, and every suite job of the
     // run was skipped, each waiting on every compile.
     const inputs = try parseJson(a,
         \\{"targets":["x86_64-linux-musl"],"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"fuzzed":true,
@@ -4685,7 +4681,7 @@ test "compile_jobs splits a leg of the Linux legs' job by Linux's key and the le
     defer arena.deinit();
     const a = arena.allocator();
     // relic's form: its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of their 19
-    // minutes (nightly 50059428287), the Mac's two ReleaseSafe parts past one runner's memory.
+    // minutes, the Mac's two ReleaseSafe parts past one runner's memory.
     const inputs = try parseJson(a,
         \\{"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"hardened":true,"shards":{"macos":2,"riscv64":2},
         \\"compile_jobs":{"linux":{"ReleaseFast":2},"macos":{"ReleaseSafe":2},"riscv64":{"ReleaseSafe":2}}}
@@ -4732,8 +4728,7 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     defer arena.deinit();
     const a = arena.allocator();
     // warp's ci/workflow.json, with the shards of its re-pin onto X: run one after another, its
-    // Linux legs took 4.5 minutes each and the job ran out 17 minutes in, in hardened (release
-    // run 49443647039).
+    // Linux legs took 4.5 minutes each and the job ran out 17 minutes in, in hardened.
     const shape =
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos","x86_64-freebsd","powerpc64-linux-musl"],
         \\"hardened":true,"shards":{"windows":{"Debug":2},"macos":{"Debug":2},"riscv64":4,"cross":2},"links_in_one_job":["macos"],
@@ -4767,7 +4762,7 @@ test "a machine's sharded suite compiles once, for the machine, and its shards b
     defer arena.deinit();
     const a = arena.allocator();
     // uplink's riscv64 nightly: 4 shards, each of which compiled the whole suite for 418 s
-    // before its first boot (job 152499485395); FreeBSD in one job, which compiles as before.
+    // before its first boot; FreeBSD in one job, which compiles as before.
     for ([_]usize{ 1, 4 }) |riscv64| {
         const inputs = try parseJson(a, try a.print(
             \\{{"compile_step":"check","targets":["x86_64-linux-gnu"],"shards":{{"riscv64":{d}}}}}
@@ -4813,7 +4808,7 @@ test "a job that makes a machine's image builds the machine's held git, and says
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's nightly 50379256441: its riscv64 compile built riscv64's git in 9m41s, FreeBSD's
+    // relic's nightly: its riscv64 compile built riscv64's git in 9m41s, FreeBSD's
     // compile FreeBSD's in 5m50s, every run, where no compile restored the store.
     const git =
         \\"git":{"version":"2.56.1","sha256":"0000000000000000000000000000000000000000000000000000000000000000","windows":{"x86_64":"0000000000000000000000000000000000000000000000000000000000000000","aarch64":"0000000000000000000000000000000000000000000000000000000000000000"}},
@@ -4911,7 +4906,7 @@ test "a suite that compiles in its own job builds for its runner kind's CPU too,
     defer arena.deinit();
     const a = arena.allocator();
     // hull's shape: no compile minutes, so every suite compiles in its own job. Its ci Linux job
-    // on a znver4 found nothing of an emeraldrapids run's and compiled for 3m50 (49973723720).
+    // on a znver4 found nothing of an emeraldrapids run's and compiled for 3m50.
     const inputs = try parseJson(a,
         \\{"targets":["x86_64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-macos"],"sdk_targets":[],"hardened":true,"fuzzed":true,
         \\"shards":{"windows":2,"riscv64":2},"jobs":[{"name":"sizes","step":"check-sizes","args":["-Dsizes=true"]}]}
@@ -4947,9 +4942,9 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
     defer arena.deinit();
     const a = arena.allocator();
     // relic's ci/workflow.json (32d26677) but its held git, with its compile's minutes: its
-    // ReleaseSafe suite is one LLVM module of about 15 minutes hosted (release run 47720115330).
+    // ReleaseSafe suite is one LLVM module of about 15 minutes hosted.
     // Two Windows shards, not its three: its ci's options compile in a job of their own, as its
-    // Linux suite's first job is its compile (ci job 153945113842), and take the eighth runner.
+    // Linux suite's first job is its compile, and take the eighth runner.
     const inputs = try parseJson(a,
         \\{"compile_step":"check","targets":["x86_64-linux-gnu","aarch64-linux-gnu","x86_64-linux-musl","x86_64-windows-gnu","aarch64-windows-gnu","x86_64-macos","aarch64-macos"],
         \\"setup_step":"ci-setup","hardened":true,"sdk_targets":[],"compile_timeout_minutes":19,"legs_seconds":{"ReleaseSafe":60,"ReleaseFast":60,"hardened":60,"coverage":60},"links_in_one_job":["macos"],
@@ -4967,8 +4962,8 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
             try std.testing.expect(!std.mem.eql(u8, job.os, hosts[1]));
         };
         try std.testing.expect(compiles > 0);
-        // Each Windows link its own job, as two in one outran it (release run 49440296505, nightly
-        // 49907767939): relic compiles apart, so its legs, which then only run, share one job as
+        // Each Windows link its own job, as two in one outran it:
+        // relic compiles apart, so its legs, which then only run, share one job as
         // their seconds fit (`legs_seconds`), and its macOS links one job (`links_in_one_job`), as it declares. The
         // links are the release tier's alone.
         var links: usize = 0;
@@ -4985,10 +4980,10 @@ test "relic compiled apart fits its ci, release and nightly runs in their shares
         try std.testing.expect(heldAtOnce(jobs, null) <= share[0]);
         try std.testing.expect(heldAtOnce(jobs, .macos) <= share[1]);
         // Each suite job that runs `ci-test` or another replayed step (hardened-tsan) replays its
-        // compile's runs, the Mac's too, with no build (ci 49490306037: Windows shard 2/3
+        // compile's runs, the Mac's too, with no build (Windows shard 2/3
         // compiled Zig's Maker for 107 s and met its watchdog), and each compile serving one
         // records them; the Linux legs' job replays each leg, whose compiles record under the
-        // leg's place in the job (parley's nightly 50224599832 built three of its leg's binaries
+        // leg's place in the job (parley's nightly built three of its leg's binaries
         // again, 9 of its 20 minutes).
         var replays: usize = 0;
         var tsan_replayed = false;
@@ -5461,7 +5456,7 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
     defer arena.deinit();
     const a = arena.allocator();
     // warp's nine targets, powerpc64-linux-musl built to objects: dealt by their count of
-    // builds, its job took four more targets and outran its minutes (47731935188).
+    // builds, its job took four more targets and outran its minutes.
     const triples = "[\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"x86_64-windows-gnu\",\"aarch64-windows-gnu\",\"x86_64-macos\",\"aarch64-macos\",\"x86_64-freebsd\",\"powerpc64-linux-musl\"]";
     // The cross job is the release tier's alone: the nightly has none, sharded or not.
     for ([_][]const u8{ "", ",\"shards\":{\"cross\":2}" }) |more| {
@@ -5824,8 +5819,8 @@ test "a leg's suite_args reach its suite jobs in every tier it runs in, after bu
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // relic's riscv64 suite under QEMU ran its whole suite out of two shards' twenty minutes
-    // (nightly 50457591628); its quick suite takes 9 to 10 in one. The ci tier's suites take
+    // relic's riscv64 suite under QEMU ran its whole suite out of two shards' twenty minutes;
+    // its quick suite takes 9 to 10 in one. The ci tier's suites take
     // the quick suite too; riscv64 runs in the nightly tier alone, so the two never meet.
     const relic = try parseJson(a,
         \\{"build_args":["-Dfeature=true"],"suite_args":{"ci":["-Dref-formats=files","-Dsuite=quick"],"riscv64":["-Dsuite=quick"]}}

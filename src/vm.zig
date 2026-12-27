@@ -25,7 +25,7 @@ pub const slowdown = 10;
 /// directory of its checks (the toolchain step builds them for each Linux runner, `runner_name`
 /// and `guestName`). Compiled in each VM job they cost about 46 and 26 s, on the path to
 /// the machine's first boot where the package's own compiles are shorter (aegis's riscv64 and
-/// FreeBSD jobs in nightly 49974099889: 44 and 28 s against its longest test compile's 21).
+/// FreeBSD jobs in one nightly: 44 and 28 s against its longest test compile's 21).
 pub const Programs = union(enum) {
     compiled,
     prebuilt: []const u8,
@@ -271,7 +271,7 @@ pub const Kind = enum {
 /// kept in the store: a tree the machine's image puts under `/usr/local`, where its first
 /// process names its git in PREFLIGHT_GIT. Every machine a package's tests run on is given it,
 /// as every hosted job is (`preflight prepare --held-git`): the FreeBSD machine had none, and
-/// relic's check of its held git found no git there (release run 47158037236). Null while its
+/// relic's check of its held git found no git there. Null while its
 /// sources are fetched.
 fn heldGit(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, kind: Kind) ?std.Build.LazyPath {
     const build = held.run(b, package, pkg, tool, kind.system()) orelse return null;

@@ -21,7 +21,7 @@ const ubuntu_sources = "etc/apt/sources.list.d/ubuntu.sources";
 
 /// apt reads Ubuntu's own repositories and no other. A runner's image brings repositories of
 /// others that no machine installs from, and one of them, refusing or unsigned, fails the index
-/// of them all (shakedown's nightly 49703180333: packages.microsoft.com answered 403).
+/// of them all (packages.microsoft.com answered 403).
 const ubuntu_alone = [_][]const u8{ "-o", "Dir::Etc::sourcelist=/" ++ ubuntu_sources, "-o", "Dir::Etc::sourceparts=/dev/null" };
 
 /// apt's own deadlines end a stalled download and retry it.
@@ -53,7 +53,7 @@ pub const kvm_rule_path = "/etc/udev/rules.d/99-kvm.rules";
 /// directory: zig.yml restores its archives by the packages the runner has (`hasPackages`) before
 /// the machine is made ready, and saves them once it is. apt downloads what a runner lacks, so
 /// they are whole for one that has the same, and for no other: runners of one image and version
-/// differ by packages the emulator needs (reactor's nightly 51956619750).
+/// differ by packages the emulator needs.
 pub const packages_directory = "preflight-machine";
 
 /// The variable the job's later steps read what its machine took from (`outOfTime`), whole

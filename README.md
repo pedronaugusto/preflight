@@ -180,8 +180,8 @@ structure, namespace layout, package paths, and the documented snippets). The
 hosted test jobs run `ci-test`, the tests alone, on each system; the source checks, which
 read the same files on every system, run once. The lint has two halves: `lint -Dci-lint=false`
 runs every source check but glint's, the configures of the hosted jobs' builds among them, and
-`lint-types` compiles the roots glint takes its types from, Linux's or with `-Dci-release` every
-system's, and runs glint's lint over them.
+`lint-types` compiles the roots glint takes its types from, Linux's and Windows' or with
+`-Dci-release` every system's, and runs glint's lint over them.
 `lint` runs both; the hosted plan runs the source half in the source checks and the types half
 after the documented snippets, in their job (both in the nightly's source checks), as a cold
 compile of the roots and the configures together outran one job of relic's.
@@ -439,8 +439,8 @@ a package declares) it takes from the compiler, never from a guess: the lint com
 tests, its exported modules, its programs and its build scripts as objects, which are never linked
 or run, and glint reads them. An everyday lint, the desk's and the ci tier's, does so for x86_64
 Linux and for Windows, where the package builds for it or runs on it, on every host alike: a wrong call
-in code only Windows compiles fails it on Linux. Its last line names the systems whose own code it
-left. With `-Dci-release`, as the release and nightly tiers run it, the lint reads the code of every
+in code only Windows compiles fails it on Linux. Where it passes, its last line names the systems
+whose own code it left. With `-Dci-release`, as the release and nightly tiers run it, the lint reads the code of every
 system the package builds for or runs on, so a wrong call in code only macOS or FreeBSD compiles fails
 it that night or at the release's run, and at the desk where you ask for it. A finding that
 does not hold on every system says where it does: `(on windows)`, and `fix -Dci-release` mends

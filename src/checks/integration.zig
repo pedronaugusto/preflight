@@ -2271,7 +2271,7 @@ test "the lint refuses on every host a test run that a suite compiled apart cann
     for ([_]struct { []const u8, bool }{ .{ "{\"compile_timeout_minutes\": 19}\n", true }, .{ "{}\n", false } }) |case| {
         const config, const apart = case;
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = config });
-        const linted = try buildFixture(a, tmp.dir, &.{ "lint", "-Dci-lint=false" });
+        const linted = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
         errdefer std.debug.print("{s}: {s}\n", .{ config, linted.stderr });
         for (refused) |said| try std.testing.expectEqual(apart, std.mem.find(u8, linted.stderr, said) != null);
         if (apart) try std.testing.expect(!command.succeeded(linted));

@@ -328,7 +328,8 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
     if (recorded.cache_dir) |dir| try argv.append(c.a, try c.a.print("--cache-dir={s}", .{dir}));
     var seed_bytes: [4]u8 = undefined;
     c.io.random(&seed_bytes);
-    try argv.append(c.a, try c.a.print("--seed=0x{x}", .{std.mem.readInt(u32, &seed_bytes, .little)}));
+    const seed = std.mem.readInt(u32, &seed_bytes, .little);
+    try argv.append(c.a, try c.a.print("--seed=0x{x}", .{seed}));
     try argv.append(c.a, "--listen=-");
     var metadata: ?Metadata = null;
     var passed = true;
@@ -352,7 +353,7 @@ fn tests(c: src.Context, env: *const std.process.Environ.Map, recorded: format.R
                 return passed;
             },
             .crashed => |index| {
-                c.report("preflight: {s}: '{s}' ended the test process ({any})\n", .{ recorded.spec.name, metadata.?.name(index), term });
+                c.report("preflight: {s}: '{s}' ended the test process ({any}); seed {d}\n", .{ recorded.spec.name, metadata.?.name(index), term, seed });
                 passed = false;
                 if (over(c, until)) {
                     c.report("preflight: {s}: the tests after it did not run: the job's time had run out\n", .{recorded.spec.name});
@@ -597,6 +598,7 @@ test "a test process that ends between two tests, exiting 0, fails the run by th
     try std.testing.expect(!try tests(c, &env, recorded, &tally, .none));
     try std.testing.expectEqual(1, tally.tests);
     try std.testing.expect(std.mem.startsWith(u8, said.written(), "preflight: run tests: 'second' ended the test process"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, said.written(), 1, "); seed "));
 }
 
 test "a run still going at the job's deadline is ended and named by what it was waited for, with what it wrote, and the run after it does not start" {

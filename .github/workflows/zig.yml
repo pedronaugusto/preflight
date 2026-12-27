@@ -784,13 +784,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
-      # A FreeBSD machine that ended without its program's ending keeps its run, console among it.
+      # A test machine whose program did not pass keeps its run, its kernel's console among it.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure() && matrix.machine == 'freebsd'
+        if: failure() && matrix.machine != 'none'
         timeout-minutes: 5
         continue-on-error: ${{ matrix.advisory == true }}
         with:
-          name: freebsd-runs-${{ matrix.cache_key }}
+          name: machine-runs-${{ matrix.cache_key }}
           path: ${{ matrix.directory || inputs.working-directory }}/.zig-cache/tmp/preflight-vm-*
           include-hidden-files: true
           if-no-files-found: ignore

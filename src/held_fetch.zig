@@ -41,7 +41,8 @@ pub fn main(init: std.process.Init) !void {
     try init.environ_map.put("ZIG_GLOBAL_CACHE_DIR", cache);
     const within_seconds = held.fetchSeconds(init.environ_map.get("PREFLIGHT_JOB_TIMEOUT")) catch fail("held-fetch: PREFLIGHT_JOB_TIMEOUT is no whole number of minutes\n", .{});
     var retry_buffer: [256]u8 = undefined;
-    var retry_out = std.Io.File.stderr().writer(io, &retry_buffer);
+    // Both outputs stream: a positional writer starts at a file's first byte, over what it holds.
+    var retry_out = std.Io.File.stderr().writerStreaming(io, &retry_buffer);
     const fetched = try held.fetch(io, a, given.zig, at, std.Io.Dir.cwd(), init.environ_map, .fromSeconds(within_seconds), &retry_out.interface);
     const hash = switch (fetched) {
         .hash => |hash| hash,
@@ -55,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
         .stray => |name| fail("held-fetch: {s} holds `{s}`, which is none of {s}'s programs ({s}): refused, a release's asset holds its runner's programs alone\n", .{ at, name, given.runner, try std.mem.join(a, ", ", label.runner.programs()) }),
     }
     var buffer: [256]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(io, &buffer);
+    var stdout = std.Io.File.stdout().writerStreaming(io, &buffer);
     try stdout.interface.print("held-fetch: {s} of preflight {s}, {s}, in {s}\n", .{ try held.assetName(a, given.runner), record.tag, hash, into });
     try stdout.interface.flush();
 }

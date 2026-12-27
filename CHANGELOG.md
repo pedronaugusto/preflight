@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The toolchain job's program writes after what a file its output is sent to already holds. It wrote from the file's first byte, over the lines before it.
 - The lint types a test file's public declarations as a test build compiles them. It compiled them in a plain object, where one that uses `std.testing.io` is a compile error ("not testing"), and the code of the system that test is for was left without types.
 - The lint's compiled roots and the API docs keep the libc and libc++ a module has through a library it links. A program whose own modules ask for neither failed there ("dependency on libc must be explicitly specified in the build command").
 - The lint names each system whose code does not all compile, with the first error, in its report and in a hosted job's summary. It named them in one line and left the errors to be found in the output above.

@@ -192,6 +192,48 @@ fn runStep(a: std.mem.Allocator, text: []const u8, words: []const u8, program: [
     return ran;
 }
 
+test "the toolchain job's program writes after what the file its output goes to holds, a try made again and its result alike" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try release(tmp.dir, a, "v9.9.9", "linux", &.{ .{ "preflight", "the checks" }, .{ "bay", "bay" } });
+    const releases = try std.Io.Dir.path.join(a, &.{ root, "releases" });
+    const at = try held.location(a, releases, "v9.9.9", "linux");
+    const hash = switch (try held.fetch(io, a, try zig(a), at, tmp.dir, null, fetch_budget, null)) {
+        .hash => |hash| hash,
+        .missing, .failed => return error.TestUnexpectedResult,
+    };
+    var cache = try LinkedCache.init(a, io, tmp.dir, "cache", test_options.zig_global_cache);
+    defer cache.deinit(io);
+    // A Zig whose first fetch fails, so the program says on its error output that it tries again.
+    const again = @import("builtin").target.os.tag != .windows;
+    if (again) try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = try a.print(
+        \\#!/bin/sh
+        \\[ -e "$0.tried" ] || {{ : > "$0.tried"; echo "error: the first try" >&2; exit 1; }}
+        \\exec '{s}' "$@"
+        \\
+    , .{try zig(a)}), .flags = .{ .permissions = .executable_file } });
+    const fetches = if (again) try std.Io.Dir.path.join(a, &.{ root, "zig" }) else try zig(a);
+    const bin = try std.Io.Dir.path.join(a, &.{ root, ".preflight-bin" });
+    const record = try a.print("{{\"tag\":\"v9.9.9\",\"hashes\":{{\"linux\":\"{s}\"}}}}", .{hash});
+    const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.held_fetch, a);
+    {
+        // Both outputs are this file, which stands after the line it holds, as a shell's `>>` leaves it.
+        const log = try tmp.dir.createFile(io, "log", .{});
+        defer log.close(io);
+        try log.writeStreamingAll(io, "a line before\n");
+        var child = try std.process.spawn(io, .{ .argv = &.{ program, "linux", bin, "--record", record, "--zig", fetches, "--cache", cache.path, "--from", releases }, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
+    }
+    const retried = if (again) try a.print("held-fetch: {s}: error: the first try\nheld-fetch: try 2 in 5s\n", .{at}) else "";
+    const expected = try a.print("a line before\n{s}held-fetch: toolchain-linux.tar.gz of preflight v9.9.9, {s}, in {s}\n", .{ retried, hash, try std.Io.Dir.path.join(a, &.{ bin, "linux" }) });
+    try std.testing.expectEqualStrings(expected, try tmp.dir.readFileAlloc(io, "log", a, .limited(1 << 16)));
+}
+
 // The nightly tier's toolchain jobs on 6035884 built `.preflight-bin/windows` and packed
 // `.preflight-bin/windows-zig-0.17.1`: the label had gained its Zig, and a shell
 // made a path of it. Each step here is the workflow's own line, run.

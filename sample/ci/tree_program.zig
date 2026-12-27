@@ -4,7 +4,7 @@ const std = @import("std");
 
 pub fn main(init: std.process.Init) !void {
     var buffer: [64]u8 = undefined;
-    var writer = std.Io.File.stdout().writer(init.io, &buffer);
+    var writer = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try writer.interface.writeAll("preflight sample tree\n");
     try writer.interface.flush();
 }

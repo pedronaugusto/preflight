@@ -183,7 +183,6 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
 /// upstream's runner returns from such a skip quietly. Here it fails, by name.
 const Fuzzing = if (builtin.fuzz) struct {
     const abi = std.Build.abi.fuzz;
-    var arg_buffer: [8192]u8 = undefined;
     var input: [4096]u8 = undefined;
     var output: [4096]u8 = undefined;
     var reader: std.Io.File.Reader = undefined;
@@ -205,9 +204,7 @@ const Fuzzing = if (builtin.fuzz) struct {
     fn listen(init: std.process.Init.Minimal) !void {
         @disableInstrumentation();
         process = init;
-        var fixed: std.heap.FixedBufferAllocator = .init(&arg_buffer);
-        // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
-        const args = try init.args.toSlice(fixed.allocator());
+        const args = try readArgs(init);
         run_args = args;
         var cache_dir: ?[]const u8 = null;
         for (args[1..]) |arg| {
@@ -509,14 +506,20 @@ const Watchdog = struct {
     }
 };
 
+/// The run's arguments, kept as long as the process. A package adds what it likes to its tests'
+/// run (`given_flag`), so their length is the system's to bound and not the runner's.
+fn readArgs(init: std.process.Init.Minimal) ![]const [:0]const u8 {
+    @disableInstrumentation();
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
+    return init.args.toSlice(arena.allocator());
+}
+
 pub fn main(init: std.process.Init.Minimal) void {
     @disableInstrumentation();
     if (builtin.fuzz) return Fuzzing.main(init);
     takeDiagnostics();
-    var arg_buffer: [8192]u8 = undefined;
-    var allocator: std.heap.FixedBufferAllocator = .init(&arg_buffer);
-    // Zig's test-runner protocol, which the build writes, not a command line: std, as libtest and Go's testing read theirs.
-    const args = init.args.toSlice(allocator.allocator()) catch @panic("test runner arguments");
+    const args = readArgs(init) catch |err| std.debug.panic("preflight test runner: its arguments: {t}", .{err});
     var listen = false;
     var lifeline: ?[]const u8 = null;
     run_args = args;

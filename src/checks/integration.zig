@@ -3967,6 +3967,61 @@ test "a path the run gives the tests (--preflight-env) is in their environment, 
     }
 }
 
+/// A sample whose tests each read every path the run gives them, `GIVEN_0` and on, from the
+/// process they run in. The count of them comes before it (`const count = 8;`).
+const every_given_sample =
+    \\const std = @import("std");
+    \\fn given() !void {
+    \\    var env = try std.testing.environ.createMap(std.testing.allocator);
+    \\    defer env.deinit();
+    \\    for (0..count) |index| {
+    \\        var name: [32]u8 = undefined;
+    \\        const path = env.get(try std.mem.print(&name, "GIVEN_{d}", .{index})) orelse return error.NotGiven;
+    \\        try std.testing.expect(std.fs.path.isAbsolute(path));
+    \\        try std.testing.expect(std.mem.endsWith(u8, path, "helper"));
+    \\    }
+    \\}
+    \\test "one" { try given(); }
+    \\test "two" { try given(); }
+    \\test "three" { try given(); }
+    \\test "four" { try given(); }
+    \\
+;
+
+test "a run gives its tests as many and as long arguments as the system takes, in one process and in each worker" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const plain = "    step.dependOn(&b.addRunArtifact(tests).step);\n";
+    // A handful of long paths, as a package's helper programs have: Windows reads a command line
+    // into several times its own length. Then many short ones, whose list alone is longer than the
+    // line on every system.
+    const long = "a-directory-of-the-build/whose-name-is-as-long-as-one-of-a-cache/and-another-below-it-of-the-same-length/";
+    const shapes = [_]struct { count: usize, path: []const u8 }{ .{ .count = 8, .path = long ++ "helper" }, .{ .count = 600, .path = "helper" } };
+    var before: []const u8 = plain;
+    for (shapes) |shape| {
+        const giving = try a.print(
+            \\    const run = b.addRunArtifact(tests);
+            \\    for (0..{d}) |index| run.addArg(b.fmt("--preflight-env=GIVEN_{{d}}={s}", .{{index}}));
+            \\    step.dependOn(&run.step);
+            \\
+        , .{ shape.count, shape.path });
+        try edit(a, tmp.dir, "build.zig", before, giving);
+        before = giving;
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print("const count = {d};\n{s}", .{ shape.count, every_given_sample }) });
+        for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" } }) |args| {
+            const ran = try buildFixture(a, tmp.dir, args);
+            if (!command.succeeded(ran)) std.debug.print("{d} arguments: {s}\n", .{ shape.count, ran.stderr });
+            try std.testing.expect(command.succeeded(ran));
+            try std.testing.expect(std.mem.find(u8, ran.stderr, "4 pass (4 total)") != null);
+        }
+    }
+}
+
 test "the count after a run names each test that skipped itself, in one process and from workers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

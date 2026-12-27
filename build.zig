@@ -157,6 +157,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" },
     .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process", .beside = true },
     .{ .part = 6, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
+    .{ .part = 7, .name = "a run gives its tests as many and as long arguments as the system takes, in one process and in each worker", .beside = true },
     .{ .part = 3, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },
     .{ .part = 2, .name = "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" },
     .{ .part = 3, .name = "a compile apart of the fuzz runs builds their tests plain and as Zig's --fuzz rebuilds them, so the campaigns compile no test" },

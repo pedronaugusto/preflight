@@ -3142,9 +3142,10 @@ fn suiteBuilds(arch: std.Target.Cpu.Arch, jobs: []const Job) bool {
     return false;
 }
 
-/// The memory one compile of a cross build may hold, as a build at `-j1` runs one at a time:
-/// warp's heaviest, aarch64-linux-gnu's Debug objects, held 2.0 GB in its compile and 3 GiB in
-/// its whole tree (its build runner, bay, the compile) at `-j1`.
+/// The memory a cross build at `-j1` may hold, its whole tree: Zig's build runner runs a step on
+/// the thread that finds its one job taken, so two compiles at most. warp's heaviest,
+/// aarch64-linux-gnu's Debug objects, held 2.0 GB in one compile and 3 GiB in its tree (its build
+/// runner, bay, its compiles).
 pub const cross_compile_memory: u64 = 3 << 30;
 
 /// How the cross job shares its runner's `cores` and `memory` (null where it is unread) among

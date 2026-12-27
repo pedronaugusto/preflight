@@ -41,8 +41,9 @@ pub fn fewer(one: ?u32, other: ?u32) ?u32 {
 }
 
 /// What each of `among` builds that start side by side runs at once, so that together they run no
-/// more than `count`, null being a job per CPU of `cpus`: each gets one at least, as the build they
-/// start in runs no more of them at once than its own jobs.
+/// more jobs than `count`, null being a job per CPU of `cpus`. Each gets one at least: the build they
+/// start in holds how many of them run at once by its own jobs. A build runs one step past its
+/// jobs, on the thread that finds them all taken.
 pub fn dealt(count: ?u32, among: u32, cpus: usize) ?u32 {
     if (among <= 1) return count;
     return @max(1, (count orelse std.math.lossyCast(u32, cpus)) / among);

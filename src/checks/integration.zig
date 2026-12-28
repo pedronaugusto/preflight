@@ -872,6 +872,38 @@ test "the compiled roots compile a test two steps share once, and a test of a mo
     try std.testing.expectEqual(before, try compiledRoots(a, tmp.dir));
 }
 
+test "the lint reads each part of a suite its build splits by a text option, and names a test it reads as another's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Two test programs of one root, which the text alone tells apart, and the second made again.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    for ([_][]const u8{ "first", "second", "second" }, 0..) |part, at| {
+        \\        const chosen = b.addOptions();
+        \\        chosen.addOption([]const u8, "name", part);
+        \\        const split = b.createModule(.{ .root_source_file = b.path("src/split.zig"), .target = target, .optimize = optimize });
+        \\        split.addOptions("part", chosen);
+        \\        step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = b.fmt("part-{d}", .{at}), .root_module = split })).step);
+        \\    }
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/split.zig", .data = "test {\n    if (comptime @import(\"std\").mem.eql(u8, @import(\"part\").name, \"second\")) _ = @import(\"second.zig\");\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/second.zig", .data = "test \"second\" {\n    var byte: u8 = 0;\n    _ = view(&byte);\n}\n" ++ conversion });
+    const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = tmp.dir } });
+    try std.testing.expect(command.succeeded(formatted));
+    const types = try buildFixture(a, tmp.dir, &.{"lint-types"});
+    errdefer std.debug.print("{s}", .{types.stderr});
+    try std.testing.expect(!command.succeeded(types));
+    try std.testing.expect(std.mem.find(u8, types.stderr, "P007: src/second.zig:") != null);
+    try std.testing.expect(std.mem.find(u8, types.stderr, "part-2 (src/split.zig) as part-1") != null);
+    try std.testing.expect(std.mem.find(u8, types.stderr, "part-1 (src/split.zig) as ") == null);
+}
+
 test "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2741,6 +2773,22 @@ test "a program for this machine that imports the package's modules is no part o
         const checked = try buildFixture(a, tmp.dir, &.{ "ci-check", "consumer-alone", other });
         if (!command.succeeded(checked)) std.debug.print("{s}: {s}\n", .{ other, checked.stderr });
         try std.testing.expect(command.succeeded(checked));
+    }
+    // A package that links two libraries, and two more given as files: no object for Windows holds
+    // two of either.
+    try edit(a, tmp.dir, "build.zig", "    const tool = b.createModule(.{ .root_source_file = b.path(\"ci/sample_tool.zig\")",
+        \\    for ([_][]const u8{ "one", "two", "three", "four" }, 0..) |name, at| {
+        \\        const library = b.addLibrary(.{ .name = name, .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize }) });
+        \\        library.root_module.addCSourceFile(.{ .file = b.path(b.fmt("src/{s}.c", .{name})) });
+        \\        if (at < 2) module.linkLibrary(library) else module.addObjectFile(library.getEmittedBin());
+        \\    }
+        \\    const tool = b.createModule(.{ .root_source_file = b.path("ci/sample_tool.zig")
+    );
+    for ([_][]const u8{ "one", "two", "three", "four" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = try a.print("src/{s}.c", .{name}), .data = try a.print("int {s}(void) {{ return 1; }}\n", .{name}) });
+    for ([_][]const []const u8{ &.{"consumer-alone"}, &.{ "ci-check", "consumer-alone", "-Dtarget=x86_64-windows-gnu" } }) |steps| {
+        const linked = try buildFixture(a, tmp.dir, steps);
+        if (!command.succeeded(linked)) std.debug.print("two libraries, {s}: {s}\n", .{ steps[steps.len - 1], linked.stderr });
+        try std.testing.expect(command.succeeded(linked));
     }
     // This machine's own check still compiles both.
     const here = try buildFixture(a, tmp.dir, &.{"compiled-programs"});

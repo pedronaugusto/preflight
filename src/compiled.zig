@@ -33,7 +33,8 @@
 //! there (`unrunnable`). Each is an ordinary compile of the build graph, cached as any other.
 //! Two roots that
 //! would compile the same object are one: a module two tests share, or one a build makes again
-//! alike for each step that builds it (`alike`), compiles once. No root waits on a program the
+//! alike for each step that builds it (`alike`), compiles once, and the lint names each such
+//! beside the one it stands for (`Roots.same`). No root waits on a program the
 //! build makes: an options module naming a path (a test's, of the program it runs) is compiled
 //! with a placeholder for it (`Bare`), as no root runs and the path chooses no code.
 //!
@@ -86,6 +87,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, tool: Too
     roots.note(left_out_name, roots.left_out.items);
     roots.note(other_target_name, roots.other_target.items);
     roots.note(differing_name, roots.differing.items);
+    roots.note(same_name, roots.same.items);
 }
 
 /// How the roots are made: whether the API roots share compiles (`together_option`), and
@@ -102,6 +104,8 @@ pub const left_out_name = "left-out";
 pub const other_target_name = "other-target";
 /// The note naming each test no root reads though one reads its root file (`Roots.differing`).
 pub const differing_name = "differing";
+/// The note naming each root that is another's already (`Roots.same`).
+pub const same_name = "same";
 
 /// The option the lint configures the roots with that makes `toolTarget` x86_64 Linux, which
 /// no other configuring of the build passes.
@@ -131,6 +135,8 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 
 /// A test compiled as a root: its module, the filters it compiles with and its runner.
 pub const TestRoot = struct {
+    /// Its compile's, which decides nothing.
+    name: []const u8 = "",
     module: *std.Build.Module,
     filters: []const []const u8,
     runner: ?std.Build.Step.Compile.TestRunner,
@@ -161,10 +167,10 @@ const Roots = struct {
     /// Each test root compiled: another test alike to one compiles nothing more.
     tests: std.ArrayList(TestRoot) = .empty,
     /// The root module of each test collected, an API root's as well.
-    test_modules: std.ArrayList(*std.Build.Module) = .empty,
+    test_modules: std.ArrayList(Named) = .empty,
     visited_artifacts: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty,
     /// The root module of each artifact of the package's own, an API root's.
-    artifact_modules: std.ArrayList(*std.Build.Module) = .empty,
+    artifact_modules: std.ArrayList(Named) = .empty,
     /// The modules the roots compile, in the package's own places.
     bare: Bare,
     /// Each test or artifact whose target the host chose as other than x86_64 Linux (`hostChosen`),
@@ -177,6 +183,9 @@ const Roots = struct {
     /// Each test outside the tests' step whose root file a root reads from another test, with
     /// other modules, options or filters: what is compiled only so is not read.
     differing: std.ArrayList([]const u8) = .empty,
+    /// Each test, program or module that is no root of its own, as another compiles to the same
+    /// object, with that one's name: said, so that one taken for the same by mistake is seen.
+    same: std.ArrayList([]const u8) = .empty,
     /// Each compile a root reads, for `ci-seen`.
     read: *std.ArrayList(*std.Build.Step),
     /// Why this build makes no root at all, where it is for code no root can be (`readable`): every
@@ -207,6 +216,21 @@ const Roots = struct {
         names.append(r.b.allocator, text) catch @panic("OOM");
     }
 
+    /// Names `name`, whose root module is `module`, as `known`'s object already (`same`).
+    fn nameSame(r: *Roots, name: []const u8, module: *const std.Build.Module, known: []const u8) void {
+        r.addName(&r.same, r.b.fmt("{s} ({s}) as {s}", .{ name, fileName(r.b, module), if (std.mem.eql(u8, name, known)) "another of that name" else known }));
+    }
+
+    /// Adds `module`, `name`'s, to `modules`, unless one compiles alike to it (`modulesAlike`):
+    /// then `name` is said to be that one's.
+    fn once(r: *Roots, modules: *std.ArrayList(Named), module: *std.Build.Module, name: []const u8) void {
+        for (modules.items) |known| if (modulesAlike(known.module, module, .code)) {
+            if (known.module != module) r.nameSame(name, module, known.name);
+            return;
+        };
+        modules.append(r.b.allocator, .{ .module = module, .name = name }) catch @panic("OOM");
+    }
+
     /// The note `file` of `names`, one per line, installed beside the roots under
     /// `notes_directory` for the lint to print; none where there is nothing to name.
     fn note(r: *Roots, file: []const u8, names: [][]const u8) void {
@@ -235,9 +259,16 @@ const Roots = struct {
         if (!r.reads(compile.rootModuleTarget())) return r.leaveOut(compile.name, compile.root_module);
         r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
         if (r.target == null) r.target = compile.root_module.resolved_target;
-        if (compile.root_module.root_source_file != null) once(r.b, &r.test_modules, compile.root_module);
-        const test_root: TestRoot = .{ .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
-        for (r.tests.items) |known| if (known.alike(test_root, .code)) return;
+        if (compile.root_module.root_source_file != null) {
+            for (r.test_modules.items) |known| {
+                if (modulesAlike(known.module, compile.root_module, .code)) break;
+            } else r.test_modules.append(r.b.allocator, .{ .module = compile.root_module, .name = compile.name }) catch @panic("OOM");
+        }
+        const test_root: TestRoot = .{ .name = compile.name, .module = compile.root_module, .filters = compile.filters, .runner = compile.test_runner };
+        for (r.tests.items) |known| if (known.alike(test_root, .code)) {
+            if (known.module != compile.root_module) r.nameSame(compile.name, compile.root_module, known.name);
+            return;
+        };
         r.tests.append(r.b.allocator, test_root) catch @panic("OOM");
         r.root(compile.name, compile.step.owner, compile.root_module, .test_obj, compile.filters, compile.test_runner);
     }
@@ -257,6 +288,7 @@ const Roots = struct {
             same_file = true;
             const whole: TestRoot = .{ .module = module, .filters = known.filters, .runner = compile.test_runner };
             if (known.filters.len != 0 or !known.alike(whole, .code)) continue;
+            if (known.module != module) r.nameSame(compile.name, module, known.name);
             return r.read.append(r.b.allocator, &compile.step) catch @panic("OOM");
         };
         if (!same_file) return r.testObject(compile);
@@ -282,7 +314,7 @@ const Roots = struct {
                 } else if (r.reads(compile.rootModuleTarget())) {
                     r.read.append(r.b.allocator, step) catch @panic("OOM");
                     if (r.target == null) r.target = compile.root_module.resolved_target;
-                    once(r.b, &r.artifact_modules, compile.root_module);
+                    r.once(&r.artifact_modules, compile.root_module, compile.name);
                 } else r.leaveOut(compile.name, compile.root_module);
             }
         }
@@ -343,7 +375,7 @@ const Roots = struct {
     /// use, and naming it fails the compile.
     fn api(r: *Roots, package: *std.Build) void {
         const target = r.configured();
-        var modules: std.ArrayList(*std.Build.Module) = .empty;
+        var modules: std.ArrayList(Named) = .empty;
         for (package.modules.keys(), package.modules.values()) |name, exported| {
             const file = exported.root_source_file orelse continue;
             if (!ownedBy(package, file)) continue;
@@ -351,20 +383,25 @@ const Roots = struct {
                 r.leaveOut(name, exported);
                 continue;
             };
-            once(r.b, &modules, exported);
+            r.once(&modules, exported, name);
         }
-        for (r.artifact_modules.items) |module| once(r.b, &modules, module);
+        for (r.artifact_modules.items) |each| r.once(&modules, each.module, each.name);
         // What follows is a test's alone: a module that is exported or a program's too is named as
         // that, and typed in a test build by the test's own object.
         const plain = modules.items.len;
-        for (r.test_modules.items) |module| once(r.b, &modules, module);
+        for (r.test_modules.items) |each| {
+            // Its tests have a root of their own, whatever stands for its declarations.
+            for (modules.items) |known| {
+                if (modulesAlike(known.module, each.module, .code)) break;
+            } else modules.append(r.b.allocator, each) catch @panic("OOM");
+        }
         var canon: Canon = .{ .b = r.b };
         var groups: std.ArrayList(Group) = .empty;
-        for (modules.items, 0..) |exported, at| {
+        for (modules.items, 0..) |each, at| {
             // Detached first: the listing reads each reached module's root, an options
             // module's among them, and must wait on no program that options module names.
-            const detached_module = r.detached(exported);
-            const module = if (r.together) canon.of(detached_module) else detached_module;
+            const detached_module = r.detached(each.module);
+            const module = if (r.together) canon.of(detached_module, .code) else detached_module;
             var reached: std.ArrayList(*std.Build.Module) = .empty;
             imports(r.b, &reached, module);
             const whole: Whole = .of(module, reached.items, target.result, at >= plain);
@@ -566,11 +603,11 @@ const Canon = struct {
     /// Each copy's files, by path.
     files: std.AutoHashMapUnmanaged(*std.Build.Module, []const []const u8) = .empty,
 
-    fn of(c: *Canon, module: *std.Build.Module) *std.Build.Module {
+    fn of(c: *Canon, module: *std.Build.Module, by: OptionsBy) *std.Build.Module {
         if (c.copies.get(module)) |copy| return copy;
         const arena = c.b.allocator;
-        for (c.classes.items) |class| if (modulesAlike(class, module, .code)) {
-            const copy = c.of(class);
+        for (c.classes.items) |class| if (modulesAlike(class, module, by)) {
+            const copy = c.of(class, by);
             c.copies.put(arena, module, copy) catch @panic("OOM");
             return copy;
         };
@@ -581,7 +618,7 @@ const Canon = struct {
         // Before its imports: a cycle of imports comes back to it.
         c.copies.put(arena, module, copy) catch @panic("OOM");
         var table: std.array_hash_map.String(*std.Build.Module) = .empty;
-        for (module.import_table.keys(), module.import_table.values()) |name, imported| table.put(arena, name, c.of(imported)) catch @panic("OOM");
+        for (module.import_table.keys(), module.import_table.values()) |name, imported| table.put(arena, name, c.of(imported, by.within(name))) catch @panic("OOM");
         copy.import_table = table;
         return copy;
     }
@@ -693,19 +730,32 @@ fn pathImports(b: *std.Build, path: []const u8, module: *const std.Build.Module)
     return found.items;
 }
 
-/// `module` added to `modules` unless one alike to it is there.
-fn once(b: *std.Build, modules: *std.ArrayList(*std.Build.Module), module: *std.Build.Module) void {
-    for (modules.items) |known| if (modulesAlike(known, module, .code)) return;
-    modules.append(b.allocator, module) catch @panic("OOM");
-}
-
 /// Two modules already taken as alike while their imports are compared: a cycle of imports.
 const Pairs = std.AutoHashMapUnmanaged(struct { *std.Build.Module, *std.Build.Module }, void);
 
-/// What makes two options steps' sources alike: `code`, their values but for their texts and
-/// paths, which choose no code of a root that nothing runs; or `whole`, every value, since a
-/// program that runs acts by each.
-pub const OptionsBy = enum { code, whole };
+/// What makes two options steps' sources alike: `whole`, every value, since a program that runs
+/// acts by each; `code`, all but their paths, which a root that nothing runs compiles as
+/// placeholders (`Bare`), and a text counts, as a package may choose code by one (a suite in parts,
+/// each a binary that imports its own tests); or `runner`, for the options preflight gives its own
+/// runner, whose texts name a record and choose none.
+pub const OptionsBy = enum {
+    code,
+    whole,
+    runner,
+
+    /// How what a module imports as `name` is compared, where the module is compared `by`.
+    fn within(by: OptionsBy, name: []const u8) OptionsBy {
+        if (by == .whole) return .whole;
+        return for (runner_imports) |own| {
+            if (std.mem.eql(u8, own, name)) break .runner;
+        } else .code;
+    }
+};
+
+const runner_imports = @import("record.zig").runner_imports;
+
+/// A root's module, and what it is called: the compile's name, or the exported module's.
+const Named = struct { module: *std.Build.Module, name: []const u8 };
 
 /// Whether `x` and `y` compile alike: one module, or two a build made alike (a program's module
 /// made again for each step that builds it), whose root file, target, mode and flags agree and
@@ -729,7 +779,7 @@ fn alikeAssuming(assumed: *Pairs, x: *std.Build.Module, y: *std.Build.Module, by
     if (x.import_table.count() != y.import_table.count()) return false;
     for (x.import_table.keys(), x.import_table.values()) |name, imported| {
         const other = y.import_table.get(name) orelse return false;
-        if (!alikeAssuming(assumed, imported, other, by)) return false;
+        if (!alikeAssuming(assumed, imported, other, by.within(name))) return false;
     }
     return true;
 }
@@ -786,16 +836,15 @@ fn pathAlike(graph: *std.Build.Graph, x: std.Build.LazyPath, y: std.Build.LazyPa
 }
 
 /// One generated file, or two options steps' sources alike: the same options, of the same types,
-/// with the same values, by `code` but for their text and their paths. A text or a path names a
-/// file or a record and chooses no code (preflight's runner options name each test's count
-/// record), where a flag or a number may.
+/// with the same values, by `code` but for their paths and by `runner` but for their texts too
+/// (preflight's runner options name each test's count record).
 fn generatedAlike(graph: *std.Build.Graph, x: std.Build.Configuration.GeneratedFileIndex, y: std.Build.Configuration.GeneratedFileIndex, by: OptionsBy) bool {
     if (x == y) return true;
     const left = graph.generated_files.items[@backingInt(x)].cast(std.Build.Step.Options) orelse return false;
     const right = graph.generated_files.items[@backingInt(y)].cast(std.Build.Step.Options) orelse return false;
     if (!switch (by) {
-        .code => sameButText(left.contents.items, right.contents.items),
-        .whole => std.mem.eql(u8, left.contents.items, right.contents.items),
+        .runner => sameButText(left.contents.items, right.contents.items),
+        .code, .whole => std.mem.eql(u8, left.contents.items, right.contents.items),
     }) return false;
     inline for (.{ "files", "directories", "untracked_paths" }) |list| {
         const ours = @field(left, list).items;

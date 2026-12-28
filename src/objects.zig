@@ -393,6 +393,12 @@ const Projection = struct {
                     continue;
                 },
                 .system_lib => continue,
+                // A library given as a file is refused beside a second one for the same reason, and
+                // holds nothing to compile. What makes it is still made.
+                .static_path => |path| if (coff(copy)) {
+                    path.addStepDependencies(p.objects);
+                    continue;
+                } else link,
                 .c_source_file, .c_source_files, .assembly_file, .win32_resource_file => if (once) {
                     if (owed) apart_sources.append(p.b.allocator, link) catch @panic("OOM");
                     continue;
@@ -413,7 +419,6 @@ const Projection = struct {
                     p.alone(copy, original, .{ .c_source_files = rest });
                     break :projected .{ .c_source_files = first };
                 } else link,
-                else => link,
             };
             copy.link_objects.append(p.b.allocator, projected) catch @panic("OOM");
         }

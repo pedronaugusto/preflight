@@ -242,13 +242,16 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tool: Tool, opti
     if (options.functions.len != 0) for (package.modules.keys(), package.modules.values()) |name, module| {
         if (!program.import_table.contains(name)) program.addImport(name, module);
     };
-    // Built for the target its modules are: one object holds a single system's code, and a root for
+    // Built for the target its modules are: one compile holds a single system's code, and a root for
     // this machine over modules for Windows met their imports as this machine's.
     // The lint configures the build for x86_64 Linux, so glint reads its types on every host.
     program.resolved_target = for (compiled.reachedBy(b, program)) |module| {
         if (module.resolved_target) |target| break target;
     } else compiled.toolTarget(b);
-    step.dependOn(&b.addObject(.{ .name = "consumer-program", .root_module = program }).step);
+    // An executable, as a consumer builds it. Nothing asks for the file, so Zig analyzes the program
+    // and links none; an object for Windows it refuses all the same once the package's modules
+    // link two libraries.
+    step.dependOn(&b.addExecutable(.{ .name = "consumer-program", .root_module = program }).step);
 }
 
 /// The runs of the consumer's program, each of which writes a project and builds it.

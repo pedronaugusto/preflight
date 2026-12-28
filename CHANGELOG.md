@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The lint reads every part of a suite the build splits by a text option (`b.addOptions()` with a `[]const u8` its tests import by). It took two test programs that differ by a text alone for one, gave types to the first and none to the rest, and said nothing. Only the options preflight gives its own runner are still compared without their texts.
+- The lint names each test, program and module it reads as another that compiles to the same object, with that one: `lint: typed once, as another that compiles to the same object: ...`.
+- The surface comparison (`release-check`, `surface`) takes no more for each type of a package than the type's own text. A type chosen by an `if` or a `switch` was written out wherever another named it, in each branch: one that names itself, `const Cursor = if (debug) extern struct { prev: ?*Cursor } else ...`, took all of a machine's memory, and so did a row of twenty that name each the next. One that names itself or another so chosen is named now, as any struct is, and written out on one line, `pkg.Cursor is: ...`.
+- `check-consumer` passes on Windows for a package whose modules link two libraries or more. It compiled the consumer's program as an object, which Zig refuses for Windows with two ("coff does not support linking multiple objects into one"), and compiles it as an executable now, as a consumer does. `ci-check` passes there too for a module given two libraries as files (`addObjectFile`).
+
 ## [0.27.1] - 2026-12-27
 
 ### Fixed

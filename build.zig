@@ -105,6 +105,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "the lint's halves divide it: lint-types compiles the roots and decides glint's sites alone, and lint -Dci-lint=false runs every other check and compiles no root", .beside = true },
     .{ .part = 7, .name = "lint-types decides a tool the host chooses the target of only where the host is x86_64 Linux, names it elsewhere, and makes no graph again for it; one built for a named other system is no root" },
     .{ .part = 2, .name = "lint-types decides a tool built for toolTarget, and a check program of addCheck, on every host, through the graph its build makes for x86_64 Linux; a root it generates is refused by name where it cannot run; toolTarget is the host's without the roots' option", .beside = true },
+    .{ .part = 2, .name = "the lint reads each part of a suite its build splits by a text option, and names a test it reads as another's" },
     .{ .part = 5, .name = "the compiled roots hold a program of the package from another instance of it than the lint's: decided where it is built for x86_64 Linux, named where another host chose its target; a package of the same name at another root is none" },
     .{ .part = 3, .name = "the compiled roots compile a test two steps share once, and a test of a module the build makes again alike" },
     .{ .part = 3, .name = "the compiled roots wait on no program a test's options name: each path option compiles as a placeholder", .beside = true },

@@ -64,8 +64,11 @@ pub const Reading = struct {
     roots: []const Exported,
     /// Every public path each container is listed under, in the walk's order.
     paths: std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = .empty,
-    /// Where the source declares each container that a constant names, `src/map.zig:Map.Entry`
-    /// (a file by its path alone), and the container declared there.
+    /// Every public path of each expression a constant comes to that is no container (`if (debug)
+    /// struct {...} else struct {...}`).
+    choices: std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = .empty,
+    /// Where the source declares each container or such an expression that a constant names,
+    /// `src/map.zig:Map.Entry` (a file by its path alone), and what is declared there.
     origins: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
     declared: std.StringHashMapUnmanaged(Place) = .empty,
 
@@ -86,7 +89,7 @@ pub const Reading = struct {
             try roots.append(a, .{ .name = module.name, .file = try surface.project.fileAt(position) });
         }
         surface.roots = roots.items;
-        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .learned = &surface.paths };
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .learned = &surface.paths, .chosen = &surface.choices };
         for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
         for (files.inputs, 0..) |input, n| try surface.declare(try surface.project.fileAt(@intCast(n)), .root, input.name); // safe: Loaded stops past max_files
         return surface;
@@ -115,9 +118,16 @@ pub const Reading = struct {
         for (members) |member| {
             const constant = t.fullVarDecl(member) orelse continue;
             const value = constant.ast.init_node.unwrap() orelse continue;
-            if (!isContainer(t, value)) continue;
+            const chosen = !isContainer(t, value);
+            if (chosen and isName(t, value)) continue;
             const name = t.tokenSlice(constant.ast.mut_token + 1);
-            try surface.declare(file, value, try surface.a.print("{s}{s}{s}", .{ origin, if (node == .root) ":" else ".", name }));
+            const at = try surface.a.print("{s}{s}{s}", .{ origin, if (node == .root) ":" else ".", name });
+            if (!chosen) {
+                try surface.declare(file, value, at);
+                continue;
+            }
+            try surface.origins.put(surface.a, .{ .file = file, .node = value }, at);
+            try surface.declared.put(surface.a, at, .{ .file = file, .node = value });
         }
     }
 
@@ -133,8 +143,10 @@ pub const Reading = struct {
         const a = surface.a;
         var shared: Paths = .empty;
         if (other) |against| {
-            var each = against.paths.valueIterator();
-            while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, path);
+            for ([_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &against.paths, &against.choices }) |held| {
+                var each = held.valueIterator();
+                while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, path);
+            }
             var moved = moves.iterator();
             while (moved.next()) |move| {
                 try shared.put(a, move.key_ptr.*, move.value_ptr.*);
@@ -142,15 +154,18 @@ pub const Reading = struct {
             }
         }
         var names: Names = .empty;
-        var containers = surface.paths.iterator();
-        while (containers.next()) |entry| {
-            try names.put(a, entry.key_ptr.*, shortest(entry.value_ptr.items, null).?); // safe: a container is recorded with a path
+        const listed = [_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &surface.paths, &surface.choices };
+        for (listed) |held| {
+            var each = held.iterator();
+            while (each.next()) |entry| try names.put(a, entry.key_ptr.*, shortest(entry.value_ptr.items, null).?); // safe: each is recorded with a path
         }
         if (other) |against| {
             var origins = surface.origins.iterator();
             while (origins.next()) |entry| if (against.declared.get(entry.value_ptr.*)) |same| try names.put(a, entry.key_ptr.*, theirs.get(same) orelse entry.value_ptr.*);
-            containers = surface.paths.iterator();
-            while (containers.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
+            for (listed) |held| {
+                var each = held.iterator();
+                while (each.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
+            }
         }
         return names;
     }
@@ -165,7 +180,27 @@ pub const Reading = struct {
         // ways is listed as written, which holds the other's lines.
         var listed: std.AutoHashMapUnmanaged(Place, Walk.Met) = .empty;
         var private: Written.Private = .empty;
-        while (walk.private.pop()) |each| {
+        // What a type named and is written on a line of its own (`isApart`), under each public
+        // path of it, or as a private one.
+        var apart: std.AutoHashMapUnmanaged(Place, Walk.Met) = .empty;
+        while (true) {
+            while (walk.apart.pop()) |each| {
+                const known = try apart.getOrPut(a, each.place);
+                if (known.found_existing and @backingInt(known.value_ptr.*) >= @backingInt(each.met)) continue;
+                known.value_ptr.* = each.met;
+                walk.met = each.met;
+                const text = try walk.whole(each.place, 1);
+                walk.met = .not;
+                if (surface.choices.get(each.place)) |paths| {
+                    for (paths.items) |path| try walk.add("{s} is: {s}", .{ path, text });
+                    continue;
+                }
+                const path = try a.print("private.{s}", .{each.name});
+                const met = try private.getOrPutValue(a, path, each.met);
+                if (@backingInt(met.value_ptr.*) < @backingInt(each.met)) met.value_ptr.* = each.met;
+                try walk.add("{s} is: {s}", .{ path, text });
+            }
+            const each = walk.private.pop() orelse break;
             const known = try listed.getOrPutValue(a, each.place, .not);
             if (@backingInt(known.value_ptr.*) >= @backingInt(each.met)) continue;
             known.value_ptr.* = each.met;
@@ -804,6 +839,8 @@ const Walk = struct {
     /// Where a walk that learns the containers' public paths puts them, its lines then not the
     /// surface's.
     learned: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
+    /// Where it puts those of the expressions that are none (`Reading.choices`).
+    chosen: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// The public paths of each container, where the walk collects the others a signature names.
     public: ?*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// The containers a signature names by no public path, each by the name written there.
@@ -820,6 +857,13 @@ const Walk = struct {
     sets: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
     /// What each error set met holds (`gather`).
     held: std.AutoHashMapUnmanaged(Place, Held) = .empty,
+    /// The expressions each expression names, and whether one is written apart (`isApart`).
+    leads: std.AutoHashMapUnmanaged(Place, []const Place) = .empty,
+    alone: std.AutoHashMapUnmanaged(Place, bool) = .empty,
+    /// Where the walk only gathers what an expression names, the list it goes to.
+    naming: ?*std.ArrayList(Place) = null,
+    /// The expressions written apart (`isApart`) that a type named, by the name written there.
+    apart: std.ArrayList(struct { place: Place, name: []const u8, met: Met }) = .empty,
 
     /// How a caller meets a type.
     const Met = enum(u2) {
@@ -991,6 +1035,15 @@ const Walk = struct {
                 try w.add("{s} {s}", .{ path, try w.signature(given.inside, target, proto) });
                 return w.made(try w.a.print("{s}()", .{path}), given.inside.file, given.node, depth + 1);
             }
+        }
+        switch (w.resolve(file, init, depth)) {
+            .container => {},
+            .expression => |place| if (w.chosen) |chosen| {
+                if (!isName(try w.tree(place.file), place.node)) {
+                    const entry = try chosen.getOrPutValue(w.a, place, .empty);
+                    try entry.value_ptr.append(w.a, path);
+                }
+            },
         }
         const described = try w.describe(path, file, init, depth + 1);
         if (decl.ast.type_node == .none) try w.add("{s} {s} {s}", .{ path, mutability, described });
@@ -1292,7 +1345,8 @@ const Walk = struct {
     /// The name `first..last` of `file` spells (`a`, `a.b.C`, `@This()`), as a signature
     /// means it: a container by the public path it is listed under, a constant by the
     /// expression it comes to, a function's parameter by its place, and anything the package
-    /// does not declare as it is spelled.
+    /// does not declare as it is spelled. A type chosen by an expression that names others so
+    /// chosen, or itself, is named as a container is and has a line of its own (`isApart`).
     fn canonical(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) ![]const u8 {
         const spelled = try w.span(file, t, first, last, &.{}, max_depth + 1);
         const names = w.names orelse return spelled;
@@ -1315,10 +1369,70 @@ const Walk = struct {
             },
             .expression => |place| {
                 if (place.file == file and place.node == node) return try w.aliased(file, t, first, last, depth) orelse spelled;
-                const target = try w.tree(place.file);
-                return w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
+                if (w.naming) |named| {
+                    try named.append(w.a, place);
+                    return "";
+                }
+                if (try w.isApart(place)) {
+                    const written = names.get(place) orelse spelled;
+                    try w.apart.append(w.a, .{ .place = place, .name = try w.declaredName(written), .met = w.met });
+                    return written;
+                }
+                return w.whole(place, depth + 1);
             },
         }
+    }
+
+    /// The expression at `place` as a signature means it.
+    fn whole(w: *Walk, place: Place, depth: usize) anyerror![]const u8 {
+        const t = try w.tree(place.file);
+        return w.span(place.file, t, t.firstToken(place.node), t.lastToken(place.node), &.{}, depth);
+    }
+
+    /// Whether the expression at `place` is a line of its own and a name wherever a type names it,
+    /// as a container is: one that leads back to itself, and one with a container in it that names
+    /// another such. Written out in place of its name the first has no end, and a row of the
+    /// second, each naming the next in both branches of an `if`, doubles with each.
+    fn isApart(w: *Walk, place: Place) anyerror!bool {
+        if (w.alone.get(place)) |known| return known;
+        const next = try w.leadsTo(place);
+        const apart = apart: {
+            if (try w.holdsContainer(place)) for (next) |each| if (try w.holdsContainer(each)) break :apart true;
+            var ahead: std.array_hash_map.Auto(Place, void) = .empty;
+            for (next) |each| try ahead.put(w.a, each, {});
+            var at: usize = 0;
+            while (at < ahead.count()) : (at += 1) for (try w.leadsTo(ahead.keys()[at])) |each| try ahead.put(w.a, each, {});
+            break :apart ahead.contains(place);
+        };
+        try w.alone.put(w.a, place, apart);
+        return apart;
+    }
+
+    /// Whether a container is written in the expression at `place`.
+    fn holdsContainer(w: *Walk, place: Place) !bool {
+        const t = try w.tree(place.file);
+        for (t.firstToken(place.node)..t.lastToken(place.node)) |n| switch (t.tokenTag(@intCast(n))) { // safe: a token of the tree
+            .keyword_struct, .keyword_union, .keyword_enum, .keyword_opaque => return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// The expressions that the one at `place` names, as `canonical` meets them.
+    fn leadsTo(w: *Walk, place: Place) anyerror![]const Place {
+        if (w.leads.get(place)) |known| return known;
+        var named: std.ArrayList(Place) = .empty;
+        // A set worked out before would name nothing now, and one worked out now is no text.
+        const held = w.held;
+        w.held = .empty;
+        w.naming = &named;
+        defer {
+            w.naming = null;
+            w.held = held;
+        }
+        _ = try w.whole(place, 1);
+        try w.leads.put(w.a, place, named.items);
+        return named.items;
     }
 
     /// The name `first..last` of `file`, `Allocator.Error`, spelled from what its first word stands
@@ -1333,18 +1447,22 @@ const Walk = struct {
         };
         const target = try w.tree(place.file);
         if (target.nodeTag(place.node) != .field_access) return null;
-        const whole = try w.span(place.file, target, target.firstToken(place.node), target.lastToken(place.node), &.{}, depth + 1);
-        return try w.a.print("{s} {s}", .{ whole, try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
+        return try w.a.print("{s} {s}", .{ try w.whole(place, depth + 1), try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
     }
 
     /// Keeps the container at `place`, which a type a caller meets names `written`, where that is
     /// no public path of it: by its name alone, wherever it is declared (`src/a.zig:Map.Entry` is `Map.Entry`).
     fn keepPrivate(w: *Walk, place: Place, written: []const u8) !void {
         const public = w.public orelse return;
-        if (w.met == .not) return;
+        if (w.met == .not or w.naming != null) return;
         if (public.get(place)) |paths| for (paths.items) |path| if (std.mem.eql(u8, path, written)) return;
+        try w.private.append(w.a, .{ .place = place, .name = try w.declaredName(written), .met = w.met });
+    }
+
+    /// The name alone of what a signature names `written`, wherever it is declared.
+    fn declaredName(w: *Walk, written: []const u8) ![]const u8 {
         const from = if (std.mem.findScalarLast(u8, written, ':')) |colon| written[colon + 1 ..] else if (std.mem.endsWith(u8, written, ".zig")) std.Io.Dir.path.stem(written) else written;
-        try w.private.append(w.a, .{ .place = place, .name = try std.mem.replaceOwned(u8, w.a, from, " ", ""), .met = w.met });
+        return std.mem.replaceOwned(u8, w.a, from, " ", "");
     }
 
     /// The function's parameter that `token` of `file` names, by its place: `#1` the first of the
@@ -1494,6 +1612,11 @@ fn chainEnd(t: *const Ast, token: Ast.TokenIndex, last: Ast.TokenIndex) Ast.Toke
     var end = token;
     while (end + 2 <= last and t.tokenTag(end + 1) == .period and t.tokenTag(end + 2) == .identifier) end += 2;
     return end;
+}
+
+/// Whether `node` is a name, `a` or `a.b.C`: what it stands for is declared elsewhere.
+fn isName(t: *const Ast, node: Ast.Node.Index) bool {
+    return t.nodeTag(node) == .identifier or t.nodeTag(node) == .field_access;
 }
 
 fn isContainer(t: *const Ast, node: Ast.Node.Index) bool {
@@ -2086,6 +2209,92 @@ test "a switch between files lists what each prong names; a tag's number needs a
     // A flag taken from a packed struct's padding moves nothing.
     const flag = try compared(a, "pub const F = packed struct(u8) { a: bool = false, _: u7 = 0 };\n", "pub const F = packed struct(u8) { a: bool = false, b: bool = false, _: u6 = 0 };\n");
     try std.testing.expectEqual(0, flag.removed.len);
+}
+
+test "a type chosen by an `if` or a `switch` that names itself, or others so chosen, is written out on one line and named wherever a type names it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const debug = "const debug = @import(\"builtin\").mode == .debug;\n";
+    const os = "const os = @import(\"builtin\").os.tag;\n";
+    const itself = debug ++ "pub const Cursor = if (debug) extern struct { prev: ?*Cursor = null, a: i16 } else extern struct { prev: ?*Cursor = null };\n";
+    const written = try std.mem.join(a, "\n", try surfaceOf(a, &.{.{ "src/root.zig", itself }}));
+    try std.testing.expect(std.mem.find(u8, written, "\npkg.Cursor.prev field: ? * pkg.Cursor\n") != null);
+    try std.testing.expect(std.mem.find(u8, written, "== . debug ) extern struct { prev : ? * pkg.Cursor = null , a : i16 } else extern struct { prev : ? * pkg.Cursor = null }\n") != null);
+    const each_other = debug ++
+        \\pub const Node = if (debug) struct { edge: ?*Edge, id: u32 } else struct { edge: ?*Edge };
+        \\pub const Edge = if (debug) struct { from: *Node, to: *Node, id: u32 } else struct { from: *Node, to: *Node };
+        \\
+    ;
+    const chosen = os ++
+        \\pub const Handle = switch (os) {
+        \\    .windows => struct { next: ?*Handle, pointer: *anyopaque },
+        \\    .linux => struct { next: ?*Handle, number: i32 },
+        \\    else => struct { next: ?*Handle },
+        \\};
+        \\pub const Reader = switch (os) {
+        \\    .windows => struct { writer: *Writer, wide: bool },
+        \\    else => struct { writer: *Writer },
+        \\};
+        \\pub const Writer = switch (os) {
+        \\    .windows => struct { reader: *Reader, wide: bool },
+        \\    else => struct { reader: *Reader },
+        \\};
+        \\
+    ;
+    // Twice as many types, each naming as many others as before, are twice the text: not the square
+    // of it, as with each written out inside every other, nor twice for each type more in a row.
+    inline for (.{ .{ 5, 40 }, .{ 1, 40 } }) |shape| {
+        const others, const count = shape;
+        const small = try size(a, try chosenTypes(a, count, others));
+        const large = try size(a, try chosenTypes(a, 2 * count, others));
+        errdefer std.debug.print("{d} types that name {d} others: {d} bytes; twice as many: {d}\n", .{ count, others, small, large });
+        try std.testing.expect(large < 3 * small);
+    }
+    for ([_][]const u8{ itself, each_other, chosen, try chosenTypes(a, 10, 9) }) |text| {
+        const same = try compared(a, text, text);
+        try std.testing.expectEqual(0, same.removed.len + same.added.len);
+    }
+    // By whatever private name it is reached, it is the same type; a field of it is still seen.
+    const through = try compared(a, itself, debug ++ "const Same = Cursor;\npub const Cursor = if (debug) extern struct { prev: ?*Same = null, a: i16 } else extern struct { prev: ?*Same = null };\n");
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", through.removed));
+    const wider = try compared(a, itself, debug ++ "pub const Cursor = if (debug) extern struct { prev: ?*Cursor = null, a: i32 } else extern struct { prev: ?*Cursor = null };\n");
+    try std.testing.expect(wider.removed.len != 0);
+    // A private one is listed where a type names it, by where it is declared once two are compared.
+    const inner = debug ++ "const Node = if (debug) struct { next: ?*Node, id: u32 } else struct { next: ?*Node };\npub fn first(node: *Node) void {\n    _ = node;\n}\n";
+    const private = try std.mem.join(a, "\n", try surfaceOf(a, &.{.{ "src/root.zig", inner }}));
+    try std.testing.expect(std.mem.find(u8, private, "private.Node is: if ( ") != null);
+    const narrower = try compared(a, inner, debug ++ "const Node = if (debug) struct { next: ?*Node, id: u16 } else struct { next: ?*Node };\npub fn first(node: *Node) void {\n    _ = node;\n}\n");
+    try std.testing.expectEqual(1, narrower.removed.len);
+    try std.testing.expect(std.mem.startsWith(u8, narrower.removed[0], "private.Node is: "));
+    // One no type names has no line: a field with a default added to it asks nothing of anyone.
+    const head = try chosenTypes(a, 3, 1);
+    const wide = try compared(a, head, try std.mem.replaceOwned(u8, a, head, "id: u32, t1: ?*T1", "id: u32, t1: ?*T1, more: u8 = 0"));
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", wide.removed));
+    // Made public, it breaks nothing.
+    const opened = try compared(a, inner, try std.mem.replaceOwned(u8, a, inner, "const Node", "pub const Node"));
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", opened.removed));
+}
+
+/// The bytes of the surface of a package whose root is `text`.
+fn size(a: std.mem.Allocator, text: []const u8) !usize {
+    return (try std.mem.join(a, "\n", try surfaceOf(a, &.{.{ "src/root.zig", text }}))).len;
+}
+
+/// `count` types chosen by an `if`, as a C header with fields of its own for debugging gives, each
+/// naming the `others` after it in both branches, the last ones the first; one other, and the
+/// last names none.
+fn chosenTypes(a: std.mem.Allocator, count: usize, others: usize) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "const debug = @import(\"builtin\").mode == .debug;\n");
+    for (0..count) |one| {
+        try text.print(a, "pub const T{d} = if (debug) extern struct {{ id: u32", .{one});
+        for ([_][]const u8{ "", " } else extern struct { id: u32", " };\n" }, 0..) |between, branch| {
+            try text.appendSlice(a, between);
+            if (branch < 2) for (1..others + 1) |ahead| if (others != 1 or one + 1 != count) try text.print(a, ", t{d}: ?*T{d}", .{ ahead, (one + ahead) % count });
+        }
+    }
+    return text.items;
 }
 
 /// What `after` changed from `before`, each the text of the package's root.

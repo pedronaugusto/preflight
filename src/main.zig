@@ -765,7 +765,7 @@ fn returnsEarly(c: *src.Context, name: []const u8, err: anyerror) bool {
 
 /// The step of the build that compiles glint's roots, and where under its prefix it installs
 /// them, as glint names both (src/compiled.zig declares it).
-const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out", .other_target = "other-target", .differing = "differing" };
+const compiled_roots = .{ .step = glint.Compiled.step_name, .directory = glint.Compiled.directory, .together = "ci-roots-together", .tool_target = "ci-roots-target", .notes = "compiled-roots-notes", .left_out = "left-out", .other_target = "other-target", .differing = "differing", .same = "same" };
 
 /// The build of one system's compiled roots: the system, what configures the build for it, and
 /// whether ci/workflow.json names that x86_64 target for this host to build, which the package's code
@@ -966,10 +966,12 @@ fn installedRoots(c: *src.Context, prefix: []const u8) ![]const []const u8 {
 /// and this host does not (Linux's build says them, whose tools are the runner's); which are built
 /// only for a target no build here is for, whose sites no host decides, but for one of the systems
 /// `waiting` for the release tier's bar; and which tests outside the
-/// tests' step have their root file read from another test, with other modules, options or filters.
+/// tests' step have their root file read from another test, with other modules, options or filters;
+/// and which tests, programs and modules are read as another that compiles to the same object.
 fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []const u8, waiting: []const []const u8) !void {
     var other: std.array_hash_map.String(void) = .empty;
     var differing: std.array_hash_map.String(void) = .empty;
+    var same: std.array_hash_map.String(void) = .empty;
     for (builds, prefixes) |build, prefix| {
         if (build.system == .linux) {
             const names = try noted(c, prefix, compiled_roots.left_out);
@@ -985,9 +987,11 @@ fn leftOut(c: *src.Context, builds: []const RootsBuild, prefixes: []const []cons
             if (!read) try other.put(c.a, line, {});
         }
         for (try noted(c, prefix, compiled_roots.differing)) |line| try differing.put(c.a, line, {});
+        for (try noted(c, prefix, compiled_roots.same)) |line| try same.put(c.a, line, {});
     }
     if (other.count() != 0) c.progress("lint: built only for a target no compiled root is for, so typed on no host: {s}\n", .{try std.mem.join(c.a, ", ", other.keys())});
     if (differing.count() != 0) c.progress("lint: not typed, as another test of the same root file is, which has other modules, options or filters: {s}\n", .{try std.mem.join(c.a, ", ", differing.keys())});
+    if (same.count() != 0) c.progress("lint: typed once, as another that compiles to the same object: {s}\n", .{try std.mem.join(c.a, ", ", same.keys())});
 }
 
 /// The lines of the roots' note `file`, none where it is not there.

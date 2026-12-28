@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-28
+
 ### Fixed
 
 - The lint reads every part of a suite the build splits by a text option (`b.addOptions()` with a `[]const u8` its tests import by). It took two test programs that differ by a text alone for one, gave types to the first and none to the rest, and said nothing. Only the options preflight gives its own runner are still compared without their texts.

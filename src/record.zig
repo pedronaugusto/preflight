@@ -235,7 +235,7 @@ fn packageName(b: *std.Build, sub_path: []const u8) []const u8 {
 
 fn recordName(b: *std.Build, artifact: *std.Build.Step.Compile, names: *std.StringHashMapUnmanaged(void)) []const u8 {
     const target = artifact.root_module.resolved_target.?.result;
-    const stem = b.fmt("{s}-{s}-{s}", .{ artifact.name, @tagName(target.os.tag), @tagName(artifact.root_module.optimize.?) });
+    const stem = b.fmt("{s}-{s}-{s}", .{ artifact.name, @tagName(target.os.tag), @tagName(artifact.root_module.optimize orelse .debug) });
     // Two runs that share a name would truncate each other's records.
     var name = stem;
     // One build owns this name suffix; it is not an ID or an externally supplied count and

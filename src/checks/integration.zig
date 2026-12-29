@@ -4070,6 +4070,29 @@ test "a run gives its tests as many and as long arguments as the system takes, i
     }
 }
 
+test "a test module the build gives no mode is run and counted as the Debug one Zig compiles" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const unset = b.createModule(.{ .root_source_file = b.path("src/unset.zig"), .target = target });
+        \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "unset", .root_module = unset })).step);
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/unset.zig", .data = "test \"in Debug\" {\n    if (@import(\"builtin\").mode != .debug) return error.TestUnexpectedResult;\n}\ntest \"skipped\" {\n    return error.SkipZigTest;\n}\n" });
+    const ran = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
+    errdefer std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(command.succeeded(ran));
+    // Its record is there and read.
+    const said = try seam.packageFile(io, tmp.dir, ".zig-cache/preflight-counts/summary.txt", a);
+    try std.testing.expect(std.mem.find(u8, said, "preflight: skipped: unset.test.skipped (") != null);
+}
+
 test "the count after a run names each test that skipped itself, in one process and from workers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

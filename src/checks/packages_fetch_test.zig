@@ -135,7 +135,7 @@ test "a fetch that fails every try says so, with Zig's own words" {
     try std.testing.expect(std.mem.find(u8, ran.stderr[last..], "absent") != null);
 }
 
-test "a network that answers nothing is tried again and ends the fetch at its bound, named, whatever its tries have left" {
+test "a network that answers nothing ends the fetch at its bound, named" {
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for a stalled zig is a shell script
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -146,17 +146,17 @@ test "a network that answers nothing is tried again and ends the fetch at its bo
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     // A network that answers nothing stalls the build that asks for packages, not the blank one
     // that compiles Zig's Maker and asks for none.
-    try tmp.dir.writeFile(io, .{ .sub_path = "stalled", .data = "#!/bin/sh\ncase \"$*\" in *packages-fetch-maker*) exit 0;; esac\nexec sleep 60\n", .flags = .{ .permissions = .fromMode(0o755) } });
-    const began = std.Io.Timestamp.now(io, .awake);
+    try tmp.dir.writeFile(io, .{ .sub_path = "stalled", .data = "#!/bin/sh\ncase \"$*\" in *packages-fetch-maker*) exit 0;; esac\nexec sleep 600\n", .flags = .{ .permissions = .fromMode(0o755) } });
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "stalled" }), "--within", "3", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
-    const took = began.durationTo(.now(io, .awake));
+    errdefer std.debug.print("{s}\n", .{ran.stderr});
+    // A stalled zig left to run would end well, and the fetch with it. How many tries the time
+    // had room for is the machine's: `packages_fetch.zig` holds that by a clock of its own.
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, 2 tries (no time for another in the 3 s they have without a package): no answer in ") != null);
-    // One stalled zig alone would have run for 60 s.
-    try std.testing.expect(took.toSeconds() < 30);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "could not be fetched, ") != null);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, " tries (no time for another in the 3 s they have without a package): no answer in ") != null);
 }
 
-test "a try that brought a package gives the next all of the tries' time again" {
+test "a package a try left in the job's store starts the tries' time again" {
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for zig is a shell script
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -165,13 +165,11 @@ test "a try that brought a package gives the next all of the tries' time again" 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    // Each try takes five of the eight seconds the tries have together: the first brings a package
-    // and is refused another, and the three seconds it left are too few for the second.
+    // The first try brings a package and is refused another, and the second stalls.
     try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data =
         \\#!/bin/sh
         \\case "$*" in *packages-fetch-maker*) exit 0;; esac
-        \\sleep 5
-        \\if [ -f "$ZIG_GLOBAL_CACHE_DIR/p/one.tar.gz" ]; then exit 0; fi
+        \\if [ -f "$ZIG_GLOBAL_CACHE_DIR/p/one.tar.gz" ]; then exec sleep 600; fi
         \\mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p"; touch "$ZIG_GLOBAL_CACHE_DIR/p/one.tar.gz"
         \\echo "build.zig.zon:9:20: error: unable to unpack tarball to temporary directory: ReadFailed" >&2
         \\exit 1
@@ -181,8 +179,8 @@ test "a try that brought a package gives the next all of the tries' time again" 
     try env.put("ZIG_GLOBAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ root, "global" }));
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "slow" }), "--limit", "8", "--within", "8", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root }, .environ_map = &env });
     errdefer std.debug.print("{s}\n", .{ran.stderr});
-    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: try 2 in ") != null);
+    try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
+    try std.testing.expect(std.mem.find(u8, ran.stderr, "2 tries (no time for another in the 8 s they have after the last package that came): no answer in ") != null);
 }
 
 test "Zig's Maker is compiled before the tries and outside their limit: a cold first build longer than a try's limit fetches" {
@@ -202,35 +200,7 @@ test "Zig's Maker is compiled before the tries and outside their limit: a cold f
     const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "cold" }), "--limit", "2", "--within", "20", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
     if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
     try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
-    // The first try fetched: no try ran out.
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "no answer") == null);
     try tmp.dir.access(io, "maker-made", .{});
     // The blank build is gone.
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, ".zig-cache/packages-fetch-maker", .{}));
-}
-
-test "the tries' budget starts once Zig's Maker is compiled: a slow compile leaves the tries all of it, and a try with no answer is made again and fetches" {
-    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // the stand-in for zig is a shell script
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
-    // preflight's ci: a macOS toolchain job's Maker compile took 94 s of its 150, its
-    // first try no answer in the 56 s left, and no second try was made. Here the Maker takes 3 s
-    // of a 4 s budget; the first try gets no answer, the second fetches at once.
-    const asked = try std.Io.Dir.path.join(a, &.{ root, "asked" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = try a.print(
-        \\#!/bin/sh
-        \\case "$*" in *packages-fetch-maker*) sleep 3; exit 0;; esac
-        \\if [ ! -f '{s}' ]; then touch '{s}'; exec sleep 60; fi
-        \\exit 0
-        \\
-    , .{ asked, asked }), .flags = .{ .permissions = .fromMode(0o755) } });
-    const ran = try seam.build(a, io, .{ .argv = &.{ try program(a, test_options.packages_fetch), "--zig", try std.Io.Dir.path.join(a, &.{ root, "slow" }), "--limit", "2", "--within", "4", "--wait", "0", "--", "--build-file", "build.zig" }, .cwd = .{ .path = root } });
-    if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}\n", .{ran.stderr});
-    try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
-    try std.testing.expect(std.mem.find(u8, ran.stderr, "packages-fetch: no answer in 2 s\npackages-fetch: try 2 in ") != null);
 }

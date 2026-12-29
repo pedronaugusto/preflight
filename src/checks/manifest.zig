@@ -24,7 +24,7 @@ pub fn nameAt(c: *src.Context, root: []const u8) !?[]const u8 {
     const path = try std.Io.Dir.path.join(c.a, &.{ root, "build.zig.zon" });
     if (!try c.exists(path)) return null;
     const manifest = try parsedAt(c, path);
-    return try manifest.tree.enumLiteral(try fieldOf(c, path, &manifest, "name") orelse return null);
+    return manifest.tree.enumLiteral(try fieldOf(c, path, &manifest, "name") orelse return null);
 }
 
 /// The package's version, as its manifest declares it.

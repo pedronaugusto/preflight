@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before, and where the package's Zig is not the newest patch of its minor, with which that run is built.
+
 ### Changed
 
 - The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.

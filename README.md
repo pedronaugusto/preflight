@@ -1252,7 +1252,10 @@ package with nothing to record has none, and one that is taken away is written a
   minutes less it, 255 s. A plan is the same on every branch, so it holds the default branch's.
 - `legs_seconds`: each Linux release leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`,
   `hardened` and `coverage` (the nightly's), what runs within its job (`within`) included, as
-  `{"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250}`. Each tier
+  `{"ReleaseSafe": 199, "ReleaseFast": 190, "hardened": 288, "coverage": 250}`. The nightly's
+  ThreadSanitizer run is one of them where `hardened-tsan` is given its seconds here and the package's
+  Zig is the newest patch of its minor, with which that run is built, and a job of its own
+  otherwise; `preflight measured` keeps the entry, and adds none. Each tier
   folds its legs into the fewest jobs whose legs, run one after another, fit what a job gives
   them (its 20 minutes less what it spends outside them, `setup_seconds`), dealt the longest
   first: relic's release

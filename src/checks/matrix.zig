@@ -1185,14 +1185,17 @@ pub fn compileMinutes(a: std.mem.Allocator, config: src.Value) !?usize {
 
 /// The release tier's Linux legs, which the nightly runs too: its ReleaseSafe and ReleaseFast
 /// suites and the hardened run, each by its job's name, what the legs' job names it, and the
-/// mode of its `shards.linux` entry; null for one no entry splits.
-const release_legs = [_]struct { job: []const u8, label: []const u8, mode: ?Mode = null }{
+/// mode of its entry under `shards`, null for one no entry splits, whose key is `host`.
+const release_legs = [_]struct { job: []const u8, label: []const u8, mode: ?Mode = null, host: []const u8 = host_names[0], when_measured: bool = false }{
     .{ .job = "test (ubuntu-latest, ReleaseSafe)", .label = "ReleaseSafe", .mode = .safe },
     .{ .job = "test (ubuntu-latest, ReleaseFast)", .label = "ReleaseFast", .mode = .fast },
     .{ .job = "hardened", .label = "hardened", .mode = .debug },
     // The nightly's alone.
     .{ .job = coverage_leg, .label = "coverage" },
+    // The nightly's too, and a job of its own but where `legs_seconds` names it.
+    .{ .job = tsan_leg, .label = tsan_leg, .mode = .debug, .host = tsan_name, .when_measured = true },
 };
+const tsan_leg = "hardened-tsan";
 
 /// The seconds a job of `tier` gives its Linux legs, which run one after another: its minutes
 /// less what the job spends outside them (`jobOwnSeconds`). A release or nightly job of a
@@ -1273,7 +1276,8 @@ fn legNamed(label: []const u8) ?usize {
 }
 
 /// Refuses a `legs_seconds` that is not an object of the legs' measured seconds, by label
-/// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`), each a whole number from 1.
+/// (`ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage`, `hardened-tsan`), each a whole number
+/// from 1.
 fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
     const measured = lock.size("legs_seconds");
     if (measured == .null_value) return;
@@ -1284,7 +1288,7 @@ fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
             if (seconds < 1 or legNamed(member.key) == null) break;
         } else return;
     }
-    problem = try a.print("legs_seconds: an object of each Linux leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened` and `coverage`, each a whole number from 1", .{});
+    problem = try a.print("legs_seconds: an object of each Linux leg's measured seconds, by `ReleaseSafe`, `ReleaseFast`, `hardened`, `coverage` and `hardened-tsan`, each a whole number from 1", .{});
     return error.InvalidLegsSeconds;
 }
 
@@ -1297,7 +1301,8 @@ fn checkLegsFit(a: std.mem.Allocator, inputs: Inputs) !void {
     for (measured.object) |member| {
         const seconds: u64 = @intCast(src.integer(member.value).?); // safe: checkLegsSeconds holds each a whole number from 1
         if (seconds <= most) continue;
-        if (release_legs[legNamed(member.key).?].mode) |mode| if (try shardsOf(a, inputs, host_names[0], mode) > 1) continue; // safe: checkLegsSeconds holds each a leg's label
+        const leg = release_legs[legNamed(member.key).?]; // safe: checkLegsSeconds holds each a leg's label
+        if (leg.mode) |mode| if (try shardsOf(a, inputs, leg.host, mode) > 1) continue;
         problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ member.key, seconds, most, jobMinutes(.release), jobOwnSeconds(inputs.lock) });
         return error.LegPastEveryJob;
     }
@@ -1422,11 +1427,13 @@ pub const release_legs_name = "Linux release legs";
 /// package's directory with its own options, every one run whatever the others did, the job
 /// failing if any did. A group of which the tier plans one leg keeps its job. A leg split into
 /// shards keeps its jobs, and is no leg the groups deal. A leg's job's own steps (`within`) go
-/// with the leg, after it.
+/// with the leg, after it. The ThreadSanitizer run is a leg only where `legs_seconds` names it and
+/// the package's own Zig builds it, as it builds the others of its job.
 fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, jobs: *std.ArrayList(Job)) !void {
     var present: std.ArrayList(usize) = .empty;
     for (release_legs, 0..) |leg, index| for (jobs.items) |*job| {
         if (!planLeg(job.*, leg.job)) continue;
+        if (leg.when_measured and (job.zig != null or src.get(lock.size("legs_seconds"), leg.label) == .null_value)) break;
         job.leg = leg.label;
         break try present.append(a, index);
     };
@@ -2221,8 +2228,8 @@ fn hardenedJobs(a: std.mem.Allocator, inputs: Inputs, out: *std.ArrayList(Job), 
     // The heavy runs are a tool's (`toolZig`); the release tier's safety-on run is the suite's.
     var tsan = base;
     tsan.zig = try toolZig(a, inputs.facts);
-    tsan.step = "hardened-tsan";
-    try suiteJobs(a, inputs, out, tier, tsan, "hardened-tsan", tsan_name, .debug);
+    tsan.step = tsan_leg;
+    try suiteJobs(a, inputs, out, tier, tsan, tsan_leg, tsan_name, .debug);
     if (!try fuzzes(inputs)) return;
     // The campaign's build takes the job's options (`hardened.forward`): ReleaseSafe, safety
     // kept, where warp's Debug campaign ran out at 16 to 18 minutes.
@@ -4553,6 +4560,26 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
         try std.testing.expectEqual(@as(usize, 1), foldedLegs(one));
         for (one) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) try std.testing.expectEqual(folded, job.then.?.len);
     }
+    // The ThreadSanitizer run shares the legs' jobs where its seconds are given, and is dealt with
+    // them: relic's five, of which no two jobs hold the first four, take three. It keeps a job of
+    // its own where its seconds are not given, where its shards are its jobs, and where the
+    // package's Zig is not the newest patch, with which it is built (`toolZig`).
+    const five = "\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":545,\"ReleaseFast\":265,\"hardened\":505,\"coverage\":380,\"hardened-tsan\":330}";
+    var grown = try parseJson(a, "{" ++ five ++ "}");
+    grown.lock = try grown.lock.with(a, setup_key, .{ .number = "164" });
+    const dealt = try plan(a, grown, .nightly);
+    try std.testing.expectEqual(@as(usize, 0), jobsNamed(dealt, tsan_leg));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(dealt, "test (ubuntu-latest, ReleaseSafe)"));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(dealt, release_legs_name ++ " (ReleaseFast, hardened)"));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(dealt, release_legs_name ++ " (coverage, hardened-tsan)"));
+    const tagged = try plan(a, grown, .release);
+    try std.testing.expectEqual(@as(usize, 0), jobsNamed(tagged, tsan_leg));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(tagged, release_legs_name ++ " (ReleaseFast, hardened)"));
+    const sharded = try plan(a, try parseJson(a, "{" ++ five ++ ",\"shards\":{\"tsan\":2}}"), .nightly);
+    try std.testing.expectEqual(@as(usize, 2), jobsNamed(sharded, tsan_leg));
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, tsan_leg));
+    grown.facts.zig = "0.17.0";
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, grown, .nightly), tsan_leg));
     // A leg past a job's budget alone, an unknown leg, a number that is no whole second from 1:
     // refused by name.
     try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":856}}"), .nightly));

@@ -6,20 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.27.3] - 2026-12-30
-
 ### Added
 
-- `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before, and where the package's Zig is not the newest patch of its minor, with which that run is built.
-- `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before.
 - A declared job's `os` takes another image of a system the plan has, by GitHub's label: `["macos-latest", "macos-15"]` runs it on both. It has that system's toolchain and counts among its jobs. `macos_image` moves the jobs on `macos-latest` alone.
 - The lint takes a package's known findings (`known` in `glint.json`): they fail nothing, a release's check neither, and one that is gone fails the run until it leaves the file.
 
 ### Changed
 
-- The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.
-- The Linux legs of a release or nightly share a job only where a runner 1.45 times slower than the one that measured them (`legs_seconds`) ends them within it. They were dealt to the second by what was measured, so a release on slower runners or with cold caches ran out of its 20 minutes with every test green. A package whose legs took more than 589 s in one job gets one job more: `bay generate` writes it.
-- `measured` says which leg is too long for a slower runner though it has a job to itself, and reads a folder that holds several runs' artifacts, a folder a run, as `gh run download` leaves them.
+- The Linux legs of a release or nightly share a job only where a runner 1.45 times slower than the one that measured them (`legs_seconds`) ends them within it: 589 s measured where a job gives them 855. They were dealt to the second by what was measured, so a release on slower runners or with cold caches ran out of its 20 minutes with every test green. A package whose legs took more in one job gets one job more, which `bay generate` writes. Where `at_most` has no room for it, the legs are dealt as they were.
+- `measured` names each job whose legs a slower runner would not end within it, and reads a folder that holds several runs' artifacts, a folder a run, as `gh run download` leaves them.
 - In the release and nightly tiers, a package that compiles apart runs its source checks, documented snippets and option values beside its compiles, and its suites wait for those too. They held runners beside both, so a suite could need a shard more than `at_most` had room for though no check was still running when the suites began: relic's release holds 12 jobs at once with three Windows shards, where it was refused at 15. A red check still lets the suites run, and no proof is written. The ci tier and a package that compiles nothing apart run as before. `generate` moves the jobs.
 - On glint 0.16.0. The lint checks the files glint's own command line checks (`glint .`), chosen by the one function (`PackageFiles`). A ban a package declares on what it replaces is reported outside the profile `strict`, on one line with its number of sites, in the lint and in a release's check alike; each site is in the list of every finding.
 - On gantry 0.7.0, whose structure checks name a cycle's rule.
@@ -30,6 +25,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A declared job (`jobs` in `ci/workflow.json`) that is refused is named, with the key and what it takes there: a label in `os` that is no runner of the plan's, a missing `step`, a `directory` outside the package. Most ended in `InvalidDeclaredJob` alone.
 - The consumer check's refusal of a package at two revisions, and of a graph not all fetched, is an `error:` line. The lint's summary gives the first of those, and such a run ended in "CommandFailed".
 - A thread that ends while the watchdog reads its times prints no "unexpected errno: 3" and stack trace into the run.
+
+## [0.27.3] - 2026-12-30
+
+### Added
+
+- `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before, and where the package's Zig is not the newest patch of its minor, with which that run is built.
+
+### Changed
+
+- The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.
 
 ## [0.27.2] - 2026-12-28
 

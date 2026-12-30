@@ -769,8 +769,35 @@ pub fn title(mode: Mode) []const u8 {
 pub const advisory_ending = "non-blocking)";
 
 /// The jobs of `tier`, as the hosted caller's matrix, each as it runs, within the run's bounds
-/// (`bounded`).
+/// (`bounded`). Its Linux legs leave a slower runner room (`Spare`) but where that takes a job more
+/// than `at_most` gives the tier.
 pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
+    const said = problem;
+    return dealtFor(a, inputs, tier, .slowest) catch |err| switch (err) {
+        error.TooManyJobs => {
+            problem = said;
+            return dealtFor(a, inputs, tier, .none);
+        },
+        else => return err,
+    };
+}
+
+/// The runner the Linux legs that share a job end within it on: the slowest, or one as fast as
+/// those that measured them.
+const Spare = enum {
+    slowest,
+    none,
+
+    /// The most measured seconds the legs that share a job of `budget` seconds may take.
+    fn most(spare: Spare, budget: u64) u64 {
+        return switch (spare) {
+            .slowest => withRoom(budget),
+            .none => budget,
+        };
+    }
+};
+
+fn dealtFor(a: std.mem.Allocator, inputs: Inputs, tier: Tier, spare: Spare) ![]Job {
     try validate(a, inputs);
     const package = try packageZig(a, inputs.facts);
     var base: std.ArrayList(Job) = .empty;
@@ -782,13 +809,13 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
     // The Linux legs fold into the fewest jobs their measured seconds fit in the tier's
     // (`legs_seconds`, in pairs where none are measured), and each link is a job of its own, as
     // the release tier runs and measures them, unless the package declares otherwise
-    // (`links_in_one_job`): fixed by the file, from the package's measured jobs, never folded to
-    // fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in a job
+    // (`links_in_one_job`): fixed by the file, from the package's measured jobs, never folded past
+    // them to fit the runners. Folded to fit, relic's two Windows links ran 12 minutes each in a job
     // of their own and out of time in one, and four Linux legs in one
     // job ran out of a nightly's twenty minutes cold in chronicle, cloak and bay.
     const together = try linksInOneJob(a, inputs.config);
     var jobs = base;
-    if (tier == .release or tier == .nightly) try releaseLegs(a, inputs.lock, tier, &jobs);
+    if (tier == .release or tier == .nightly) try releaseLegs(a, inputs.lock, tier, spare, &jobs);
     if (together.macos) try foldLinks(a, &jobs, "macOS");
     if (together.windows) try foldLinks(a, &jobs, "Windows");
     try kindCpus(a, inputs, tier, jobs.items);
@@ -1319,46 +1346,48 @@ fn checkLegsSeconds(a: std.mem.Allocator, lock: Lock) !void {
 /// Refuses a `legs_seconds` that names a leg past a job's budget alone, which no job holds, but for
 /// one `shards` splits: its shards are its jobs, and what it took whole sizes none of them.
 fn checkLegsFit(a: std.mem.Allocator, inputs: Inputs) !void {
-    const most = legsBudget(inputs.lock, .release);
-    for (try legsPast(a, inputs, most)) |leg| {
-        problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ leg.label, leg.seconds, most, jobMinutes(.release), jobOwnSeconds(inputs.lock) });
-        return error.LegPastEveryJob;
-    }
-}
-
-pub const MeasuredLeg = struct { label: []const u8, seconds: u64 };
-
-/// The legs that take more than `most` seconds whole (`legs_seconds`), but for those `shards` splits.
-pub fn legsPast(a: std.mem.Allocator, inputs: Inputs, most: u64) ![]const MeasuredLeg {
     const measured = inputs.lock.size("legs_seconds");
-    if (measured != .object) return &.{};
-    var past: std.ArrayList(MeasuredLeg) = .empty;
+    if (measured != .object) return;
+    const most = legsBudget(inputs.lock, .release);
     for (measured.object) |member| {
         const seconds: u64 = @intCast(src.integer(member.value).?); // safe: checkLegsSeconds holds each a whole number from 1
         if (seconds <= most) continue;
         const leg = release_legs[legNamed(member.key).?]; // safe: checkLegsSeconds holds each a leg's label
         if (leg.mode) |mode| if (try shardsOf(a, inputs, leg.host, mode) > 1) continue;
-        try past.append(a, .{ .label = member.key, .seconds = seconds });
+        problem = try a.print("legs_seconds: {s} takes {d} s, past the {d} s a job gives its legs (its {d} minutes less the {d} s it spends outside them): split it with `shards` in ci/workflow.json, and measure a run of its shards", .{ member.key, seconds, most, jobMinutes(.release), jobOwnSeconds(inputs.lock) });
+        return error.LegPastEveryJob;
     }
-    return past.items;
+}
+
+/// The measured seconds of the Linux legs `job` holds (`legs_seconds`); 0 for a job of none.
+pub fn legsTake(lock: Lock, job: Job) u64 {
+    const measured = lock.size("legs_seconds");
+    var total = legTakes(measured, job.leg);
+    for (job.then orelse &.{}) |each| total += legTakes(measured, each.leg);
+    return total;
+}
+
+fn legTakes(measured: src.Value, label: ?[]const u8) u64 {
+    const seconds = src.integer(src.get(measured, label orelse return 0)) orelse return 0;
+    return @intCast(seconds); // safe: checkLegsSeconds holds each a whole number from 1
 }
 
 /// The jobs `tier`'s Linux legs fold into, each a list of indices of `release_legs`, in its
 /// order; `present` the legs the tier plans as one job each. With the legs' seconds measured
-/// (`legs_seconds`), the fewest jobs whose legs the slowest runner ends within the tier's budget
-/// (`withRoom` of `legsBudget`), dealt the longest first, each to the job with the fewest seconds
+/// (`legs_seconds`), the fewest jobs whose legs `spare`'s runner ends within the tier's budget
+/// (`legsBudget`), dealt the longest first, each to the job with the fewest seconds
 /// so far, a leg with none measured the mean of those measured. Dealt by the budget whole, legs
 /// that took 828 and 852 of its 855 s ran out of time with every test green, in bay's release and
 /// uplink's. A leg past that room has a job of its own. With none measured, two jobs of two,
 /// ReleaseSafe with hardened and ReleaseFast with coverage, the layout nine of the family's
 /// packages fit their nightly in. Fixed by the file, never tuned by a run.
-fn legGroups(a: std.mem.Allocator, lock: Lock, tier: Tier, present: []const usize) ![]const []const usize {
+fn legGroups(a: std.mem.Allocator, lock: Lock, tier: Tier, spare: Spare, present: []const usize) ![]const []const usize {
     const measured = lock.size("legs_seconds");
     if (measured != .object) return &.{ &.{ 0, 2 }, &.{ 1, 3 } };
     const labels = try a.alloc([]const u8, present.len);
     for (labels, present) |*label, leg| label.* = release_legs[leg].label;
     const weights = try legWeights(a, labels, measured);
-    const room = withRoom(legsBudget(lock, tier));
+    const room = spare.most(legsBudget(lock, tier));
     // Each leg alone has its job (`checkLegsFit`), so as many jobs as legs always do.
     for (1..@max(1, present.len) + 1) |count| {
         const dealt = try dealLongestFirst(a, labels, weights, count);
@@ -1473,7 +1502,7 @@ pub const release_legs_name = "Linux release legs";
 /// shards keeps its jobs, and is no leg the groups deal. A leg's job's own steps (`within`) go
 /// with the leg, after it. The ThreadSanitizer run is a leg only where `legs_seconds` names it and
 /// the package's own Zig builds it, as it builds the others of its job.
-fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, jobs: *std.ArrayList(Job)) !void {
+fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, spare: Spare, jobs: *std.ArrayList(Job)) !void {
     var present: std.ArrayList(usize) = .empty;
     for (release_legs, 0..) |leg, index| for (jobs.items) |*job| {
         if (!planLeg(job.*, leg.job)) continue;
@@ -1482,7 +1511,7 @@ fn releaseLegs(a: std.mem.Allocator, lock: Lock, tier: Tier, jobs: *std.ArrayLis
         break try present.append(a, index);
     };
     var gone: std.ArrayList(usize) = .empty;
-    for (try legGroups(a, lock, tier, present.items)) |group| {
+    for (try legGroups(a, lock, tier, spare, present.items)) |group| {
         var held: std.ArrayList(usize) = .empty;
         var labels: std.ArrayList([]const u8) = .empty;
         for (group) |leg| for (jobs.items, 0..) |job, i| {
@@ -4636,12 +4665,11 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
         try std.testing.expectEqual(@as(usize, 1), foldedLegs(legs));
         try std.testing.expectEqual(@as(usize, 1), jobsNamed(legs, try std.mem.concat(a, u8, &.{ release_legs_name, held })));
     }
-    // One past that room alone has a job of its own, and is named to whoever measures.
+    // One past that room alone has a job of its own.
     const alone = try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":516,\"ReleaseFast\":647,\"hardened\":60}}");
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, alone, .release), "test (ubuntu-latest, ReleaseFast)"));
-    const tight = try legsPast(a, alone, withRoom(legsBudget(alone.lock, .release)));
-    try std.testing.expectEqual(@as(usize, 1), tight.len);
-    try std.testing.expectEqualStrings("ReleaseFast", tight[0].label);
+    for (try plan(a, alone, .release)) |job| if (job.leg) |label| {
+        try std.testing.expectEqual(@as(u64, if (std.mem.eql(u8, label, "ReleaseFast")) 647 else 576), legsTake(alone.lock, job));
+    };
     const nightly = try plan(a, relic, .nightly);
     try std.testing.expectEqual(@as(usize, 2), foldedLegs(nightly));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, release_legs_name ++ " (ReleaseFast, hardened)"));
@@ -4660,9 +4688,9 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     }
     // Two legs past half a job's budget each take a job of their own; a leg with no seconds
     // weighs the mean of those measured.
-    const roomy = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);
-    try std.testing.expectEqual(@as(usize, 0), foldedLegs(roomy));
-    for (release_legs) |leg| try std.testing.expectEqual(@as(usize, 1), jobsNamed(roomy, leg.job));
+    const halves = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}"), .nightly);
+    try std.testing.expectEqual(@as(usize, 0), foldedLegs(halves));
+    for (release_legs) |leg| try std.testing.expectEqual(@as(usize, 1), jobsNamed(halves, leg.job));
     const partial = try plan(a, try parseJson(a, "{\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":600,\"ReleaseFast\":600}}"), .release);
     try std.testing.expectEqual(@as(usize, 0), foldedLegs(partial));
     // With none measured, two pairs, an optimized suite beside a lighter run each.
@@ -4677,11 +4705,16 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
         for (one) |job| if (std.mem.startsWith(u8, job.name, release_legs_name)) try std.testing.expectEqual(folded, job.then.?.len);
     }
     // The ThreadSanitizer run shares the legs' jobs where its seconds are given, and is dealt with
-    // them: relic's five, of which no two jobs hold the first four, take three. It keeps a job of
+    // them. relic's five take a job each with room for a slower runner, and three where `at_most`
+    // has room for no more. It keeps a job of
     // its own where its seconds are not given, where its shards are its jobs, and where the
     // package's Zig is not the newest patch, with which it is built (`toolZig`).
     const five = "\"zig\":\"0.17.1\",\"hardened\":true,\"legs_seconds\":{\"ReleaseSafe\":545,\"ReleaseFast\":265,\"hardened\":505,\"coverage\":380,\"hardened-tsan\":330}";
     var grown = try parseJson(a, "{" ++ five ++ "}");
+    grown.lock = try grown.lock.with(a, setup_key, .{ .number = "164" });
+    const roomy = try plan(a, grown, .nightly);
+    try std.testing.expectEqual(@as(usize, 0), foldedLegs(roomy));
+    grown = try parseJson(a, try a.print("{{{s},\"at_most\":{{\"nightly\":{{\"jobs\":{d}}},\"release\":{{\"jobs\":{d}}}}}}}", .{ five, heldAtOnce(.nightly, roomy, null) - 2, heldAtOnce(.release, try plan(a, grown, .release), null) - 1 }));
     grown.lock = try grown.lock.with(a, setup_key, .{ .number = "164" });
     const dealt = try plan(a, grown, .nightly);
     try std.testing.expectEqual(@as(usize, 0), jobsNamed(dealt, tsan_leg));

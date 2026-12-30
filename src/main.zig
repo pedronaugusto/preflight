@@ -509,9 +509,13 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
     if (any) _ = try checks.lock.write(c.*, args.config, changed);
     if (written.refused) |err| return err;
     inputs.lock = changed;
-    const budget = checks.matrix.legsBudget(changed, .release);
-    for (try checks.matrix.legsPast(a, inputs, checks.matrix.withRoom(budget))) |leg|
-        c.report("measured: {s} takes {d} s, and up to {d} on a slower runner, past the {d} s a job gives its legs: split it with `shards` in ci/workflow.json\n", .{ leg.label, leg.seconds, leg.seconds * checks.matrix.slowest_runner / 100, budget });
+    for ([_]checks.matrix.Tier{ .release, .nightly }) |tier| {
+        const budget = checks.matrix.legsBudget(changed, tier);
+        for (try checks.matrix.plan(a, inputs, tier)) |job| {
+            const took = checks.matrix.legsTake(changed, job);
+            if (took > checks.matrix.withRoom(budget)) c.report("measured: {t}: {s} takes {d} s, and up to {d} on a slower runner, past the {d} s a job gives its legs: split a leg with `shards` in ci/workflow.json, or give the tier a job more (`at_most`)\n", .{ tier, job.name, took, took * checks.matrix.slowest_runner / 100, budget });
+        }
+    }
     if (!any) c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
 }
 

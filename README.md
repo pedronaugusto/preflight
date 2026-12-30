@@ -1261,7 +1261,9 @@ package with nothing to record has none, and one that is taken away is written a
   folds its legs into the fewest jobs whose legs, run one after another, end within what a job gives
   them (its 20 minutes less what it spends outside them, `setup_seconds`) on a runner 1.45 times
   slower than the one measured: 589 s measured where a job gives 855. They are dealt the longest
-  first; one past that alone has a job of its own, and `preflight measured` says to split it. A leg with no seconds weighs the
+  first; one past that alone has a job of its own. Where that takes more jobs than `at_most` gives the
+  tier, they are dealt by the seconds measured alone, and `preflight measured` names each job a slower
+  runner would not end. A leg with no seconds weighs the
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
   ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
   measure a run of its shards. A leg split into shards keeps its jobs.

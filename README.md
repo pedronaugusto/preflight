@@ -1118,7 +1118,8 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   ]}
   ```
 
-  `os` defaults to Ubuntu and `tiers` to ci and release (each of ci, release and nightly; any
+  `os` defaults to Ubuntu, and takes another image of a system the plan has by GitHub's label
+  (`["macos-latest", "macos-15"]`), whose job is planned and counted as that system's; `tiers` defaults to ci and release (each of ci, release and nightly; any
   other name is refused); `args` holds whitespace-free `-D`
   flags (the package's `build_args` are its own builds', not a declared job's), and `-j<N>` where the job's build is to run more steps at once than
   Zig's default, the machine's cores less one: a job of several long runs, which else may wait for one another; `directory` is

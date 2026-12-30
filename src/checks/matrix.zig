@@ -394,7 +394,8 @@ pub const Job = struct {
     /// The `shards` entry the job's suite is sized by: its host's key and mode. Null for a job
     /// `shards` does not size. The plan's alone: the matrix holds none (`planless`).
     sharded: ?Sharded = null,
-    /// The label of the image the job runs on where the package names one (`macos_image`), `os`
+    /// The label of the image the job runs on where the package names one (`macos_image`, or a
+    /// job's own in its `os`), `os`
     /// being the runner the plan knows it by. The plan's alone: the matrix holds it as its `os`.
     image: ?[]const u8 = null,
 
@@ -804,7 +805,7 @@ pub fn plan(a: std.mem.Allocator, inputs: Inputs, tier: Tier) ![]Job {
         }
     }
     if (try macosImage(a, inputs.config)) |image| for (jobs.items) |*job| {
-        if (std.mem.eql(u8, job.os, hosts[1])) job.image = image;
+        if (std.mem.eql(u8, job.os, hosts[1]) and job.image == null) job.image = image;
     };
     // After the keys, which it leaves as they were: the store is cached apart from Zig's caches.
     if (src.get(inputs.config, "git") != .null_value) for (jobs.items) |*job| {
@@ -2477,22 +2478,23 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
         const hosted = src.get(entry, "os");
         const runs_on: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return refusedJob(a, name, "os is an array of the runners it runs on, of {s}", .{comptime commaListed(&every_host)});
         for (runs_on) |runner| {
-            const os = if (runner == .string) runner.string else "";
-            for (every_host) |known| {
-                if (std.mem.eql(u8, known, os)) break;
-            } else return refusedJob(a, name, "os: `{s}` is no runner of the plan's: {s}", .{ os, comptime commaListed(&every_host) });
+            const label = if (runner == .string) runner.string else "";
+            const os = runnerOf(label) orelse return refusedJob(a, name, "os: `{s}` is no runner of the plan's, nor another image of one's system: {s}", .{ label, comptime commaListed(&every_host) });
+            const image: ?[]const u8 = if (std.mem.eql(u8, os, label)) null else label;
+            if (image != null and within != null) return refusedJob(a, name, "os: a job run `within` another runs on that job's image: `{s}`, not `{s}`", .{ os, label });
             if (!wanted) continue;
             if (within) |into| {
                 const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try declaredArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null, .name = name };
                 try folding.append(a, .{ .name = name, .into = into, .os = os, .folded = folded });
                 continue;
             }
-            const hosted_name = if (runs_on.len > 1) try a.print("{s} ({s})", .{ name, os }) else name;
+            const hosted_name = if (runs_on.len > 1) try a.print("{s} ({s})", .{ name, label }) else name;
             for (0..count) |i| {
                 const shard = try shardName(a, i, count);
                 const named = if (count > 1) try a.print("{s} shard {s}", .{ hosted_name, shard }) else hosted_name;
                 const job: Job = .{
                     .os = os,
+                    .image = image,
                     .name = if (advisory) try a.print("{s} (" ++ advisory_ending, .{named}) else named,
                     .advisory = if (advisory) true else null,
                     .step = step,
@@ -2751,6 +2753,15 @@ pub fn runnerSystem(host: []const u8) ?struct { os: std.Target.Os.Tag, arch: std
     return .{ .os = os, .arch = if (arm) .aarch64 else .x86_64 };
 }
 
+/// The runner the plan knows the hosted runner `label` by: itself, or the one of its system and CPU
+/// where it is another image of those (`macos-15`). Null for a label of no system the plan has.
+fn runnerOf(label: []const u8) ?[]const u8 {
+    const system = runnerSystem(label) orelse return null;
+    return for (runners) |runner| {
+        if (runner.os == system.os and runner.arch == system.arch) break runner.host;
+    } else null;
+}
+
 /// Whether the hosted runner `os` is a machine of system `tag` on CPU `arch`.
 pub fn runsOn(os: []const u8, tag: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) bool {
     const system = runnerSystem(os) orelse return false;
@@ -2771,6 +2782,26 @@ pub fn optionsOn(a: std.mem.Allocator, options: []const []const u8, os: []const 
     var kept: std.ArrayList([]const u8) = .empty;
     for (options) |option| if (!std.mem.startsWith(u8, option, "-Dcpu=")) try kept.append(a, option);
     return kept.items;
+}
+
+test "a job of the package's own on another image of a system is planned as that system's, beside the usual one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const jobs = try plan(a, try parseJson(a, "{\"macos_image\":\"macos-26\",\"jobs\":[{\"name\":\"walls\",\"step\":\"check\",\"os\":[\"macos-latest\",\"macos-15\"],\"tiers\":[\"nightly\"]}]}"), .nightly);
+    var keys_seen: [2][]const u8 = undefined;
+    for ([_][2][]const u8{ .{ "walls (macos-latest)", "macos-26" }, .{ "walls (macos-15)", "macos-15" } }, &keys_seen) |want, *seen| {
+        const job = for (jobs) |job| {
+            if (std.mem.eql(u8, job.name, want[0])) break job;
+        } else return error.TestUnexpectedResult;
+        // A Mac to the plan, which its toolchain and the Macs' count at once go by.
+        try std.testing.expectEqualStrings(hosts[1], job.os);
+        try std.testing.expectEqualStrings(want[1], (try matrixEntry(a, job)).os);
+        seen.* = job.cache_key;
+    }
+    try std.testing.expect(!std.mem.eql(u8, keys_seen[0], keys_seen[1]));
+    try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"t\",\"os\":[\"macos-15\"],\"within\":\"macOS\"}]}"), .ci));
+    try std.testing.expectStringStartsWith(problem, "jobs: x: os: a job run `within` another runs on that job's image: `macos-latest`");
 }
 
 test "the image a package names is the runner of each of its Apple Silicon jobs, and of nothing else in the plan" {
@@ -6542,7 +6573,7 @@ test "each refusal of a declared job names the job, the key and what it takes th
         .{ "[{\"name\":\"x\",\"step\":\"t\",\"setup\":1}]", "jobs: x: setup is true, false or the step that prepares the job" },
         .{ "[{\"name\":\"x\",\"step\":\"t\",\"shards\":0}]", "jobs: x: shards is a whole number of jobs from 1" },
         .{ "[{\"name\":\"x\",\"step\":\"t\",\"os\":\"ubuntu-latest\"}]", "jobs: x: os is an array of the runners it runs on, of ubuntu-latest, " },
-        .{ "[{\"name\":\"x\",\"step\":\"t\",\"os\":[\"plan9\"]}]", "jobs: x: os: `plan9` is no runner of the plan's: ubuntu-latest, macos-latest, windows-latest, " },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"os\":[\"plan9\"]}]", "jobs: x: os: `plan9` is no runner of the plan's, nor another image of one's system: ubuntu-latest, macos-latest, windows-latest, " },
     }) |case| {
         try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, try a.print("{{\"jobs\":{s}}}", .{case[0]})), .ci));
         try std.testing.expectStringStartsWith(problem, case[1]);

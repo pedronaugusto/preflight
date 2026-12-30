@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before, and where the package's Zig is not the newest patch of its minor, with which that run is built.
 - `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before.
+- A declared job's `os` takes another image of a system the plan has, by GitHub's label: `["macos-latest", "macos-15"]` runs it on both. It has that system's toolchain and counts among its jobs. `macos_image` moves the jobs on `macos-latest` alone.
 - The lint takes a package's known findings (`known` in `glint.json`): they fail nothing, a release's check neither, and one that is gone fails the run until it leaves the file.
 
 ### Changed

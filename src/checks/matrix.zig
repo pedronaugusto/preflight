@@ -2453,37 +2453,8 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
         const advisory = marked == .boolean and marked.boolean;
         const zig = try declaredZig(a, name, src.get(entry, "zig"), try packageZig(a, inputs.facts));
         const within = try withinOf(a, entry, name, advisory or zig != null);
-        var wanted = false;
-        var tiers_named: std.ArrayList(Tier) = .empty;
-        const tiers = src.get(entry, "tiers");
-        if (tiers == .null_value) {
-            try tiers_named.appendSlice(a, &.{ .ci, .release });
-        } else {
-            if (tiers != .array or tiers.array.len == 0) return refusedJob(a, name, "tiers is an array of ci, release and nightly, as [\"ci\"]", .{});
-            for (tiers.array) |item| {
-                const text = if (item == .string) item.string else "";
-                const each = std.meta.stringToEnum(Tier, text) orelse .fuzz;
-                // The fuzz tier is the fuzz job's alone.
-                if (each == .fuzz) {
-                    problem = try a.print("jobs: {s}: `{s}` is no tier a job of the package's own runs in: ci, release or nightly", .{ name, text });
-                    return error.InvalidDeclaredJob;
-                }
-                try tiers_named.append(a, each);
-            }
-        }
-        for (tiers_named.items) |each| wanted = wanted or each == tier;
-        // A release-only job runs nightly too: a release run meets nothing for the first time.
-        // One run `within` another runs in the tiers it names alone.
-        if (tier == .nightly and !wanted and within == null) {
-            var release = false;
-            var ci = false;
-            for (tiers_named.items) |each| switch (each) {
-                .release => release = true,
-                .ci => ci = true,
-                .nightly, .fuzz => {},
-            };
-            wanted = release and !ci;
-        }
+        const tiers = try tiersNamed(a, entry, name);
+        const wanted = runsIn(tiers, tier, within != null);
         const setup = src.get(entry, "setup");
         if (setup != .null_value and setup != .boolean and setup != .string) return refusedJob(a, name, "setup is true, false or the step that prepares the job", .{});
         const count = shardCount(src.get(entry, "shards")) catch return refusedJob(a, name, "shards is a whole number of jobs from 1", .{});
@@ -2500,7 +2471,7 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
             problem = try a.print("jobs: {s}: an advisory job's timeout is at most {d} minutes, which leaves its other steps' {d} within GitHub's 360", .{ name, 360 - advisory_overhead_minutes, advisory_overhead_minutes });
             return error.InvalidDeclaredJob;
         }
-        if (!advisory) if (declared_timeout) |minutes_given| for (tiers_named.items) |each| if (minutes_given > jobMinutes(each)) {
+        if (!advisory) if (declared_timeout) |minutes_given| for (tiers) |each| if (minutes_given > jobMinutes(each)) {
             problem = try a.print("jobs: {s}: its timeout, {d} minutes, is more than a {t} job's {d}: raise its shards, or name another tier", .{ name, minutes_given, each, jobMinutes(each) });
             return error.InvalidJobTimeout;
         };
@@ -2543,6 +2514,31 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
         }
     }
     try foldWithin(a, tier, out.items, folding.items);
+}
+
+/// The tiers `entry`, a declared job, names: ci and release where it names none.
+fn tiersNamed(a: std.mem.Allocator, entry: src.Value, name: []const u8) ![]const Tier {
+    const tiers = src.get(entry, "tiers");
+    if (tiers == .null_value) return &.{ .ci, .release };
+    if (tiers != .array or tiers.array.len == 0) return refusedJob(a, name, "tiers is an array of ci, release and nightly, as [\"ci\"]", .{});
+    const named = try a.alloc(Tier, tiers.array.len);
+    for (named, tiers.array) |*each, item| {
+        const text = if (item == .string) item.string else "";
+        each.* = std.meta.stringToEnum(Tier, text) orelse .fuzz;
+        // The fuzz tier is the fuzz job's alone.
+        if (each.* == .fuzz) {
+            problem = try a.print("jobs: {s}: `{s}` is no tier a job of the package's own runs in: ci, release or nightly", .{ name, text });
+            return error.InvalidDeclaredJob;
+        }
+    }
+    return named;
+}
+
+/// Whether a job that names `tiers` runs in `tier`. A release-only job runs nightly too: a release
+/// run meets nothing for the first time. One `folded` into another runs in the tiers it names alone.
+fn runsIn(tiers: []const Tier, tier: Tier, folded: bool) bool {
+    if (std.mem.findScalar(Tier, tiers, tier) != null) return true;
+    return tier == .nightly and !folded and std.mem.findScalar(Tier, tiers, .release) != null and std.mem.findScalar(Tier, tiers, .ci) == null;
 }
 
 const job_keys = [_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig", "within" };

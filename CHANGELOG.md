@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-30
+
 ### Added
 
 - `legs_seconds` in `ci/preflight.lock.json` takes `hardened-tsan`: the nightly's ThreadSanitizer run is then dealt with the Linux legs, by its seconds, and shares their jobs. It is a job of its own where the entry is not there, as before, and where the package's Zig is not the newest patch of its minor, with which that run is built.

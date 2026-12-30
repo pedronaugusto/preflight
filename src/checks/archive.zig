@@ -73,7 +73,7 @@ pub fn pack(c: src.Context, from: []const u8, out: []const u8, caches: []const [
         const stat = try opened.borrow().stat(c.io);
         var reader = seam.streamed(c.io, opened.borrow().*, &contents);
         try tar.begin(.{ .entry = .{ .name = name, .size = stat.size, .mode = mode(stat.permissions), .uid = 0, .gid = 0, .mtime = stat.mtime } });
-        reader.interface.streamExact64(tar.contents(), stat.size) catch |err| return tar.failure orelse err;
+        try reader.interface.streamExact64(tar.contents(), stat.size);
         try tar.end();
     }
     for (links.items) |link| {

@@ -49,6 +49,7 @@ const printed = 25;
 pub fn check(c: *src.Context, inputs: Inputs) !void {
     const chosen = inputs.policy;
     const paths = (try assembly.select(c, chosen)) orelse return;
+    const known = (try knownFindings(c, chosen)) orelse return;
     var assembled = (try assembly.assemble(c, inputs.gpa, chosen, paths, inputs.build)) orelse return;
     defer assembled.deinit();
     // The rules the program's packages declare join the policy, and every name glint itself
@@ -79,6 +80,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
         .project_rules = inputs.project_rules,
         .files = files.items,
         .io = c.io,
+        .known = known,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
@@ -88,10 +90,34 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
         },
     }) orelse return;
     defer report.deinit();
+    // The run read every file the lint checks: an entry of one it did not is of a file that is gone.
+    try glint.Known.settle(&report, c.io, c.directory(), known, true);
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
     judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release or inputs.held == .family);
     assertions(c, &assembled.project, &report);
+}
+
+/// The package's known findings, from the file its glint.json names (`known`): none where it names
+/// none. Null where the file is not there or is refused, which is failed.
+fn knownFindings(c: *src.Context, chosen: *const Policy) !?[]const glint.Known.Entry {
+    const path = chosen.known() orelse return &.{};
+    const bytes = seam.document(c.io, c.directory(), path, c.a, .whole) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        else => {
+            c.fail("glint.json: known: {s}: not read ({t})", .{ path, err });
+            return null;
+        },
+    };
+    var problem: glint.Known.Problem = .{};
+    return glint.Known.parse(c.a, bytes, &problem) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidKnown => {
+            c.fail("{s}:{d}:{d}: {s}", .{ path, problem.line, problem.column, problem.why });
+            return null;
+        },
+    };
 }
 
 /// Writes each source glint's fixes change (`zig build fix`): the deterministic answers and an
@@ -185,6 +211,7 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
     // Every finding, where the run prints the first `printed` of a rule.
     var all: std.Io.Writer.Allocating = .init(c.a);
     var held = false;
+    var summed: std.array_hash_map.Auto(glint.Rule, Summed) = .empty;
     const carried = c.a.alloc(usize, kept.len) catch @panic("OOM");
     @memset(carried, 0);
     for (report.diagnostics) |d| {
@@ -203,6 +230,13 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
         }
         all.writer.writeByte('\n') catch @panic("OOM");
         const fails = chosen.fails(d.rule, d.level, release);
+        // A ban the profile leaves reported is one line, after these: its sites are in the list.
+        if (!fails and std.mem.findScalar(glint.Rule, chosen.summed(), d.rule) != null) {
+            const sum = summed.getOrPutValue(c.a, d.rule, .{ .first = d }) catch @panic("OOM");
+            sum.value_ptr.sites += 1;
+            warned += 1;
+            continue;
+        }
         const seen = shown.getOrPutValue(c.a, d.rule, 0) catch null;
         if (seen) |count| {
             count.value_ptr.* += 1;
@@ -226,7 +260,12 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
     // Every list is the run's own, written whether or not the run prints all of it: a list
     // an earlier run left would read as this run's.
     const findings_at = writeList(c, findings_path, all.written());
-    if (held) c.report("glint: every finding: {s}\n", .{findings_at});
+    for (summed.values()) |ban| {
+        c.report("glint: {s}: {d} site{s}, only reported: {s}\n", .{ ban.first.name, ban.sites, if (ban.sites == 1) "" else "s", ban.first.bug_class });
+        c.notes += 1;
+    }
+    if (held or summed.count() != 0) c.report("glint: every finding: {s}\n", .{findings_at});
+    for (report.known.over) |entry| c.report("glint: known: {s}: {s}: {d} known of `{s}`, and {d} are here: which is new cannot be told, so none is held\n", .{ entry.file, entry.rule, entry.count, entry.code, entry.lines.len });
 
     var unfinished: usize = 0;
     // Every run error, where the run prints the first `printed`: glint's output is findings,
@@ -252,17 +291,36 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
         if (unfinished < printed) c.report("{s}", .{sites.written()[start..]});
         unfinished += 1;
     }
+    for (report.known.gone) |entry| {
+        const start = sites.written().len;
+        sites.writer.print("glint: incomplete: known: {s}: {s}: {d} known of `{s}`, and {d} are here: take the rest out of {s}\n", .{ entry.file, entry.rule, entry.count, entry.code, entry.there, chosen.known().? }) catch @panic("OOM");
+        if (unfinished < printed) c.report("{s}", .{sites.written()[start..]});
+        unfinished += 1;
+    }
     const sites_at = writeList(c, sites_path, sites.written());
     if (unfinished > printed) {
         summarizeSites(c, sites.written());
         c.report("glint: {d} more incomplete sites; all {d}: {s}\n", .{ unfinished - printed, unfinished, sites_at });
     }
     if (!report.complete) {
-        c.fail("glint: the run did not complete ({d} run errors, malformed or stale suppressions, {d} of them suppressions that suppress nothing): an incomplete run is not a pass", .{ unfinished, report.stale_suppressions });
+        c.fail("glint: the run did not complete ({d} run errors, malformed or stale suppressions and known findings that are gone, {d} of them suppressions that suppress nothing): an incomplete run is not a pass", .{ unfinished, report.stale_suppressions });
     }
     c.report("preflight: glint: {d} files, {d} findings fail, {d} reported, {d} suppressed, {d} incomplete\n", .{ project.count(), failing, warned, report.suppressed, unfinished });
     notReached(c, chosen, declared, report.not_reached, release);
+    counted(c, "not read, of the bans that only report here (glint does not resolve what it reads there)", report.unread);
+    counted(c, "known findings held, which fail nothing", report.known.held);
     byRule(c, declared, shown);
+}
+
+/// The findings of a ban that only reports: how many, and the first.
+const Summed = struct { sites: usize = 0, first: glint.Report.Diagnostic };
+
+/// One line of `rules`, each with its sites, after `what`; nothing where there are none.
+fn counted(c: *src.Context, what: []const u8, rules: []const glint.Report.RuleSites) void {
+    if (rules.len == 0) return;
+    var line: std.Io.Writer.Allocating = .init(c.a);
+    for (rules, 0..) |rule, i| line.writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
+    c.report("preflight: glint: {s}: {s}\n", .{ what, line.written() });
 }
 
 /// A compiled root and the system it was compiled for: none for the roots of a run that names
@@ -713,6 +771,67 @@ test "what a package's reported rule finds fails every tier under the family's p
         try std.testing.expectEqual(@as(usize, if (held == .family or release) 1 else 0), errors);
         try std.testing.expect(std.mem.find(u8, printed_lines.written(), "X001: src/root.zig:3:") != null);
     };
+}
+
+test "a ban on what a package replaces is one line with its number of sites where it only reports, a release's check among them, and each site under strict" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    try f.file("zig-pkg/checks-0.1.0/src/root.zig",
+        \\pub fn bare() void {}
+        \\pub fn held() void {}
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = "bare", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X001, .decl = bare, .with = .{held}, .why = "w" }} };
+        \\
+    );
+    try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .checks, .version = \"0.1.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
+    try f.file("src/root.zig", "const checks = @import(\"checks\");\npub fn run() void {\n    checks.bare();\n    checks.bare();\n    checks.bare();\n}\n");
+    const modules = [_]src.BuildModule{
+        .{ .root = "src/root.zig", .imports = &.{.{ .name = "checks", .module = 1 }} },
+        .{ .root = "zig-pkg/checks-0.1.0/src/root.zig", .imports = &.{} },
+    };
+    var said: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &said;
+    errdefer std.debug.print("{s}\n", .{said.written()});
+    for ([_]bool{ false, true }) |release| {
+        said.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, "{}", .{ .modules = &modules }, .{ .release = release }));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said.written(), "X001"));
+        try std.testing.expect(std.mem.find(u8, said.written(), "glint: X001: 3 sites, only reported: ") != null);
+        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, try f.c.read(findings_path), "X001: src/root.zig:"));
+    }
+    // At gate, by the profile or by the package's name in `rules`: each of its sites.
+    for ([_][]const u8{ strict, "{\"rules\":[{\"id\":\"checks\",\"level\":\"gate\"}]}" }) |document| {
+        said.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(usize, 3), try f.checked(.adapt, document, .{ .modules = &modules }, .{}));
+        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, said.written(), "X001: src/root.zig:"));
+    }
+}
+
+test "the known findings a package names fail nothing, at a release neither, and one that is gone fails the run until it leaves the file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    f() catch {};\n}\n");
+    const document = "{\"known\":\"known.json\"}";
+    var said: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &said;
+    errdefer std.debug.print("{s}\n", .{said.written()});
+    try std.testing.expect(try f.run(.adapt, document, .{}) != 0);
+    try std.testing.expect(std.mem.find(u8, said.written(), "glint.json: known: known.json: not read") != null);
+    try f.file("known.json", "{\"findings\": [{\"rule\": \"Z026\"}]}");
+    try std.testing.expect(try f.run(.adapt, document, .{}) != 0);
+    try f.file("known.json", "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"src/root.zig\", \"code\": \"f() catch {};\"}]}");
+    for ([_]bool{ false, true }) |release| {
+        said.clearRetainingCapacity();
+        try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, document, .{}, .{ .release = release }));
+        try std.testing.expect(std.mem.find(u8, said.written(), "known findings held, which fail nothing: Z026 1") != null);
+    }
+    try f.file("src/root.zig", "pub fn drop(f: anytype) !void {\n    try f();\n}\n");
+    said.clearRetainingCapacity();
+    try std.testing.expect(try f.run(.adapt, document, .{}) != 0);
+    try std.testing.expect(std.mem.find(u8, said.written(), "known: src/root.zig: Z026: 1 known of `f() catch {};`, and 0 are here: take the rest out of known.json") != null);
 }
 
 test "a clean run leaves its lists empty, not as the run before it wrote them" {

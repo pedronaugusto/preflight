@@ -101,6 +101,12 @@ pub fn report(a: std.mem.Allocator, graph: *const gantry.Graph, d: Declared, out
     defer layered.deinit();
     problems += try print(out, layered.items());
 
+    var inline_tests = try testGraph(a, graph, &tests);
+    defer inline_tests.deinit();
+    var tested = try inline_tests.check(a, .{ .ordered = &.{.{ .name = "test layers", .layers = d.layers }} });
+    defer tested.deinit();
+    problems += try print(out, tested.items());
+
     var full = try graph.check(a, try fullRules(a, d));
     defer full.deinit();
     problems += try print(out, full.items());
@@ -209,6 +215,16 @@ fn productionGraph(a: std.mem.Allocator, graph: *const gantry.Graph, d: Declared
     return gantry.Graph.fromEdges(a, paths.items, edges.items);
 }
 
+/// What the tests inside production sources import: the test edges out of files that are no test
+/// code. "test layers" reads these alone, so it needs no allowance for the rest, which would be a
+/// finding in a package that has no such import.
+fn testGraph(a: std.mem.Allocator, graph: *const gantry.Graph, tests: *const TestCode) !gantry.Graph {
+    var edges: std.ArrayList(gantry.Edge) = .empty;
+    defer edges.deinit(a);
+    for (graph.edges()) |edge| if (edge.kind == .@"test" and !tests.has(edge.from)) try edges.append(a, edge);
+    return gantry.Graph.fromEdges(a, graph.paths(), edges.items);
+}
+
 fn entryRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
     const entries = try a.alloc(gantry.rules.EdgeRule, d.entries.len + 1);
     entries[0] = .{ .name = "entry files", .to = "**/main.zig" };
@@ -219,7 +235,9 @@ fn entryRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
 fn layerRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
     const ordered = try a.alloc(gantry.rules.OrderedLayers, 1);
     ordered[0] = .{ .name = "layers", .layers = d.layers };
-    return .{ .ordered = ordered, .no_cycles = "cycles" };
+    const cycles = try a.alloc(gantry.rules.CycleRule, 1);
+    cycles[0] = .{ .name = "cycles" };
+    return .{ .ordered = ordered, .cycles = cycles };
 }
 
 /// The package's own reference rules, and one per test-only dependency:
@@ -242,20 +260,10 @@ fn references(a: std.mem.Allocator, d: Declared) ![]const gantry.rules.Reference
 fn fullRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
     const forbidden = try a.alloc(gantry.rules.EdgeRule, d.test_paths.len);
     for (d.test_paths, forbidden) |pattern, *rule| rule.* = .{ .name = "production reaches tests", .to = pattern, .kind = .import };
-    // "test layers" reads test edges from layered files alone: every other
-    // kind, and every edge out of test code, is allowed.
-    const kinds = comptime std.meta.tags(gantry.Kind);
-    var allowed: std.ArrayList(gantry.rules.Allow) = .empty;
-    for (kinds) |kind| if (kind != .@"test") try allowed.append(a, .{ .rule = "test layers", .kind = kind });
-    for (d.test_paths) |pattern| try allowed.append(a, .{ .rule = "test layers", .from = pattern });
-    const ordered = try a.alloc(gantry.rules.OrderedLayers, 1);
-    ordered[0] = .{ .name = "test layers", .layers = d.layers };
     const required = try a.alloc(gantry.rules.Required, 1);
     required[0] = .{ .name = "named sources", .paths = d.required };
     return .{
-        .ordered = ordered,
         .forbidden = forbidden,
-        .allowed = allowed.items,
         .references = try references(a, d),
         .required = required,
         .tokens = d.owned,

@@ -33,7 +33,11 @@ const Ending = @import("ending.zig").Ending;
 
 /// The machine's QEMU, found on PATH.
 const qemu = "qemu-system-x86_64";
-const memory = "2G";
+/// The machine's memory in GiB, on `cpus` cores: a base, and one for each test that runs at
+/// once, whose scratch files are in it too (tmpfs). The host gives a page once it is written.
+fn memoryOf(cpus: usize) usize {
+    return 2 + cpus;
+}
 const max_cpus = 8;
 /// How many seconds the machine has to start its program, run with `args`, before it is
 /// stopped and named a failure. Zig's build waits 60 s for a test binary it serves
@@ -263,6 +267,7 @@ pub const Outcome = union(enum) {
 pub fn run(io: Io, gpa: std.mem.Allocator, kernel: []const u8, root: []const u8, run_path: []const u8, boot_seconds: u32, forward: *const fn (Io, Io.File) void) !Ending {
     const cwd = Io.Dir.cwd();
     const cpus = @min(std.Thread.getCpuCount() catch 1, max_cpus);
+    const memory = try gpa.print("{d}G", .{memoryOf(cpus)});
     const console_path = try gpa.print("{s}/console", .{run_path});
     const status_path = try gpa.print("{s}/status", .{run_path});
     const argv = [_][]const u8{

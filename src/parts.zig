@@ -7,6 +7,7 @@
 //! process. `shards` stays the count of jobs. Tests that collide when they run at once on one
 //! machine are isolation bugs of their package's.
 const std = @import("std");
+const vm = @import("vm.zig");
 const Run = std.Build.Step.Run;
 
 /// The build option that asks for workers: `preflight run`'s, for a hosted job's tests.
@@ -46,6 +47,8 @@ pub fn count() usize {
 /// Has each run of a test binary under `tests` dispatch its tests to `n` workers. A binary in
 /// `unsharded` runs in one process, as it does across jobs: its tests answer each other. A run
 /// that names an output of its own or captures one stays whole: its step owns what it writes.
+/// A run on a machine (`-Dci-vm`) has its workers inside it, on the cores the machine was given,
+/// where its CPU is the host's (`vm.Kind.isEmulated`).
 pub fn split(b: *std.Build, tests: *std.Build.Step, n: usize, unsharded: []const *std.Build.Step.Compile) void {
     if (n <= 1) return;
     var walk: Walk = .{ .b = b, .n = n, .unsharded = unsharded };
@@ -61,7 +64,7 @@ const Walk = struct {
     fn visit(walk: *Walk, step: *std.Build.Step) void {
         const entry = walk.seen.getOrPut(walk.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
-        if (step.cast(Run)) |run| if (splittable(run, walk.unsharded)) {
+        if (step.cast(Run)) |run| if (splittable(run, walk.unsharded, walk.b.graph.host.result)) {
             run.addArg(walk.b.fmt("{s}{d}", .{ workers_flag, walk.n }));
         };
         for (step.dependencies.items) |child| walk.visit(child);
@@ -69,7 +72,7 @@ const Walk = struct {
 };
 
 /// Whether `run` is a plain run of a test binary preflight's runner serves, which dispatches.
-fn splittable(run: *const Run, unsharded: []const *std.Build.Step.Compile) bool {
+fn splittable(run: *const Run, unsharded: []const *std.Build.Step.Compile, host: std.Target) bool {
     if (run.argv.items.len == 0 or run.argv.items[0] != .artifact) return false;
     const artifact = run.argv.items[0].artifact.artifact;
     if (artifact.kind != .@"test") return false;
@@ -77,6 +80,7 @@ fn splittable(run: *const Run, unsharded: []const *std.Build.Step.Compile) bool 
     // Here, before `record.add`, a runner set is never preflight's.
     if (artifact.test_runner != null) return false;
     if (std.mem.findScalar(*std.Build.Step.Compile, unsharded, artifact) != null) return false;
+    if (vm.machineFor(artifact.root_module.resolved_target.?.result, host)) |kind| if (kind.isEmulated()) return false;
     if (run.captured_stdout != null or run.captured_stderr != null) return false;
     for (run.argv.items) |arg| switch (arg) {
         .output_file, .output_file_dep, .output_directory => return false,

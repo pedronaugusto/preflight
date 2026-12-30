@@ -417,11 +417,11 @@ const Steps = struct {
         if (b.top_level_steps.get(fuzzed)) |top| roots_buffer[1] = &top.step;
         const roots: []const *std.Build.Step = &roots_buffer;
         // Before every walk of the tests: each walk reads a binary's parts as runs of their own.
-        // A machine's leg runs one test process: each would be a machine of its own. A fuzzing
+        // A run in a machine dispatches inside it (`parts.splittable`). A fuzzing
         // session's build is the fuzzer's to run. Only a hosted job's tests run in parts
         // (`-Dci-parts`, which `preflight run` passes): locally the build's -j spreads the
         // binaries, and each run prints one summary.
-        const processes: usize = if (!steps.parts or steps.vm or steps.profile_options.fuzzing) 1 else parts.count();
+        const processes: usize = if (!steps.parts or steps.profile_options.fuzzing) 1 else parts.count();
         parts.split(b, config.tests, processes, config.unsharded);
         const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = fuzzTests(b, package, roots, steps.profile_options.fuzzing) });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);

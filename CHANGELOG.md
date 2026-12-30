@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.
+
 ## [0.27.2] - 2026-12-28
 
 ### Fixed

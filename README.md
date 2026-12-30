@@ -1596,8 +1596,9 @@ test with what it wrote and is started again for the rest. `shards` counts jobs;
 are the job's own, the host's CPU count read where the build configures, never recorded.
 `preflight run` asks for them (`-Dci-parts`, its own option, not a package's); a local run runs
 each binary in one process, one summary line a run. An unsharded binary, one with a test runner
-of its own, a run that captures or names an output, the machine legs and the fuzzing build run
-in one process. Tests that collide when they run at once on one machine are isolation bugs,
+of its own, a run that captures or names an output, the riscv64 machine's leg and the fuzzing
+build run in one process; the FreeBSD machine's leg has its workers inside the machine, whose
+memory grows with its cores. Tests that collide when they run at once on one machine are isolation bugs,
 fixed in their package. A path the tests read that only the build knows once it has made it, a
 helper program the tests start, comes with the run: `run.addPrefixedFileArg("--preflight-env=NAME=",
 helper.getEmittedBin())`, which the runner puts in the tests' environment as NAME, absolute

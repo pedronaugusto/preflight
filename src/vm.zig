@@ -258,6 +258,16 @@ pub const Kind = enum {
     riscv64_linux,
     x86_64_freebsd,
 
+    /// Whether QEMU emulates the machine's CPU instruction by instruction, where the other runs
+    /// on the host's own under KVM. An emulated machine's tests run one at a time: the bound each
+    /// is held to (`slowdown`) is one test's with the machine to itself.
+    pub fn isEmulated(kind: Kind) bool {
+        return switch (kind) {
+            .riscv64_linux => true,
+            .x86_64_freebsd => false,
+        };
+    }
+
     /// The machine's system, as the package's held git is built for it (`heldGit`).
     pub fn system(kind: Kind) []const u8 {
         return switch (kind) {
@@ -503,6 +513,7 @@ test "a riscv64 Linux or x86_64 FreeBSD run on another host needs its machine" {
     const arm_freebsd = try std.zig.system.resolveTargetQuery(std.testing.io, .{ .cpu_arch = .aarch64, .os_tag = .freebsd });
     try std.testing.expectEqual(Kind.riscv64_linux, machineFor(riscv, arm).?);
     try std.testing.expectEqual(Kind.riscv64_linux, machineFor(riscv, mac).?);
+    try std.testing.expect(Kind.riscv64_linux.isEmulated() and !Kind.x86_64_freebsd.isEmulated());
     try std.testing.expectEqual(null, machineFor(riscv, riscv));
     try std.testing.expectEqual(null, machineFor(arm, mac));
     try std.testing.expectEqual(Kind.x86_64_freebsd, machineFor(freebsd, x86).?);

@@ -32,6 +32,14 @@ const reexports = if (@hasDecl(declared, "reexports")) blk: {
     break :blk final;
 } else [0]structure.Reexport{};
 
+/// `ci/layers.zig`'s `known_cycles`, each a `.{ .from, .to, .because }`, when it declares them.
+const known_cycles = if (@hasDecl(declared, "known_cycles")) blk: {
+    var list: [declared.known_cycles.len]structure.KnownCycle = undefined;
+    for (declared.known_cycles, 0..) |known, i| list[i] = .{ .from = known.from, .to = known.to, .because = known.because };
+    const final = list;
+    break :blk final;
+} else [0]structure.KnownCycle{};
+
 /// The structure check's command line, as lint runs it.
 const Arguments = struct {
     audit: bool = false,
@@ -73,6 +81,7 @@ pub fn main(init: std.process.Init) !void {
         .owned = if (@hasDecl(declared, "owned")) declared.owned else &.{},
         .test_paths = try source.strings(a, source.get(package, "test_paths")),
         .reexports = &reexports,
+        .known_cycles = &known_cycles,
         .test_dependencies = try source.strings(a, source.get(config, "test_dependencies")),
     };
     var paths = try gantry.walk(a, init.io, .cwd(), try source.strings(a, source.get(package, "sources")), keep);

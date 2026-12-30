@@ -326,7 +326,10 @@ A namespace file that publishes the files of its own directory declares those
 imports in `ci/layers.zig` as `reexports`, each a `.{ .from = "src/odb.zig", .to =
 "src/odb/bitmap.zig" }`. Layers and cycles read the implementation without them;
 every other rule reads them. A declared re-export that is no production import, or
-whose file lies outside the namespace's directory, fails. A package names the
+whose file lies outside the namespace's directory, fails. A package that has cycles it
+cannot break yet lists the imports that close them as `known_cycles`, each a `.{ .from =
+"src/b.zig", .to = "src/a.zig", .because = "…" }`, one file each. Any other cycle fails, and
+so does a listed import that closes none any more, so the list only shrinks. A package names the
 packages only its tests may import in `ci/preflight.json` `test_dependencies`, such
 as a library of test doubles taken as a lazy dependency; an import of one outside
 test code fails.

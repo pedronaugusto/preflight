@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A declared job's `os` takes another image of a system the plan has, by GitHub's label: `["macos-latest", "macos-15"]` runs it on both. It has that system's toolchain and counts among its jobs. `macos_image` moves the jobs on `macos-latest` alone.
 - The lint takes a package's known findings (`known` in `glint.json`): they fail nothing, a release's check neither, and one that is gone fails the run until it leaves the file.
+- `known_cycles` in `ci/layers.zig`: the imports, each `.{ .from, .to, .because }`, that close a cycle the package has and cannot break yet. Every other cycle fails, and so does a listed import that closes none any more. A package with one cycle had to go without the structure check or break it first.
 
 ### Changed
 

@@ -22,6 +22,9 @@ pub const Declared = struct {
     /// Imports a namespace file makes to publish the files of its own
     /// directory, which layers and cycles do not read.
     reexports: []const Reexport = &.{},
+    /// Imports that close a cycle the package has and means to break. Every other cycle fails, and so
+    /// does one of these once it closes none, so the list only shrinks.
+    known_cycles: []const KnownCycle = &.{},
     /// Packages only tests may import, such as a library of test doubles.
     test_dependencies: []const []const u8 = &.{},
 };
@@ -59,6 +62,9 @@ fn compileAll(a: std.mem.Allocator, patterns: []const []const u8) ![]const *cons
 /// other rule still reads the import.
 pub const Reexport = struct { from: []const u8, to: []const u8 };
 
+/// The import of `to` by `from`, each a file's path, and why it may stay for now.
+pub const KnownCycle = struct { from: []const u8, to: []const u8, because: []const u8 = "" };
+
 pub fn options(d: Declared) gantry.Options {
     return .{
         .manifests = false,
@@ -87,6 +93,11 @@ pub fn report(a: std.mem.Allocator, graph: *const gantry.Graph, d: Declared, out
         problems += 1;
     };
     problems += try namespaces(graph, d, &tests, out);
+    // A pattern would take in the cycles made after it.
+    for (d.known_cycles) |known| if (!gantry.rules.literal(known.from) or !gantry.rules.literal(known.to)) {
+        try out.print("imports: known_cycles: {s} -> {s}: a pattern, where each names one file\n", .{ known.from, known.to });
+        problems += 1;
+    };
 
     // Entries read every production edge; layers and cycles read the
     // implementation, which leaves out the namespaces' re-exports.
@@ -237,7 +248,9 @@ fn layerRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
     ordered[0] = .{ .name = "layers", .layers = d.layers };
     const cycles = try a.alloc(gantry.rules.CycleRule, 1);
     cycles[0] = .{ .name = "cycles" };
-    return .{ .ordered = ordered, .cycles = cycles };
+    const allowed = try a.alloc(gantry.rules.Allow, d.known_cycles.len);
+    for (d.known_cycles, allowed) |known, *allow| allow.* = .{ .rule = cycles[0].name, .from = known.from, .to = known.to, .because = known.because };
+    return .{ .ordered = ordered, .cycles = cycles, .allowed = allowed };
 }
 
 /// The package's own reference rules, and one per test-only dependency:
@@ -272,7 +285,9 @@ fn fullRules(a: std.mem.Allocator, d: Declared) !gantry.rules.Rules {
 
 fn print(out: *std.Io.Writer, findings: []const gantry.rules.Violation) !usize {
     for (findings) |finding| {
-        if (finding.edge) |edge| {
+        if (finding.allowance) |known| {
+            try out.print("imports: known_cycles: {s} -> {s}: closes no cycle now: take it out of the list\n", .{ known.from, known.to });
+        } else if (finding.edge) |edge| {
             try out.print("imports: {s}: {s} -> {s} ({s})\n", .{ finding.rule, edge.from, edge.to, @tagName(finding.reason) });
         } else if (finding.reference) |ref| {
             try out.print("imports: {s}: {s}: @import(\"{s}\")\n", .{ finding.rule, ref.from, ref.name });
@@ -306,10 +321,18 @@ const two_layers: []const gantry.rules.Layer = &.{
 };
 
 fn expectReport(files: []const File, layers: []const gantry.rules.Layer, expected: []const u8) !void {
+    return expectDeclaredReport(files, .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = &test_paths }, expected);
+}
+
+fn expectKnownReport(files: []const File, known_cycles: []const KnownCycle, expected: []const u8) !void {
+    return expectDeclaredReport(files, .{ .layers = &.{}, .known_cycles = known_cycles, .test_paths = &test_paths }, expected);
+}
+
+/// What `report` writes of `files` under `d`: `expected`, a line for each problem.
+fn expectDeclaredReport(files: []const File, d: Declared, expected: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const d: Declared = .{ .layers = layers, .entries = &.{"src/tool.zig"}, .test_paths = &test_paths };
     var paths: std.ArrayList([]const u8) = .empty;
     for (files) |file| try paths.append(a, file.path);
     var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
@@ -386,6 +409,24 @@ test "a cycle through a test edge passes, a production cycle fails" {
         .{ .path = "src/low.zig", .text = "pub const high = @import(\"high.zig\");\n" },
         .{ .path = "src/high.zig", .text = "pub const low = @import(\"low.zig\");\n" },
     }, layers, "imports: cycles: src/high.zig -> src/low.zig (cycle)\n");
+}
+
+test "a known cycle passes, another fails, and one that is broken is to be taken out" {
+    const files = [_]File{
+        .{ .path = "src/a.zig", .text = "pub const b = @import(\"b.zig\");\n" },
+        .{ .path = "src/b.zig", .text = "pub const a = @import(\"a.zig\");\n" },
+        .{ .path = "src/c.zig", .text = "pub const x = 1;\n" },
+    };
+    const known: []const KnownCycle = &.{.{ .from = "src/b.zig", .to = "src/a.zig", .because = "the parser and the printer share a table" }};
+    try expectKnownReport(&files, known, "");
+    try expectKnownReport(&.{
+        files[0],
+        files[1],
+        .{ .path = "src/c.zig", .text = "pub const d = @import(\"d.zig\");\n" },
+        .{ .path = "src/d.zig", .text = "pub const c = @import(\"c.zig\");\n" },
+    }, known, "imports: cycles: src/c.zig -> src/d.zig (cycle)\n");
+    try expectKnownReport(&.{ files[0], .{ .path = "src/b.zig", .text = "pub const x = 1;\n" }, files[2] }, known, "imports: known_cycles: src/b.zig -> src/a.zig: closes no cycle now: take it out of the list\n");
+    try expectKnownReport(&files, &.{.{ .from = "src/*.zig", .to = "src/a.zig" }}, "imports: known_cycles: src/*.zig -> src/a.zig: a pattern, where each names one file\n");
 }
 
 test "every production source has exactly one layer" {
@@ -491,18 +532,7 @@ const namespace_layers: []const gantry.rules.Layer = &.{
 };
 
 fn expectNamespaceReport(files: []const File, reexports: []const Reexport, expected: []const u8) !void {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const d: Declared = .{ .layers = namespace_layers, .reexports = reexports, .test_paths = &test_paths };
-    var paths: std.ArrayList([]const u8) = .empty;
-    for (files) |file| try paths.append(a, file.path);
-    var graph = try gantry.scan(a, std.testing.io, paths.items, Files{ .items = files }, Files.read, options(d));
-    defer graph.deinit();
-    var out: std.Io.Writer.Allocating = .init(a);
-    const problems = try report(a, &graph, d, &out.writer);
-    try std.testing.expectEqualStrings(expected, out.written());
-    try std.testing.expectEqual(std.mem.count(u8, expected, "\n"), problems);
+    return expectDeclaredReport(files, .{ .layers = namespace_layers, .reexports = reexports, .test_paths = &test_paths }, expected);
 }
 
 test "a namespace re-exports a part above it without breaking its layers" {

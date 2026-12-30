@@ -1256,10 +1256,10 @@ package with nothing to record has none, and one that is taken away is written a
   ThreadSanitizer run is one of them where `hardened-tsan` is given its seconds here and the package's
   Zig is the newest patch of its minor, with which that run is built, and a job of its own
   otherwise; `preflight measured` keeps the entry, and adds none. Each tier
-  folds its legs into the fewest jobs whose legs, run one after another, fit what a job gives
-  them (its 20 minutes less what it spends outside them, `setup_seconds`), dealt the longest
-  first: relic's release
-  tier one job of three legs (677 s), its nightly two of four. A leg with no seconds weighs the
+  folds its legs into the fewest jobs whose legs, run one after another, end within what a job gives
+  them (its 20 minutes less what it spends outside them, `setup_seconds`) on a runner 1.45 times
+  slower than the one measured: 589 s measured where a job gives 855. They are dealt the longest
+  first; one past that alone has a job of its own, and `preflight measured` says to split it. A leg with no seconds weighs the
   mean of those given; with none, the legs take two jobs, ReleaseSafe with hardened and
   ReleaseFast with coverage. A leg past that alone is refused: split it with `shards`, and
   measure a run of its shards. A leg split into shards keeps its jobs.
@@ -1298,7 +1298,7 @@ took together raises a size here it is past. A step of `steps_seconds` nothing c
 written at what it took, and named: the source checks restore the default branch's cache in a
 release's run too. What a run measured in part raises a size and never lowers it: a setup or an entry one of
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
-holds as many runs' artifacts as are downloaded into it). A compile that is no test binary's
+holds one run's artifacts, or a folder of them for each of several runs). A compile that is no test binary's
 and runs beside the tests throughout is counted as theirs. A host whose `shards` are given in `ci/workflow.json` is named where its suites need more, and
 left as it is. It says of each sharded
 suite how evenly the seed in force deals it and how evenly the one it chooses would, so a seed grown

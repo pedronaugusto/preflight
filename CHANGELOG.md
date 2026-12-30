@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.
+- The Linux legs of a release or nightly share a job only where a runner 1.45 times slower than the one that measured them (`legs_seconds`) ends them within it. They were dealt to the second by what was measured, so a release on slower runners or with cold caches ran out of its 20 minutes with every test green. A package whose legs took more than 589 s in one job gets one job more: `bay generate` writes it.
+- `measured` says which leg is too long for a slower runner though it has a job to itself, and reads a folder that holds several runs' artifacts, a folder a run, as `gh run download` leaves them.
 
 ### Fixed
 

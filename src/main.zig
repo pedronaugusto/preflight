@@ -464,15 +464,21 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
     var artifacts: std.ArrayList(checks.measured.Artifact) = .empty;
     var dir = try std.Io.Dir.cwd().openDir(c.io, args.artifacts, .{ .iterate = true });
     defer dir.close(c.io);
-    var entries = dir.iterate();
-    while (try entries.next(c.io)) |entry| {
+    // One run's artifacts, or a folder of them for each of several runs.
+    var walker = try dir.walkSelectively(a);
+    defer walker.deinit();
+    while (try walker.next(c.io)) |entry| {
         if (entry.kind != .directory) continue;
-        const given = checks.measured.named(entry.name) orelse continue;
+        const given = checks.measured.named(entry.basename) orelse {
+            if (entry.depth() == 1) try walker.enter(c.io, entry);
+            continue;
+        };
+        const artifact = try a.dupe(u8, entry.path);
         try artifacts.append(a, .{
             .tier = given.tier,
             .key = try a.dupe(u8, given.key),
-            .steps = try jsonLines(c, dir, entry.name, checks.times.steps_file, checks.times.Ran),
-            .tests = try jsonLines(c, dir, entry.name, checks.times.job_file, checks.times.Line),
+            .steps = try jsonLines(c, dir, artifact, checks.times.steps_file, checks.times.Ran),
+            .tests = try jsonLines(c, dir, artifact, checks.times.job_file, checks.times.Line),
         });
     }
     if (artifacts.items.len == 0) {
@@ -502,6 +508,10 @@ fn measuredCommand(c: *src.Context, args: @FieldType(Command, "measured")) !void
     }
     if (any) _ = try checks.lock.write(c.*, args.config, changed);
     if (written.refused) |err| return err;
+    inputs.lock = changed;
+    const budget = checks.matrix.legsBudget(changed, .release);
+    for (try checks.matrix.legsPast(a, inputs, checks.matrix.withRoom(budget))) |leg|
+        c.report("measured: {s} takes {d} s, and up to {d} on a slower runner, past the {d} s a job gives its legs: split it with `shards` in ci/workflow.json\n", .{ leg.label, leg.seconds, leg.seconds * checks.matrix.slowest_runner / 100, budget });
     if (!any) c.report("measured: {s} is current for the {d} jobs measured\n", .{ path, artifacts.items.len });
 }
 

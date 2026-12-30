@@ -272,8 +272,10 @@ const Linux = struct {
         const file = try threads.openFile(io, try std.mem.print(&path, "{s}/schedstat", .{thread}), .{});
         defer file.close(io);
         var text: [96]u8 = undefined;
-        const n = try file.readPositionalAll(io, &text, 0);
-        return proc_stat.runDelay(text[0..n]) orelse error.ScheduleUnread;
+        return switch (readAll(file, &text)) {
+            .read => |n| proc_stat.runDelay(text[0..n]) orelse error.ScheduleUnread,
+            .failed => error.ScheduleUnread,
+        };
     }
 
     fn live(io: std.Io, arena: std.mem.Allocator, root: Root) ![]const Live {
@@ -301,9 +303,12 @@ const Linux = struct {
                 return err;
             };
             defer file.close(io);
-            const n = file.readPositionalAll(io, &text, 0) catch |err| {
-                if (try ended(io, proc, name)) continue;
-                return err;
+            const n = switch (readAll(file, &text)) {
+                .read => |n| n,
+                .failed => |e| {
+                    if (try ended(io, proc, name)) continue;
+                    return unread(e);
+                },
             };
             const line = try joined(arena, text[0..n]);
             if (line.len != 0) try lines.append(arena, .{ .pid = @intCast(process.pid), .cpu = process.own, .memory = process.memory, .line = line }); // safe: a listed process's number is positive
@@ -328,6 +333,18 @@ const Linux = struct {
             return err;
         };
         defer file.close(io);
+        switch (readAll(file, buffer)) {
+            .read => |n| return buffer[0..n],
+            .failed => |e| {
+                if (try ended(io, proc, name)) return null;
+                return unread(e);
+            },
+        }
+    }
+
+    /// Fills `buffer` from `file` by the system's own read: how much it holds, or the errno the read
+    /// ended with, of which Zig's reader prints a trace where it is one it does not expect.
+    fn readAll(file: std.Io.File, buffer: []u8) union(enum) { read: usize, failed: std.posix.E } {
         var filled: usize = 0;
         while (filled < buffer.len) {
             const count = std.posix.system.read(file.handle, buffer[filled..].ptr, buffer.len - filled);
@@ -336,18 +353,20 @@ const Linux = struct {
                     filled += @intCast(count); // safe: a successful read returns the bytes it read
                 },
                 .INTR => continue,
-                else => |e| {
-                    if (try ended(io, proc, name)) return null;
-                    return switch (e) {
-                        .ISDIR => error.IsDir,
-                        .ACCES => error.AccessDenied,
-                        .PERM => error.PermissionDenied,
-                        else => std.posix.unexpectedErrno(e),
-                    };
-                },
+                else => |e| return .{ .failed = e },
             }
         }
-        return buffer[0..filled];
+        return .{ .read = filled };
+    }
+
+    /// The error of a read that ended with `e` of a process still there.
+    fn unread(e: std.posix.E) error{ IsDir, AccessDenied, PermissionDenied, Unexpected } {
+        return switch (e) {
+            .ISDIR => error.IsDir,
+            .ACCES => error.AccessDenied,
+            .PERM => error.PermissionDenied,
+            else => std.posix.unexpectedErrno(e),
+        };
     }
 
     /// Whether the process `name` names has ended: its `/proc` entry gone, or no directory.

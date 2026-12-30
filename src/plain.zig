@@ -227,10 +227,10 @@ fn line(hash: []const u8) []const u8 {
     return version[0 .. major.len + 1 + minor.len];
 }
 
-/// Writes the graph's conflicts, a line each: the package, each revision and who pins it.
+/// Writes the graph's conflicts, an error's line each: the package, each revision and who pins it.
 pub fn describe(w: *std.Io.Writer, found: []const Conflict) std.Io.Writer.Error!void {
     for (found) |conflict| {
-        try w.print("{s} is in the graph plain zig builds at {d} revisions:", .{ conflict.package, conflict.revisions.len });
+        try w.print("error: {s} is in the graph plain zig builds at {d} revisions:", .{ conflict.package, conflict.revisions.len });
         for (conflict.revisions, 0..) |revision, i| try w.print("{s} {s}, pinned by {s}", .{ if (i == 0) "" else ";", labelOf(revision.hash), revision.by });
         try w.writeAll(". bay builds one; a consumer building without bay links each: pin one revision throughout\n");
     }
@@ -288,7 +288,7 @@ test "two packages that pin a third at two revisions are a conflict; one revisio
     try std.testing.expectEqualStrings("aegis", found[0].package);
     var text: std.Io.Writer.Allocating = .init(a);
     try describe(&text.writer, found);
-    try std.testing.expectEqualStrings("aegis is in the graph plain zig builds at 2 revisions: aegis-0.1.5, pinned by bay; aegis-0.1.4, pinned by ensign-0.2.1. bay builds one; a consumer building without bay links each: pin one revision throughout\n", text.written());
+    try std.testing.expectEqualStrings("error: aegis is in the graph plain zig builds at 2 revisions: aegis-0.1.5, pinned by bay; aegis-0.1.4, pinned by ensign-0.2.1. bay builds one; a consumer building without bay links each: pin one revision throughout\n", text.written());
     const agreeing = try std.mem.replaceOwned(u8, a, root, aegis5, aegis4);
     try std.testing.expectEqual(@as(usize, 0), (try read(a, io, tmp.dir, agreeing, "bay", tmp.dir)).conflicts.len);
     // 0.1.4 and 0.1.5 are one line, so naming aegis to coexist does not allow them.

@@ -2380,27 +2380,27 @@ fn ofMost(a: std.mem.Allocator, most: ?usize) ![]const u8 {
 fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayList(Job)) !void {
     const declared = src.get(inputs.config, "jobs");
     if (declared == .null_value) return;
-    if (declared != .array) return error.InvalidDeclaredJob;
+    if (declared != .array) return refusedJob(a, "", "an array of the package's own jobs, each an object", .{});
     var names: std.ArrayList([]const u8) = .empty;
     // The jobs run inside another (`within`), folded once every job of the tier is planned.
     var folding: std.ArrayList(Folding) = .empty;
-    for (declared.array) |entry| {
-        if (entry != .object) return error.InvalidDeclaredJob;
+    for (declared.array, 1..) |entry, number| {
+        const nth = try a.print("number {d}", .{number});
+        if (entry != .object) return refusedJob(a, nth, "an object, with a `name` and a `step`", .{});
+        const name = try field(a, entry, nth, "name", null);
         for (entry.object) |member| {
-            const key_name = member.key;
-            for ([_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig", "within" }) |known| {
-                if (std.mem.eql(u8, key_name, known)) break;
-            } else {
-                problem = key_name;
-                return error.InvalidDeclaredJob;
-            }
+            for (job_keys) |known| {
+                if (std.mem.eql(u8, member.key, known)) break;
+            } else return refusedJob(a, name, "`{s}` is no key of a job: {s}", .{ member.key, comptime commaListed(&job_keys) });
         }
-        const name = try field(entry, "name", null);
-        const step = try field(entry, "step", null);
-        for (names.items) |known| if (std.mem.eql(u8, known, name)) return error.DuplicateDeclaredJob;
+        const step = try field(a, entry, name, "step", null);
+        for (names.items) |known| if (std.mem.eql(u8, known, name)) {
+            problem = try a.print("jobs: {s}: two jobs have that name", .{name});
+            return error.DuplicateDeclaredJob;
+        };
         try names.append(a, name);
-        const directory = try field(entry, "directory", "");
-        if (directory.len != 0) try relativeDirectory(directory);
+        const directory = try field(a, entry, name, "directory", "");
+        if (directory.len != 0 and !belowRoot(directory)) return refusedJob(a, name, "directory `{s}` is no directory below the package's, written with `/`", .{directory});
         const marked = src.get(entry, "advisory");
         if (marked != .null_value and marked != .boolean) {
             problem = try a.print("jobs: {s}: advisory is true or false", .{name});
@@ -2415,9 +2415,9 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
         if (tiers == .null_value) {
             try tiers_named.appendSlice(a, &.{ .ci, .release });
         } else {
-            if (tiers != .array or tiers.array.len == 0) return error.InvalidDeclaredJob;
+            if (tiers != .array or tiers.array.len == 0) return refusedJob(a, name, "tiers is an array of ci, release and nightly, as [\"ci\"]", .{});
             for (tiers.array) |item| {
-                const text = try src.string(item, "");
+                const text = if (item == .string) item.string else "";
                 const each = std.meta.stringToEnum(Tier, text) orelse .fuzz;
                 // The fuzz tier is the fuzz job's alone.
                 if (each == .fuzz) {
@@ -2441,11 +2441,14 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
             wanted = release and !ci;
         }
         const setup = src.get(entry, "setup");
-        if (setup != .null_value and setup != .boolean and setup != .string) return error.InvalidDeclaredJob;
-        const count = shardCount(src.get(entry, "shards")) catch return error.InvalidDeclaredJob;
+        if (setup != .null_value and setup != .boolean and setup != .string) return refusedJob(a, name, "setup is true, false or the step that prepares the job", .{});
+        const count = shardCount(src.get(entry, "shards")) catch return refusedJob(a, name, "shards is a whole number of jobs from 1", .{});
         const given = src.get(entry, "timeout");
         const minutes_declared = src.integer(given);
-        if (given != .null_value and (minutes_declared == null or minutes_declared.? < 1 or minutes_declared.? > 360)) return error.InvalidJobTimeout;
+        if (given != .null_value and (minutes_declared == null or minutes_declared.? < 1 or minutes_declared.? > 360)) {
+            problem = try a.print("jobs: {s}: timeout is a whole number of minutes from 1 to 360", .{name});
+            return error.InvalidJobTimeout;
+        }
         const declared_timeout: ?usize = if (minutes_declared) |m| @intCast(m) else null;
         // An advisory job's run is held to its own timeout, its tier's minutes unless it says.
         const advisory_timeout = declared_timeout orelse jobMinutes(tier);
@@ -2458,12 +2461,12 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
             return error.InvalidJobTimeout;
         };
         const hosted = src.get(entry, "os");
-        const runs_on: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return error.InvalidDeclaredJob;
+        const runs_on: []const src.Value = if (hosted == .null_value) &.{.{ .string = hosts[0] }} else if (hosted == .array and hosted.array.len != 0) hosted.array else return refusedJob(a, name, "os is an array of the runners it runs on, of {s}", .{comptime commaListed(&every_host)});
         for (runs_on) |runner| {
-            const os = try src.string(runner, "");
+            const os = if (runner == .string) runner.string else "";
             for (every_host) |known| {
                 if (std.mem.eql(u8, known, os)) break;
-            } else return error.InvalidDeclaredJob;
+            } else return refusedJob(a, name, "os: `{s}` is no runner of the plan's: {s}", .{ os, comptime commaListed(&every_host) });
             if (!wanted) continue;
             if (within) |into| {
                 const folded: Job.Folded = .{ .directory = directory, .step = step, .args = std.mem.trimStart(u8, try declaredArgs(a, src.get(entry, "args")), " "), .setup = setup != .boolean or setup.boolean, .prepare = if (setup == .string) setup.string else null, .name = name };
@@ -2497,6 +2500,22 @@ fn declaredJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.Arra
     try foldWithin(a, tier, out.items, folding.items);
 }
 
+const job_keys = [_][]const u8{ "name", "step", "os", "tiers", "args", "directory", "setup", "timeout", "shards", "advisory", "zig", "within" };
+
+/// `names`, with a comma between each two.
+fn commaListed(comptime names: []const []const u8) []const u8 {
+    comptime var text: []const u8 = "";
+    inline for (names, 0..) |name, i| text = text ++ (if (i == 0) "" else ", ") ++ name;
+    return text;
+}
+
+/// Refuses the declared job `name`, `jobs` whole where it is empty, by what it takes there.
+fn refusedJob(a: std.mem.Allocator, name: []const u8, comptime takes: []const u8, args: anytype) error{ OutOfMemory, InvalidDeclaredJob } {
+    const said = a.print(takes, args) catch return error.OutOfMemory;
+    problem = a.print("jobs: {s}{s}{s}", .{ name, if (name.len == 0) "" else ": ", said }) catch return error.OutOfMemory;
+    return error.InvalidDeclaredJob;
+}
+
 /// A job of the package's own to run inside another (`within`): its name, the job it names, the
 /// runner it is declared for, and what it runs there.
 const Folding = struct { name: []const u8, into: []const u8, os: []const u8, folded: Job.Folded };
@@ -2519,7 +2538,7 @@ fn foldWithin(a: std.mem.Allocator, tier: Tier, jobs: []Job, folding: []const Fo
 /// or null: such a job has no shards, timeout, Zig or advisory result (`own`) of its own.
 fn withinOf(a: std.mem.Allocator, entry: src.Value, name: []const u8, own: bool) !?[]const u8 {
     if (src.get(entry, "within") == .null_value) return null;
-    const within = try field(entry, "within", null);
+    const within = try field(a, entry, name, "within", null);
     if (own or src.get(entry, "shards") != .null_value or src.get(entry, "timeout") != .null_value) {
         problem = try a.print("jobs: {s}: a job run `within` another is a step of it, with no shards, timeout, zig or advisory of its own", .{name});
         return error.InvalidDeclaredJob;
@@ -2527,26 +2546,29 @@ fn withinOf(a: std.mem.Allocator, entry: src.Value, name: []const u8, own: bool)
     return within;
 }
 
-/// The string `field` of `entry`: `fallback` when absent, or an error when it is
-/// required (null fallback), empty, or holds a space or control byte.
-fn field(entry: src.Value, name: []const u8, fallback: ?[]const u8) ![]const u8 {
+/// The string `name` of the declared job `entry`, which refusals name `job`: `fallback` when
+/// absent; refused when it is required (null fallback), empty, or holds a space or control byte.
+fn field(a: std.mem.Allocator, entry: src.Value, job: []const u8, name: []const u8, fallback: ?[]const u8) ![]const u8 {
     const value = src.get(entry, name);
-    if (value == .null_value) return fallback orelse error.InvalidDeclaredJob;
-    if (value != .string or value.string.len == 0) return error.InvalidDeclaredJob;
+    if (value == .null_value) return fallback orelse refusedJob(a, job, "it has no `{s}`", .{name});
     // A name, and `within`, which names a job, may hold spaces.
-    const named = std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "within");
-    for (value.string) |byte| if (byte < 32 or byte == 127 or (byte == ' ' and !named)) return error.InvalidDeclaredJob;
+    const spaced = std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "within");
+    const fits = value == .string and value.string.len != 0 and for (value.string) |byte| {
+        if (byte < 32 or byte == 127 or (byte == ' ' and !spaced)) break false;
+    } else true;
+    if (!fits) return refusedJob(a, job, "`{s}` is a text, not empty and with no {s}", .{ name, if (spaced) "control character" else "space or control character" });
     return value.string;
 }
 
-/// A directory below the repository root, written with `/`.
-fn relativeDirectory(path: []const u8) !void {
-    if (std.mem.eql(u8, path, ".")) return;
-    if (std.Io.Dir.path.isAbsolute(path) or std.mem.findScalar(u8, path, '\\') != null) return error.InvalidDeclaredJob;
+/// Whether `path` names a directory below the repository root, or it, written with `/`.
+fn belowRoot(path: []const u8) bool {
+    if (std.mem.eql(u8, path, ".")) return true;
+    if (std.Io.Dir.path.isAbsolute(path) or std.mem.findScalar(u8, path, '\\') != null) return false;
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| {
-        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or std.mem.eql(u8, part, ".git")) return error.InvalidDeclaredJob;
+        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or std.mem.eql(u8, part, ".git")) return false;
     }
+    return true;
 }
 
 /// The package's own compile (`compile_step`, `check` by default) in each configuration
@@ -6468,6 +6490,33 @@ test "a job's steps of the package's build are its own and each run within it th
     // The hardened leg, wherever the plan folds it.
     try std.testing.expect(seen.contains("hardened"));
     try std.testing.expect(seen.contains("ci-test"));
+}
+
+test "each refusal of a declared job names the job, the key and what it takes there" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "{}", "jobs: an array of the package's own jobs, each an object" },
+        .{ "[1]", "jobs: number 1: an object, with a `name` and a `step`" },
+        .{ "[{\"step\":\"t\"}]", "jobs: number 1: it has no `name`" },
+        .{ "[{\"name\":\"x\"}]", "jobs: x: it has no `step`" },
+        .{ "[{\"name\":\"x\",\"step\":\"a b\"}]", "jobs: x: `step` is a text, not empty and with no space or control character" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"runner\":1}]", "jobs: x: `runner` is no key of a job: name, step, os, tiers, args, directory, setup, timeout, shards, advisory, zig, within" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"directory\":\"../y\"}]", "jobs: x: directory `../y` is no directory below the package's, written with `/`" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"tiers\":[]}]", "jobs: x: tiers is an array of ci, release and nightly, as [\"ci\"]" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"setup\":1}]", "jobs: x: setup is true, false or the step that prepares the job" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"shards\":0}]", "jobs: x: shards is a whole number of jobs from 1" },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"os\":\"ubuntu-latest\"}]", "jobs: x: os is an array of the runners it runs on, of ubuntu-latest, " },
+        .{ "[{\"name\":\"x\",\"step\":\"t\",\"os\":[\"plan9\"]}]", "jobs: x: os: `plan9` is no runner of the plan's: ubuntu-latest, macos-latest, windows-latest, " },
+    }) |case| {
+        try std.testing.expectError(error.InvalidDeclaredJob, plan(a, try parseJson(a, try a.print("{{\"jobs\":{s}}}", .{case[0]})), .ci));
+        try std.testing.expectStringStartsWith(problem, case[1]);
+    }
+    try std.testing.expectError(error.InvalidJobTimeout, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"t\",\"timeout\":0}]}"), .ci));
+    try std.testing.expectEqualStrings("jobs: x: timeout is a whole number of minutes from 1 to 360", problem);
+    try std.testing.expectError(error.DuplicateDeclaredJob, plan(a, try parseJson(a, "{\"jobs\":[{\"name\":\"x\",\"step\":\"t\"},{\"name\":\"x\",\"step\":\"u\"}]}"), .ci));
+    try std.testing.expectEqualStrings("jobs: x: two jobs have that name", problem);
 }
 
 test "a package's own jobs join the tiers they name, on the hosts they name, with the gate's setup" {

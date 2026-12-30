@@ -539,7 +539,7 @@ fn checkGraph(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, package_manife
     // Conflicts among the packages read are no less conflicts with some unread.
     try plain.describe(&stderr.interface, graph.conflicts);
     if (graph.missing.len != 0) {
-        try stderr.interface.print("check-consumer: {s}'s graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's {s} step)\n", .{ package, fetch_step });
+        try stderr.interface.print("error: check-consumer: {s}'s graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's {s} step)\n", .{ package, fetch_step });
         try plain.describeMissing(&stderr.interface, graph.missing);
     }
     try stderr.interface.flush();

@@ -21,6 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A fuzz job (`ci-fuzz`) whose minutes end in a later session before its fuzzers ran an input passes on what the sessions before it fuzzed, and says so. It failed with "failed before it fuzzed", though the session's build, or its tests' unfuzzed run, was only not through yet. Where the fuzzers ran after something before them failed, the job fails as before.
+- A declared job (`jobs` in `ci/workflow.json`) that is refused is named, with the key and what it takes there: a label in `os` that is no runner of the plan's, a missing `step`, a `directory` outside the package. Most ended in `InvalidDeclaredJob` alone.
+- The consumer check's refusal of a package at two revisions, and of a graph not all fetched, is an `error:` line. The lint's summary gives the first of those, and such a run ended in "CommandFailed".
+- A thread that ends while the watchdog reads its times prints no "unexpected errno: 3" and stack trace into the run.
 
 ## [0.27.2] - 2026-12-28
 

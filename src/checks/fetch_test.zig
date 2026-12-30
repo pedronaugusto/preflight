@@ -98,7 +98,7 @@ test "the consumer check fetches nothing: a pin the store lacks fails it, named 
     // fail the check with another message.
     const ran = try seam.run(a, io, .{ .argv = &.{ check, "/nonexistent/zig", "project", "packages", "package", "program.zig", "package", "global", "consumers", "package" }, .cwd = .{ .dir = tmp.dir } }, .line);
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
-    try std.testing.expectEqualStrings("check-consumer: package's graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's fetch-consumer step)\nhttps://e.invalid/" ++ outer ++ " (" ++ outer ++ "), pinned by package, is not in Zig's package store\n", ran.stderr);
+    try std.testing.expectEqualStrings("error: check-consumer: package's graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's fetch-consumer step)\nhttps://e.invalid/" ++ outer ++ " (" ++ outer ++ "), pinned by package, is not in Zig's package store\n", ran.stderr);
 }
 
 /// A package's manifest, the fingerprint Zig asks of its name in it.

@@ -129,8 +129,14 @@ pub fn bounded(c: *src.Context, command: Bounded, left: Span) !Ended {
 /// `budget` on the store `store`, and fails `c` on the first finding or on a session that
 /// failed without one. A session the budget's end interrupts passes, unless it had written a
 /// finding or saved an input that crashed the fuzzer, its build had failed before it fuzzed
-/// (`fuzzed.Began`), or no session had run an input.
+/// (`fuzzed.Began`), or no session had run an input. One interrupted before its fuzzers ran an
+/// input, its build or its tests' unfuzzed run not through, has failed nothing.
 pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []const u8) !void {
+    return inSessions(c, budget, least_left, store, fuzzer);
+}
+
+/// `run`, beginning no session with less than `least` of the budget left.
+fn inSessions(c: *src.Context, budget: Span, least: Span, store: []const u8, fuzzer: []const []const u8) !void {
     if (budget.eql(.literal("0s"))) {
         c.report("ci-fuzz: fuzz_minutes is 0: nothing to fuzz\n", .{});
         return;
@@ -151,6 +157,7 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
     var asked: u64 = 0;
     while (true) {
         const session_start: std.Io.Clock.Timestamp = .now(c.io, .awake);
+        const session_before = try runsIn(c, root);
         const argv = try std.mem.concat(c.a, []const u8, &.{ try heldFuzzer(c.a, fuzzer, c.jobs), &.{ "--store", root, "--sessions", "1", "--limit", try c.a.print("{d}", .{limit}) } });
         const began: fuzzed.Began = try .ask(c.io, &environ, step, try std.Io.Dir.path.join(c.a, &.{ root, "began" }));
         defer began.forget(c.io) catch |err| c.report("ci-fuzz: {s} is left in the store ({t})\n", .{ began.path, err });
@@ -166,10 +173,14 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
             }
             // The fuzzer keeps the input as it crashes; the session's finding of it comes later.
             if (try crashed(c, root)) |input| return c.fail("ci-fuzz: session {d}, which the budget's end interrupted, failed on an input the fuzzer kept at {s}", .{ sessions, input });
-            const ran = try runsIn(c, root) -| before;
+            const now = try runsIn(c, root);
+            const ran = now -| before;
             if (ran == 0) return c.fail("ci-fuzz: {f} spent during session {d} before the fuzzer ran an input, its build having taken the time; give the job more minutes or make its build quicker", .{ whole, sessions });
-            if (!try began.passed(c.io)) return c.fail("ci-fuzz: the build of {s} in session {d}, which the budget's end interrupted, failed before it fuzzed, on a test run once unfuzzed or on a compile, each named above", .{ step, sessions });
-            c.report("ci-fuzz: {f} spent during session {d}, which was ended there; {d} session(s), {d} runs: no finding\n", .{ whole, sessions, sessions, ran });
+            // Zig starts the fuzzers once all before them has ended, failed or not: where they ran
+            // and the build did not say it passed, something before them failed.
+            const fuzzing = now > session_before;
+            if (fuzzing and !try began.passed(c.io)) return c.fail("ci-fuzz: the build of {s} in session {d}, which the budget's end interrupted, failed before it fuzzed, on a test run once unfuzzed or on a compile, each named above", .{ step, sessions });
+            c.report("ci-fuzz: {f} spent during session {d}, which was ended there{s}; {d} session(s), {d} runs: no finding\n", .{ whole, sessions, if (fuzzing) "" else ", before its fuzzers ran an input", sessions, ran });
             return;
         }
         if (ended == .failed) {
@@ -184,7 +195,7 @@ pub fn run(c: *src.Context, budget: Span, store: []const u8, fuzzer: []const []c
         }
         const took = elapsed(c, session_start);
         const left = whole.saturatingSub(elapsed(c, start));
-        if (left.compare(least_left) == .lt) break;
+        if (left.compare(least) == .lt) break;
         limit = nextLimit(limit, took, left);
     }
     c.report("ci-fuzz: {f}, {d} session(s), {d} runs asked: no finding\n", .{ whole, sessions, asked });
@@ -425,8 +436,10 @@ test "a session asks for the runs that fit its goal or what is left, at most eig
 }
 
 /// What a stand-in for shakedown-fuzz leaves in its store before the budget ends it: `unsaid` is
-/// runs of a build that failed before it fuzzed, which says of no step that it passed.
-const Leaves = enum { nothing, runs, unsaid, crash, finding };
+/// runs of a build that failed before it fuzzed, which says of no step that it passed. The last two
+/// end their first session by themselves, its runs left; the second then runs past the budget with
+/// its fuzzers not begun, or as `unsaid`.
+const Leaves = enum { nothing, runs, unsaid, crash, finding, second_not_begun, second_unsaid };
 
 /// A stand-in for shakedown-fuzz: a shell script that finds the store among its arguments, writes
 /// there what `leaves` says, as the fuzzer and shakedown-fuzz do, and runs past any budget, in a
@@ -460,12 +473,15 @@ fn standIn(a: std.mem.Allocator, dir: std.Io.Dir, leaves: Leaves) ![]const []con
         \\if [ "$PREFLIGHT_FUZZ_STEP" = ci-properties ]; then : > "$PREFLIGHT_FUZZ_BEGAN"; fi
         \\
     ;
+    const first = "if [ ! -e \"${0%/*}/again\" ]; then\n: > \"${0%/*}/again\"\n" ++ says ++ runs ++ "exit 0\nfi\n";
     const left: []const u8 = switch (leaves) {
         .nothing => "",
         .unsaid => runs,
         .runs => says ++ runs,
         .crash => runs ++ crash,
         .finding => runs ++ finding,
+        .second_not_begun => first,
+        .second_unsaid => first ++ "cp \"${0%/*}/coverage\" \"$store/pkg/cache/v/2b\"\n",
     };
     try dir.writeFile(io, .{ .sub_path = "fuzzer.sh", .data = try std.mem.concat(a, u8, &.{ script, left, "sleep 600\n" }) });
     return a.dupe([]const u8, &.{ "/bin/sh", try dir.realPathFileAlloc(io, "fuzzer.sh", a), "--step", "ci-properties" });
@@ -484,6 +500,27 @@ test "a session whose build failed before it fuzzed fails the job, though the bu
     try run(&c, .literal("3s"), try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(c.io, ".", a), "store" }), try standIn(a, tmp.dir, .unsaid));
     try std.testing.expectEqual(@as(usize, 1), c.errors);
     try std.testing.expect(std.mem.find(u8, held.written(), "ci-fuzz: the build of ci-properties in session 1, which the budget's end interrupted, failed before it fuzzed") != null);
+}
+
+test "a later session the budget's end interrupts passes where its fuzzers had not begun, and fails where they ran after a failure" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]Leaves{ .second_not_begun, .second_unsaid }, [_]usize{ 0, 1 }, [_][]const u8{
+        "spent during session 2, which was ended there, before its fuzzers ran an input; 2 session(s), 7 runs: no finding",
+        "ci-fuzz: the build of ci-properties in session 2, which the budget's end interrupted, failed before it fuzzed",
+    }) |leaves, errors, said| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var held: std.Io.Writer.Allocating = .init(a);
+        var env = try std.testing.environ.createMap(a);
+        var c: src.Context = .{ .a = a, .io = std.testing.io, .held = &held, .environ_map = &env };
+        try inSessions(&c, .literal("4s"), .literal("0s"), try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(c.io, ".", a), "store" }), try standIn(a, tmp.dir, leaves));
+        errdefer std.debug.print("{s}\n", .{held.written()});
+        try std.testing.expectEqual(errors, c.errors);
+        try std.testing.expect(std.mem.find(u8, held.written(), said) != null);
+    }
 }
 
 test "a session the budget's end interrupts is ended, its processes with it, and passes" {

@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The FreeBSD machine's tests (`-Dci-vm` for x86_64 FreeBSD) run on every core the machine has in a hosted job, as every other suite's do. They ran one at a time, on a machine given all of its runner's cores. The machine has 2 GiB of memory and one more for each core, where it had 2.
 
+### Fixed
+
+- A fuzz job (`ci-fuzz`) whose minutes end in a later session before its fuzzers ran an input passes on what the sessions before it fuzzed, and says so. It failed with "failed before it fuzzed", though the session's build, or its tests' unfuzzed run, was only not through yet. Where the fuzzers ran after something before them failed, the job fails as before.
+
 ## [0.27.2] - 2026-12-28
 
 ### Fixed

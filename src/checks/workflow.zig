@@ -273,7 +273,7 @@ fn jobNames(a: std.mem.Allocator, text: []const u8) error{ OutOfMemory, Unreadab
 /// A commit's nightly is the one dispatched on it; the schedule finds what changes outside the code.
 pub fn nightly(a: std.mem.Allocator, seed: u64) ![]const u8 {
     const minute_of_day = minuteOfDay(seed);
-    const day = spread(seed) / minutes_in_day % 6;
+    const day = (spread(seed) / minutes_in_day) % 6;
     // Cron's days begin with Sunday, 0; Monday, 1, is left out.
     return a.print("{d} {d} * * {d}", .{ minute_of_day % 60, minute_of_day / 60, if (day == 0) 0 else day + 1 });
 }

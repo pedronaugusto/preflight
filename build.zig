@@ -140,6 +140,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 4, .name = "ci-check compiles the package, a program only a step of its own runs among it, and none of preflight's own program, which the steps its check holds run", .beside = true },
     .{ .part = 2, .name = "a package's step of a name preflight's gate runs fails, by that name, whoever asks for it" },
     .{ .part = 5, .name = "a test binary run by hand names each test that failed, by an error it logged as by one it returned", .beside = true },
+    .{ .part = 5, .name = "a test that says how many errors it logs passes on that many alone, by hand, under the build and from workers, and a line of another test is none of them", .beside = true },
     .{ .part = 1, .name = "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" },
     .{ .part = 5, .name = "a test the default build compiles ReleaseFast passes the lint, and a program it installs ReleaseFast fails it by name", .beside = true },
     .{ .part = 7, .name = "a program the package's build installs ReleaseFast fails the lint of its development build, and passes once Config.release_fast names it" },

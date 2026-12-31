@@ -23,7 +23,49 @@ pub const std_options: std.Options = .{ .logFn = log };
 pub const std_options_debug_io: std.Io = @import("runner/debug_io.zig").of(std.Io.Threaded.global_single_threaded.io());
 /// The options module carries its own copy of the enum.
 const log_level = @field(std.log.Level, @tagName(options.test_log_level));
-var errors: std.atomic.Value(usize) = .init(0);
+
+/// The errors the running test, or fuzz input, logged, and those it said it would.
+const Logged = struct {
+    var count: std.atomic.Value(usize) = .init(0);
+    var expected: std.atomic.Value(usize) = .init(0);
+    /// The runner's own lines about the test that could not be written: apart, as one is never an
+    /// error the test expected.
+    var lost: std.atomic.Value(usize) = .init(0);
+
+    const Counts = struct { count: usize = 0, expected: usize = 0, lost: usize = 0 };
+
+    fn begin() void {
+        restore(.{});
+    }
+
+    fn restore(counts: Counts) void {
+        count.store(counts.count, .monotonic);
+        expected.store(counts.expected, .monotonic);
+        lost.store(counts.lost, .monotonic);
+    }
+
+    fn now() Counts {
+        return .{ .count = count.load(.monotonic), .expected = expected.load(.monotonic), .lost = lost.load(.monotonic) };
+    }
+
+    /// Whether the test fails for what was logged, too few errors as too many, saying so where it
+    /// had named a number. One that `skipped` before it logged any owes none.
+    fn failed(name: []const u8, skipped: bool) bool {
+        const counts = now();
+        if (counts.lost != 0) return true;
+        if (counts.count == counts.expected or (skipped and counts.count == 0)) return false;
+        if (counts.expected != 0) report("preflight: {s} logged {d} errors and said it would log {d}\n", .{ name, counts.count, counts.expected });
+        return true;
+    }
+};
+
+/// Says that the running test, or fuzz input, logs `count` errors more (`std.log.err`): it fails
+/// where it logged another number of them by its end, its Io's included. A test reaches this as
+/// `@import("root").expectErrors`, in a binary this runner is the root of.
+pub fn expectErrors(count: usize) void {
+    _ = Logged.expected.fetchAdd(count, .monotonic);
+}
+
 var order: []usize = &.{};
 /// The job's deadline, `PREFLIGHT_DEADLINE`, which a hosted job's runner sets.
 var job_deadline: ?i64 = null;
@@ -78,10 +120,10 @@ const Backing = struct {
 };
 
 pub fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
-    if (level == .err) _ = errors.fetchAdd(1, .monotonic);
+    if (level == .err) _ = Logged.count.fetchAdd(1, .monotonic);
     // Upstream's log counts errors in a counter only upstream's own loop
     // resets. This loop runs every test but a fuzzing build's, so here the
-    // count is `errors`, reset per test: through upstream's, one failed
+    // count is `Logged`'s, reset per test: through upstream's, one failed
     // test's error would still be counted when a later test fuzzes, and
     // upstream's `fuzz` panics on it, crashing a test that did nothing
     // wrong and every test after it in the process.
@@ -149,7 +191,7 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
             @disableInstrumentation();
             testing.allocator_instance = .init(backing, untraced_options);
             testing.io_instance = .init(testing.allocator, .{ .argv0 = argv0, .environ = testing.environ });
-            errors.store(0, .monotonic);
+            Logged.begin();
             const outcome = testOne(ctx, @constCast(&testing.Smith{ .in = null }));
             testing.io_instance.deinit();
             const leaks = testing.allocator_instance.deinit();
@@ -165,10 +207,12 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
                 report("preflight: fuzz input leaked {d} allocations\n", .{leaks});
                 std.process.exit(1);
             }
-            if (errors.load(.monotonic) != 0) {
-                report("preflight: fuzz input logged {d} errors\n", .{errors.load(.monotonic)});
+            if (Logged.failed("fuzz input", skipped)) {
+                report("preflight: fuzz input logged {d} errors\n", .{Logged.now().count});
                 std.process.exit(1);
             }
+            // What the test itself logs after its inputs is counted from here.
+            Logged.begin();
             return skipped;
         }
     };
@@ -274,7 +318,7 @@ const Fuzzing = if (builtin.fuzz) struct {
         testing.log_level = log_level;
         testing.allocator_instance = .init(Backing.begin(), allocator_options);
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(process.args), .environ = testing.environ });
-        errors.store(0, .monotonic);
+        Logged.begin();
         fuzz_called = false;
         const outcome: anyerror!void = test_fn.func();
         testing.io_instance.deinit();
@@ -287,7 +331,7 @@ const Fuzzing = if (builtin.fuzz) struct {
         };
         if (!fuzz_called) fail("preflight: fuzz test {s} {s} without calling std.testing.fuzz in the fuzzing build, though it called it in the unfuzzed one, where the build found it a fuzz test; the fuzzer would select it again forever\n", .{ test_fn.name, if (outcome == error.SkipZigTest) "skipped" else "ended" });
         if (leaks != 0) fail("preflight: fuzz test {s} leaked {d} allocations\n", .{ test_fn.name, leaks });
-        if (errors.load(.monotonic) != 0) fail("preflight: fuzz test {s} logged {d} errors\n", .{ test_fn.name, errors.load(.monotonic) });
+        if (Logged.failed(test_fn.name, false)) fail("preflight: fuzz test {s} logged {d} errors\n", .{ test_fn.name, Logged.now().count });
     }
 
     export fn runner_test_name(i: u32) abi.Slice {
@@ -384,14 +428,14 @@ fn report(comptime format: []const u8, args: anytype) void {
     defer std.debug.unlockStderr();
     var buffer: [64]u8 = undefined;
     var writer = diagnosticsFile().writerStreaming(std_options_debug_io, &buffer);
-    // The runner reports here: a line lost is counted as an error logged, so the test it was
-    // about fails rather than passing with what it said lost.
+    // The runner reports here: a line lost is counted, so the test it was about fails rather than
+    // passing with what it said lost.
     writer.interface.print(format, args) catch {
-        _ = errors.fetchAdd(1, .monotonic);
+        _ = Logged.lost.fetchAdd(1, .monotonic);
         return;
     };
     writer.interface.flush() catch {
-        _ = errors.fetchAdd(1, .monotonic);
+        _ = Logged.lost.fetchAdd(1, .monotonic);
     };
 }
 
@@ -1772,7 +1816,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     testing.log_level = log_level;
     testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
-    errors.store(0, .monotonic);
+    Logged.begin();
     fuzz_called = false;
     try server.serveStringMessage(.test_started, &.{});
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
@@ -1796,7 +1840,12 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     testing.io_instance.deinit();
     const leaks = testing.allocator_instance.deinit();
     Backing.end();
-    if (leaks != 0 or errors.load(.monotonic) != 0) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
+    const mislogged = Logged.failed(test_fn.name, status == .skip);
+    if (leaks != 0 or mislogged) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
+    // The build fails a test by the errors it is told of: none are told where the test logged what
+    // it said, and one that logged fewer is failed by its status.
+    const told = if (mislogged) Logged.now().count +| Logged.now().lost else 0;
+    if (mislogged and told == 0) status = .fail;
     if (leaks != 0 and !traced()) {
         watchdog.phase.store(.body, .release);
         traceLeaks(test_fn, init);
@@ -1826,7 +1875,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     const flags: std.zig.Server.Message.TestResults.Flags = .{
         .status = status,
         .fuzz = fuzz_called,
-        .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), errors.load(.monotonic)),
+        .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), told),
         .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), leaks),
     };
     try noteSkipped(index, status);
@@ -1862,8 +1911,9 @@ fn fuzzTest(name: []const u8) bool {
 /// among them, count for nothing.
 fn traceLeaks(test_fn: std.lang.TestFn, init: std.process.Init.Minimal) void {
     report("preflight: {s} leaked; running it again to show where each block was allocated\n", .{test_fn.name});
-    const first = errors.load(.monotonic);
-    defer errors.store(first, .monotonic);
+    const first = Logged.now();
+    defer Logged.restore(first);
+    Logged.begin();
     testing.allocator_instance = .init(Backing.begin(), allocator_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     if (test_fn.func()) |_| {} else |err| report("preflight: {s} ended {t} when run again\n", .{ test_fn.name, err });
@@ -1886,7 +1936,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         testing.log_level = log_level;
         testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
-        errors.store(0, .monotonic);
+        Logged.begin();
         const status: []const u8 = if (test_fn.func()) |_| "pass" else |err| switch (err) {
             error.SkipZigTest => "skip",
             else => failed: {
@@ -1899,13 +1949,13 @@ fn terminal(init: std.process.Init.Minimal) !void {
         testing.io_instance.deinit();
         const leaks = testing.allocator_instance.deinit();
         Backing.end();
+        const spoiled = Logged.failed(test_fn.name, std.mem.eql(u8, status, "skip")) or leaks != 0;
         if (leaks != 0 and !traced()) {
             watchdog.phase.store(.body, .release);
             traceLeaks(test_fn, init);
         }
         watchdog.phase.store(.reporting, .release);
         // A test that returned no error and leaked or logged one is named here, as `runTest` does.
-        const spoiled = leaks != 0 or errors.load(.monotonic) != 0;
         if (spoiled) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
         if (spoiled or std.mem.eql(u8, status, "fail")) failures += 1;
     }

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A test says how many errors it logs: `@import("root").expectErrors(2)`. It fails on any other number, fewer as more. A test that logged one failed whatever it was a test of.
+
 ## [0.28.1] - 2027-01-01
 
 ### Fixed

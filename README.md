@@ -708,6 +708,17 @@ runs. A direct run prints the seed; under `zig build` a passing run prints
 nothing, each failure line names the seed, and a crash shows it as the failed
 command's `--seed`. Set `PREFLIGHT_TEST_SEED` to reproduce an order. Direct
 test binaries also accept `--seed=<number>`.
+A test that logs an error (`std.log.err`) fails. One that means to says how many first, and fails
+on any other number, fewer as more, counted until its Io has ended:
+
+```zig
+@import("root").expectErrors(2);
+```
+
+A second call adds to the first, and each fuzz input counts its own. preflight's runner is the root
+of the tests it runs; under another runner the root has no `expectErrors`, so a package whose tests
+also run without preflight asks `@hasDecl(@import("root"), "expectErrors")` and skips the test there.
+
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
 shard's tests (by a hash of each test's fully qualified name, with the shard's seed) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in

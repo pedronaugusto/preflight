@@ -6953,6 +6953,81 @@ test "a test binary run by hand names each test that failed, by an error it logg
     try std.testing.expect(std.mem.find(u8, ran.stderr, "preflight: 2 failed tests; seed ") != null);
 }
 
+test "a test that says how many errors it logs passes on that many alone, by hand, under the build and from workers, and a line of another test is none of them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, made ++ "    b.step(\"by-hand\", \"Install the tests\").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = \"by-hand.exe\" }).step);\n");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\const expectErrors = @import("root").expectErrors;
+        \\test "logs what it said" {
+        \\    expectErrors(1);
+        \\    expectErrors(1);
+        \\    std.log.err("the first", .{});
+        \\    std.log.err("the second", .{});
+        \\}
+        \\test "logs fewer" {
+        \\    expectErrors(2);
+        \\    std.log.err("the only one", .{});
+        \\}
+        \\test "logs none" {
+        \\    expectErrors(1);
+        \\}
+        \\test "logs more" {
+        \\    expectErrors(1);
+        \\    std.log.err("one", .{});
+        \\    std.log.err("one too many", .{});
+        \\}
+        \\test "skips first" {
+        \\    expectErrors(1);
+        \\    return error.SkipZigTest;
+        \\}
+        \\test "says nothing and logs nothing" {}
+        \\test "each input says its own" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, _: *std.testing.Smith) anyerror!void {
+        \\            expectErrors(1);
+        \\            std.log.err("an input's", .{});
+        \\        }
+        \\    }.one, .{ .corpus = &.{ "a", "b" } });
+        \\}
+        \\
+    });
+    const installed = try buildFixture(a, tmp.dir, &.{ "by-hand", "-Dci-lint=false" });
+    errdefer std.debug.print("{s}", .{installed.stderr});
+    try std.testing.expect(command.succeeded(installed));
+    const program = try tmp.dir.realPathFileAlloc(io, "zig-out/bin/by-hand.exe", a);
+    const wrong = [_][]const u8{
+        "preflight: sample.test.logs fewer logged 1 errors and said it would log 2\n",
+        "preflight: sample.test.logs none logged 0 errors and said it would log 1\n",
+        "preflight: sample.test.logs more logged 2 errors and said it would log 1\n",
+    };
+    const by_hand = try seam.build(a, io, .{ .argv = &.{program}, .cwd = .{ .dir = tmp.dir } });
+    const built = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
+    const by_workers = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" });
+    for ([_]seam.Ran{ by_hand, built, by_workers }) |ran| {
+        errdefer std.debug.print("{s}", .{ran.stderr});
+        try std.testing.expect(!command.succeeded(ran));
+        for (wrong) |line| try std.testing.expect(std.mem.find(u8, ran.stderr, line) != null);
+        try std.testing.expectEqual(wrong.len, std.mem.count(u8, ran.stderr, "and said it would log"));
+        try std.testing.expectEqual(wrong.len, std.mem.count(u8, ran.stderr, "preflight: failed test "));
+    }
+    try std.testing.expect(std.mem.find(u8, by_hand.stderr, "preflight: 3 failed tests; seed ") != null);
+    // Zig's own count of the run: one failed by its status, two by the errors it is told of.
+    for ([_]seam.Ran{ built, by_workers }) |ran| {
+        errdefer std.debug.print("{s}", .{ran.stderr});
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "'sample.test.logs what it said'") == null);
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "'sample.test.each input says its own'") == null);
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "'sample.test.logs more' logged 2 errors") != null);
+    }
+}
+
 test "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

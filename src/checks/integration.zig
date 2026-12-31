@@ -7206,6 +7206,68 @@ test "a test that says how many errors it logs passes on that many alone, by han
     }
 }
 
+test "tests of one group never run together, in one binary's workers or in two binaries, a wait past the watchdog's limit is no stall, and one that crashes lets the next go on" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", ".tests = step", ".tests = step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(2), .reason = \"the watchdog under test\" } }");
+    const made = "const tests = b.addTest(.{ .root_module = module });\n";
+    try edit(a, tmp.dir, "build.zig", made, made ++ "    const second = b.addTest(.{ .name = \"second\", .root_module = b.createModule(.{ .root_source_file = b.path(\"src/second.zig\"), .target = target, .optimize = optimize }) });\n");
+    const listed = "    step.dependOn(&b.addRunArtifact(tests).step);\n";
+    try edit(a, tmp.dir, "build.zig", listed, listed ++ "    step.dependOn(&b.addRunArtifact(second).step);\n");
+    // Each test of the group makes a directory only one can hold: the last of them waits for longer
+    // than the watchdog's limit.
+    const body =
+        \\const std = @import("std");
+        \\fn holds() !void {
+        \\    try @import("root").aloneIn("the directory");
+        \\    const io = std.testing.io;
+        \\    const cwd = std.Io.Dir.cwd();
+        \\    try cwd.createDir(io, "held", .default_dir);
+        \\    try io.sleep(.fromMilliseconds(500), .awake);
+        \\    try cwd.deleteDir(io, "held");
+        \\}
+        \\test "one" {
+        \\    try holds();
+        \\}
+        \\test "two" {
+        \\    try holds();
+        \\}
+        \\test "three" {
+        \\    try holds();
+        \\}
+        \\
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/second.zig", .data = body });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = body ++
+        \\test "in no other group beside" {
+        \\    try @import("root").aloneIn("one");
+        \\    try std.testing.expectError(error.InTwoGroups, @import("root").aloneIn("other"));
+        \\}
+        \\
+    });
+    const ran = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" });
+    if (!command.succeeded(ran)) std.debug.print("{s}", .{ran.stderr});
+    try std.testing.expect(command.succeeded(ran));
+    // One that ends its process holds nothing any more: the crash fails, and the others pass.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = body ++
+        \\test "crashes" {
+        \\    try @import("root").aloneIn("the directory");
+        \\    @panic("in the group");
+        \\}
+        \\
+    });
+    const crashed = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" });
+    errdefer std.debug.print("{s}", .{crashed.stderr});
+    try std.testing.expect(!command.succeeded(crashed));
+    try std.testing.expect(std.mem.find(u8, crashed.stderr, "in the group") != null);
+    for ([_][]const u8{ "PathAlreadyExists", "preflight: watchdog", "JobTimeRanOut" }) |said| try std.testing.expect(std.mem.find(u8, crashed.stderr, said) == null);
+}
+
 test "tests whose own watchdog cannot end them are ended by their supervisor as the job's time runs out, and it says so; tests whose turn comes after it are not run, in one line" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

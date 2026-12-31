@@ -68,6 +68,69 @@ pub fn expectErrors(count: usize) void {
     _ = Logged.expected.fetchAdd(count, .monotonic);
 }
 
+/// Waits until no other test of `group` runs, and keeps the others waiting until this one has
+/// ended, its Io's end included: for tests that share what only one may use at a time, a port or a
+/// device. A group is one of a package's build in one clone, whichever of its binaries and of their
+/// processes run the tests; a binary run by hand runs its tests one after another anyway. A test is
+/// in one group at most, and says so in its first line, `try @import("root").aloneIn("ports")`:
+/// what it did before that stood beside the others. The wait is no part of the test's time, nor of
+/// its watchdog's.
+pub fn aloneIn(group: []const u8) Alone.Error!void {
+    return Alone.enter(group);
+}
+
+/// The group the running test is alone in: a lock on the group's file among the build's records,
+/// which the system takes back from a process that ends holding it.
+const Alone = struct {
+    var held: ?struct { file: std.Io.File, key: u64 } = null;
+    /// What the running test waited, in nanoseconds.
+    var waited: i96 = 0;
+
+    const Error = std.Io.Dir.CreateDirPathError || std.Io.File.OpenError || std.Io.File.LockError || std.Thread.SpawnError || error{ InTwoGroups, JobTimeRanOut };
+    /// How often a waiting test asks again.
+    const every: std.Io.Duration = .fromMilliseconds(5);
+
+    fn enter(group: []const u8) Error!void {
+        const key = std.hash.Wyhash.hash(0, group);
+        // Again in one test: a run of it repeated, or run again for its leaks' traces.
+        if (held) |has| return if (has.key == key) {} else error.InTwoGroups;
+        const directory = records orelse return;
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = std.mem.print(&buffer, "{s}/alone-{x:0>16}", .{ directory, key }) catch return error.NameTooLong;
+        try std.Io.Dir.cwd().createDirPath(io, directory);
+        const file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false });
+        errdefer file.close(io);
+        if (!try file.tryLock(io, .exclusive)) try wait(file);
+        held = .{ .file = file, .key = key };
+    }
+
+    fn wait(file: std.Io.File) Error!void {
+        // The test makes no progress and is not stalled: the one it waits for has a watchdog.
+        const watchdog = Watchdog.running;
+        if (watchdog) |its| its.stop();
+        const begun: std.Io.Clock.Timestamp = .now(io, .awake);
+        const had = while (true) {
+            if (timeOver()) break false;
+            try io.sleep(every, .awake);
+            if (try file.tryLock(io, .exclusive)) break true;
+        };
+        waited += begun.untilNow(io).raw.nanoseconds;
+        if (watchdog) |its| {
+            its.* = .{ .name = its.name };
+            try its.start();
+        }
+        if (!had) return error.JobTimeRanOut;
+    }
+
+    /// As the test has ended, passed or not.
+    fn leave() void {
+        const has = held orelse return;
+        held = null;
+        has.file.unlock(io);
+        has.file.close(io);
+    }
+};
+
 var order: []usize = &.{};
 /// The job's deadline, `PREFLIGHT_DEADLINE`, which a hosted job's runner sets.
 var job_deadline: ?i64 = null;
@@ -452,9 +515,13 @@ const Watchdog = struct {
     done: std.Io.Event = .unset,
     thread: ?std.Thread = null,
 
+    /// The running test's.
+    var running: ?*Watchdog = null;
+
     const Phase = enum(u8) { body, io_teardown, reporting };
 
-    fn start(watchdog: *Watchdog) !void {
+    fn start(watchdog: *Watchdog) std.Thread.SpawnError!void {
+        running = watchdog;
         // The build refuses a single-threaded build with a watchdog.
         if (builtin.single_threaded or options.test_timeout_ns == 0) return;
         if (!Supervisor.possible) @compileError("preflight's watchdog reads the tests' process tree through the runner's supervisor, a process this target cannot start: give the package `.test_timeout = .{ .off = \"...\" }`");
@@ -462,7 +529,9 @@ const Watchdog = struct {
     }
 
     fn stop(watchdog: *Watchdog) void {
+        running = null;
         const thread = watchdog.thread orelse return;
+        watchdog.thread = null;
         watchdog.done.set(io);
         thread.join();
     }
@@ -2015,9 +2084,10 @@ fn once(test_fn: std.lang.TestFn, init: std.process.Init.Minimal, watchdog: *Wat
     testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     Logged.begin();
+    Alone.waited = 0;
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     const outcome = test_fn.func();
-    const took = started.untilNow(io).raw.nanoseconds;
+    const took = started.untilNow(io).raw.nanoseconds - Alone.waited;
     const ended = std.Io.Clock.real.now(io).nanoseconds;
     var status: std.zig.Server.Message.TestResults.Status = if (outcome) |_| .pass else |err| switch (err) {
         error.SkipZigTest => .skip,
@@ -2083,6 +2153,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) 
     var watchdog: Watchdog = .{ .name = test_fn.name };
     try watchdog.start();
     defer watchdog.stop();
+    defer Alone.leave();
     fuzz_called = false;
     try server.serveStringMessage(.test_started, &.{});
     try Passing.say(.started, test_fn.name);
@@ -2196,6 +2267,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         var watchdog: Watchdog = .{ .name = test_fn.name };
         try watchdog.start();
         defer watchdog.stop();
+        defer Alone.leave();
         testing.environ = testsEnviron(init.environ);
         testing.log_level = log_level;
         testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);

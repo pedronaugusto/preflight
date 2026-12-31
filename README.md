@@ -725,6 +725,18 @@ A second call adds to the first, and each fuzz input counts its own. preflight's
 of the tests it runs; under another runner the root has no `expectErrors`, so a package whose tests
 also run without preflight asks `@hasDecl(@import("root"), "expectErrors")` and skips the test there.
 
+Tests that share what only one may use at a time, a port or a device, are a group, each naming it first:
+
+```zig
+try @import("root").aloneIn("ports");
+```
+
+The test waits there until no other of the group runs, in this binary's processes or in another
+binary of the build in the same clone, and the group is its own until it has ended or its process
+has. The wait counts neither as the test's time nor as a stall. A test is in one group at most, and
+tests of none are never held up. A waiting test keeps the process it runs in, so a large group is
+better made to need no turn: a port the system chooses, a directory of the test's own.
+
 `-Dci-unpassed` runs only what has not passed: the tests that failed, crashed or never had their
 turn, and new ones. Each run at the desk keeps what its tests did, a filtered or sharded run too, so
 a test that failed in any of them since runs, and a whole run begins anew. The run says how many

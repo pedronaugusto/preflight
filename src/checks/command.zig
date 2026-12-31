@@ -279,20 +279,21 @@ pub fn refused(said: []const u8) bool {
     return tries.read(said) == .refused;
 }
 
-/// The option among `build_args`, a job's, that leaves tests out of a run (`own_options.choosing`);
-/// null where none does.
-pub fn leavesTestsOut(build_args: []const u8) ?[]const u8 {
+/// The option among `build_args`, a job's, that only a run at the desk takes
+/// (`own_options.at_the_desk`); null where none is.
+pub fn atTheDesk(build_args: []const u8) ?[]const u8 {
     var tokens = std.mem.tokenizeAny(u8, build_args, " \t\r\n");
-    while (tokens.next()) |token| if (std.mem.startsWith(u8, token, "-D")) for (own_options.choosing) |name| {
+    while (tokens.next()) |token| if (std.mem.startsWith(u8, token, "-D")) for (own_options.at_the_desk) |name| {
         if (std.mem.eql(u8, optionName(token), name)) return token;
     };
     return null;
 }
 
-test "a job's build arguments name the option that leaves tests out, however it is given" {
-    try std.testing.expectEqual(null, leavesTestsOut("-Doptimize=debug -Dci-parts ci-unpassed"));
-    try std.testing.expectEqualStrings("-Dci-unpassed", leavesTestsOut("-Doptimize=debug -Dci-unpassed").?);
-    try std.testing.expectEqualStrings("-Dci-unpassed=true", leavesTestsOut("-Dci-unpassed=true -Dci-parts").?);
+test "a job's build arguments name the option only the desk takes, however it is given" {
+    try std.testing.expectEqual(null, atTheDesk("-Doptimize=debug -Dci-parts ci-unpassed"));
+    try std.testing.expectEqualStrings("-Dci-unpassed", atTheDesk("-Doptimize=debug -Dci-unpassed").?);
+    try std.testing.expectEqualStrings("-Dci-unpassed=true", atTheDesk("-Dci-unpassed=true -Dci-parts").?);
+    try std.testing.expectEqualStrings("-Dci-repeat=30s", atTheDesk("-Dci-repeat=30s").?);
 }
 
 /// How a fetch for one more configuration of the build ended.

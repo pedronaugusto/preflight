@@ -14,12 +14,12 @@ pub const names = [_][]const u8{
     "ci-fuzzing",        "ci-coverage",     "ci-compile-only",   "ci-shard",
     "ci-roots-together", "ci-recorded",     "ci-recorded-setup", "ci-fuzz-instrumented",
     "ci-compile-part",   "ci-options-part", "ci-options-tier",   "ci-roots-target",
-    "ci-sources",        "ci-unpassed",
+    "ci-sources",        "ci-unpassed",     "ci-repeat",
 };
 
-/// Those that leave tests out of a run at the desk: such a run proves nothing of the package, so no
-/// hosted job takes one (`command.leavesTestsOut`).
-pub const choosing = [_][]const u8{"ci-unpassed"};
+/// Those a run at the desk alone takes: what it runs is chosen, and proves nothing of the package,
+/// so no hosted job is given one (`command.atTheDesk`).
+pub const at_the_desk = [_][]const u8{ "ci-unpassed", "ci-repeat" };
 
 /// Whether `name` is one of preflight's own options.
 pub fn isOwn(name: []const u8) bool {

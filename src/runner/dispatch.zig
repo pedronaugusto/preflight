@@ -32,7 +32,8 @@ pub const worker_flag = "--preflight-worker=";
 pub const Result = struct {
     flags: FromWorker.TestResults.Flags,
     output: []u8,
-    /// Whether the test was not run, the time for the tests having run out before its turn.
+    /// Whether the test was not run, the time for the tests having run out before its turn, or a test
+    /// before it having ended the run.
     late: bool = false,
 
     /// A test not run: a skip to the build, which starts no process for it; the run fails for it
@@ -71,6 +72,10 @@ pub fn fence(buffer: []u8, fence_token: []const u8, index: u32) error{NoSpaceLef
     return std.mem.print(buffer, "\n{s}:{d}\n", .{ fence_token, index });
 }
 
+/// Whether a test that fails is one of the run's failures, or ends the run: no test is handed out
+/// after it, and those the workers hold end first.
+pub const Failure = enum { fails_alone, ends_the_run };
+
 pub const Dispatch = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -85,6 +90,10 @@ pub const Dispatch = struct {
     left_out: []const bool,
     /// Whether the time for the tests is over: no test is handed out then.
     over: *const fn () bool,
+    /// What a test's failure does to those after it.
+    failure: Failure,
+    /// Whether a test has failed, under the lock.
+    failed: bool = false,
     mutex: Io.Mutex = .init,
     changed: Io.Condition = .init,
     /// The next test a worker is handed; `names.len` once every one is.
@@ -95,7 +104,7 @@ pub const Dispatch = struct {
 
     /// Starts `count` workers, at most one per test they run, for the tests `names`, but those
     /// `left_out`, in the order the build asks for them. `args` is the run's own command line, `seed` its order's seed.
-    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, left_out: []const bool, count: usize, seed: u32, drop_prefixes: []const []const u8, over: *const fn () bool) !*Dispatch {
+    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, left_out: []const bool, count: usize, seed: u32, drop_prefixes: []const []const u8, over: *const fn () bool, failure: Failure) !*Dispatch {
         const d = try gpa.create(Dispatch);
         var token_bytes: [8]u8 = undefined;
         io.random(&token_bytes);
@@ -120,6 +129,7 @@ pub const Dispatch = struct {
             .names = names,
             .left_out = left_out,
             .over = over,
+            .failure = failure,
             .results = results,
             .workers = try gpa.alloc(Worker, @min(count, std.mem.count(bool, left_out, &.{false}))),
             .started = .now(io, .awake),
@@ -176,10 +186,18 @@ pub const Dispatch = struct {
         return @intCast(d.next);
     }
 
+    fn endedByFailure(d: *Dispatch) bool {
+        if (d.failure == .fails_alone) return false;
+        d.mutex.lockUncancelable(d.io);
+        defer d.mutex.unlock(d.io);
+        return d.failed;
+    }
+
     fn put(d: *Dispatch, index: u32, answered: Result) void {
         d.mutex.lockUncancelable(d.io);
         defer d.mutex.unlock(d.io);
         d.results[index] = answered;
+        d.failed = d.failed or answered.flags.status == .fail or answered.flags.leak_count != 0 or answered.flags.log_err_count != 0;
         d.changed.broadcast(d.io);
     }
 };
@@ -228,7 +246,7 @@ const Worker = struct {
 
     fn run(w: *Worker) void {
         const d = w.dispatch;
-        while (d.take()) |index| d.put(index, if (d.over()) .not_run else w.one(index));
+        while (d.take()) |index| d.put(index, if (d.over() or d.endedByFailure()) .not_run else w.one(index));
         w.stop();
     }
 

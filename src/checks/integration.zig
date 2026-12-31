@@ -5889,6 +5889,58 @@ const Unpassed = struct {
     }
 };
 
+test "-Dci-repeat runs each test as often as it says or as its time holds, and ends at the first failure, naming the run and its seed, in one process and from workers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    const counted = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "counted" });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("PREFLIGHT_SHARD");
+    // Each run of the first test adds its seed to `counted`; it fails, or not, on its seventh.
+    const sample =
+        \\const std = @import("std");
+        \\var runs: usize = 0;
+        \\test "counted" {{
+        \\    runs += 1;
+        \\    const file = try std.Io.Dir.cwd().createFile(std.testing.io, "{f}", .{{ .read = true, .truncate = false }});
+        \\    defer file.close(std.testing.io);
+        \\    var buffer: [16]u8 = undefined;
+        \\    try file.writePositionalAll(std.testing.io, try std.mem.print(&buffer, "{{d}}\\n", .{{std.testing.random_seed}}), try file.length(std.testing.io));
+        \\    if ({s} and runs == 7) return error.Seventh;
+        \\}}
+        \\
+    ;
+    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |how| {
+        for ([_]struct { repeat: []const u8, fails: bool = false, ran: ?usize = null }{
+            .{ .repeat = "-Dci-repeat=20", .ran = 20 },
+            .{ .repeat = "-Dci-repeat=20", .fails = true, .ran = 7 },
+            .{ .repeat = "-Dci-repeat=2s" },
+        }) |case| {
+            try tmp.dir.writeFile(io, .{ .sub_path = "counted", .data = "" });
+            try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ try a.print(sample, .{ std.zig.fmtString(counted), if (case.fails) "true" else "false" }), try markedTests(a, "quick", 0, 3) }) });
+            try env.put("PREFLIGHT_TEST_SEED", "100");
+            const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false", case.repeat }, how })), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+            errdefer std.debug.print("{s}: {s}\n", .{ case.repeat, result.stderr });
+            try std.testing.expectEqual(case.fails, !command.succeeded(result));
+            // Each run on the seed after the last one's, from the order's own.
+            var seeds = std.mem.tokenizeScalar(u8, try tmp.dir.readFileAlloc(io, "counted", a, .unlimited), '\n');
+            var ran: usize = 0;
+            while (seeds.next()) |seed| : (ran += 1) try std.testing.expectEqual(100 + ran, try std.fmt.parseUnsigned(usize, seed, 10));
+            if (case.ran) |wanted| try std.testing.expectEqual(wanted, ran) else try std.testing.expect(ran > 20);
+            try std.testing.expectEqual(case.fails, std.mem.find(u8, result.stderr, "preflight: sample.test.counted failed in run 7 of it; PREFLIGHT_TEST_SEED=106 gives its first run the same seed\n") != null);
+        }
+    }
+    // What is no number of runs or of seconds is refused by name.
+    const refused = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-repeat=often" });
+    try std.testing.expect(!command.succeeded(refused));
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "-Dci-repeat=often: a number of runs from 2, as 100, or of seconds, as 30s") != null);
+}
+
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

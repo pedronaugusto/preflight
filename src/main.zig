@@ -2053,9 +2053,9 @@ fn quietOf(given: ?[]const u8) !bounded.Quiet {
 
 /// Runs `zig build <step> <build_args>`, or `bay <step> ...` under bay, as the hosted gate does, timed.
 fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, step: []const u8, build_args: []const u8) !void {
-    if (checks.command.leavesTestsOut(build_args)) |option| {
-        c.report("preflight run: {s} leaves tests out, and this run stands for the package: give it to `zig build`\n", .{option});
-        return error.LeavesTestsOut;
+    if (checks.command.atTheDesk(build_args)) |option| {
+        c.report("preflight run: {s} chooses what the tests run, and this run stands for the package: give it to `zig build` at the desk\n", .{option});
+        return error.ChosenRun;
     }
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(c.a, step);

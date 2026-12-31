@@ -169,6 +169,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
     .{ .part = 6, .name = "-Dci-unpassed runs what failed, crashed or was cut off in whichever run it last was, and nothing that has passed since, in one process and from workers", .beside = true },
+    .{ .part = 6, .name = "-Dci-repeat runs each test as often as it says or as its time holds, and ends at the first failure, naming the run and its seed, in one process and from workers", .beside = true },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },
     .{ .part = 3, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker", .beside = true },
     .{ .part = 6, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },

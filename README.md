@@ -727,6 +727,12 @@ Where every test passed and the run was red as it ended (a process a test left b
 again. `preflight run`, which stands for the package, refuses the option, and so does a test binary
 with a runner of its own.
 
+`-Dci-repeat=100` runs each test a hundred times, and `-Dci-repeat=30s` as often as thirty seconds
+hold, once at least: for a test that fails now and then, beside the package's own test filter. Each
+run has an allocator, an Io, a watchdog and a seed of its own. The first failure ends the binary's
+run, naming the test, which run of it failed and that run's seed; `PREFLIGHT_TEST_SEED` with it
+gives the first run the same. A test is never run again for having failed.
+
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
 shard's tests (by a hash of each test's fully qualified name, with the shard's seed) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in

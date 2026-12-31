@@ -110,6 +110,11 @@ pub fn share(parsed: Shard, unsharded: bool) ?Shard {
 /// a test binary as several processes at once, one per core, each its part.
 pub const part_flag = "--preflight-part=";
 
+/// The arguments that have a run run each of its tests many times: how often, or for how many
+/// seconds.
+pub const repeat_flag = "--preflight-repeat=";
+pub const repeat_seconds_flag = "--preflight-repeat-seconds=";
+
 /// The argument that names the directory a run writes the count of its tests in, its package's own.
 pub const records_flag = "--preflight-records=";
 

@@ -577,6 +577,8 @@ pub fn main(init: std.process.Init.Minimal) void {
         if (std.mem.startsWith(u8, arg, order_module.part_flag)) part = arg[order_module.part_flag.len..];
         if (std.mem.startsWith(u8, arg, passed.flag)) Passing.name = arg[passed.flag.len..];
         if (std.mem.eql(u8, arg, passed.unpassed_flag)) Passing.unpassed = true;
+        if (std.mem.startsWith(u8, arg, order_module.repeat_flag)) Repeat.runs = std.fmt.parseUnsigned(u64, arg[order_module.repeat_flag.len..], 10) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ arg, err });
+        if (std.mem.startsWith(u8, arg, order_module.repeat_seconds_flag)) Repeat.limit = .fromSeconds(std.fmt.parseUnsigned(u32, arg[order_module.repeat_seconds_flag.len..], 10) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ arg, err }));
     }
     if (Supervisor.possible) if (lifeline) |handles| Supervisor.follow(handles) catch |err| std.debug.panic("preflight test runner: the supervisor's lifeline and readings: {t}", .{err});
     if (lifeline == null and Supervisor.possible) Supervisor.run(init, args);
@@ -1803,7 +1805,8 @@ fn noteSkipped(index: u32, status: std.zig.Server.Message.TestResults.Status) !v
     try skipped_tests.append(std.heap.page_allocator, name);
 }
 
-/// The tests not run, the time for them having run out before their turn, and the first's name.
+/// The tests not run, the time for them having run out before their turn, or a test having failed
+/// in a run that ends by it (`Repeat`), and the first's name.
 var not_run: usize = 0;
 var first_not_run: []const u8 = "";
 
@@ -1821,10 +1824,13 @@ fn noteNotRun(index: u32) void {
     not_run += 1;
 }
 
-/// Fails the run as it ends for the tests not run, in one line; the one the watchdog ended as the
+/// Says which tests were not run, in one line, and fails the run for them as it ends where the time
+/// for them ran out; the one the watchdog ended as the
 /// time ran out is named by it.
 fn endNotRun() void {
     if (not_run == 0) return;
+    // The test that failed fails the run.
+    if (Repeat.failed) |name| return report("preflight: {d} test{s} did not run, {s} the first: {s} had failed\n", .{ not_run, if (not_run == 1) "" else "s", first_not_run, name });
     report("preflight: {d} test{s} did not run, {s} the first: the job's time was up\n", .{ not_run, if (not_run == 1) "" else "s", first_not_run });
     progress.line(io, "{d} test{s} did not run, {s} the first: the job's time was up", .{ not_run, if (not_run == 1) "" else "s", first_not_run });
     std.process.exit(1);
@@ -1869,7 +1875,7 @@ fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
     for (order, names) |index, *name| name.* = builtin.test_functions[index].name;
     const left_out = try gpa.alloc(bool, order.len);
     for (left_out, 0..) |*out, index| out.* = Passing.before(@intCast(index)) != null; // safe: the protocol's own index of a test is a u32
-    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, left_out, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver);
+    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, left_out, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver, if (Repeat.asked()) .ends_the_run else .fails_alone);
 }
 
 /// What the tests that passed wrote, in their order, until the run ends: the build gives a failed
@@ -1888,6 +1894,7 @@ fn forward(text: []const u8) !void {
 fn answer(server: *std.zig.Server, d: *dispatch.Dispatch, index: u32) !void {
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
+    if (Repeat.asked() and Repeat.failed == null and reported(result.flags)) Repeat.failed = builtin.test_functions[order[index]].name;
     if (result.late) noteNotRun(index) else try noteSkipped(index, result.flags.status);
     if (reported(result.flags)) {
         try forward(result.output);
@@ -1901,43 +1908,31 @@ fn reported(flags: std.zig.Server.Message.TestResults.Flags) bool {
     return flags.status == .fail or flags.leak_count != 0 or flags.log_err_count != 0;
 }
 
-fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) !void {
-    const test_fn = builtin.test_functions[order[index]];
-    if (options.fuzz_only and !fuzzTest(test_fn.name)) {
-        // A fuzzing build's: Zig's fuzzer runs each test once to find those that fuzz, and
-        // these call neither the fuzzer nor a property in their own body (`fuzz/calls.zig`).
-        try server.serveStringMessage(.test_started, &.{});
-        try fence(index);
-        try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
-        return;
+/// One run of a test, on an allocator and an Io of its own.
+const Once = struct {
+    status: std.zig.Server.Message.TestResults.Status,
+    leaks: usize,
+    /// The errors the build is told of.
+    told: usize,
+    took: i96,
+    /// When its body ended.
+    ended: i96,
+
+    fn failed(ran: Once) bool {
+        return ran.status == .fail or ran.leaks != 0 or ran.told != 0;
     }
-    // A worker is handed none then; one handed as the time runs out is ended by its watchdog.
-    if (worker_token == null and timeOver()) {
-        noteNotRun(index);
-        try server.serveStringMessage(.test_started, &.{});
-        try server.serveTestResults(.{ .index = index, .flags = dispatch.Result.not_run.flags });
-        return;
-    }
-    var watchdog: Watchdog = .{ .name = test_fn.name };
-    try watchdog.start();
-    defer watchdog.stop();
+};
+
+fn once(test_fn: std.lang.TestFn, init: std.process.Init.Minimal, watchdog: *Watchdog) Once {
     testing.environ = testsEnviron(init.environ);
     testing.log_level = log_level;
     testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     Logged.begin();
-    fuzz_called = false;
-    try server.serveStringMessage(.test_started, &.{});
-    try Passing.say(.started, test_fn.name);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     const outcome = test_fn.func();
     const took = started.untilNow(io).raw.nanoseconds;
     const ended = std.Io.Clock.real.now(io).nanoseconds;
-    tests_timed += 1;
-    if (took >= timings.slow_ns) {
-        tests_slow += 1;
-        progress.line(io, "{s}: {d:.1}s", .{ test_fn.name, seconds(took) });
-    } else quick_ns += took;
     var status: std.zig.Server.Message.TestResults.Status = if (outcome) |_| .pass else |err| switch (err) {
         error.SkipZigTest => .skip,
         else => failure: {
@@ -1960,6 +1955,78 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) 
         watchdog.phase.store(.body, .release);
         traceLeaks(test_fn, init);
     }
+    return .{ .status = status, .leaks = leaks, .told = told, .took = took, .ended = ended };
+}
+
+/// How often each test runs (`-Dci-repeat`): a number of times, or again until a time is over. The
+/// first failure ends the run: the binary's other tests are not run.
+const Repeat = struct {
+    var runs: u64 = 1;
+    var limit: ?std.Io.Duration = null;
+    /// The test that failed.
+    var failed: ?[]const u8 = null;
+
+    fn asked() bool {
+        return runs > 1 or limit != null;
+    }
+
+    /// Whether a test that has run `count` times since `begun` runs once more.
+    fn again(count: u64, begun: std.Io.Clock.Timestamp) bool {
+        if (limit) |time| return begun.untilNow(io).raw.nanoseconds < time.nanoseconds;
+        return count < runs;
+    }
+};
+
+fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) !void {
+    const test_fn = builtin.test_functions[order[index]];
+    if (options.fuzz_only and !fuzzTest(test_fn.name)) {
+        // A fuzzing build's: Zig's fuzzer runs each test once to find those that fuzz, and
+        // these call neither the fuzzer nor a property in their own body (`fuzz/calls.zig`).
+        try server.serveStringMessage(.test_started, &.{});
+        try fence(index);
+        try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
+        return;
+    }
+    // A worker is handed none then; one handed as the time runs out is ended by its watchdog.
+    if (worker_token == null and (timeOver() or Repeat.failed != null)) {
+        noteNotRun(index);
+        try server.serveStringMessage(.test_started, &.{});
+        try server.serveTestResults(.{ .index = index, .flags = dispatch.Result.not_run.flags });
+        return;
+    }
+    var watchdog: Watchdog = .{ .name = test_fn.name };
+    try watchdog.start();
+    defer watchdog.stop();
+    fuzz_called = false;
+    try server.serveStringMessage(.test_started, &.{});
+    try Passing.say(.started, test_fn.name);
+    const seed = testing.random_seed;
+    defer testing.random_seed = seed;
+    const begun: std.Io.Clock.Timestamp = .now(io, .awake);
+    var ran = once(test_fn, init, &watchdog);
+    var took = ran.took;
+    var runs: u64 = 1;
+    const skipped = ran.status == .skip;
+    while (!skipped and !ran.failed() and Repeat.again(runs, begun)) {
+        // Each run is a test of its own to the watchdog, and has a seed of its own.
+        watchdog.stop();
+        watchdog = .{ .name = test_fn.name };
+        try watchdog.start();
+        testing.random_seed +%= 1;
+        ran = once(test_fn, init, &watchdog);
+        took += ran.took;
+        runs += 1;
+    }
+    if (ran.failed() and Repeat.asked()) {
+        report("preflight: {s} failed in run {d} of it; PREFLIGHT_TEST_SEED={d} gives its first run the same seed\n", .{ test_fn.name, runs, testing.random_seed });
+        Repeat.failed = test_fn.name;
+    }
+    var status = if (ran.status == .skip and !skipped) .pass else ran.status;
+    tests_timed += 1;
+    if (took >= timings.slow_ns) {
+        tests_slow += 1;
+        progress.line(io, "{s}: {d:.1}s", .{ test_fn.name, seconds(took) });
+    } else quick_ns += took;
     watchdog.phase.store(.reporting, .release);
     if (fuzz_called) {
         var holder_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -1974,7 +2041,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) 
     timed.record(io, .{
         .test_name = test_fn.name,
         .seconds = seconds(took),
-        .ended = seconds(ended),
+        .ended = seconds(ran.ended),
         .status = @tagName(status),
         .root = options.root,
         .artifact = options.artifact,
@@ -1985,8 +2052,8 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) 
     const flags: std.zig.Server.Message.TestResults.Flags = .{
         .status = status,
         .fuzz = fuzz_called,
-        .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), told),
-        .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), leaks),
+        .log_err_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "log_err_count"), ran.told),
+        .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), ran.leaks),
     };
     try noteSkipped(index, status);
     if (!reported(flags)) try Passing.say(if (status == .skip) .skipped else .passed, test_fn.name);

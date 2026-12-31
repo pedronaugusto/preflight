@@ -14,7 +14,7 @@ const apidocs = @import("apidocs.zig");
 const hardened = @import("hardened.zig");
 const held = @import("held.zig");
 const vm = @import("vm.zig");
-const parts = @import("parts.zig");
+const chosen = @import("chosen.zig");
 const dealt = @import("dealt.zig");
 const compiling = @import("compiling.zig");
 const recording = @import("recording.zig");
@@ -249,7 +249,8 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .bay = b.option([]const u8, prebuilt_bay, "Path of the bay built beside it, which the hosted runner holds, in place of compiling bay"),
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
-        .parts = b.option(bool, parts.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
+        .unpassed = b.option(bool, chosen.unpassed_option, "Run only the tests that have not passed since the last whole run: those that failed, crashed or never had their turn, and new ones. It does not see what code changed since; a whole run does, and nothing else proves the package") orelse false,
+        .parts = b.option(bool, chosen.option, "preflight run's own, for a hosted job's tests: each test binary runs as one process per core of the runner, each its part; not a package's to set") orelse false,
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
         .sources = b.option(bool, "ci-sources", "Under -Dci-semantic, compile the C and assembly sources, each once, in Debug; false in the cross job's ReleaseSmall check, whose target's Debug check compiles them; not a package's to set") orelse true,
         .compile_only = b.option(bool, compile_only_option, "The planned job that compiles another runner's tests: ci-test compiles everything the tests run and runs none of it, and the runner's own jobs take what it compiled; not a package's to set") orelse false,
@@ -286,7 +287,9 @@ pub const CiOptions = struct {
     vm: bool,
     /// Whether the runs of preflight's steps run under their bound (`runs.zig`).
     bound: bool,
-    /// Whether each test binary runs in parts, one per core (`parts.zig`): a hosted job's
+    /// Whether each test binary runs only what has not passed (`chosen.zig`).
+    unpassed: bool = false,
+    /// Whether each test binary runs in parts, one per core (`chosen.zig`): a hosted job's
     /// tests, which `preflight run` asks for. Locally a binary runs whole, one summary a run.
     parts: bool,
     /// Whether `ci-check` analyzes its objects without emitting them (`objects.zig`).
@@ -417,12 +420,15 @@ const Steps = struct {
         if (b.top_level_steps.get(fuzzed)) |top| roots_buffer[1] = &top.step;
         const roots: []const *std.Build.Step = &roots_buffer;
         // Before every walk of the tests: each walk reads a binary's parts as runs of their own.
-        // A run in a machine dispatches inside it (`parts.splittable`). A fuzzing
+        // A run in a machine dispatches inside it (`chosen.splittable`). A fuzzing
         // session's build is the fuzzer's to run. Only a hosted job's tests run in parts
         // (`-Dci-parts`, which `preflight run` passes): locally the build's -j spreads the
         // binaries, and each run prints one summary.
-        const processes: usize = if (!steps.parts or steps.profile_options.fuzzing) 1 else parts.count();
-        parts.split(b, config.tests, processes, config.unsharded);
+        if (steps.unpassed and steps.profile_options.fuzzing) config.tests.dependOn(&b.addFail("-D" ++ chosen.unpassed_option ++ ": a fuzzing build runs no test whole and keeps nothing of what passed; run the tests without it").step);
+        chosen.ask(b, config.tests, .{
+            .workers = if (!steps.parts or steps.profile_options.fuzzing) 1 else chosen.count(),
+            .unpassed = steps.unpassed,
+        }, config.unsharded);
         const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = fuzzTests(b, package, roots, steps.profile_options.fuzzing) });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);
@@ -800,8 +806,8 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     // (`fuzz.zig`, `hardened.fuzzCompiles`).
     const given: Hardened = config.hardened orelse .{ .fuzz_step = null };
     var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, fuzz.properties_step }) |chosen| {
-        const own = b.top_level_steps.get(chosen orelse continue) orelse continue;
+    for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, fuzz.properties_step }) |given_step| {
+        const own = b.top_level_steps.get(given_step orelse continue) orelse continue;
         if (&own.step == config.tests or (done.getOrPut(b.allocator, &own.step) catch @panic("OOM")).found_existing) continue;
         compilesAlone(b, &own.step);
     }
@@ -876,7 +882,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, parts.option, compile_only_option, compile_part_option, options_part_option, options_tier_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, chosen.option, chosen.unpassed_option, compile_only_option, compile_part_option, options_part_option, options_tier_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

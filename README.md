@@ -719,6 +719,14 @@ A second call adds to the first, and each fuzz input counts its own. preflight's
 of the tests it runs; under another runner the root has no `expectErrors`, so a package whose tests
 also run without preflight asks `@hasDecl(@import("root"), "expectErrors")` and skips the test there.
 
+`-Dci-unpassed` runs only what has not passed: the tests that failed, crashed or never had their
+turn, and new ones. Each run at the desk keeps what its tests did, a filtered or sharded run too, so
+a test that failed in any of them since runs, and a whole run begins anew. The run says how many
+tests it left out, and that it does not see what code changed since they passed: a whole run does.
+Where every test passed and the run was red as it ended (a process a test left behind), all run
+again. `preflight run`, which stands for the package, refuses the option, and so does a test binary
+with a runner of its own.
+
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
 shard's tests (by a hash of each test's fully qualified name, with the shard's seed) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in

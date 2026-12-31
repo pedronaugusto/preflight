@@ -168,6 +168,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "the hardened-fuzz compile job and its campaign's job, carried as a hosted run carries them: the compile fuzzes nothing and leaves no report, the campaign compiles no test and leaves its report" },
     .{ .part = 3, .name = "a suite compiled in two jobs deals its binaries one to each and the rest in turn, each recording its own binaries' runs, and the two every run of the suite's once" },
     .{ .part = 4, .name = "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" },
+    .{ .part = 6, .name = "-Dci-unpassed runs what failed, crashed or was cut off in whichever run it last was, and nothing that has passed since, in one process and from workers", .beside = true },
     .{ .part = 1, .name = "each failed test is reported with all it wrote and no other's words, in one process and from workers" },
     .{ .part = 3, .name = "a failed test that prints memory's bytes is named with their count, its text whole, in one process and in a worker", .beside = true },
     .{ .part = 6, .name = "a dispatched test that crashes its worker fails alone, with what it wrote, and every other test runs once" },
@@ -540,7 +541,7 @@ pub fn dev(b: *std.Build, _: type) void {
     if (program_warmed) warm_bounds.append(b.allocator, .{ .step = warm_program, .limit = .fromSeconds(1800), .reason = "the package build's preflight program, compiled from cold: 3.5 min at load 51" }) catch @panic("OOM");
     if (program_warmed and beside_run != null) warm_bounds.append(b.allocator, .{ .step = warm_program_beside, .limit = .fromSeconds(1800), .reason = "the package build's preflight program, as the fixtures' cache's" }) catch @panic("OOM");
     // Each of the suite's binaries runs in one process in a hosted job, never on the job's workers
-    // (`parts.zig`): a binary's tests share one fixtures' cache, and in one cache four at once took
+    // (`chosen.zig`): a binary's tests share one fixtures' cache, and in one cache four at once took
     // 16 to 22 times each one's time alone (Windows' "lint takes a test root kept beside the
     // package" 24 s alone, 549 s among four, in two nightly runs; Linux's 7 s
     // and 117 s): `beside_cache` says why. The units of a part's job, a binary of their own, still

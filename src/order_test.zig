@@ -129,10 +129,13 @@ test "an unsharded binary runs whole in its first part of shard 1/n, and in no o
 }
 
 test "the build helper names a run's part with the runner's own argument" {
-    try std.testing.expectEqualStrings(order.part_flag, @import("parts.zig").flag);
-    try std.testing.expectEqualStrings(order.records_flag, @import("parts.zig").records_flag);
+    try std.testing.expectEqualStrings(order.part_flag, @import("chosen.zig").flag);
+    try std.testing.expectEqualStrings(order.records_flag, @import("chosen.zig").records_flag);
+    try std.testing.expectEqualStrings(@import("preflight_passed").flag, @import("chosen.zig").passed_flag);
+    try std.testing.expectEqualStrings(@import("preflight_passed").unpassed_flag, @import("chosen.zig").unpassed_flag);
 }
 
 test {
+    _ = @import("passed_test.zig");
     _ = @import("printed_test.zig");
 }

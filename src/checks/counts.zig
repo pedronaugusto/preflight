@@ -42,6 +42,7 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
                 return null;
             }
             so_far.selected += record.selected;
+            so_far.left_out += record.left_out;
             so_far.skipped = try std.mem.concat(c.a, []const u8, &.{ so_far.skipped, record.skipped });
         } else sum = record;
     }
@@ -49,13 +50,14 @@ fn whole(c: *src.Context, dir: std.Io.Dir, name: []const u8, shard_part: []const
 }
 
 /// The runner's record, as `timings.Count` writes it.
-const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "", skipped: []const []const u8 = &.{}, names: []const []const u8 = &.{} };
+const Record = struct { root: []const u8, artifact: []const u8, filtered: bool, tests: usize, selected: usize, shard: []const u8 = "", skipped: []const []const u8 = &.{}, names: []const []const u8 = &.{}, left_out: usize = 0 };
 
 /// Reads the record of each of `names` in the directory `records`, of the shard `shard`
 /// names (`2/5`, or empty for all of the tests). A missing record is a run that never
 /// reached preflight's runner, and a binary that holds no test, unfiltered, has its tests in
 /// modules it imports, which Zig never runs, or none: both fail by name. The counts, and the
-/// name of each test that skipped itself, a line each, go to `summary`, given, else `summary_name` beside the records, either way.
+/// name of each test that skipped itself, a line each, and what a run of only what had not passed
+/// left out, go to `summary`, given, else `summary_name` beside the records, either way.
 /// Where the records name the tests, a run at the desk of every one of them, the test blocks of
 /// the package's sources it did not hold are said, as a note (`ran.note`).
 pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, shard: []const u8, parts: []const usize, summary: ?[]const u8) !void {
@@ -72,6 +74,8 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
     var skipped: std.Io.Writer.Allocating = .init(c.a);
     var tests: ran.Tests = .{};
     var every = shard.len == 0 and names.len != 0;
+    var selected: usize = 0;
+    var left_out: usize = 0;
     for (names, 0..) |name, i| {
         const record = try whole(c, dir, name, part, if (parts.len == 0) 1 else parts[i]) orelse {
             every = false;
@@ -84,6 +88,8 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
         try line.writer.print("{s} {s} {d}", .{ if (i == 0) "" else ",", record.root, record.selected });
         if (record.selected != record.tests) try line.writer.print(" of {d}", .{record.tests});
         try line.writer.print(" ({s})", .{record.artifact});
+        selected += record.selected;
+        left_out += record.left_out;
         for (record.skipped) |test_name| try skipped.writer.print("preflight: skipped: {s} ({s})\n", .{ test_name, record.artifact });
     }
     try line.writer.writeByte('\n');
@@ -92,12 +98,44 @@ pub fn check(c: *src.Context, records: []const u8, names: []const []const u8, sh
         if (std.Io.Dir.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(c.io, parent);
         try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = line.written() });
     } else try dir.writeFile(c.io, .{ .sub_path = summary_name, .data = line.written() });
+    if (left_out != 0) try leftOut(c, left_out, selected);
     if (!every or c.errors != 0) return;
     // The lint is what refuses a policy; a count of tests only reads where the sources are.
     const policy = try lint_policy.read(c, .refusals) orelse return;
     var said: std.Io.Writer.Allocating = .init(c.a);
     try ran.note(c.a, try src.collect(c.*, policy.sources()), &tests, &said.writer);
     if (said.written().len != 0) c.report("{s}", .{said.written()});
+}
+
+/// Says that a run of only what had not passed left `left_out` of `selected` tests out, and that it
+/// is no whole run.
+fn leftOut(c: *src.Context, left_out: usize, selected: usize) !void {
+    if (left_out == selected) {
+        c.report("preflight: every test passed since the last whole run, so none ran; code changed since is not seen, and a whole run tests it\n", .{});
+    } else c.report("preflight: {d} of {d} tests ran, the others having passed since the last whole run; code changed since is not seen, and a whole run tests it\n", .{ selected - left_out, selected });
+}
+
+test "the counts say what a run of only what had not passed left out, and nothing of a whole one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { left_out: [2]usize, said: []const u8 }{
+        .{ .left_out = .{ 0, 0 }, .said = "" },
+        .{ .left_out = .{ 2, 0 }, .said = "preflight: 3 of 5 tests ran, the others having passed since the last whole run; code changed since is not seen, and a whole run tests it\n" },
+        .{ .left_out = .{ 3, 2 }, .said = "preflight: every test passed since the last whole run, so none ran; code changed since is not seen, and a whole run tests it\n" },
+    }) |case| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        for (case.left_out, [_]usize{ 3, 2 }, 1..) |left_out, tests, index| try tmp.dir.writeFile(std.testing.io, .{
+            .sub_path = try a.print("tests{d}-macos-Debug-all.json", .{index}),
+            .data = try a.print("{{\"root\":\"src/root{d}.zig\",\"artifact\":\"tests{d}\",\"filtered\":true,\"tests\":{d},\"selected\":{d},\"left_out\":{d}}}", .{ index, index, tests, tests, left_out }),
+        });
+        var held: std.Io.Writer.Allocating = .init(a);
+        var c: src.Context = .{ .a = a, .io = std.testing.io, .held = &held };
+        try check(&c, try tmp.dir.realPathFileAlloc(std.testing.io, ".", a), &.{ "tests1-macos-Debug", "tests2-macos-Debug" }, "", &.{}, null);
+        try std.testing.expectEqual(@as(usize, 0), c.errors);
+        try std.testing.expectEqualStrings(case.said, held.written());
+    }
 }
 
 test "the counts name each root, and fail a missing record and a binary with no test" {

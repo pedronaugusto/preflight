@@ -16,7 +16,7 @@
 //! store, both written in the code itself. No call is made, as Zig counts each call it evaluates
 //! or inlines against the evaluation's branch quota: a counter that was a call had a loop that
 //! fits the default 1000 in the package's source exceed it
-//! (src/parts.zig:220, src/state/machine.zig:29).
+//! (src/chosen.zig:220, src/state/machine.zig:29).
 //! Zig refuses `@inComptime` where it evaluates at compile time by syntax ("redundant
 //! '@inComptime' in comptime scope"): a `comptime` block, a declaration's type, an
 //! assembly template, `@call`'s modifier. Zig says where that

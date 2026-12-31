@@ -14,8 +14,12 @@ pub const names = [_][]const u8{
     "ci-fuzzing",        "ci-coverage",     "ci-compile-only",   "ci-shard",
     "ci-roots-together", "ci-recorded",     "ci-recorded-setup", "ci-fuzz-instrumented",
     "ci-compile-part",   "ci-options-part", "ci-options-tier",   "ci-roots-target",
-    "ci-sources",
+    "ci-sources",        "ci-unpassed",
 };
+
+/// Those that leave tests out of a run at the desk: such a run proves nothing of the package, so no
+/// hosted job takes one (`command.leavesTestsOut`).
+pub const choosing = [_][]const u8{"ci-unpassed"};
 
 /// Whether `name` is one of preflight's own options.
 pub fn isOwn(name: []const u8) bool {

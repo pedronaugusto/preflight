@@ -5812,6 +5812,83 @@ test "a run records no stack trace per allocation, still fails a leak, and runs 
     }
 }
 
+test "-Dci-unpassed runs what failed, crashed or was cut off in whichever run it last was, and nothing that has passed since, in one process and from workers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    const tests = b.addTest(.{ .root_module = module, .filters = b.option([]const []const u8, \"test-filter\", \"Select tests by name\") orelse &.{} });\n");
+    const runs: Unpassed = .{ .a = a, .dir = tmp.dir, .ran = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "ran" }) };
+    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |how| {
+        // Every test passes in a whole run, one skipping itself.
+        try runs.expect(.{ .how = how, .ran = "one skips three two" });
+        // Its code changes, and it fails under a filter: a run of what has not passed is red by it.
+        try runs.expect(.{ .how = how, .one = "return error.Broken;", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true });
+        try runs.expect(.{ .how = how, .one = "return error.Broken;", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true });
+        // It crashes there in place of failing.
+        try runs.expect(.{ .how = how, .ran = "one skips three two" });
+        try runs.expect(.{ .how = how, .one = "@panic(\"crashes\");", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true });
+        try runs.expect(.{ .how = how, .one = "@panic(\"crashes\");", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true });
+        // Mended, it runs once more, and then nothing is left; a whole run runs every test.
+        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "one", .said = "preflight: 1 of 4 tests ran, the others having passed since the last whole run" });
+        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "", .said = "preflight: every test passed since the last whole run, so none ran" });
+        try runs.expect(.{ .how = how, .two = "// Changed.", .ran = "one skips three two" });
+        if (builtin.target.os.tag == .windows) continue;
+        // Tests that all passed in a run that was red as it ended, by a process one of them left
+        // holding their output: which is no test's to say, so every one runs again.
+        const leaves = "_ = try std.process.spawn(std.testing.io, .{ .argv = &.{ \"/bin/sh\", \"-c\", \"sleep 20\" }, .stdin = .ignore, .stdout = .ignore });";
+        try runs.expect(.{ .how = how, .one = leaves, .ran = "one skips three two", .red = true });
+        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "one skips three two" });
+    }
+}
+
+/// The runs of the test above: a package of four tests, each naming itself in `ran` as it runs.
+const Unpassed = struct {
+    a: std.mem.Allocator,
+    dir: std.Io.Dir,
+    ran: []const u8,
+
+    const Case = struct {
+        how: []const []const u8,
+        args: []const []const u8 = &.{},
+        one: []const u8 = "",
+        two: []const u8 = "",
+        /// The tests that run, by name in order.
+        ran: []const u8,
+        red: bool = false,
+        said: []const u8 = "",
+    };
+
+    fn expect(runs: Unpassed, case: Case) !void {
+        const io = std.testing.io;
+        try runs.dir.createDirPath(io, "ran");
+        for ([_][]const u8{ "one", "two", "three", "skips" }) |name| runs.dir.deleteFile(io, try runs.a.print("ran/{s}", .{name})) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+        var text: std.Io.Writer.Allocating = .init(runs.a);
+        try text.writer.print("const std = @import(\"std\");\nfn record(comptime name: []const u8) !void {{\n    try std.Io.Dir.cwd().writeFile(std.testing.io, .{{ .sub_path = \"{f}/\" ++ name, .data = \"\" }});\n}}\n", .{std.zig.fmtString(runs.ran)});
+        for ([_][2][]const u8{ .{ "one", case.one }, .{ "two", case.two }, .{ "three", "" }, .{ "skips", "return error.SkipZigTest;" } }) |each| try text.writer.print("test \"{s}\" {{\n    try record(\"{s}\");\n    {s}\n}}\n", .{ each[0], each[0], each[1] });
+        try runs.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
+        const result = try buildFixture(runs.a, runs.dir, try std.mem.concat(runs.a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false" }, case.how, case.args }));
+        const asked = try std.mem.join(runs.a, " ", case.args);
+        errdefer std.debug.print("one: {s}; {s}: {s}\n", .{ case.one, asked, result.stderr });
+        try std.testing.expectEqual(case.red, !command.succeeded(result));
+        var names: std.ArrayList([]const u8) = .empty;
+        // In the order of their names.
+        for ([_][]const u8{ "one", "skips", "three", "two" }) |name| if (runs.dir.access(io, try runs.a.print("ran/{s}", .{name}), .{})) |_| try names.append(runs.a, name) else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+        try std.testing.expectEqualStrings(case.ran, try std.mem.join(runs.a, " ", names.items));
+        try std.testing.expect(std.mem.find(u8, result.stderr, case.said) != null);
+        if (case.said.len == 0) try std.testing.expect(std.mem.find(u8, result.stderr, "since the last whole run") == null);
+    }
+};
+
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -7470,7 +7547,7 @@ test "a coverage build compiles a loop that takes the whole default branch quota
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     // aegis's shapes: a function a test calls at compile time
-    // (src/parts.zig:220) and an inline one that unrolls a loop (src/state/machine.zig:29). 999
+    // (src/chosen.zig:220) and an inline one that unrolls a loop (src/state/machine.zig:29). 999
     // times round is the most the default 1000 branches take in either, called by a function that
     // does no more, so one more anywhere in a loop is refused: "evaluation exceeded 1000 backwards branches".
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =

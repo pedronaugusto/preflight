@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `-Dci-unpassed` runs only the tests that have not passed since the last whole run: those that failed, crashed or never had their turn, in whichever run that was, and new ones.
 - A test says how many errors it logs: `@import("root").expectErrors(2)`. It fails on any other number, fewer as more. A test that logged one failed whatever it was a test of.
 
 ### Fixed

@@ -2053,6 +2053,10 @@ fn quietOf(given: ?[]const u8) !bounded.Quiet {
 
 /// Runs `zig build <step> <build_args>`, or `bay <step> ...` under bay, as the hosted gate does, timed.
 fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.Log, step: []const u8, build_args: []const u8) !void {
+    if (checks.command.leavesTestsOut(build_args)) |option| {
+        c.report("preflight run: {s} leaves tests out, and this run stands for the package: give it to `zig build`\n", .{option});
+        return error.LeavesTestsOut;
+    }
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(c.a, step);
     // A hosted job's log shows each step's time and peak memory, every compile and every run
@@ -2093,7 +2097,7 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
             const name = available_option.name.slice(&snapshot.config);
             if (std.mem.eql(u8, name, "ci-bench-smoke")) try argv.append(c.a, if (smoke) "-Dci-bench-smoke=true" else "-Dci-bench-smoke=false");
             // A hosted job's tests run each binary in parts, one per core of the runner
-            // (`parts.zig`): they exist to fit the job's minutes. A local run runs it whole.
+            // (`chosen.zig`): they exist to fit the job's minutes. A local run runs it whole.
             if (std.mem.eql(u8, name, "ci-parts")) if (env.get("PREFLIGHT_JOB")) |job| if (job.len != 0) try argv.append(c.a, "-Dci-parts");
             // A sharded job's shard, as an option: the build deals the runs its shards cannot
             // divide, one shard each (`dealt.zig`), and Zig's configuration cache keeps what a

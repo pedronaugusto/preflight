@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const upstream = @import("preflight_default_test_runner");
 const timings = @import("preflight_timings");
 const order_module = @import("preflight_order");
+const passed = @import("preflight_passed");
 const options = @import("preflight_runner_options");
 const bound = @import("preflight_watchdog");
 const inbound = @import("runner/input.zig");
@@ -574,6 +575,8 @@ pub fn main(init: std.process.Init.Minimal) void {
         if (std.mem.startsWith(u8, arg, order_module.records_flag)) records = arg[order_module.records_flag.len..];
         if (std.mem.startsWith(u8, arg, Supervisor.flag)) lifeline = arg[Supervisor.flag.len..];
         if (std.mem.startsWith(u8, arg, order_module.part_flag)) part = arg[order_module.part_flag.len..];
+        if (std.mem.startsWith(u8, arg, passed.flag)) Passing.name = arg[passed.flag.len..];
+        if (std.mem.eql(u8, arg, passed.unpassed_flag)) Passing.unpassed = true;
     }
     if (Supervisor.possible) if (lifeline) |handles| Supervisor.follow(handles) catch |err| std.debug.panic("preflight test runner: the supervisor's lifeline and readings: {t}", .{err});
     if (lifeline == null and Supervisor.possible) Supervisor.run(init, args);
@@ -854,6 +857,7 @@ fn serve(init: std.process.Init.Minimal) !void {
     timed = .read(init.environ);
     run_shard = try .read(std.heap.page_allocator, init.environ);
     defer timed.close(io);
+    try Passing.open();
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     while (true) {
         const header = try server.receiveMessage();
@@ -861,6 +865,7 @@ fn serve(init: std.process.Init.Minimal) !void {
             .exit => {
                 Coverage.write();
                 if (skipped_tests.items.len != 0) try counted();
+                try Passing.say(.ending, "");
                 if (dispatcher) |d| {
                     const ending = d.finish();
                     try forward(passed_output.items);
@@ -877,10 +882,20 @@ fn serve(init: std.process.Init.Minimal) !void {
             .query_test_metadata => {
                 try metadata(&server);
                 // A worker's tests are its dispatcher's, which counts them.
-                if (worker_token == null) try counted();
+                if (worker_token == null) {
+                    try Passing.begin();
+                    try counted();
+                }
                 if (dispatching()) dispatcher = try startDispatch(init);
             },
-            .run_test => if (dispatcher) |d| try answer(&server, d) else try runTest(&server, init),
+            .run_test => {
+                const index = try server.receiveBody_u32();
+                if (Passing.before(index)) |word| {
+                    try noteSkipped(index, if (word == .skipped) .skip else .pass);
+                    try server.serveStringMessage(.test_started, &.{});
+                    try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
+                } else if (dispatcher) |d| try answer(&server, d, index) else try runTest(&server, init, index);
+            },
             else => return error.UnexpectedRunnerMessage,
         }
     }
@@ -908,6 +923,8 @@ const Supervisor = struct {
     /// before the mark.
     var heard: ?std.Io.File = null;
     var mark: Mark = undefined;
+    /// In the tests' process: the mark's token, which no other process was given.
+    var own_name: []const u8 = "";
     /// Starting a process, and forwarding while waiting for one, take threads.
     const possible = std.process.can_spawn and !builtin.single_threaded;
     /// How long a process the tests left may hold their output after the
@@ -921,6 +938,7 @@ const Supervisor = struct {
         const sio = threaded.io();
         const job = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
         const ending = supervise(sio, args, bound.supervised(sio, job, worker_token != null)) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
+        if (!ending.passed()) Passing.spoil(sio, args, &ending.by) catch |err| std.debug.panic("preflight test runner: the tests' process ended badly, and what passed could not be begun anew: {t}", .{err});
         exitAs(ending);
     }
 
@@ -930,6 +948,12 @@ const Supervisor = struct {
         status: u32,
         /// Whether a process the tests started still held their output.
         held: bool,
+        /// The name the tests' process keeps what passed by (`Passing`).
+        by: [Mark.token_length]u8,
+
+        fn passed(ending: Ending) bool {
+            return !ending.held and ending.status == 0 and ending.term == .exited and ending.term.exited == 0;
+        }
     };
 
     /// Runs the tests in a process of their own to its end, ended with every process it started
@@ -1022,7 +1046,7 @@ const Supervisor = struct {
         if (held) try nameHolders(sio, output, stderr);
         // The tests' output is through first: a failed answering is the run's error after it.
         if (answered) |failed| return failed;
-        return .{ .term = term, .status = status, .held = held };
+        return .{ .term = term, .status = status, .held = held, .by = token };
     }
 
     const Tree = process_tree.Tree;
@@ -1196,6 +1220,7 @@ const Supervisor = struct {
         const token = numbers.next() orelse return error.InvalidSupervision;
         if (token.len != Mark.token_length or numbers.next() != null) return error.InvalidSupervision;
         mark = .of(token[0..Mark.token_length]);
+        own_name = token;
         const watch = try std.Thread.spawn(.{}, awaitEnd, .{end});
         watch.detach();
     }
@@ -1669,8 +1694,92 @@ fn counted() !void {
     const directory = records orelse return;
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const stem = std.mem.print(&buffer, "{s}/{s}", .{ directory, options.counts }) catch return error.NameTooLong;
-    try timings.count(io, run_shard, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len, .skipped = skipped_tests.items, .names = if (timed.directory.len != 0) &.{} else try heldNames() });
+    try timings.count(io, run_shard, stem, part, .{ .root = options.root, .artifact = options.artifact, .filtered = options.filtered, .tests = builtin.test_functions.len, .selected = order.len, .skipped = skipped_tests.items, .names = if (timed.directory.len != 0) &.{} else try heldNames(), .left_out = Passing.leftOut() });
 }
+
+/// What this run's tests have passed, kept beside its count for a run of only what has not
+/// (`passed.zig`), and what such a run leaves out. A fuzzing build keeps none, nor does a binary
+/// run by hand.
+const Passing = struct {
+    /// The file's name in the records' directory, and whether this run leaves out what has passed.
+    var name: ?[]const u8 = null;
+    var unpassed = false;
+    var kept: ?passed.Kept = null;
+    /// What each test of `order` did before this run, where it leaves out those that passed. Read
+    /// as the process starts: the build starts one again after a test that ended its process, and
+    /// the tests it has yet to ask for are as they were.
+    var earlier: []const ?passed.Word = &.{};
+
+    fn open() !void {
+        const directory = records orelse return;
+        const file = name orelse return;
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = std.mem.print(&buffer, "{s}/{s}", .{ directory, file }) catch return error.NameTooLong;
+        const by = try std.heap.page_allocator.dupe(u8, if (Supervisor.own_name.len != 0) Supervisor.own_name else &randomName());
+        kept = try passed.Kept.open(io, path, by);
+        // A worker runs each test it is handed: its dispatcher has left out the others.
+        if (!unpassed or worker_token != null) return;
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        const done = kept.?.done(io, arena.allocator()) catch |err| return unkept(err);
+        const words = try std.heap.page_allocator.alloc(?passed.Word, order.len);
+        for (words, order) |*word, index| word.* = done.get(builtin.test_functions[index].name);
+        earlier = words;
+    }
+
+    /// Begins the file anew where this run is whole: it runs every test the package has here.
+    fn begin() !void {
+        const file = kept orelse return;
+        if (!unpassed and !options.filtered and order.len == builtin.test_functions.len) file.begin(io) catch |err| return unkept(err);
+    }
+
+    /// Keeps nothing from here on where the file system has no locks: no run there ever kept a
+    /// thing, so one of only what has not passed runs every test.
+    fn unkept(err: passed.Error) passed.Error!void {
+        if (err != error.FileLocksUnsupported) return err;
+        kept = null;
+    }
+
+    fn say(word: passed.Word, test_name: []const u8) !void {
+        const file = kept orelse return;
+        file.say(io, word, test_name) catch |err| return unkept(err);
+    }
+
+    /// What the test at `index` did before this run, where the run leaves it out.
+    fn before(index: u32) ?passed.Word {
+        return if (earlier.len == 0) null else earlier[index];
+    }
+
+    fn leftOut() usize {
+        var count: usize = 0;
+        for (earlier) |word| count += @intFromBool(word != null);
+        return count;
+    }
+
+    /// The supervisor's, as the tests' process `by` ended otherwise than one whose tests passed: a
+    /// test it ran last has said so itself, and where none was running the run as a whole failed,
+    /// which no test's name can say (`Kept.spoil`).
+    fn spoil(sio: std.Io, args: []const [:0]const u8, by: []const u8) !void {
+        var directory: ?[]const u8 = null;
+        var file: ?[]const u8 = null;
+        for (args[1..]) |arg| {
+            if (std.mem.startsWith(u8, arg, order_module.records_flag)) directory = arg[order_module.records_flag.len..];
+            if (std.mem.startsWith(u8, arg, passed.flag)) file = arg[passed.flag.len..];
+        }
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const path = std.mem.print(&buffer, "{s}/{s}", .{ directory orelse return, file orelse return }) catch return error.NameTooLong;
+        const its: passed.Kept = try .open(sio, path, by);
+        defer its.close(sio);
+        its.spoil(sio) catch |err| if (err != error.FileLocksUnsupported) return err;
+    }
+
+    /// A name for a process no supervisor gave one.
+    fn randomName() [16]u8 {
+        var bytes: [8]u8 = undefined;
+        std.Io.random(io, &bytes);
+        return std.fmt.bytesToHex(bytes, .lower);
+    }
+};
 
 /// The name of every test this binary holds.
 fn heldNames() ![]const []const u8 {
@@ -1750,7 +1859,7 @@ var dispatch_threaded: std.Io.Threaded = undefined;
 fn dispatching() bool {
     if (!Supervisor.possible or worker_token != null) return false;
     const count = workers orelse return false;
-    return count > 1 and order.len > 1;
+    return count > 1 and order.len - Passing.leftOut() > 1;
 }
 
 fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
@@ -1758,7 +1867,9 @@ fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
     dispatch_threaded = .init(gpa, .{ .environ = init.environ });
     const names = try gpa.alloc([]const u8, order.len);
     for (order, names) |index, *name| name.* = builtin.test_functions[index].name;
-    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver);
+    const left_out = try gpa.alloc(bool, order.len);
+    for (left_out, 0..) |*out, index| out.* = Passing.before(@intCast(index)) != null; // safe: the protocol's own index of a test is a u32
+    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, left_out, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver);
 }
 
 /// What the tests that passed wrote, in their order, until the run ends: the build gives a failed
@@ -1774,8 +1885,7 @@ fn forward(text: []const u8) !void {
 }
 
 /// Answers the build's request for a test from the dispatch: what the test wrote, then its result.
-fn answer(server: *std.zig.Server, d: *dispatch.Dispatch) !void {
-    const index = try server.receiveBody_u32();
+fn answer(server: *std.zig.Server, d: *dispatch.Dispatch, index: u32) !void {
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
     if (result.late) noteNotRun(index) else try noteSkipped(index, result.flags.status);
@@ -1791,8 +1901,7 @@ fn reported(flags: std.zig.Server.Message.TestResults.Flags) bool {
     return flags.status == .fail or flags.leak_count != 0 or flags.log_err_count != 0;
 }
 
-fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
-    const index = try server.receiveBody_u32();
+fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal, index: u32) !void {
     const test_fn = builtin.test_functions[order[index]];
     if (options.fuzz_only and !fuzzTest(test_fn.name)) {
         // A fuzzing build's: Zig's fuzzer runs each test once to find those that fuzz, and
@@ -1819,6 +1928,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
     Logged.begin();
     fuzz_called = false;
     try server.serveStringMessage(.test_started, &.{});
+    try Passing.say(.started, test_fn.name);
     const started: std.Io.Clock.Timestamp = .now(io, .awake);
     const outcome = test_fn.func();
     const took = started.untilNow(io).raw.nanoseconds;
@@ -1879,6 +1989,7 @@ fn runTest(server: *std.zig.Server, init: std.process.Init.Minimal) !void {
         .leak_count = std.math.lossyCast(@FieldType(std.zig.Server.Message.TestResults.Flags, "leak_count"), leaks),
     };
     try noteSkipped(index, status);
+    if (!reported(flags)) try Passing.say(if (status == .skip) .skipped else .passed, test_fn.name);
     if (worker_token == null and reported(flags)) try Supervisor.awaitRead();
     try server.serveTestResults(.{ .index = index, .flags = flags });
 }

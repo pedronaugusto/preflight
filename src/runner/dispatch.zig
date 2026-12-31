@@ -23,7 +23,7 @@ const FromWorker = std.zig.Server.Message;
 const ToWorker = std.zig.Client.Message;
 
 /// The argument that makes a run of a test binary dispatch its tests to at most `n` workers
-/// (`--preflight-workers=4`): the build helper's, for a hosted job's tests (`parts.zig`).
+/// (`--preflight-workers=4`): the build helper's, for a hosted job's tests (`chosen.zig`).
 pub const workers_flag = "--preflight-workers=";
 /// The argument that makes a process one of a dispatcher's workers: the token its fence names.
 pub const worker_flag = "--preflight-worker=";
@@ -80,6 +80,9 @@ pub const Dispatch = struct {
     fence_token: []const u8,
     /// The tests' names, in the order the build asks for them.
     names: []const []const u8,
+    /// Which of them the run leaves out: no worker is handed one, and the build is answered for it
+    /// by the run.
+    left_out: []const bool,
     /// Whether the time for the tests is over: no test is handed out then.
     over: *const fn () bool,
     mutex: Io.Mutex = .init,
@@ -90,9 +93,9 @@ pub const Dispatch = struct {
     workers: []Worker,
     started: Io.Clock.Timestamp,
 
-    /// Starts `count` workers, at most one per test, for the tests `names` in the order the
-    /// build asks for them. `args` is the run's own command line, `seed` its order's seed.
-    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, count: usize, seed: u32, drop_prefixes: []const []const u8, over: *const fn () bool) !*Dispatch {
+    /// Starts `count` workers, at most one per test they run, for the tests `names`, but those
+    /// `left_out`, in the order the build asks for them. `args` is the run's own command line, `seed` its order's seed.
+    pub fn start(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8, names: []const []const u8, left_out: []const bool, count: usize, seed: u32, drop_prefixes: []const []const u8, over: *const fn () bool) !*Dispatch {
         const d = try gpa.create(Dispatch);
         var token_bytes: [8]u8 = undefined;
         io.random(&token_bytes);
@@ -115,9 +118,10 @@ pub const Dispatch = struct {
             .argv = argv.items,
             .fence_token = fence_token,
             .names = names,
+            .left_out = left_out,
             .over = over,
             .results = results,
-            .workers = try gpa.alloc(Worker, @min(count, names.len)),
+            .workers = try gpa.alloc(Worker, @min(count, std.mem.count(bool, left_out, &.{false}))),
             .started = .now(io, .awake),
         };
         for (d.workers) |*w| {
@@ -166,6 +170,7 @@ pub const Dispatch = struct {
     fn take(d: *Dispatch) ?u32 {
         d.mutex.lockUncancelable(d.io);
         defer d.mutex.unlock(d.io);
+        while (d.next < d.names.len and d.left_out[d.next]) d.next += 1;
         if (d.next >= d.names.len) return null;
         defer d.next += 1;
         return @intCast(d.next);

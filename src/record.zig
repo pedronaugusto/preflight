@@ -7,7 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const configure = @import("configure.zig");
 const family = @import("family.zig");
-const parts = @import("parts.zig");
+const chosen = @import("chosen.zig");
 const recorded = @import("recorded.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -72,7 +72,7 @@ pub fn add(b: *std.Build, package: *std.Build, roots: []const *std.Build.Step, p
 
 /// The runs of the tests step that take preflight's runner, the names of the records of their
 /// roots' tests the runner writes, one per root module, and the processes each binary ran as
-/// (`parts.zig`): what `counts` reads.
+/// (`chosen.zig`): what `counts` reads.
 pub const Counted = struct { names: []const []const u8, parts: []const usize, runs: []const *std.Build.Step };
 
 const Context = struct {
@@ -94,6 +94,8 @@ const State = struct {
     /// Each counted record's name, and the processes its binary runs as.
     counted: std.array_hash_map.String(usize) = .empty,
     runs: std.ArrayList(*std.Build.Step) = .empty,
+    /// The runs so far of each name of a file of what has passed (`passedName`).
+    passed: std.StringHashMapUnmanaged(usize) = .empty,
 };
 
 fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void {
@@ -110,7 +112,7 @@ fn visit(b: *std.Build, step: *std.Build.Step, state: *State, tests: bool) void 
         if (tests and state.ours.contains(artifact)) {
             const counted = state.counted.getOrPut(b.allocator, state.records.get(artifact.root_module).?) catch @panic("OOM");
             if (!counted.found_existing) counted.value_ptr.* = 1;
-            counted.value_ptr.* = @max(counted.value_ptr.*, parts.countOf(run));
+            counted.value_ptr.* = @max(counted.value_ptr.*, chosen.countOf(run));
             state.runs.append(b.allocator, &run.step) catch @panic("OOM");
         }
     }
@@ -142,7 +144,7 @@ pub const records_dir = recorded.counts_directory;
 /// The modules this file gives a test's root module for preflight's runner, by their names
 /// there: the runner's, never the code under test, which a coverage build instruments alone
 /// (`coverage.zig`).
-pub const runner_imports = [_][]const u8{ "preflight_timings", "preflight_order", "preflight_watchdog", "preflight_cputime", "preflight_printed", "preflight_runner_options", "preflight_default_test_runner", "preflight_quarantine" };
+pub const runner_imports = [_][]const u8{ "preflight_timings", "preflight_order", "preflight_passed", "preflight_watchdog", "preflight_cputime", "preflight_printed", "preflight_runner_options", "preflight_default_test_runner", "preflight_quarantine" };
 
 /// Gives the test artifact `run` runs preflight's runner and its modules,
 /// and the run its watchdog, shard and count record.
@@ -162,6 +164,7 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         // The runner and its modules link std alone, so the artifact holds no
         // package it did not ask for.
         artifact.root_module.addAnonymousImport("preflight_order", .{ .root_source_file = context.pkg.path("src/order.zig") });
+        artifact.root_module.addAnonymousImport("preflight_passed", .{ .root_source_file = context.pkg.path("src/passed.zig") });
         artifact.root_module.addAnonymousImport("preflight_watchdog", .{ .root_source_file = context.pkg.path("src/watchdog.zig") });
         artifact.root_module.addAnonymousImport("preflight_cputime", .{ .root_source_file = context.pkg.path("src/runner/cputime.zig") });
         artifact.root_module.addAnonymousImport("preflight_printed", .{ .root_source_file = context.pkg.path("src/runner/printed.zig") });
@@ -217,9 +220,24 @@ fn instrument(b: *std.Build, run: *std.Build.Step.Run, state: *State) void {
         run.stdio = .zig_test;
         // Whole, so it is the package's own in what Zig keys a run by: a run replayed from
         // another package's would leave this one no record.
-        run.addDirectoryArg2(state.package.path(records_dir), .{ .prefix = parts.records_flag, .make_absolute = true });
+        run.addDirectoryArg2(state.package.path(records_dir), .{ .prefix = chosen.records_flag, .make_absolute = true });
+        if (options.fuzz_tests == null) run.addArg(b.fmt("{s}{s}", .{ chosen.passed_flag, passedName(b, artifact, state) }));
     }
     if (options.test_timeout.toNanoseconds() != 0 and singleThreaded(artifact)) refuse("{s}: a single-threaded build has no watchdog; set .test_timeout = .{{ .off = reason }}", b, run, .{artifact.name});
+}
+
+/// The name of `artifact`'s run's file of what has passed: the binary's records', the hardened
+/// run's and ThreadSanitizer's apart, as a test that passes plain may fail there, and each run's
+/// apart where the build runs the binary more than once.
+fn passedName(b: *std.Build, artifact: *std.Build.Step.Compile, state: *State) []const u8 {
+    const stem = b.fmt("{s}{s}{s}", .{
+        state.records.get(artifact.root_module).?, // safe: `instrument` named it as it gave it the runner
+        if (state.context.options.quarantine) "-hardened" else "",
+        if (artifact.root_module.sanitize_thread orelse false) "-tsan" else "",
+    });
+    const runs = state.passed.getOrPut(b.allocator, stem) catch @panic("OOM");
+    runs.value_ptr.* = if (runs.found_existing) runs.value_ptr.* + 1 else 1;
+    return if (runs.value_ptr.* == 1) b.fmt("{s}.passed", .{stem}) else b.fmt("{s}-run{d}.passed", .{ stem, runs.value_ptr.* });
 }
 
 /// The name of a root module's records, without their shard: the runner appends the shard

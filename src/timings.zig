@@ -34,6 +34,8 @@ pub const Count = struct {
     shard: []const u8 = "",
     skipped: []const []const u8 = &.{},
     names: []const []const u8 = &.{},
+    /// How many of the selected the run left out, as they had passed (`passed.zig`).
+    left_out: usize = 0,
 };
 
 /// What `count` fails with: the records' directory or file, or memory.

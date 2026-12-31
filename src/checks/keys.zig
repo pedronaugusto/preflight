@@ -4,11 +4,12 @@
 //! reads it).
 const std = @import("std");
 const src = @import("source.zig");
+const Least = @import("coverage_least.zig").Least;
 
 /// The source checks' configuration, `ci/preflight.json`.
 pub const preflight = [_][]const u8{
     "policy", "site",   "docs",    "layout_exceptions", "test_dependencies",
-    "fuzz",   "binary", "shipped", "checks",
+    "fuzz",   "binary", "shipped", "checks",            "coverage",
 };
 
 /// The options a package writes in `ci/workflow.json`.
@@ -71,6 +72,7 @@ pub fn refuseUnknown(c: *src.Context, path: []const u8, config: src.Value, file:
         const key = member.key;
         if (known(file, key)) {
             if (file == .preflight and std.mem.eql(u8, key, "fuzz")) try refuseUnknownFuzz(c, path, member.value);
+            if (file == .preflight and std.mem.eql(u8, key, Least.key)) _ = Least.parse(member.value) catch c.fail("{s}: `{s}` " ++ Least.wanted, .{ path, key });
             continue;
         }
         c.fail("{s}: `{s}` is not a key of this file{s}", .{ path, key, try hint(c.a, file, key) });

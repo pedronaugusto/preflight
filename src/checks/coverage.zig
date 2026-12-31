@@ -21,6 +21,9 @@ const instrument = @import("instrument.zig");
 const matrix = @import("matrix.zig");
 const jobs_given = @import("../jobs.zig");
 const release_data = @import("release/data.zig");
+const forms = @import("coverage_forms.zig");
+const counted = @import("coverage_report.zig");
+const Least = @import("coverage_least.zig").Least;
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
 
@@ -28,77 +31,16 @@ const pages_directory = ".zig-cache/preflight-pages";
 /// (the runner links std alone).
 pub const variable = "PREFLIGHT_COVERAGE";
 
-/// What an arm is named by: where it starts, and its order among the file's arms that start
-/// there.
-pub const Branch = struct { line: u32, column: u32, ordinal: u32 };
+/// Where the report's other forms go, under the package's directory (`forms`).
+const forms_directory = "zig-out/coverage";
 
-/// One file's lines and branches: each one's, whether it ran.
-pub const File = struct {
-    lines: std.array_hash_map.Auto(u32, bool) = .empty,
-    branches: std.array_hash_map.Auto(Branch, bool) = .empty,
-
-    fn mark(file: *File, gpa: std.mem.Allocator, line: u32, ran: bool) !void {
-        const entry = try file.lines.getOrPut(gpa, line);
-        entry.value_ptr.* = (entry.found_existing and entry.value_ptr.*) or ran;
-    }
-
-    fn branch(file: *File, gpa: std.mem.Allocator, key: Branch, ran: bool) !void {
-        const entry = try file.branches.getOrPut(gpa, key);
-        entry.value_ptr.* = (entry.found_existing and entry.value_ptr.*) or ran;
-    }
-};
-
-/// The package's coverage: its files, by their paths under its directory.
-pub const Report = struct {
-    files: std.array_hash_map.String(File) = .empty,
-
-    pub fn file(r: *Report, gpa: std.mem.Allocator, path: []const u8) !*File {
-        const entry = try r.files.getOrPut(gpa, path);
-        if (!entry.found_existing) {
-            entry.key_ptr.* = try gpa.dupe(u8, path);
-            entry.value_ptr.* = .{};
-        }
-        return entry.value_ptr;
-    }
-};
-
-/// A count and how many of it ran.
-pub const Tally = struct {
-    ran: usize = 0,
-    of: usize = 0,
-
-    pub fn percent(t: Tally) f64 {
-        if (t.of == 0) return 100;
-        return @as(f64, @floatFromInt(t.ran)) * 100 / @as(f64, @floatFromInt(t.of));
-    }
-};
-
-pub fn lines(f: File) Tally {
-    var t: Tally = .{ .of = f.lines.count() };
-    for (f.lines.values()) |ran| t.ran += @intFromBool(ran);
-    return t;
-}
-
-pub fn branches(f: File) Tally {
-    var t: Tally = .{ .of = f.branches.count() };
-    for (f.branches.values()) |ran| t.ran += @intFromBool(ran);
-    return t;
-}
-
-/// The package's lines and branches, every file's together.
-pub fn totals(report: Report) struct { lines: Tally, branches: Tally } {
-    var l: Tally = .{};
-    var b: Tally = .{};
-    for (report.files.values()) |f| {
-        const fl = lines(f);
-        const fb = branches(f);
-        l.ran += fl.ran;
-        l.of += fl.of;
-        b.ran += fb.ran;
-        b.of += fb.of;
-    }
-    return .{ .lines = l, .branches = b };
-}
+pub const Branch = counted.Branch;
+pub const File = counted.File;
+pub const Report = counted.Report;
+pub const Tally = counted.Tally;
+pub const lines = counted.lines;
+pub const branches = counted.branches;
+pub const totals = counted.totals;
 
 /// A map (`instrument.writeMap`): the package's counters, and each file's lines and arms.
 pub const Map = struct {
@@ -396,7 +338,19 @@ pub fn reportDumps(c: *src.Context, package: []const u8, dumps: []const u8, pass
     try writeDataFile(c, site, whole);
     try print(c, std.Io.Dir.path.basename(root), &whole);
     c.report("coverage: {d} runs read; the site's summary is {s}\n", .{ runs, out });
-    if (!passed) c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
+    const readable = try std.Io.Dir.path.join(gpa, &.{ root, forms_directory });
+    try std.Io.Dir.cwd().createDirPath(c.io, readable);
+    var tracefile: std.Io.Writer.Allocating = .init(gpa);
+    try forms.lcov(gpa, &tracefile.writer, whole);
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(gpa, &.{ readable, "lcov.info" }), .data = tracefile.written() });
+    var xml: std.Io.Writer.Allocating = .init(gpa);
+    const measured = try almanac.instant.convert(aegis.units.Instant(.real, .second, i64), almanac.now(c.io), .floor);
+    try forms.cobertura(gpa, &xml.writer, whole, measured.raw());
+    try std.Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(gpa, &.{ readable, "cobertura.xml" }), .data = xml.written() });
+    c.report("coverage: LCOV's form is {s}/lcov.info and Cobertura's {s}/cobertura.xml\n", .{ forms_directory, forms_directory });
+    // Tests that failed ran less than the package's tests do: no share of theirs is held to a least.
+    if (!passed) return c.fail("ci-coverage: the tests failed; the report above counts what they ran", .{});
+    if (try Least.read(c)) |least| least.hold(c, whole);
 }
 
 /// Whether `build` compiles its tests and runs none (`-Dci-compile-only`, given or forwarded).

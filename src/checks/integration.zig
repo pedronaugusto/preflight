@@ -7452,6 +7452,12 @@ test "the coverage job reports each line and arm the tests ran as run, and each 
     const summary = try seam.packageFile(std.testing.io, tmp.dir, ".zig-cache/preflight-pages/coverage.txt", a);
     var report: coverage.Report = .{};
     try coverage.merge(a, &report, summary);
+    // The forms other programs read, of the same counts.
+    const tracefile = try seam.packageFile(std.testing.io, tmp.dir, "zig-out/coverage/lcov.info", a);
+    try std.testing.expectEqual(report.files.count(), std.mem.count(u8, tracefile, "\nSF:"));
+    try std.testing.expect(std.mem.find(u8, tracefile, "SF:src/testing/hardened.zig\n") != null);
+    const xml = try seam.packageFile(std.testing.io, tmp.dir, "zig-out/coverage/cobertura.xml", a);
+    try std.testing.expect(std.mem.find(u8, xml, "filename=\"src/testing/hardened.zig\"") != null);
     const covered = report.files.get("src/testing/hardened.zig") orelse {
         std.debug.print("{s}", .{result.stderr});
         return error.TestExpectedFile;

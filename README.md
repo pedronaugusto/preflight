@@ -609,8 +609,14 @@ package's own files count, never a dependency's.
 The report prints the package's lines and branches and each file's in the job's log and its
 summary, and writes `.zig-cache/preflight-pages/coverage.txt` in the package, a line per line
 and per branch, which the package's site publishes. The instrumentation is the source's, so the
-step runs on any host and backend. It judges nothing: no threshold fails a job, and a test that
-fails fails it as any suite's does, after the report of what ran.
+step runs on any host and backend. The report is written in two forms other programs read too,
+under `zig-out/coverage`: LCOV's (`lcov.info`), which editors, `genhtml` and the coverage services take,
+and Cobertura's (`cobertura.xml`), GitLab's and Jenkins'. A counter says whether its code ran and not
+how often, so a line that ran has one run there.
+
+It judges nothing unless the package asks: `"coverage": {"lines": 80, "branches": 70}` in
+`ci/preflight.json`, either or both, is the least percent its tests run, and a report under one fails
+the job by its counts. A test that fails fails it as any suite's does, after the report of what ran.
 
 ### The package's site
 

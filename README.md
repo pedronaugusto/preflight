@@ -1367,7 +1367,9 @@ cache came back, one that failed, and a suite with a job not measured cold are n
 out, but for those that passed: whatever their caches gave them, what a leg's or an option value's
 took together raises a size here it is past. A step of `steps_seconds` nothing cold measured is
 written at what it took, and named: the source checks restore the default branch's cache in a
-release's run too. What a run measured in part raises a size and never lowers it: a setup or an entry one of
+release's run too. A step the job's time ran out on is written with the seconds it had taken, and
+named as a lower bound: it may be the longest of all, and with no size it would weigh as the mean of
+the others. What a run measured in part raises a size and never lowers it: a setup or an entry one of
 whose jobs, in any tier, was not measured cold, so give it each tier's run to lower one (`DIR`
 holds one run's artifacts, or a folder of them for each of several runs). A compile that is no test binary's
 and runs beside the tests throughout is counted as theirs. A host whose `shards` are given in `ci/workflow.json` is named where its suites need more, and

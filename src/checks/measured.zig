@@ -8,7 +8,9 @@
 //! compile cache was restored took less than a job must hold, and is named and left out, as a
 //! failed one is. What is measured in part, a setup or a `shards` entry not every job of which,
 //! in any tier, came cold, or the steps that passed of a leg or value not measured cold, is the
-//! least a job must hold: it can raise a size and never lowers one. A step the release's links are
+//! least a job must hold: it can raise a size and never lowers one. So is what a step the job's
+//! time ran out on had taken (`times.Ran.cut`), and that is written where the lock has no size
+//! for it: it may be the longest of all, and unmeasured it would weigh as the mean. A step the release's links are
 //! dealt by (`steps_seconds`) is written at the least it took where nothing cold measured it: the
 //! source checks restore the cache the default branch's saved, in a release's run too.
 //! From the same lines it chooses the seed the shards' tests are dealt by (`shards_seed`, `Deal`),
@@ -34,7 +36,8 @@ pub const Artifact = struct {
 pub const Plan = struct { tier: matrix.Tier, jobs: []const matrix.Job };
 
 /// A measured value: a leg's or an option value's whole seconds, rounded up.
-pub const Entry = struct { name: []const u8, seconds: u64 };
+/// `cut`: among those a run measured in part, one the job's time ran out on.
+pub const Entry = struct { name: []const u8, seconds: u64, cut: bool = false };
 
 /// A `shards` entry measured: the fewest jobs its suite's share of its run fits in.
 pub const Shard = struct { sharded: matrix.Job.Sharded, count: usize };
@@ -114,9 +117,11 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
                 setup_took = @max(setup_took, whole(before));
             };
             if (!sizes(step)) {
-                try left.append(a, try a.print("{s}: {s}{s}{s}: {s}", .{ job.name, step.step, if (step.value.len == 0) "" else " ", step.value, if (!step.passed) "failed" else if (step.cache.len == 0) "no compile cache named" else "its compile cache restored" }));
-                if (step.passed and step.value.len != 0) try most(a, &options_least, step.value, whole(step.seconds));
-                if (step.passed) if (link_step) |name| try most(a, &steps_least, name, whole(step.seconds));
+                try left.append(a, try a.print("{s}: {s}{s}{s}: {s}", .{ job.name, step.step, if (step.value.len == 0) "" else " ", step.value, if (step.cut) try a.print("cut off by the end of the job's time after {d} s, the least it takes", .{whole(step.seconds)}) else if (!step.passed) "failed" else if (step.cache.len == 0) "no compile cache named" else "its compile cache restored" }));
+                if (!step.passed and !step.cut) continue;
+                const least: Entry = .{ .name = step.value, .seconds = whole(step.seconds), .cut = step.cut };
+                if (step.value.len != 0) try mostOf(a, &options_least, least);
+                if (link_step) |name| try mostOf(a, &steps_least, .{ .name = name, .seconds = least.seconds, .cut = least.cut });
                 continue;
             }
             const seconds = whole(step.seconds);
@@ -147,7 +152,8 @@ pub fn measure(a: std.mem.Allocator, inputs: matrix.Inputs, plans: []const Plan,
                 try most(a, &legs, label, whole(seconds));
             } else {
                 try left.append(a, try a.print("{s}: {s}: a step of it, or one run within it, was not measured cold", .{ job.name, label }));
-                try most(a, &legs_least, label, whole(passedSeconds(artifact.steps, at, end)));
+                const least = leastSeconds(artifact.steps, at, end);
+                try mostOf(a, &legs_least, .{ .name = label, .seconds = whole(least.seconds), .cut = least.cut });
             }
         }
     }
@@ -363,14 +369,16 @@ fn foldedSeconds(steps: []const times.Ran, first: usize, end: usize) ?f64 {
     return total;
 }
 
-/// The seconds of those steps that passed, whatever their compile caches held: the least the leg
-/// they are takes.
-fn passedSeconds(steps: []const times.Ran, first: usize, end: usize) f64 {
+/// The seconds of those steps that passed, whatever their compile caches held, and of the one the
+/// job's time ran out on: the least the leg they are takes.
+fn leastSeconds(steps: []const times.Ran, first: usize, end: usize) struct { seconds: f64, cut: bool } {
     var total: f64 = 0;
-    for (steps) |step| if (step.passed and step.value.len == 0 and step.suite >= first and step.suite < end) {
+    var cut = false;
+    for (steps) |step| if ((step.passed or step.cut) and step.value.len == 0 and step.suite >= first and step.suite < end) {
         total += step.seconds;
+        cut = cut or step.cut;
     };
-    return total;
+    return .{ .seconds = total, .cut = cut };
 }
 
 /// Raises `entries`, the sizes measured cold, to what a run took at the `least`: a leg or value
@@ -378,7 +386,7 @@ fn passedSeconds(steps: []const times.Ran, first: usize, end: usize) f64 {
 /// committed size, in `section` of the lock. A restored compile cache makes a step
 /// shorter, so what it took lowers nothing (ReleaseFast took 437 s
 /// of a restored cache, 298 committed, and its job was cut). One with no committed size is
-/// `unmeasured`: left so, or written at its least.
+/// `unmeasured`: left so, or written at its least, as one the job's time ran out on always is.
 fn raise(a: std.mem.Allocator, entries: *std.ArrayList(Entry), least: []const Entry, section: src.Value, unmeasured: enum { left, written }, left: *std.ArrayList([]const u8)) !void {
     for (least) |took| {
         const cold = for (entries.items) |entry| {
@@ -386,13 +394,13 @@ fn raise(a: std.mem.Allocator, entries: *std.ArrayList(Entry), least: []const En
         } else false;
         if (!cold) {
             const committed = src.integer(src.get(section, took.name)) orelse {
-                if (unmeasured == .left) continue;
-                try left.append(a, try a.print("{s}: {d} is written, what it took with its compile cache restored: cold, it may take more", .{ took.name, took.seconds }));
+                if (unmeasured == .left and !took.cut) continue;
+                try left.append(a, try a.print("{s}: {d} is written, a lower bound: {s}", .{ took.name, took.seconds, if (took.cut) "the job's time ran out on it" else "its compile cache was restored, and cold it may take more" }));
                 try most(a, entries, took.name, took.seconds);
                 continue;
             };
             if (took.seconds <= committed) continue;
-            try left.append(a, try a.print("{s}: its steps that passed took {d} s, past the {d} committed: {d} is written, and the whole of it, cold, may take more", .{ took.name, took.seconds, committed, took.seconds }));
+            try left.append(a, try a.print("{s}: what ran of it took {d} s, past the {d} committed: {d} is written, a lower bound, as the whole of it, cold, may take more", .{ took.name, took.seconds, committed, took.seconds }));
         }
         try most(a, entries, took.name, took.seconds);
     }
@@ -563,11 +571,17 @@ fn jobsNamed(plan: Plan, name: []const u8) usize {
 
 /// Keeps the most seconds measured for `name`.
 fn most(a: std.mem.Allocator, entries: *std.ArrayList(Entry), name: []const u8, seconds: u64) !void {
-    for (entries.items) |*entry| if (std.mem.eql(u8, entry.name, name)) {
-        entry.seconds = @max(entry.seconds, seconds);
+    return mostOf(a, entries, .{ .name = name, .seconds = seconds });
+}
+
+/// `most`, cut off where the job's time ran out on it in any run.
+fn mostOf(a: std.mem.Allocator, entries: *std.ArrayList(Entry), given: Entry) !void {
+    for (entries.items) |*entry| if (std.mem.eql(u8, entry.name, given.name)) {
+        entry.seconds = @max(entry.seconds, given.seconds);
+        entry.cut = entry.cut or given.cut;
         return;
     };
-    try entries.append(a, .{ .name = name, .seconds = seconds });
+    try entries.append(a, given);
 }
 
 /// The lock of `inputs` with `sizes` in it: each measured leg, step
@@ -1082,6 +1096,22 @@ test "what passed of a leg or an option value not measured cold raises a committ
             } else try std.testing.expectEqual(@as(usize, 0), entries.len);
         }
     }
+    // One the job's time ran out on is written with what it had taken, though nothing sized it
+    // before, unless a cold run or its committed size says more.
+    for ([_]struct { committed: []const u8, written: []const u8 }{
+        .{ .committed = "null", .written = "{\"x=true\":498}" },
+        .{ .committed = "300", .written = "{\"x=true\":498}" },
+        .{ .committed = "600", .written = "{\"x=true\":600}" },
+    }) |case| {
+        const inputs = try inputsOf(a, try a.print("{{\"zig\":\"0.17.1\",\"options_seconds\":{{\"x=true\":{s}}}}}", .{case.committed}));
+        const plans = [_]Plan{.{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) }};
+        const values = for (plans[0].jobs) |job| {
+            if (std.mem.eql(u8, job.step, "ci-options")) break job;
+        } else return error.TestUnexpectedResult;
+        const measured = try measure(a, inputs, &plans, &.{.{ .tier = .release, .key = values.cache_key, .tests = &.{}, .steps = &.{.{ .suite = 0, .step = "options", .args = "", .value = "x=true", .seconds = 497.3, .passed = false, .cut = true, .cache = "cold" }} }});
+        try std.testing.expectEqualStrings(case.written, try src.writeJson(a, (try apply(a, inputs, &plans, measured)).size("options_seconds"), .{}));
+        try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "cut off by the end of the job's time after 498 s, the least it takes") != null);
+    }
     // A cold run's seconds are raised by a restored one's that took longer.
     var entries: std.ArrayList(Entry) = .empty;
     var left: std.ArrayList([]const u8) = .empty;
@@ -1109,7 +1139,17 @@ test "the steps the release's links are dealt by are sized by name, at the least
     // The links are dealt to the snippets, as the source checks hold the longest step. Cold, each
     // step of them is written; warm, one never measured is, and none is lowered.
     try std.testing.expectEqualStrings("{\"lint-types\":110,\"past 4 GiB\":400,\"documented snippets\":100,\"link x86_64-netbsd\":120,\"link x86_64-openbsd\":130,\"source checks\":100}", try src.writeJson(a, written.size(matrix.steps_key), .{}));
-    try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "source checks: 100 is written, what it took with its compile cache restored: cold, it may take more") != null);
+    try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", measured.left), "source checks: 100 is written, a lower bound: its compile cache was restored, and cold it may take more") != null);
+    // One the job's time ran out on is written with what it had taken: not measured, it would
+    // weigh as the mean, and it may be the longest.
+    const checked = for (plans[0].jobs) |job| {
+        if (std.mem.eql(u8, job.name, "source checks")) break job;
+    } else return error.TestUnexpectedResult;
+    const cut = try measure(a, inputs, &plans, &.{.{ .tier = .release, .key = checked.cache_key, .tests = &.{}, .steps = &.{.{ .suite = 0, .step = checked.step, .args = "", .seconds = 497.3, .passed = false, .cut = true, .cache = "cold" }} }});
+    try std.testing.expectEqual(@as(usize, 1), cut.steps.len);
+    try std.testing.expectEqualStrings("source checks", cut.steps[0].name);
+    try std.testing.expectEqual(@as(u64, 498), cut.steps[0].seconds);
+    try std.testing.expect(std.mem.find(u8, try std.mem.join(a, "\n", cut.left), "source checks: 498 is written, a lower bound: the job's time ran out on it") != null);
     // A release that deals no link sizes none of them.
     const without = try inputsOf(a, "{\"zig\":\"0.17.1\",\"targets\":[\"x86_64-linux-gnu\"]}");
     const alone = [_]Plan{.{ .tier = .release, .jobs = try matrix.plan(a, without, .release) }};

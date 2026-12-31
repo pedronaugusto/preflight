@@ -11,6 +11,7 @@ const phases = @import("phases.zig");
 const caches = @import("caches.zig");
 const seam = @import("input.zig");
 const own_options = @import("../own_options.zig");
+const times = @import("times.zig");
 
 /// Runs `argv` in the context's directory under preflight's bound (`Context.runChild`), named
 /// `name` should the job's time run out, and fails unless it exits 0. Its output reaches this
@@ -53,7 +54,8 @@ pub const SideBySide = struct {
     /// Where Linux says how many processes its out-of-memory killer has ended.
     kernel_counts: []const u8 = "/proc/vmstat",
 
-    pub const Ended = struct { seconds: f64 = 0, passed: bool = false };
+    /// `cut`: the job's time ran out on it (`times.cutOff`).
+    pub const Ended = struct { seconds: f64 = 0, passed: bool = false, cut: bool = false };
 
     /// A count of builds, or a build's index.
     pub const Builds = aegis.units.Count(enum { builds }, usize);
@@ -150,7 +152,11 @@ pub const SideBySide = struct {
                 return .done;
             },
         };
-        if (side.ended.len != 0) side.ended[index] = .{ .seconds = timer.seconds(c), .passed = passed };
+        if (side.ended.len != 0) {
+            const took = timer.seconds(c);
+            const until = if (c.environ_map) |environ| environ.get("PREFLIGHT_DEADLINE") else null;
+            side.ended[index] = .{ .seconds = took, .passed = passed, .cut = !passed and times.cutOff(c.io, until, took) };
+        }
         if (passed) return .done;
         // Windows' runs end by status, never by a signal.
         if (builtin.target.os.tag != .windows) if (ended) |term| if (term == .signal and term.signal == .KILL) return .killed;

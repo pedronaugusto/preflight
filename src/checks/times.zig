@@ -37,6 +37,9 @@ pub const Ran = struct {
     /// When it ended, seconds since the epoch, the clock its tests' lines are on.
     ended: f64 = 0,
     passed: bool,
+    /// It did not pass because the job's time ran out while it ran (`cutOff`): `seconds` is the
+    /// least it takes.
+    cut: bool = false,
     /// The job's own suite's line alone: the seconds from the job's start (`PREFLIGHT_STARTED`)
     /// to its gate's, its steps before it, which `setup_seconds` sizes; null elsewhere.
     setup: ?f64 = null,
@@ -58,6 +61,35 @@ pub fn ran(c: src.Context, env: *const std.process.Environ.Map, line: Ran) void 
     ranInto(c, env, temp, line) catch |err| c.report("preflight: the time of {s}, into {s}: {t}\n", .{ line.step, steps_file, err });
 }
 
+/// How long before the job's deadline a run inside its build is ended (`watchdog.naming_s`, which
+/// main.zig holds this to): a step that failed from then on was ended by it.
+pub const naming_s = 20;
+
+/// Whether the job's time ran out on a step that has just failed after `took` seconds: it began
+/// before its runs' last moment, `naming_s` before the deadline `text` holds, and ended after.
+/// One that began later had no time to say anything of. False outside a hosted job.
+pub fn cutOff(io: std.Io, text: ?[]const u8, took: f64) bool {
+    const deadline = std.fmt.parseInt(i64, text orelse return false, 10) catch return false;
+    const now = epoch.saturatingDurationTo(Wall.fromIoTimestamp(.now(io, .real), .exact) catch return false).toSeconds(f64);
+    return ranOut(@floatFromInt(deadline -| naming_s), now, took);
+}
+
+fn ranOut(last: f64, now: f64, took: f64) bool {
+    return now >= last and now - took < last;
+}
+
+test "a step that failed once its job's time was out was cut off by it, one that failed before or began after was not" {
+    try std.testing.expect(ranOut(1000, 1002, 498));
+    try std.testing.expect(!ranOut(1000, 990, 498));
+    try std.testing.expect(!ranOut(1000, 1003, 2));
+    const io = std.testing.io;
+    try std.testing.expect(!cutOff(io, null, 10));
+    try std.testing.expect(!cutOff(io, "soon", 10));
+    try std.testing.expect(!cutOff(io, "4102444800", 10));
+    // Its deadline long past when it began.
+    try std.testing.expect(!cutOff(io, "1000", 10));
+}
+
 const Wall = aegis.units.Instant(std.Io.Clock.real, .nanosecond, i96);
 /// What a line's seconds are counted from.
 const epoch: Wall = .fromRaw(0);
@@ -66,6 +98,8 @@ fn ranInto(c: src.Context, env: *const std.process.Environ.Map, temp: []const u8
     var line = given;
     line.directory = placeIn(env.get("GITHUB_WORKSPACE"), try c.directory().realPathFileAlloc(c.io, ".", c.a));
     line.ended = epoch.saturatingDurationTo(try Wall.fromIoTimestamp(.now(c.io, .real), .exact)).toSeconds(f64);
+    // An option value's line is written once every value has ended: its build said (`SideBySide.Ended`).
+    if (!line.passed and line.value.len == 0) line.cut = cutOff(c.io, env.get("PREFLIGHT_DEADLINE"), line.seconds);
     line.cache = env.get("PREFLIGHT_COMPILE_CACHE") orelse "";
     line.setup_cache = env.get("PREFLIGHT_SETUP_CACHE") orelse "";
     var text: std.Io.Writer.Allocating = .init(c.a);

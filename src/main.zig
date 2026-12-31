@@ -16,6 +16,10 @@ const bounded = @import("bounded.zig");
 const Cli = @import("cli.zig").Cli;
 const Command = @FieldType(Cli, "command");
 const Half = @import("cli.zig").Half;
+
+comptime {
+    if (checks.times.naming_s != watchdog.naming_s) @compileError("checks/times.zig's naming_s is watchdog.zig's");
+}
 /// Whether this program is the lint alone: one compiled with a project's own rules, which no other
 /// command reads (`programModule`, src/build.zig).
 const lint_alone = @import("preflight_program_options").lint_alone;
@@ -2388,7 +2392,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     @memset(side.ended, .{});
     const built = side.run(shares.at_once * shares.jobs);
     // Each value's compile, by `name=value` as `options_seconds` keys it, among the job's steps.
-    for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = try std.mem.join(c.a, " ", try checks.option_values.arguments(c.a, value)), .value = value, .seconds = ended.seconds, .passed = ended.passed });
+    for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = try std.mem.join(c.a, " ", try checks.option_values.arguments(c.a, value)), .value = value, .seconds = ended.seconds, .passed = ended.passed, .cut = ended.cut });
     return built;
 }
 

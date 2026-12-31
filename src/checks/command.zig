@@ -290,9 +290,9 @@ pub fn atTheDesk(build_args: []const u8) ?[]const u8 {
 }
 
 test "a job's build arguments name the option only the desk takes, however it is given" {
-    try std.testing.expectEqual(null, atTheDesk("-Doptimize=debug -Dci-parts ci-unpassed"));
+    try std.testing.expectEqual(null, atTheDesk("-Doptimize=debug -Dci-workers=2 ci-unpassed"));
     try std.testing.expectEqualStrings("-Dci-unpassed", atTheDesk("-Doptimize=debug -Dci-unpassed").?);
-    try std.testing.expectEqualStrings("-Dci-unpassed=true", atTheDesk("-Dci-unpassed=true -Dci-parts").?);
+    try std.testing.expectEqualStrings("-Dci-unpassed=true", atTheDesk("-Dci-unpassed=true -Dci-workers=2").?);
     try std.testing.expectEqualStrings("-Dci-repeat=30s", atTheDesk("-Dci-repeat=30s").?);
 }
 

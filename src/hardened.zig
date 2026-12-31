@@ -105,7 +105,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     fuzz.addArg("--");
     fuzz.addArgs(configure.rerun(b, package));
     // A fuzzing session's build, as the fuzz job's is: each test binary one run of one process,
-    // whatever `-Dci-parts` this build forwards (`oneRunEach`).
+    // whatever `-Dci-workers` this build forwards (`oneRunEach`).
     fuzz.addArgs(&.{ fuzzed, "-Dci-hardened=true", "-Dci-fuzzing=true", "-Dci-lint=false", "-Dci-bench-smoke=false", b.fmt("--fuzz={d}", .{given.fuzz_iterations}) });
     forward(b, fuzz);
     tool.hand(fuzz, &.{});
@@ -363,7 +363,7 @@ fn alike(b: *std.Build, x: *std.Build.Step.Compile, y: *std.Build.Step.Compile) 
 /// the session runs. Zig 0.17's fuzzer rebuilds every run's binary at once (`Fuzz.init`), and
 /// two runs of one binary rebuild one executable side by side: two passed silently while the
 /// fuzzer aborted, and conduit's campaign ended in "reached unreachable code" with the parts
-/// `-Dci-parts` made of one test binary under its fuzz step. A binary run more than once is named, and the step fails
+/// an earlier runner made of one test binary under its fuzz step. A binary run more than once is named, and the step fails
 /// before the campaign starts.
 fn oneRunEach(b: *std.Build, fuzzed: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;

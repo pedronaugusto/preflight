@@ -9,6 +9,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 /// Linux's `/proc/<pid>/stat` parsed, which `cputime_test.zig` tests through this module.
 pub const proc_stat = @import("proc_stat.zig");
+/// What started this process, whose build's jobs the runner deals its tests by.
+pub const starter = @import("parent.zig");
 /// One process's `/proc/<pid>/stat` line read from a `/proc` the caller opened, null for a process
 /// that ended since the listing: Linux's, which `cputime_test.zig` tests against a `/proc` of its own.
 pub const proc_stat_line = Linux.statLine;

@@ -23,8 +23,11 @@ const FromWorker = std.zig.Server.Message;
 const ToWorker = std.zig.Client.Message;
 
 /// The argument that makes a run of a test binary dispatch its tests to at most `n` workers
-/// (`--preflight-workers=4`): the build helper's, for a hosted job's tests (`chosen.zig`).
+/// (`--preflight-workers=4`): the build helper's (`chosen.zig`, `-Dci-workers`), or the supervisor's
+/// where the build names only how many binaries it has (`binaries_flag`).
 pub const workers_flag = "--preflight-workers=";
+/// The argument that names how many test binaries the build's tests are, which share its jobs.
+pub const binaries_flag = "--preflight-binaries=";
 /// The argument that makes a process one of a dispatcher's workers: the token its fence names.
 pub const worker_flag = "--preflight-worker=";
 
@@ -112,7 +115,7 @@ pub const Dispatch = struct {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.append(gpa, try std.process.executablePathAlloc(io, gpa));
         next_arg: for (args[1..]) |arg| {
-            if (std.mem.startsWith(u8, arg, workers_flag)) continue;
+            if (std.mem.startsWith(u8, arg, workers_flag) or std.mem.startsWith(u8, arg, binaries_flag)) continue;
             for (drop_prefixes) |prefix| if (std.mem.startsWith(u8, arg, prefix)) continue :next_arg;
             try argv.append(gpa, arg);
         }

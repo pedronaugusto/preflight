@@ -939,7 +939,8 @@ const Supervisor = struct {
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{ .environ = init.environ });
         const sio = threaded.io();
         const job = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
-        const ending = supervise(sio, args, bound.supervised(sio, job, worker_token != null)) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
+        const hands = Hands.of(sio, init.environ, args) catch |err| std.debug.panic("preflight test runner: the workers its tests are dealt to: {t}", .{err});
+        const ending = supervise(sio, args, hands, bound.supervised(sio, job, worker_token != null)) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
         if (!ending.passed()) Passing.spoil(sio, args, &ending.by) catch |err| std.debug.panic("preflight test runner: the tests' process ended badly, and what passed could not be begun anew: {t}", .{err});
         exitAs(ending);
     }
@@ -960,14 +961,17 @@ const Supervisor = struct {
 
     /// Runs the tests in a process of their own to its end, ended with every process it started
     /// once `left` is over (null: a run with no job's deadline).
-    fn supervise(sio: std.Io, args: []const [:0]const u8, left: ?std.Io.Duration) !Ending {
+    fn supervise(sio: std.Io, args: []const [:0]const u8, hands: ?usize, left: ?std.Io.Duration) !Ending {
         const gpa = std.heap.page_allocator;
         const self = try std.process.executablePathAlloc(sio, gpa);
         defer gpa.free(self);
-        const argv = try gpa.alloc([]const u8, args.len + 1);
-        defer gpa.free(argv);
-        argv[0] = self;
-        for (args[1..], argv[1..args.len]) |arg, *slot| slot.* = arg;
+        var room = try gpa.alloc([]const u8, args.len + 2);
+        defer gpa.free(room);
+        room[0] = self;
+        for (args[1..], room[1..args.len]) |arg, *slot| slot.* = arg;
+        var workers_text: [64]u8 = undefined;
+        if (hands) |count| room[args.len + 1] = try std.mem.print(&workers_text, "{s}{d}", .{ dispatch.workers_flag, count });
+        const argv = room[0 .. args.len + 1 + @intFromBool(hands != null)];
         // The tests' process ends with this one, however this one ends: the
         // build kills it, not the tests', when a test outlasts a timeout given
         // by hand. The lifeline's write end is this process's alone, so its
@@ -1848,6 +1852,28 @@ var quick_ns: i96 = 0;
 fn seconds(ns: i96) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
 }
+
+/// How many workers this run hands its tests to, where the build leaves it to the run
+/// (`dispatch.binaries_flag`): the jobs of the build it is in are in no configuration, which Zig
+/// keeps. Asked by the supervisor, the process the build started.
+const Hands = struct {
+    fn of(sio: std.Io, environ: std.process.Environ, args: []const [:0]const u8) !?usize {
+        if (worker_token != null) return null;
+        const binaries = for (args[1..]) |arg| {
+            if (std.mem.startsWith(u8, arg, dispatch.binaries_flag)) break try std.fmt.parseUnsigned(usize, arg[dispatch.binaries_flag.len..], 10);
+        } else return null;
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const env = try environ.createMap(a);
+        const cpus = std.Thread.getCpuCount() catch 1;
+        const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
+        const outer = try cpu_time.starter.jobs(sio, a, cpus);
+        const named = if (env.get("PREFLIGHT_JOBS")) |text| if (text.len == 0) null else try std.fmt.parseUnsigned(u32, text, 10) else null;
+        const jobs = if (named) |held| @min(held, outer orelse held) else outer;
+        return cpu_time.starter.workers(binaries, hosted, jobs, cpus);
+    }
+};
 
 /// The run's own command line, which a dispatcher's workers take.
 var run_args: []const [:0]const u8 = &.{};

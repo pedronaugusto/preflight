@@ -2096,9 +2096,6 @@ fn buildStep(c: src.Context, env: *std.process.Environ.Map, log: checks.phases.L
         for (snapshot.config.available_options) |available_option| {
             const name = available_option.name.slice(&snapshot.config);
             if (std.mem.eql(u8, name, "ci-bench-smoke")) try argv.append(c.a, if (smoke) "-Dci-bench-smoke=true" else "-Dci-bench-smoke=false");
-            // A hosted job's tests run each binary in parts, one per core of the runner
-            // (`chosen.zig`): they exist to fit the job's minutes. A local run runs it whole.
-            if (std.mem.eql(u8, name, "ci-parts")) if (env.get("PREFLIGHT_JOB")) |job| if (job.len != 0) try argv.append(c.a, "-Dci-parts");
             // A sharded job's shard, as an option: the build deals the runs its shards cannot
             // divide, one shard each (`dealt.zig`), and Zig's configuration cache keeps what a
             // build reads of the environment.

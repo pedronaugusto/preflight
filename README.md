@@ -1622,21 +1622,21 @@ host's beside the run, is named in `Config.unsharded` and runs whole on shard 1/
 all on the others: split, one side waits on a side another shard holds (the sample's FreeBSD
 machine tests, whose host's side waits for a test's word and reads what it made). Its host
 steps act where the tests do, on shard 1/n or where `PREFLIGHT_SHARD` is unset.
-Within a hosted job, each test binary's tests are dispatched to workers, one per core of the
-runner (`--preflight-workers=n`): Zig's build runner asks a binary for its tests one at a time,
+Each test binary's tests are dispatched to workers: in a hosted job one per core of the runner, at
+the desk the binary's share of the build's jobs (`-j`, or one per core, over the test binaries of the
+tests step), or as many as `-Dci-workers=n` says. Zig's build runner asks a binary for its tests one at a time,
 so one process would hold one core. The run the build talks to starts the workers, each the
 binary again as a supervised runner with its own watchdog, hands each the next test as it
 finishes one and answers the build in its order, each test with what it wrote, fenced so no
 output lands on another test; the cores stay busy until the last test, however long each takes,
 with no record of past times. A worker that ends mid-test, a crash or its watchdog, fails that
 test with what it wrote and is started again for the rest. `shards` counts jobs; the workers
-are the job's own, the host's CPU count read where the build configures, never recorded.
-`preflight run` asks for them (`-Dci-parts`, its own option, not a package's); a local run runs
-each binary in one process, one summary line a run. An unsharded binary, one with a test runner
+are the run's own, counted as it starts, never recorded. `-Dci-workers=1` runs a binary's tests one
+after another in one process, as a debugger or a test's own prints want. An unsharded binary, one with a test runner
 of its own, a run that captures or names an output, the riscv64 machine's leg and the fuzzing
 build run in one process; the FreeBSD machine's leg has its workers inside the machine, whose
 memory grows with its cores. Tests that collide when they run at once on one machine are isolation bugs,
-fixed in their package. A path the tests read that only the build knows once it has made it, a
+fixed in their package, and the desk finds them as a job does. A path the tests read that only the build knows once it has made it, a
 helper program the tests start, comes with the run: `run.addPrefixedFileArg("--preflight-env=NAME=",
 helper.getEmittedBin())`, which the runner puts in the tests' environment as NAME, absolute
 against the directory the run starts in, in each worker alike. A build option naming the path

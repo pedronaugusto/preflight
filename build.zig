@@ -158,7 +158,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 3, .name = "a sharded job runs each run that holds no test on one shard, and its other shards leave it out", .beside = true },
     .{ .part = 7, .name = "a hosted run's runner writes each slow test and its binary's time to its progress file as they end, and every test's time to its timings", .beside = true },
     .{ .part = 5, .name = "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" },
-    .{ .part = 2, .name = "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process", .beside = true },
+    .{ .part = 2, .name = "a binary's tests are dispatched to workers, each the next test as it is free, counted once: a hosted job's to one per core, a desk's to its share of the build's jobs, and -Dci-workers=1 runs them in one process", .beside = true },
     .{ .part = 6, .name = "a path the run gives the tests (--preflight-env) is in their environment, absolute, in one process and in each worker" },
     .{ .part = 7, .name = "a run gives its tests as many and as long arguments as the system takes, in one process and in each worker", .beside = true },
     .{ .part = 3, .name = "two packages built at once in one cache each keep their own count of tests and their own consumer, though their binaries share a name" },

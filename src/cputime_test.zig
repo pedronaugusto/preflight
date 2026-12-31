@@ -1,6 +1,7 @@
 //! The CPU time of a process tree, as preflight's watchdog reads it (`runner/cputime.zig`),
 //! and the `/proc` lines it parses: tested through the module the runner imports, which a test
-//! root reaches by its name alone, since a file is one module's.
+//! root reaches by its name alone, since a file is one module's. So is the command line of the
+//! build that started a run (`runner/parent.zig`).
 const std = @import("std");
 const builtin = @import("builtin");
 const cpu_time = @import("preflight_cputime");
@@ -404,4 +405,58 @@ test "a command line is read whole and alone, however large the environment besi
     }
     try std.testing.expectEqual(@as(usize, 1), processes.len);
     try std.testing.expectEqualStrings("/bin/sleep 30", processes[0].line);
+}
+
+test "a file whose stated size is 0 is read to its end, and one past the limit is refused" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const line = "maker\x00build\x00--zig-lib=/" ++ @as([400]u8, @splat('z')) ++ "\x00-j3\x00";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "cmdline", .data = line });
+    // An Io that states every file's size as /proc states its own.
+    var vtable = testing.io.vtable.*;
+    vtable.fileStat = struct {
+        fn stat(userdata: ?*anyopaque, file: std.Io.File) std.Io.File.StatError!std.Io.File.Stat {
+            var stated = try testing.io.vtable.fileStat(userdata, file);
+            stated.size = 0;
+            return stated;
+        }
+    }.stat;
+    const io: std.Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    const held = try cpu_time.starter.pseudo_file.read(io, tmp.dir, "cmdline", testing.allocator, line.len);
+    defer testing.allocator.free(held);
+    try testing.expectEqualStrings(line, held);
+    try testing.expectError(error.StreamTooLong, cpu_time.starter.pseudo_file.read(io, tmp.dir, "cmdline", testing.allocator, line.len - 1));
+}
+
+test "the jobs of the build a run is in are the last -j its Maker was given, and no other program's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const maker = "/cache/o/6cab/maker\x00build\x00--zig-lib=/z/lib\x00--zig=/z/zig\x00--global-cache=/g\x00--seed=0x1\x00";
+    for ([_]struct { []const u8, ?u32 }{
+        .{ maker ++ "-j3\x00lint\x00", 3 },
+        .{ maker ++ "lint\x00-j3\x00-Dcpu=\x00-j2\x00", 2 },
+        .{ maker ++ "test\x00-j2\x00--\x00-j5\x00", 2 },
+        .{ maker ++ "test\x00--\x00-j5\x00", null },
+        .{ maker ++ "lint\x00", null },
+        // As many as the CPUs, or more, holds a build to nothing.
+        .{ maker ++ "-j8\x00", null },
+        .{ maker ++ "-j64\x00", null },
+        .{ "preflight-bound\x000\x00lint\x00--\x00preflight\x00lint\x00-j3\x00", null },
+        .{ "make\x00build\x00-j3\x00", null },
+        .{ "", null },
+    }) |case| try std.testing.expectEqual(case[1], cpu_time.starter.ofBuild(try cpu_time.starter.words(arena.allocator(), case[0]), 8));
+}
+
+test "a binary hands its tests to its share of the build's jobs at the desk, and in a hosted job to a worker per core" {
+    const workers = cpu_time.starter.workers;
+    for ([_]struct { binaries: usize, hosted: bool = false, jobs: ?u32, wanted: usize }{
+        .{ .binaries = 1, .jobs = 2, .wanted = 2 },
+        .{ .binaries = 1, .jobs = null, .wanted = 8 },
+        .{ .binaries = 3, .jobs = null, .wanted = 2 },
+        .{ .binaries = 3, .jobs = 2, .wanted = 1 },
+        // More jobs than cores give no more workers than cores.
+        .{ .binaries = 1, .jobs = 64, .wanted = 8 },
+        .{ .binaries = 3, .hosted = true, .jobs = 1, .wanted = 8 },
+    }) |case| try std.testing.expectEqual(case.wanted, workers(case.binaries, case.hosted, case.jobs, 8));
 }

@@ -10,7 +10,7 @@ const std = @import("std");
 pub const names = [_][]const u8{
     "ci-bench-smoke",    "ci-sdk",          "ci-lint",           "ci-release",
     "ci-checks",         "ci-bay",          "ci-bound",          "ci-vm",
-    "ci-parts",          "ci-semantic",     "ci-hardened",       "ci-tsan",
+    "ci-workers",        "ci-semantic",     "ci-hardened",       "ci-tsan",
     "ci-fuzzing",        "ci-coverage",     "ci-compile-only",   "ci-shard",
     "ci-roots-together", "ci-recorded",     "ci-recorded-setup", "ci-fuzz-instrumented",
     "ci-compile-part",   "ci-options-part", "ci-options-tier",   "ci-roots-target",

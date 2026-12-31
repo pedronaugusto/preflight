@@ -3938,7 +3938,7 @@ fn marks(dir: std.Io.Dir, path: []const u8) !usize {
     return found;
 }
 
-test "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; a local run runs each binary in one process" {
+test "a binary's tests are dispatched to workers, each the next test as it is free, counted once: a hosted job's to one per core, a desk's to its share of the build's jobs, and -Dci-workers=1 runs them in one process" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -3950,24 +3950,29 @@ test "a hosted job's tests are dispatched to a worker per core, each the next te
     const cores = std.Thread.getCpuCount() catch 1;
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    // Locally: one process, its one summary line.
-    try tmp.dir.createDirPath(io, "whole");
-    try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "whole", a));
-    const whole = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    if (!command.succeeded(whole)) std.debug.print("{s}\n", .{whole.stderr});
-    try std.testing.expect(command.succeeded(whole));
-    try std.testing.expect(std.mem.find(u8, whole.stderr, "5 pass (5 total)") != null);
-    try std.testing.expectEqual(@as(usize, 1), try marks(tmp.dir, "whole"));
-    // As `preflight run` asks in a hosted job: one run of the binary to the build, its five
-    // tests counted once, run in workers side by side.
-    try tmp.dir.createDirPath(io, "dispatched");
-    try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, "dispatched", a));
-    const dispatched = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
-    if (!command.succeeded(dispatched)) std.debug.print("{s}\n", .{dispatched.stderr});
-    try std.testing.expect(command.succeeded(dispatched));
-    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "5 pass (5 total)") != null);
-    try std.testing.expect(std.mem.find(u8, dispatched.stderr, "(part ") == null);
-    if (cores > 1) try std.testing.expect(try marks(tmp.dir, "dispatched") > 1);
+    // The build's own -j comes with its command line, and the suite's jobs with the environment.
+    _ = env.swapRemove("PREFLIGHT_JOBS");
+    const Case = struct { name: []const u8, args: []const []const u8 = &.{}, hosted: bool = false, most: usize };
+    for ([_]Case{
+        .{ .name = "asked", .args = &.{"-Dci-workers=1"}, .most = 1 },
+        .{ .name = "two", .args = &.{"-Dci-workers=2"}, .most = 2 },
+        // The fixture has one test binary: its share is all of the build's jobs.
+        .{ .name = "alone", .args = &.{"-j1"}, .most = 1 },
+        .{ .name = "desk", .args = &.{"-j2"}, .most = 2 },
+        .{ .name = "hosted", .args = &.{"-j1"}, .hosted = true, .most = cores },
+    }) |case| {
+        try tmp.dir.createDirPath(io, case.name);
+        try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, case.name, a));
+        if (case.hosted) try env.put("PREFLIGHT_JOB", "linux") else _ = env.swapRemove("PREFLIGHT_JOB");
+        const ran = try seam.build(a, io, .{ .argv = try fixtureBuild(a, try std.mem.concat(a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }, case.args })), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+        errdefer std.debug.print("{s}: {s}\n", .{ case.name, ran.stderr });
+        try std.testing.expect(command.succeeded(ran));
+        // One run of the binary to the build, its five tests counted once.
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "5 pass (5 total)") != null);
+        const processes = try marks(tmp.dir, case.name);
+        try std.testing.expect(processes <= case.most);
+        if (case.most == 1 or cores > 1) try std.testing.expect(processes >= @min(2, case.most));
+    }
 }
 
 /// A sample whose tests read a path the run gives them (`--preflight-env`), each from the
@@ -4007,7 +4012,7 @@ test "a path the run gives the tests (--preflight-env) is in their environment, 
         \\    step.dependOn(&run.step);
         \\
     );
-    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" } }) |args| {
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4", "--summary", "all" } }) |args| {
         const ran = try buildFixture(a, tmp.dir, args);
         if (!command.succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
         try std.testing.expect(command.succeeded(ran));
@@ -4061,7 +4066,7 @@ test "a run gives its tests as many and as long arguments as the system takes, i
         try edit(a, tmp.dir, "build.zig", before, giving);
         before = giving;
         try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try a.print("const count = {d};\n{s}", .{ shape.count, every_given_sample }) });
-        for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts", "--summary", "all" } }) |args| {
+        for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1", "--summary", "all" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4", "--summary", "all" } }) |args| {
             const ran = try buildFixture(a, tmp.dir, args);
             if (!command.succeeded(ran)) std.debug.print("{d} arguments: {s}\n", .{ shape.count, ran.stderr });
             try std.testing.expect(command.succeeded(ran));
@@ -4107,7 +4112,7 @@ test "the count after a run names each test that skipped itself, in one process 
         \\test "needs root" { return error.SkipZigTest; }
         \\
     });
-    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } }) |args| {
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" } }) |args| {
         const ran = try buildFixture(a, tmp.dir, args);
         if (!command.succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
         try std.testing.expect(command.succeeded(ran));
@@ -5219,7 +5224,7 @@ test "a step other than the tests step that runs the tests' run runs every test 
     _ = env.swapRemove("PREFLIGHT_SHARD");
     // Shakedown's `unit` on e793930: the parts' runs were made only inside the tests step's
     // graph, so `unit` ran part 1 of n, silently.
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "unit", "-Dci-lint=false", "-Dci-parts", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "unit", "-Dci-lint=false", "-Dci-workers=4", "--summary", "all" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!command.succeeded(result) or std.mem.find(u8, result.stderr, "6 pass (6 total)") == null) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "6 pass (6 total)") != null);
@@ -5243,9 +5248,8 @@ test "a hosted job's campaign finds the fuzz test of the tests' run its step nam
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
     _ = env.swapRemove("PREFLIGHT_SHARD");
-    // As `preflight run` builds it in a hosted job: -Dci-parts, which the campaign's build is
-    // given too. On e793930 that build ran the binary in parts, the fuzz test in one of them.
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "hardened-fuzz", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    // With workers named, which the campaign's build is given too. On e793930 that build ran the binary in parts, the fuzz test in one of them.
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "hardened-fuzz", "-Dci-workers=4" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     if (!try fuzzerRan(result)) return;
     if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
     try std.testing.expect(command.succeeded(result));
@@ -5654,7 +5658,7 @@ test "a dispatched test that crashes its worker fails alone, with what it wrote,
     defer env.deinit();
     _ = env.swapRemove("PREFLIGHT_SHARD");
     try env.put("PREFLIGHT_TEST_SEED", "1");
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "case-0 crashes") != null);
     if ((std.Thread.getCpuCount() catch 1) > 1) {
@@ -5682,7 +5686,7 @@ test "a failed test that prints memory's bytes is named with their count, its te
         \\test "passes" {}
         \\
     });
-    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } }) |args| {
+    for ([_][]const []const u8{ &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" }, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" } }) |args| {
         const result = try buildFixture(a, tmp.dir, args);
         try std.testing.expect(!command.succeeded(result));
         for ([_][]const u8{ "compares memory", "expected text", " bytes that are no text]" }) |said| {
@@ -5719,7 +5723,7 @@ test "each failed test is reported with all it wrote and no other's words, in on
     , .{ i, i, i, i, i });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
     for ([_]bool{ false, true }) |workers| {
-        const args: []const []const u8 = if (workers) &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" } else &.{ "ci-test", "-Dci-lint=false" };
+        const args: []const []const u8 = if (workers) &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" } else &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" };
         const result = try buildFixture(a, tmp.dir, args);
         try std.testing.expect(!command.succeeded(result));
         for (0..failing) |i| {
@@ -5797,7 +5801,7 @@ test "a run records no stack trace per allocation, still fails a leak, and runs 
     const runs = [_]struct { hosted: bool, args: []const []const u8, rerun: bool }{
         .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false" }, .rerun = true },
         .{ .hosted = false, .args = &.{ "ci-test", "-Dci-lint=false", "-Dtest-filter=leaks" }, .rerun = false },
-        .{ .hosted = true, .args = &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" }, .rerun = true },
+        .{ .hosted = true, .args = &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" }, .rerun = true },
     };
     for (runs) |case| {
         if (case.hosted) try env.put("PREFLIGHT_DEADLINE", "4102444800") else _ = env.swapRemove("PREFLIGHT_DEADLINE");
@@ -5822,7 +5826,7 @@ test "-Dci-unpassed runs what failed, crashed or was cut off in whichever run it
     try fixture(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    const tests = b.addTest(.{ .root_module = module, .filters = b.option([]const []const u8, \"test-filter\", \"Select tests by name\") orelse &.{} });\n");
     const runs: Unpassed = .{ .a = a, .dir = tmp.dir, .ran = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "ran" }) };
-    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |how| {
+    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |how| {
         // Every test passes in a whole run, one skipping itself.
         try runs.expect(.{ .how = how, .ran = "one skips three two" });
         // Its code changes, and it fails under a filter: a run of what has not passed is red by it.
@@ -5915,7 +5919,7 @@ test "-Dci-repeat runs each test as often as it says or as its time holds, and e
         \\}}
         \\
     ;
-    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |how| {
+    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |how| {
         for ([_]struct { repeat: []const u8, fails: bool = false, ran: ?usize = null }{
             .{ .repeat = "-Dci-repeat=20", .ran = 20 },
             .{ .repeat = "-Dci-repeat=20", .fails = true, .ran = 7 },
@@ -6266,7 +6270,7 @@ test "a process a test leaves holding the tests' output is named at once, and a 
     try std.testing.expect(std.mem.find(u8, left.stderr, "failed to respond") == null);
     // As a hosted job runs them, the tests dispatched to workers: the leftover fails the run,
     // named, as it does in one process, and a passing test's words still come through.
-    const dispatched = try gate(a, tmp.dir, &.{"-Dci-parts"});
+    const dispatched = try gate(a, tmp.dir, &.{"-Dci-workers=4"});
     if (command.succeeded(dispatched) or std.mem.find(u8, dispatched.stderr, ": sleep 12") == null) std.debug.print("{s}", .{dispatched.stderr});
     try std.testing.expect(!command.succeeded(dispatched));
     try std.testing.expect(std.mem.find(u8, dispatched.stderr, "a line on the test's stdout") != null);
@@ -6306,7 +6310,7 @@ test "a process a crashed test leaves writing to the tests' output is named two 
         \\
     });
     // In one process, and dispatched to workers as a hosted job runs them.
-    for ([_][]const []const u8{ &.{}, &.{"-Dci-parts"} }) |extra| {
+    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |extra| {
         const crashed = try gate(a, tmp.dir, extra);
         const named = std.mem.find(u8, crashed.stderr, "processes it started still hold its output") != null;
         if (!named) std.debug.print("{s}", .{crashed.stderr});
@@ -7139,7 +7143,7 @@ test "a test that says how many errors it logs passes on that many alone, by han
     };
     const by_hand = try seam.build(a, io, .{ .argv = &.{program}, .cwd = .{ .dir = tmp.dir } });
     const built = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
-    const by_workers = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-parts" });
+    const by_workers = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=4" });
     for ([_]seam.Ran{ by_hand, built, by_workers }) |ran| {
         errdefer std.debug.print("{s}", .{ran.stderr});
         try std.testing.expect(!command.succeeded(ran));
@@ -8659,7 +8663,7 @@ test "toolchain TSan executes a native consumer and detects an intentional race"
     });
     // In one process, and as a hosted job runs it, each test handed to a worker: ThreadSanitizer
     // says a race in the exit status of the process that ran it, the test having passed.
-    for ([_][]const []const u8{ &.{"hardened-tsan"}, &.{ "hardened-tsan", "-Dci-parts" } }) |args| {
+    for ([_][]const []const u8{ &.{ "hardened-tsan", "-Dci-workers=1" }, &.{ "hardened-tsan", "-Dci-workers=4" } }) |args| {
         const bad = try buildFixture(a, tmp.dir, args);
         if (command.succeeded(bad)) std.debug.print("{s}: {s}", .{ args[args.len - 1], bad.stderr });
         try std.testing.expect(!command.succeeded(bad));

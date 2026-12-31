@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Tests that may not run together say so: `try @import("root").aloneIn("ports")`, and no two tests of a group run at once in a package's build, in one test binary or in several.
+- The release tier's cross job gives a build to objects more of its runner's cores where few checks run beside it. It ran at `-j1` whatever they were, and went on alone on one core long after them.
 - `option_values` in `ci/workflow.json` compiles the values of the package's options in combination: `depth`, from 2 to 4, is how many options' values are held together, in few builds that each give every option a value, and `exclude` names the values, the options and the combinations no build gives, each with its reason. With none, each value compiles alone, as before.
 - `ci-coverage` writes its report as LCOV's `lcov.info` and Cobertura's `cobertura.xml` too, under `zig-out/coverage`.
 - `coverage` in `ci/preflight.json` is the least percent of the package's lines, branches or both that its tests run: `ci-coverage` fails under it. With none, it judges nothing, as before.

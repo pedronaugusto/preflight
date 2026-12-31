@@ -2208,8 +2208,8 @@ fn heldBay(c: src.Context) !?[]const u8 {
 /// Zig's analysis alone (`-Dci-semantic`), in Debug and in ReleaseSmall, and compiles each of
 /// `PREFLIGHT_BUILT`, one a CPU no suite builds, to objects in Debug. The builds run side by side
 /// and share the runner's cores (`PREFLIGHT_JOBS`, else its CPUs) and memory as
-/// `matrix.crossShares` deals them: as many at once as both hold, each with its share as its
-/// `-j`. A name the configuration lacks fails the job, since the generated workflow no longer
+/// `matrix.crossDeal` deals them: as many at once as both hold, each with its share as its
+/// `-j`, a build to objects a larger one than a check beside it. A name the configuration lacks fails the job, since the generated workflow no longer
 /// matches `ci/workflow.json`. A build that fails is named and fails the job once every build
 /// has ended. A target no job links (`matrix.unlinked`) is named.
 fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value) !void {
@@ -2226,7 +2226,8 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
     for (checked) |target| for (cross_checks) |kind| try kinds.append(c.a, .{ .target = target, .kind = kind });
     // Memory unread runs as many at once as the cores; a build the system kills runs again alone.
     const memory = std.process.totalSystemMemory() catch null;
-    const shares = checks.matrix.crossShares(cores, memory, kinds.items.len);
+    const compiles = checks.matrix.crossCompiles(cores, memory);
+    const jobs = checks.matrix.crossDeal(compiles, built.len, kinds.items.len - built.len);
     // The API roots' analysis runs preflight's program, which each build would compile.
     const held = try heldChecks(c);
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
@@ -2236,11 +2237,12 @@ fn crossCompile(c: src.Context, env: *std.process.Environ.Map, config: src.Value
         try argv.append(c.a, held);
         if (each.kind.semantic) try argv.append(c.a, "-Dci-semantic=true");
         if (!each.kind.sources) try argv.append(c.a, "-Dci-sources=false");
-        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = try c.buildWith(shares.jobs, argv.items), .options = argv.items[1..] }); // safe: the step comes first (`matrix.crossArgs`)
+        const own = if (each.kind.semantic) jobs.check else jobs.object;
+        try builds.append(c.a, .{ .label = try c.a.print("{s} {s}", .{ each.kind.label, each.target.label }), .argv = try c.buildWith(own, argv.items), .jobs = own, .options = argv.items[1..] }); // safe: the step comes first (`matrix.crossArgs`)
     }
-    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(env), .builds = builds.items, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});
-    side.run(shares.at_once) catch |err| {
+    side.run(compiles) catch |err| {
         for (checked) |target| for (kinds.items, side.ended) |each, ended| {
             if (ended.passed or !std.mem.eql(u8, each.target.label, target.label)) continue;
             if (try checks.matrix.sdkElsewhere(c.a, target.target, builtin.target.os.tag)) |line| c.report("preflight: {s}\n", .{line});
@@ -2380,11 +2382,11 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
         const own = try checks.option_values.arguments(c.a, value);
         const given = try replaced(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), own);
         const argv = try c.buildWith(shares.jobs, try std.mem.concat(c.a, []const u8, &.{ &.{"ci-check"}, given }));
-        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{try std.mem.join(c.a, " ", own)}), .argv = argv, .options = given });
+        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{try std.mem.join(c.a, " ", own)}), .argv = argv, .options = given, .jobs = shares.jobs });
     }
-    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
+    var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});
-    const built = side.run(shares.at_once);
+    const built = side.run(shares.at_once * shares.jobs);
     // Each value's compile, by `name=value` as `options_seconds` keys it, among the job's steps.
     for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = try std.mem.join(c.a, " ", try checks.option_values.arguments(c.a, value)), .value = value, .seconds = ended.seconds, .passed = ended.passed });
     return built;

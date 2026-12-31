@@ -3236,10 +3236,34 @@ pub const cross_compile_memory: u64 = 3 << 30;
 /// jobs never pass the cores, nor the compiles the memory holds. A runner of GitHub's 4 cores
 /// and 16 GB runs 4 at once.
 pub fn crossShares(cores: u32, memory: ?u64, builds: usize) struct { at_once: u32, jobs: u32 } {
-    const held = if (memory) |bytes| std.math.cast(u32, bytes / cross_compile_memory) orelse cores else cores;
-    const compiles: u32 = @max(1, @min(cores, held));
+    const compiles = crossCompiles(cores, memory);
     const at_once: u32 = @max(1, @min(compiles, std.math.cast(u32, builds) orelse compiles));
     return .{ .at_once = at_once, .jobs = @max(1, compiles / at_once) };
+}
+
+/// The compiles a runner's `cores` and `memory` (null where it is unread) hold at once.
+pub fn crossCompiles(cores: u32, memory: ?u64) u32 {
+    const held = if (memory) |bytes| std.math.cast(u32, bytes / cross_compile_memory) orelse cores else cores;
+    return @max(1, @min(cores, held));
+}
+
+/// The `-j` of each of the cross job's builds, of the `compiles` its runner holds at once, where it
+/// builds `objects` targets to objects beside `checks`. The builds to objects share what their
+/// weight is of the whole (`cross_object_weight`), and the checks the rest, so both end together: at
+/// `-j1` the one build to objects beside a few checks ran on long after them, on one core of
+/// four (strand's x86-linux-musl, 700 s of CPU time where a check takes 120). At least one each,
+/// and the checks are never left without; beside many checks its share is one job, as theirs.
+pub fn crossDeal(compiles: u32, objects: usize, checks: usize) struct { object: u32, check: u32 } {
+    if (objects == 0 or checks == 0) {
+        const jobs = compiles / @max(1, @min(compiles, objects + checks));
+        return .{ .object = jobs, .check = jobs };
+    }
+    if (compiles == 1) return .{ .object = 1, .check = 1 };
+    const weight = objects * cross_object_weight;
+    const share = std.math.clamp((2 * compiles * weight + weight + checks) / (2 * (weight + checks)), 1, compiles - 1);
+    const object: u32 = @intCast(@max(1, share / objects)); // safe: at most `compiles`
+    const left: usize = compiles - @min(compiles - 1, object * objects);
+    return .{ .object = object, .check = @intCast(@max(1, left / @min(left, checks))) }; // safe: at most `compiles`
 }
 
 /// The targets a cross-compile job may name: the configured ones, and
@@ -5712,6 +5736,29 @@ test "the cross job shares its runner's cores and memory among its builds: never
         try std.testing.expect(shares.at_once * shares.jobs <= compiles);
         // The compiles go unused only where the builds are fewer, or do not divide them.
         try std.testing.expect(shares.at_once == compiles or shares.at_once == builds or builds == 0);
+    };
+}
+
+test "the cross job's builds to objects take the cores its checks leave them: more beside few checks, one job beside many, and none past the runner's" {
+    for ([_]struct { compiles: u32, objects: usize, checks: usize, object: u32, check: u32 }{
+        // One target, and three, beside the CPU's own; then a package's whole list.
+        .{ .compiles = 4, .objects = 1, .checks = 2, .object = 3, .check = 1 },
+        .{ .compiles = 4, .objects = 1, .checks = 6, .object = 2, .check = 1 },
+        .{ .compiles = 4, .objects = 1, .checks = 16, .object = 1, .check = 1 },
+        .{ .compiles = 4, .objects = 2, .checks = 4, .object = 1, .check = 1 },
+        .{ .compiles = 4, .objects = 0, .checks = 2, .object = 2, .check = 2 },
+        .{ .compiles = 4, .objects = 0, .checks = 12, .object = 1, .check = 1 },
+        .{ .compiles = 1, .objects = 1, .checks = 2, .object = 1, .check = 1 },
+    }) |case| {
+        const jobs = crossDeal(case.compiles, case.objects, case.checks);
+        try std.testing.expectEqual(case.object, jobs.object);
+        try std.testing.expectEqual(case.check, jobs.check);
+    }
+    for (1..65) |compiles| for (0..8) |objects| for (0..60) |checks| {
+        const jobs = crossDeal(@intCast(compiles), objects, checks);
+        try std.testing.expect(jobs.object >= 1 and jobs.object <= compiles and jobs.check >= 1 and jobs.check <= compiles);
+        // A check always runs beside one build to objects, where the runner holds two compiles.
+        if (objects != 0 and checks != 0 and compiles > 1) try std.testing.expect(jobs.object < compiles);
     };
 }
 

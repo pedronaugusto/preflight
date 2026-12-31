@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A test says how many errors it logs: `@import("root").expectErrors(2)`. It fails on any other number, fewer as more. A test that logged one failed whatever it was a test of.
 
+### Fixed
+
+- A release whose steps nothing has measured (`steps_seconds`) no longer puts half its Linux links and the 32-bit x86 suite beside the lint's types half: that half weighs as five links and that suite as eight. The links were dealt in turn, and such a job ran out of its minutes while the source checks' ended early.
+
 ## [0.28.1] - 2027-01-01
 
 ### Fixed

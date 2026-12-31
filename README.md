@@ -1289,7 +1289,8 @@ package with nothing to record has none, and one that is taken away is written a
   checks`, each run whatever the others did. They are dealt the longest first, each to the job
   whose steps take the least, the package's own among them; once links are measured, the options
   job takes them too, where its values are. A step with no seconds weighs the mean of those given;
-  with none, the links are dealt in turn. A job whose measured steps are past what a release job
+  with none, the lint's types half weighs as five links and the 32-bit x86 suite as eight, so
+  the two are in different jobs. A job whose measured steps are past what a release job
   gives its work (`setup_seconds`) is refused, with each step's seconds.
 - `options_seconds`: each value of the build's options that compiles in the options job (above).
 - `shards`: the jobs each host's suites need, by host and mode, for the hosts `ci/workflow.json`

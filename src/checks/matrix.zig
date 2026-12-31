@@ -3585,10 +3585,16 @@ fn linkedHere(a: std.mem.Allocator, config: src.Value) ![]const LinkedHere {
 const LinkHolder = struct { job: usize, load: u64, known: u64, takes: std.ArrayList(usize) = .empty };
 
 /// What the steps of the jobs that hold links weigh: each its measured seconds (`steps_key`), one
-/// with none the mean of those measured. With none measured, a link and a step of the package's
-/// own (`within`) weigh one each and what every plan puts in a job nothing: the links are dealt
-/// in turn, the first to the job the package gave the least.
+/// with none the mean of those measured. With none measured, each weighs what it takes in links
+/// (`links_of_types`, `links_of_suite`), a step of the package's own (`within`) one, and the source
+/// checks and the snippets nothing.
 const StepWeights = struct {
+    /// The lint's types half and the suite of a target that runs where it is linked, in links:
+    /// cloak's release took 317 s in the first and 498 s of the second, not done, where a link
+    /// took about 60.
+    const links_of_types = 5;
+    const links_of_suite = 8;
+
     measured: src.Value,
     mean: ?u64,
 
@@ -3606,11 +3612,18 @@ const StepWeights = struct {
         return @intCast(src.integer(src.get(measured, name)) orelse return null); // safe: checkStepsSeconds holds each a whole number from 1
     }
 
-    fn add(weights: StepWeights, holder: *LinkHolder, name: []const u8, standard: bool) void {
+    /// Adds the step `name` to `holder`, one of `links` links where nothing is measured.
+    fn add(weights: StepWeights, holder: *LinkHolder, name: []const u8, links: u64) void {
         if (seconds(weights.measured, name)) |took| {
             holder.known += took;
             holder.load += took;
-        } else holder.load += weights.mean orelse @intFromBool(!standard);
+        } else holder.load += weights.mean orelse links;
+    }
+
+    /// What a step folded into a job before any link is dealt weighs, in links.
+    fn linksOf(folded: Job.Folded) u64 {
+        if (folded.name != null) return 1;
+        return if (std.mem.eql(u8, folded.step, types_step)) links_of_types else 0;
     }
 };
 
@@ -3646,7 +3659,7 @@ pub fn dealsLinks(jobs: []const Job) bool {
     return false;
 }
 
-/// The jobs of `jobs`, a release's, that take links, in the order the links are dealt in turn: the
+/// The jobs of `jobs`, a release's, that take links, in the order that settles a tie: the
 /// two of `linking_steps`, and, once a link is measured, each options job, where its values are too
 /// (`options_seconds`): it compiles on Linux with the package's tools, and what it holds is known.
 /// The Debug suite's job is none: where the suite compiles apart, it replays it and builds nothing.
@@ -3655,8 +3668,8 @@ fn linkHolders(a: std.mem.Allocator, lock: Lock, jobs: []const Job, weights: Ste
     for (linking_steps) |step| for (jobs, 0..) |job, at| {
         if (job.declared or !std.mem.eql(u8, job.step, step) or !std.mem.eql(u8, job.os, hosts[0])) continue;
         var holder: LinkHolder = .{ .job = at, .load = 0, .known = 0 };
-        weights.add(&holder, stepName(job, 0), true);
-        for (job.then orelse &.{}, 1..) |folded, place| weights.add(&holder, stepName(job, place), folded.name == null);
+        weights.add(&holder, stepName(job, 0), 0);
+        for (job.then orelse &.{}, 1..) |folded, place| weights.add(&holder, stepName(job, place), StepWeights.linksOf(folded));
         try holders.append(a, holder);
         break;
     };
@@ -3666,7 +3679,7 @@ fn linkHolders(a: std.mem.Allocator, lock: Lock, jobs: []const Job, weights: Ste
     for (jobs, 0..) |job, at| {
         if (job.declared or !std.mem.eql(u8, job.step, "ci-options") or part == parts.len) continue;
         var holder: LinkHolder = .{ .job = at, .load = parts[part].load, .known = parts[part].known };
-        for (job.then orelse &.{}, 1..) |_, place| weights.add(&holder, stepName(job, place), false);
+        for (job.then orelse &.{}, 1..) |folded, place| weights.add(&holder, stepName(job, place), StepWeights.linksOf(folded));
         try holders.append(a, holder);
         part += 1;
     }
@@ -3735,8 +3748,8 @@ fn dealLinks(a: std.mem.Allocator, inputs: Inputs, jobs: *std.ArrayList(Job)) !v
     const order = try a.alloc(usize, links.len);
     for (own, order, links, 0..) |*weight, *each, link, at| {
         weight.* = .{ .job = at, .load = 0, .known = 0 };
-        weights.add(weight, link.link.name.?, false);
-        if (link.suite) |suite| weights.add(weight, suite.name.?, false);
+        weights.add(weight, link.link.name.?, 1);
+        if (link.suite) |suite| weights.add(weight, suite.name.?, StepWeights.links_of_suite);
         each.* = at;
     }
     std.mem.sort(usize, order, own, struct {
@@ -6202,25 +6215,28 @@ test "the macOS links run on Linux when none links a framework, and on a Mac whe
     for (try plan(a, try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\"]}"), .release)) |job| try std.testing.expect(!std.mem.eql(u8, job.step, "preflight-link"));
 }
 
-test "every target the release tier's own suites do not link is linked within its two short Linux jobs, in turn, and one Zig ships no libc for is named" {
+test "every target the release tier's own suites do not link is linked within its two short Linux jobs, away from the long steps where nothing is measured, and one Zig ships no libc for is named" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     for ([_]struct { targets: []const u8, systems: []const u8 = "", snippets: []const u8 = "", lint: []const u8 = "", unlinked: []const u8 = "" }{
         // The release's own Debug suite links the first. The others' suites are the nightly's, which a release does not wait for.
-        .{ .targets = "\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"riscv64-linux-musl\",\"x86_64-freebsd\"", .snippets = "aarch64-linux-gnu riscv64-linux-musl", .lint = "x86_64-linux-musl x86_64-freebsd" },
+        .{ .targets = "\"x86_64-linux-gnu\",\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"riscv64-linux-musl\",\"x86_64-freebsd\"", .lint = "aarch64-linux-gnu x86_64-linux-musl riscv64-linux-musl x86_64-freebsd" },
+        // The lint's types half, beside the snippets, weighs as five links: the sixth goes there.
+        .{ .targets = "\"aarch64-linux-gnu\",\"x86_64-linux-musl\",\"riscv64-linux-musl\",\"x86_64-freebsd\",\"x86_64-netbsd\",\"x86_64-openbsd\"", .snippets = "x86_64-openbsd", .lint = "aarch64-linux-gnu x86_64-linux-musl riscv64-linux-musl x86_64-freebsd x86_64-netbsd" },
         .{ .targets = "\"x86_64-linux-gnu\"" },
-        .{ .targets = "\"x86_64-linux\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd" },
-        .{ .targets = "\"x86_64-openbsd\",\"x86_64-macos\",\"x86_64-netbsd\",\"x86_64-windows-gnu\"", .snippets = "x86_64-openbsd", .lint = "x86_64-netbsd" },
-        // The suite of the one the runner executes runs after the job's links, and weighs as one.
-        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .snippets = "x86-linux-musl test:x86-linux-musl", .lint = "powerpc64-linux-musl riscv64-linux-gnu" },
+        .{ .targets = "\"x86_64-linux\",\"x86_64-netbsd\"", .lint = "x86_64-netbsd" },
+        .{ .targets = "\"x86_64-openbsd\",\"x86_64-macos\",\"x86_64-netbsd\",\"x86_64-windows-gnu\"", .lint = "x86_64-openbsd x86_64-netbsd" },
+        // The suite of the one the runner executes runs after the job's links, and never beside the
+        // lint's types half: it weighs as eight.
+        .{ .targets = "\"x86-linux-musl\",\"powerpc64-linux-musl\",\"riscv64-linux-gnu\"", .snippets = "powerpc64-linux-musl riscv64-linux-gnu", .lint = "x86-linux-musl test:x86-linux-musl" },
         // Zig ships no libc for DragonFly, and a target with no system has no program.
         .{ .targets = "\"x86_64-dragonfly\",\"wasm32-freestanding\"", .unlinked = "x86_64-dragonfly wasm32-freestanding" },
-        .{ .targets = "\"x86_64-dragonfly\",\"x86_64-netbsd\"", .snippets = "x86_64-netbsd", .unlinked = "x86_64-dragonfly" },
+        .{ .targets = "\"x86_64-dragonfly\",\"x86_64-netbsd\"", .lint = "x86_64-netbsd", .unlinked = "x86_64-dragonfly" },
         // The runner's suite passes no entry's options, so it links another build than these.
-        .{ .targets = "{\"target\":\"x86_64-linux-gnu\",\"args\":[\"-Dsimd=true\"]},{\"target\":\"aarch64-linux-gnu\",\"cpu\":\"cortex_a72\"},\"x86_64-linux-gnu.2.28\"", .snippets = "x86_64-linux-gnu x86_64-linux-gnu.2.28", .lint = "aarch64-linux-gnu" },
+        .{ .targets = "{\"target\":\"x86_64-linux-gnu\",\"args\":[\"-Dsimd=true\"]},{\"target\":\"aarch64-linux-gnu\",\"cpu\":\"cortex_a72\"},\"x86_64-linux-gnu.2.28\"", .lint = "x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-gnu.2.28" },
         // A package that does not run on x86_64 Linux has no suite there.
-        .{ .targets = "\"x86_64-linux-gnu\"", .systems = ",\"systems\":[\"aarch64-macos\"]", .snippets = "x86_64-linux-gnu" },
+        .{ .targets = "\"x86_64-linux-gnu\"", .systems = ",\"systems\":[\"aarch64-macos\"]", .lint = "x86_64-linux-gnu" },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case.targets});
         const inputs = try parseJson(a, try a.print("{{\"targets\":[{s}]{s}}}", .{ case.targets, case.systems }));
@@ -6333,7 +6349,8 @@ test "the release's links go to the Linux jobs whose steps take the least, the p
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // With nothing measured, a job that runs a step of the package's own takes its link last.
+    // With nothing measured, the job that holds the lint's types half and a step of the package's
+    // own takes its link last.
     const own = "\"jobs\":[{\"name\":\"past 4 GiB\",\"step\":\"test-suite\",\"tiers\":[\"release\"],\"within\":\"documented snippets\"}]";
     const in_turn = try plan(a, try parseJson(a, "{\"targets\":[\"x86_64-netbsd\"]," ++ own ++ "}"), .release);
     try std.testing.expectEqualStrings("documented snippets, lint-types, past 4 GiB", try stepsOf(a, in_turn, "documented snippets"));

@@ -4723,8 +4723,12 @@ test "the Linux legs fold into the fewest jobs their measured seconds fit in eac
     const sharded = try plan(a, try parseJson(a, "{" ++ five ++ ",\"shards\":{\"tsan\":2}}"), .nightly);
     try std.testing.expectEqual(@as(usize, 2), jobsNamed(sharded, tsan_leg));
     try std.testing.expectEqual(@as(usize, 1), jobsNamed(nightly, tsan_leg));
-    grown.facts.zig = "0.17.0";
-    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, grown, .nightly), tsan_leg));
+    // Apart, it takes one job more than the four other legs' three.
+    var older = try parseJson(a, try a.print("{{{s},\"at_most\":{{\"nightly\":{{\"jobs\":{d}}}}}}}", .{ five, heldAtOnce(.nightly, roomy, null) - 1 }));
+    older.lock = try older.lock.with(a, setup_key, .{ .number = "164" });
+    try std.testing.expectEqual(@as(usize, 0), jobsNamed(try plan(a, older, .nightly), tsan_leg));
+    older.facts.zig = "0.17.0";
+    try std.testing.expectEqual(@as(usize, 1), jobsNamed(try plan(a, older, .nightly), tsan_leg));
     // A leg past a job's budget alone, an unknown leg, a number that is no whole second from 1:
     // refused by name.
     try std.testing.expectError(error.LegPastEveryJob, plan(a, try parseJson(a, "{\"legs_seconds\":{\"hardened\":856}}"), .nightly));

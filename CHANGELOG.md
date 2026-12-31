@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-31
+
 ### Added
 
 - A declared job's `os` takes another image of a system the plan has, by GitHub's label: `["macos-latest", "macos-15"]` runs it on both. It has that system's toolchain and counts among its jobs. `macos_image` moves the jobs on `macos-latest` alone.

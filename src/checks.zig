@@ -5,6 +5,7 @@ pub const ran = @import("checks/ran.zig");
 pub const docs = @import("checks/docs.zig");
 pub const workflow = @import("checks/workflow.zig");
 pub const matrix = @import("checks/matrix.zig");
+pub const option_values = @import("checks/option_values.zig");
 pub const cache = @import("checks/cache.zig");
 pub const maker = @import("checks/maker.zig");
 pub const archive = @import("checks/archive.zig");

@@ -359,15 +359,12 @@ fn macBuilds(a: std.mem.Allocator, config: src.Value) ![]const TargetBuild {
 }
 
 /// Each option value the build in `directory` declares and no configuration of `config` gives it,
-/// `name=value`: what `generate` lists in the lock.
+/// by its name: what `generate` lists in the lock.
 fn buildOptions(c: *src.Context, config: src.Value, directory: []const u8) anyerror![]const []const u8 {
     var job_dir: src.OwnedDir = .init(try c.directory().openDir(c.io, directory, .{}));
     defer job_dir.deinit(c.io);
     const gate = gateContext(c.*, .of(job_dir.borrow().*));
-    const given = try declaredOptionValues(gate, try facts.read(gate, c.zig, try optionsBase(c.a, config)), config);
-    const values = try c.a.alloc([]const u8, given.len);
-    for (given, values) |value, *name| name.* = std.mem.cutPrefix(u8, value, "-D").?; // safe: each is `-D<name>=<value>` (`matrix.optionValues`)
-    return values;
+    return declaredOptionValues(gate, try facts.read(gate, c.zig, try optionsBase(c.a, config)), config);
 }
 
 /// `gate`: what a release needs beside its hosted release run, before `bay release` asks
@@ -2316,9 +2313,10 @@ fn optionsBase(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
 }
 
 /// Each value of each boolean and enum option the configured build `snapshot` declares that no
-/// configuration of `config` gives it (`matrix.optionValues`), `-D<name>=<value>`.
+/// configuration of `config` gives it, or the builds that hold them together
+/// (`option_values.builds`), by name. A configuration refused is said.
 fn declaredOptionValues(c: src.Context, snapshot: facts.Snapshot, config: src.Value) ![]const []const u8 {
-    var declared: std.ArrayList(checks.matrix.DeclaredOption) = .empty;
+    var declared: std.ArrayList(checks.option_values.Declared) = .empty;
     for (snapshot.config.available_options) |available| {
         try declared.append(c.a, .{ .name = available.name.slice(&snapshot.config), .kind = switch (available.type) {
             .bool => .flag,
@@ -2331,11 +2329,14 @@ fn declaredOptionValues(c: src.Context, snapshot: facts.Snapshot, config: src.Va
             else => .other,
         } });
     }
-    return checks.matrix.optionValues(c.a, declared.items, config);
+    return checks.option_values.builds(c.a, declared.items, config) catch |err| {
+        if (err == error.InvalidOptionValues) c.report("ci/workflow.json: refused: {s}\n", .{checks.option_values.problem});
+        return err;
+    };
 }
 
 /// `zig build check`'s compile of the package's options: each value of each boolean and enum
-/// option the configured build declares that no configuration gives it (`matrix.optionValues`),
+/// option the configured build declares that no configuration gives it (`option_values.builds`),
 /// one build each of `ci-check` on this machine's target by Zig's analysis alone
 /// (`-Dci-semantic`), side by side as the cross job's builds run, sharing the cores. A value
 /// that does not compile fails it, the build named by its option and value. A planned job
@@ -2376,15 +2377,16 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     var builds: std.ArrayList(checks.command.SideBySide.Build) = .empty;
     for (values) |value| {
         // The value in place of one `build_args` gives the option: Zig reads an option given twice as a list.
-        const given = try replaced(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), &.{value});
+        const own = try checks.option_values.arguments(c.a, value);
+        const given = try replaced(c.a, try std.mem.concat(c.a, []const u8, &.{ base, &.{ "-Dci-semantic=true", held } }), own);
         const argv = try c.buildWith(shares.jobs, try std.mem.concat(c.a, []const u8, &.{ &.{"ci-check"}, given }));
-        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{value}), .argv = argv, .options = given });
+        try builds.append(c.a, .{ .label = try c.a.print("check {s}", .{try std.mem.join(c.a, " ", own)}), .argv = argv, .options = given });
     }
     var side: checks.command.SideBySide = .{ .c = c, .log = checks.phases.Log.init(environ), .builds = builds.items, .jobs = shares.jobs, .ended = try c.a.alloc(checks.command.SideBySide.Ended, builds.items.len) };
     @memset(side.ended, .{});
     const built = side.run(shares.at_once);
     // Each value's compile, by `name=value` as `options_seconds` keys it, among the job's steps.
-    for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = value, .value = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value, .seconds = ended.seconds, .passed = ended.passed });
+    for (values, side.ended) |value, ended| checks.times.ran(c, environ, .{ .suite = 0, .step = "options", .args = try std.mem.join(c.a, " ", try checks.option_values.arguments(c.a, value)), .value = value, .seconds = ended.seconds, .passed = ended.passed });
     return built;
 }
 

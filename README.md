@@ -1017,7 +1017,7 @@ it is handed. A plan where a job would still compile its suite in its own minute
 name.
 
 The ci options compile (each value of the package's boolean and enum options that no
-configuration gives) runs in jobs of its own, `options`, in the ci and release tiers, never
+configuration gives, or the builds that hold them in combination, `option_values` below) runs in jobs of its own, `options`, in the ci and release tiers, never
 beside a job's own work, whose minutes count only that work (a release's links may join them once
 both are measured, `steps_seconds` below): glint's four values, 285 to 300 s
 each, took its Debug suite's job past its ten minutes beside it. The lock's `options_seconds` lists each
@@ -1213,6 +1213,18 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   `hardened` only without the family's policy, under which every package is.
 - `at_most`: the jobs a run of each tier may hold at once, `jobs` in all and `macos` of them on
   macOS, by `ci`, `release` and `nightly`, each tier and each number optional (above).
+- `option_values`: how the values of the package's options are compiled (`options`, above).
+  `depth` is how many options' values are compiled together: 1, each value alone, unless it says;
+  from 2 to 4, builds that each give every option a value and between them hold every value of any
+  that many options together, as few as a greedy choice finds (four flags at `"depth": 2` are about six
+  builds, and not the sixteen of their product). `exclude` names what no build gives, each with its
+  reason: a value (`"tls=true"`), an option, left at its default (`"docs"`), or values kept apart
+  (`"http=false,tls=true"`), which want a depth from 2. What the build does not declare is refused.
+  `generate` lists the builds in the lock, `one=value,other=value` where one gives several.
+
+  ```json
+  "option_values": {"depth": 2, "exclude": {"http=false,tls=true": "TLS is HTTP's own"}}
+  ```
 - `shards`: the jobs a host's suites run in, by host, where the package chooses them (below).
   A host it does not name takes the count measured (the lock's), or one job.
 - `suite_args`: flags the standard suite jobs take over `build_args`, keyed by tier (`ci`,

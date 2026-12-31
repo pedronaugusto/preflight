@@ -2,6 +2,7 @@ const std = @import("std");
 const src = @import("source.zig");
 const strand = @import("strand");
 const keys = @import("keys.zig");
+const option_values = @import("option_values.zig");
 const heldgit = @import("heldgit.zig");
 const Lock = @import("lock.zig").Lock;
 const family = @import("../family.zig");
@@ -1873,21 +1874,19 @@ pub fn listsOptions(lock: Lock) bool {
 }
 
 /// What the lint refuses of `options_seconds` against `values`, the option values the build
-/// declares (`optionValues`, `-D<name>=<value>`): each declared value it does not list, which a
+/// declares (`option_values.builds`): each declared value it does not list, which a
 /// plan would compile in no job, and each it lists that the build no longer declares or a
 /// configuration gives, which no options job compiles. Null where it lists exactly them.
 pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, lock: Lock) !?[]const u8 {
     const listed = lock.size("options_seconds");
     var missing: std.ArrayList([]const u8) = .empty;
     for (values) |value| {
-        const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
-        if (listed != .object or !holds(listed, named)) try missing.append(a, named);
+        if (listed != .object or !holds(listed, value)) try missing.append(a, value);
     }
     var stale: std.ArrayList([]const u8) = .empty;
     if (listed == .object) for (listed.object) |member| {
         for (values) |value| {
-            const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
-            if (std.mem.eql(u8, named, member.key)) break;
+            if (std.mem.eql(u8, value, member.key)) break;
         } else try stale.append(a, member.key);
     };
     if (missing.items.len == 0 and stale.items.len == 0) return null;
@@ -1908,35 +1907,6 @@ pub fn unlistedOptions(a: std.mem.Allocator, values: []const []const u8, lock: L
 fn holds(object: src.Value, name: []const u8) bool {
     for (object.object) |member| if (std.mem.eql(u8, member.key, name)) return true;
     return false;
-}
-
-/// An option the build declares, as the compile of each option value reads it: a boolean, an
-/// enum and its tags, or another kind, which has no values to name.
-pub const DeclaredOption = struct {
-    name: []const u8,
-    kind: union(enum) { flag, choice: []const []const u8, other },
-};
-
-/// `-D<name>=<value>` for each value of each boolean and enum option of `declared` that no
-/// configuration of `config` gives it: what `zig build check` compiles of the package's options,
-/// each value once and never the product (cargo-hack's `--each-feature`), a configuration's
-/// values left to its own compile. preflight's own (`ci-`) and `optimize` are not the package's.
-/// The build's default is not known here; a value that is it compiles from the cache.
-pub fn optionValues(a: std.mem.Allocator, declared: []const DeclaredOption, config: src.Value) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    for (declared) |option| {
-        if (std.mem.startsWith(u8, option.name, "ci-") or std.mem.eql(u8, option.name, "optimize")) continue;
-        const values: []const []const u8 = switch (option.kind) {
-            .flag => &.{ "true", "false" },
-            .choice => |tags| tags,
-            .other => continue,
-        };
-        for (values) |value| {
-            if (try configured(config, option.name, value)) continue;
-            try out.append(a, try a.print("-D{s}={s}", .{ option.name, value }));
-        }
-    }
-    return out.items;
 }
 
 /// The seconds a job of `tier` gives the compile of its option values: its minutes less what the
@@ -2007,8 +1977,7 @@ fn optionWeights(a: std.mem.Allocator, values: []const []const u8, lock: Lock) !
     var known: u64 = 0;
     var total: u64 = 0;
     for (values, weights) |value, *weight| {
-        const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
-        const given = src.get(measured, named);
+        const given = src.get(measured, value);
         weight.* = 0;
         if (given == .null_value) continue;
         weight.* = @intCast(src.integer(given).?); // safe: checkOptionsSeconds holds each a whole number from 1
@@ -2049,15 +2018,14 @@ fn dealLongestFirst(a: std.mem.Allocator, values: []const []const u8, weights: [
     return dealt;
 }
 
-/// The values a planned options job of `tier` compiles of `values` (each `-Dname=value`): all but
+/// The values a planned options job of `tier` compiles of `values` (each `name=value`): all but
 /// those its plan leaves (`optionsTier`'s `left`), each past the tier's budget alone.
 pub fn optionsOfTier(a: std.mem.Allocator, values: []const []const u8, lock: Lock, tier: Tier) ![]const []const u8 {
     const left = (try optionsTier(a, lock, tier)).left;
     var out: std.ArrayList([]const u8) = .empty;
     for (values) |value| {
-        const named = if (std.mem.startsWith(u8, value, "-D")) value[2..] else value;
         for (left) |name| {
-            if (std.mem.eql(u8, name, named)) break;
+            if (std.mem.eql(u8, name, value)) break;
         } else try out.append(a, value);
     }
     return out.items;
@@ -2094,7 +2062,7 @@ pub const OptionsPart = struct {
     }
 };
 
-/// The values (`optionValues`, each `-Dname=value`) that `part` compiles: each value in one part,
+/// The values (`option_values.builds`) that `part` compiles: each value in one part,
 /// dealt by its measured seconds (the lock's `options_seconds`, by `name=value`), the
 /// longest first, each to the part with the fewest seconds so far, the first of those on a tie,
 /// equal seconds taken by name. A value with no measured seconds weighs the mean of those
@@ -2138,55 +2106,9 @@ fn checkOptionsSeconds(a: std.mem.Allocator, lock: Lock) !void {
     return error.InvalidOptionsSeconds;
 }
 
-/// Whether every job (`build_args`) or a configuration of `config` gives the option `name` the
-/// value `value`, so that a build compiles it already.
-fn configured(config: src.Value, name: []const u8, value: []const u8) !bool {
-    for (try src.items(src.get(config, "build_args"))) |arg| {
-        const text = try src.string(arg, "");
-        if (!std.mem.startsWith(u8, text, "-D")) continue;
-        const equals = std.mem.findScalar(u8, text, '=') orelse continue;
-        if (std.mem.eql(u8, text[2..equals], name) and std.mem.eql(u8, text[equals + 1 ..], value)) return true;
-    }
-    for (try src.items(src.get(config, "configurations"))) |entry| {
-        const given = src.get(src.get(entry, "options"), name);
-        const text = switch (given) {
-            .boolean => |flag| if (flag) "true" else "false",
-            .string => |text| text,
-            else => continue,
-        };
-        if (std.mem.eql(u8, text, value)) return true;
-    }
-    return false;
-}
-
 /// `build_args`, checked: the options every job of the package's build takes.
 pub fn buildArgList(a: std.mem.Allocator, config: src.Value) ![]const []const u8 {
     return validatedArgs(a, src.get(config, "build_args"));
-}
-
-test "each value of each boolean and enum option of the package's, less those a configuration gives it" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const declared = [_]DeclaredOption{
-        .{ .name = "http", .kind = .flag },
-        .{ .name = "mode", .kind = .{ .choice = &.{ "fast", "small", "broken" } } },
-        .{ .name = "test-filter", .kind = .other },
-        .{ .name = "ci-lint", .kind = .flag },
-        .{ .name = "optimize", .kind = .{ .choice = &.{ "Debug", "ReleaseSafe" } } },
-    };
-    const none = try optionValues(a, &declared, (try parseJson(a, "{}")).config);
-    try std.testing.expectEqual(@as(usize, 5), none.len);
-    for ([_][]const u8{ "-Dhttp=true", "-Dhttp=false", "-Dmode=fast", "-Dmode=small", "-Dmode=broken" }, none) |want, got| try std.testing.expectEqualStrings(want, got);
-    // Every job's `build_args` compiles its value already.
-    const given = try optionValues(a, &declared, (try parseJson(a, "{\"build_args\": [\"-Dhttp=false\"]}")).config);
-    try std.testing.expectEqual(@as(usize, 4), given.len);
-    try std.testing.expectEqualStrings("-Dhttp=true", given[0]);
-    try std.testing.expectEqualStrings("-Dmode=fast", given[1]);
-    const some = try optionValues(a, &declared, (try parseJson(a, "{\"configurations\": [{\"name\": \"default\", \"options\": {\"http\": true}}, {\"name\": \"small\", \"options\": {\"http\": false, \"mode\": \"small\"}}]}")).config);
-    try std.testing.expectEqual(@as(usize, 2), some.len);
-    try std.testing.expectEqualStrings("-Dmode=fast", some[0]);
-    try std.testing.expectEqualStrings("-Dmode=broken", some[1]);
 }
 
 test "listed option values compile in jobs of their own, measured or not, whatever the package compiles in; a package that lists none has no options job" {
@@ -2243,15 +2165,15 @@ test "the lint holds options_seconds to the option values the build declares: ea
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const declared: []const []const u8 = &.{ "-Dmode=fast", "-Dmode=small", "-Dhttp=false" };
+    const declared: []const []const u8 = &.{ "mode=fast", "mode=small", "http=false" };
     try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, declared, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=small\":null,\"http=false\":null}}")).lock));
     try std.testing.expectEqual(@as(?[]const u8, null), try unlistedOptions(a, &.{}, (try parseJson(a, "{}")).lock));
     // A new option's values, unlisted, each named.
     const unlisted = (try unlistedOptions(a, declared, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40}}")).lock)).?;
     try std.testing.expect(std.mem.startsWith(u8, unlisted, "options_seconds lists no entry for these option values the build declares, so no job would compile them: mode=small http=false"));
     try std.testing.expect(std.mem.find(u8, (try unlistedOptions(a, declared, (try parseJson(a, "{}")).lock)).?, "mode=fast mode=small http=false") != null);
-    // One the build no longer declares, or a configuration gives (`optionValues` leaves it out).
-    const stale = (try unlistedOptions(a, &.{"-Dmode=fast"}, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=gone\":12}}")).lock)).?;
+    // One the build no longer declares, or a configuration gives (`option_values.builds` leaves it out).
+    const stale = (try unlistedOptions(a, &.{"mode=fast"}, (try parseJson(a, "{\"options_seconds\":{\"mode=fast\":40,\"mode=gone\":12}}")).lock)).?;
     try std.testing.expectEqualStrings("options_seconds lists option values the build does not declare or a configuration gives, which no options job compiles: mode=gone", stale);
 }
 
@@ -3413,6 +3335,10 @@ fn validateConfig(a: std.mem.Allocator, config: src.Value) !void {
     _ = try compileMinutes(a, config);
     _ = try linksInOneJob(a, config);
     _ = try publishesPages(config);
+    _ = option_values.Asked.read(a, config) catch |err| {
+        if (err == error.InvalidOptionValues) problem = option_values.problem;
+        return err;
+    };
     for (bounded_tiers) |tier| _ = try atMost(a, config, tier);
     for ([_][]const u8{ "compile_step", "setup_step", "before_tests_step" }) |name| {
         const value = src.get(config, name);
@@ -4102,10 +4028,10 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
         };
         try std.testing.expectEqual(@as(usize, 1), found);
     }
-    const values: []const []const u8 = &.{ "-Dref-formats=files", "-Dref-formats=reftable", "-Dref-formats=whole", "-Dref-formats=both", "-Dlarge-objects=true", "-Dlarge-objects=false" };
+    const values: []const []const u8 = &.{ "ref-formats=files", "ref-formats=reftable", "ref-formats=whole", "ref-formats=both", "large-objects=true", "large-objects=false" };
     const in_ci = try optionsOfTier(a, values, relic.lock, .ci);
     try std.testing.expectEqual(@as(usize, 2), in_ci.len);
-    for (in_ci) |value| try std.testing.expect(std.mem.eql(u8, value, "-Dref-formats=whole") or std.mem.eql(u8, value, "-Dref-formats=both"));
+    for (in_ci) |value| try std.testing.expect(std.mem.eql(u8, value, "ref-formats=whole") or std.mem.eql(u8, value, "ref-formats=both"));
     try std.testing.expectEqual(values.len, (try optionsOfTier(a, values, relic.lock, .release)).len);
     const notes = try optionsNotes(a, relic.lock);
     try std.testing.expectEqual(@as(usize, 4), notes.len);
@@ -4116,19 +4042,19 @@ test "each tier compiles the option values in the fewest jobs whose parts fit it
     const first = try optionPart(a, values, relic.lock, .{ .index = 1, .count = 2 });
     const second = try optionPart(a, values, relic.lock, .{ .index = 2, .count = 2 });
     try std.testing.expectEqual(@as(usize, 3), first.len);
-    try std.testing.expectEqualStrings("-Dlarge-objects=false", first[0]);
-    try std.testing.expectEqualStrings("-Dref-formats=reftable", first[1]);
-    try std.testing.expectEqualStrings("-Dref-formats=whole", first[2]);
+    try std.testing.expectEqualStrings("large-objects=false", first[0]);
+    try std.testing.expectEqualStrings("ref-formats=reftable", first[1]);
+    try std.testing.expectEqualStrings("ref-formats=whole", first[2]);
     try std.testing.expectEqual(@as(usize, 3), second.len);
-    try std.testing.expectEqualStrings("-Dref-formats=files", second[0]);
-    try std.testing.expectEqualStrings("-Dlarge-objects=true", second[1]);
-    try std.testing.expectEqualStrings("-Dref-formats=both", second[2]);
+    try std.testing.expectEqualStrings("ref-formats=files", second[0]);
+    try std.testing.expectEqualStrings("large-objects=true", second[1]);
+    try std.testing.expectEqualStrings("ref-formats=both", second[2]);
     // A value no one measured, as a new option's, weighs the mean and lands in one part alone.
-    const grown = try std.mem.concat(a, []const u8, &.{ values, &.{"-Dnew=true"} });
+    const grown = try std.mem.concat(a, []const u8, &.{ values, &.{"new=true"} });
     var holding: usize = 0;
     for (1..3) |index| {
         const part = try optionPart(a, grown, relic.lock, .{ .index = index, .count = 2 });
-        for (part) |value| if (std.mem.eql(u8, value, "-Dnew=true")) {
+        for (part) |value| if (std.mem.eql(u8, value, "new=true")) {
             holding += 1;
         };
     }
@@ -6153,7 +6079,7 @@ test "a job's own value of an option takes the place of build_args', a configura
     const a = arena.allocator();
     const inputs = try parseJson(a,
         \\{"build_args":["-Dhttp=true","-Dsuite=whole","-Dtag=a","-Dtag=b"],"suite_args":{"ci":["-Dsuite=quick"],"linux":["-Dhttp=false"],"riscv64":["-Dsuite=quick"],"freebsd":["-Dsuite=quick"]},
-        \\"targets":[{"target":"x86_64-linux-musl","args":["-Dhttp=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
+        \\"targets":[{"target":"x86_64-linux-musl","args":["http=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, inputs, tier)) |job| {
         var given: std.StringHashMapUnmanaged(void) = .empty;

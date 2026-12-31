@@ -7999,6 +7999,12 @@ test "check compiles each value of the package's options, and fails naming an op
     try std.testing.expect(command.succeeded(in_ci));
     try std.testing.expect(std.mem.find(u8, in_ci.stderr, "preflight: options in the ci tier: 1 of 2 values, the others past its options job alone") != null);
     try std.testing.expect(std.mem.find(u8, in_ci.stderr, "-Dmode=broken") == null);
+    // The value the package leaves out, with its reason, no build gives.
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"configurations\": [{\"name\": \"small\", \"options\": {\"mode\": \"small\"}}], \"option_values\": {\"exclude\": {\"mode=broken\": \"it rotted\"}}}" });
+    const without = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-options", "-Dmode=small", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    if (!command.succeeded(without)) std.debug.print("{s}", .{without.stderr});
+    try std.testing.expect(command.succeeded(without));
+    try std.testing.expect(std.mem.find(u8, without.stderr, "-Dmode=broken") == null);
 }
 
 test "a configuration naming an option the package does not declare fails its check, naming the configuration" {

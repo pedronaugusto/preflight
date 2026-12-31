@@ -1003,7 +1003,7 @@ test "a leg's seconds are its own and those of what runs within it, and a leg on
     const a = arena.allocator();
     // aegis's: a check of its own within the hardened run, which one job of the legs holds.
     const inputs = try inputsOf(a,
-        \\{"zig":"0.17.1","hardened":true,"legs_seconds":{"ReleaseSafe":200,"ReleaseFast":100,"hardened":200},"jobs":[
+        \\{"zig":"0.17.1","hardened":true,"legs_seconds":{"ReleaseSafe":200,"ReleaseFast":100},"jobs":[
         \\ {"name":"Contracts","step":"contracts","tiers":["release"],"setup":false,"within":"hardened"}]}
     );
     const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };

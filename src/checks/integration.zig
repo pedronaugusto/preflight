@@ -2108,7 +2108,7 @@ test "the sample's tests shuffle reproducibly with an explicit seed" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/sample.zig", .data = try markedTests(a, "order", 0, 16) });
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    const argv: []const []const u8 = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" });
+    const argv: []const []const u8 = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" });
     var orders: [3][]const u8 = undefined;
     for (&orders, [_][]const u8{ "42", "42", "43" }) |*order, seed| {
         try env.put("PREFLIGHT_TEST_SEED", seed);
@@ -6005,7 +6005,7 @@ test "a crash fails its test alone, and the process the build starts again runs 
     // An order that runs the crash after other tests, which the process the
     // build starts again after it must not run twice or drop.
     try env.put("PREFLIGHT_TEST_SEED", "1");
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" }), .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "case-0 crashes") != null);
     const names = try ranOrder(a, result.stderr);
@@ -6304,7 +6304,7 @@ test "a process a test leaves holding the tests' output is named at once, and a 
         \\}
         \\
     });
-    const left = try gate(a, tmp.dir, &.{});
+    const left = try gate(a, tmp.dir, &.{"-Dci-workers=1"});
     // What the runner listed, when it is not what is asked below (a hosted macOS run named no
     // `sleep`).
     if (std.mem.find(u8, left.stderr, ": sleep 12") == null) std.debug.print("{s}", .{left.stderr});
@@ -6329,7 +6329,7 @@ test "a process a test leaves holding the tests' output is named at once, and a 
         \\}
         \\
     });
-    const crashed = try gate(a, tmp.dir, &.{});
+    const crashed = try gate(a, tmp.dir, &.{"-Dci-workers=1"});
     try std.testing.expect(!command.succeeded(crashed));
     try std.testing.expect(std.mem.find(u8, crashed.stderr, "the crash's own words") != null);
     try std.testing.expect(std.mem.find(u8, crashed.stderr, "processes it started still hold its output") != null);

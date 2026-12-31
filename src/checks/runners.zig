@@ -6,7 +6,9 @@
 //! (macOS jobs queued 78 to 111
 //! minutes). The job reads the run's jobs from the Actions API itself (the token's
 //! `actions: read`) and fails on each such job, with the minutes it was queued. The run is
-//! never retried: a person dispatches it again, who sees why. A read of the listing that
+//! never retried: a person dispatches it again, who sees why. A scheduled run, which nobody waits
+//! for, names the job and does not fail: it writes no proof, whose job needs every job's success,
+//! and ends cancelled. A read of the listing that
 //! GitHub answers 5xx is asked again, a bounded number of times: one 502 to a shell
 //! `gh api` call turned relic's all-green gate red.
 const std = @import("std");
@@ -135,13 +137,19 @@ fn pageOf(c: *src.Context, token: []const u8, url: []const u8, waits: []const st
 }
 
 /// `runners`: fails on each job of its run that GitHub never gave a runner, the run's jobs read
-/// from the Actions API. A non-blocking job's own failure is its advisory report's to name, in
-/// the summary and a warning.
+/// from the Actions API, or names it alone in a scheduled run (`judge`). A non-blocking job's own
+/// failure is its advisory report's to name, in the summary and a warning.
 pub fn check(c: *src.Context, env: *const std.process.Environ.Map) !void {
     const run = Run.ofJob(c, env) orelse return;
     const pages = (try jobPages(c, run, &command.backoff, transfer.quiet_limit)) orelse return;
-    const listed = try unserved(c.a, pages);
-    for (listed) |job| if (job.blocking) {
+    judge(c, try unserved(c.a, pages), std.mem.eql(u8, env.get("GITHUB_EVENT_NAME") orelse "", "schedule"));
+}
+
+/// Names each job of `listed` and fails on a blocking one, but in a `scheduled` run.
+fn judge(c: *src.Context, listed: []const Unserved, scheduled: bool) void {
+    for (listed) |job| if (job.blocking and scheduled) {
+        c.report("runners: {s}: queued {d} min and cancelled before any runner took it; its tests never ran. A scheduled run does not fail for it, and proves nothing of this commit\n", .{ job.name, job.minutes });
+    } else if (job.blocking) {
         c.fail("runners: {s}: queued {d} min and cancelled before any runner took it; its tests never ran. Dispatch the run again", .{ job.name, job.minutes });
     } else c.report("runners: {s}: queued {d} min and cancelled before any runner took it; it blocks nothing\n", .{ job.name, job.minutes });
     if (listed.len == 0) c.report("runners: every job of the run that was queued had a runner\n", .{});
@@ -198,6 +206,21 @@ test "the jobs GitHub never gave a runner are named with their minutes queued, a
     try std.testing.expectEqual(@as(i64, 6), found[2].minutes);
     try std.testing.expect(!found[2].blocking);
     try std.testing.expectEqual(@as(usize, 0), (try unserved(a, try src.parseValue(a, "[{\"jobs\":[]}]"))).len);
+}
+
+test "a job no runner took fails the run a person or a push started, and is named alone in a scheduled one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const listed = [_]Unserved{ .{ .name = "gate / test (macos-latest, Debug)", .minutes = 78, .blocking = true }, .{ .name = "gate / Zig master (Linux Debug, non-blocking)", .minutes = 6, .blocking = false } };
+    for ([_]bool{ false, true }, [_]usize{ 1, 0 }, [_][]const u8{ "Dispatch the run again", "A scheduled run does not fail for it, and proves nothing of this commit" }) |scheduled, errors, said| {
+        var held: std.Io.Writer.Allocating = .init(arena.allocator());
+        var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .held = &held };
+        judge(&c, &listed, scheduled);
+        try std.testing.expectEqual(errors, c.errors);
+        try std.testing.expect(std.mem.find(u8, held.written(), "gate / test (macos-latest, Debug): queued 78 min and cancelled before any runner took it; its tests never ran. ") != null);
+        try std.testing.expect(std.mem.find(u8, held.written(), said) != null);
+        try std.testing.expect(std.mem.find(u8, held.written(), "queued 6 min and cancelled before any runner took it; it blocks nothing") != null);
+    }
 }
 
 test "a job's result is the run's whatever its name says before its end, and an advisory job's is not" {

@@ -1048,7 +1048,8 @@ jobs:
   # acquired by Runner") ends cancelled with no runner and no step, and a cancelled result is
   # no job's red, and the run could end with a platform's tests never run
   # and nothing failing by name.
-  # This job names each, with its minutes queued, and fails; the run is never retried. preflight
+  # This job names each, with its minutes queued, and fails, but in a scheduled run, which ends
+  # cancelled and leaves no proof; the run is never retried. preflight
   # reads the jobs from the API with the token's actions: read, asking a 5xx again.
   # Then, in the nightly, which alone runs the tests on every system the package names, each test
   # block of the package's sources that no job ran (`preflight ran`), from the jobs' timings.

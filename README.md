@@ -90,7 +90,7 @@ Every push to a `land/` branch and every pull request then runs the ci tier on t
 package's compile in each configuration, each job within ten minutes), save a push that changes documentation alone
 (`docs/**`, top-level Markdown), and a landing fast-forwards main only from a green head. main
 runs no ci of its own: it takes those fast-forwards, whose commits ran it already. The release tier, the release modes and links,
-runs on the head a release is cut from, and the nightly tier, the heavy legs, on main each night
+runs on the head a release is cut from, and the nightly tier, the heavy legs, on main once a week
 and on any head it is dispatched for. `bay release` tags a head once every job of its release tier
 ran green there, in any run: its release run, or its ci and nightly runs where the nightly runs
 every job the release tier has beside ci's. Locally, `bay ci` (`zig build ci`) is the ci tier's checks
@@ -699,7 +699,8 @@ step, and a cancelled result is no job's red, and the run could end with
 a platform's tests never run and nothing failing by name. `runners` reads the run attempt's
 jobs from the Actions API itself (`preflight runners`, with `GITHUB_TOKEN`'s `actions: read`)
 and fails on each, with the minutes it was queued; a non-blocking job (Zig master's, an
-advisory declared job's) is reported and fails nothing. A non-blocking job's own failure is
+advisory declared job's) is reported and fails nothing. In a scheduled run it names the job and
+does not fail: that run ends cancelled and leaves no proof. A non-blocking job's own failure is
 its report's to name. A page of the listing GitHub answers 5xx is asked again, three tries
 in all; the run itself is never retried: whoever reads why dispatches it again.
 The shared runner shuffles test order using the test seed in every tier and in local
@@ -892,7 +893,7 @@ landing waits for them.
   nightly; `x86-linux-musl`'s Debug suite runs there as well, once the job's links are made; the
   cross job names a target Zig ships no libc for, which no job links), the hardened safety-on run,
   and the package's own jobs that name the tier.
-- **nightly**: the heavy legs, nightly at the package's own minute and on any head it is
+- **nightly**: the heavy legs, once a week on the package's own day and on any head it is
   dispatched for: the suites of the ARM runners (Linux
   on aarch64 in Debug, Windows on aarch64 in ReleaseSafe), the Debug suite of each configured
   target a runner executes on an ABI not its own (msvc on the Windows runners, musl on the
@@ -1049,7 +1050,7 @@ naming each runner's jobs: lower a host's `shards`, move a job of the package's 
 tier, or raise the number. The nightly's 19 leaves an account of 20 the runner Zig master's job
 takes, which `at_most` does not count. These three leave landings room on a free account's 20
 runners, 5 of them macOS. A job queued too long for a runner is cancelled by GitHub, and its run is
-red, so packages that share an account do well to say them.
+red unless a schedule started it, so packages that share an account do well to say them.
 
 The nightly tier's Zig master job, the next release in development, never blocks: the run's
 summary reports its result, and a break is a note for the next port's rewrite table.
@@ -1101,8 +1102,8 @@ repository shows the trigger and concurrency policy:
   other branches' pushes start no run.
 - Pull requests run the ci tier, the status check to require; a newer push to a pull
   request cancels the run of the older.
-- A schedule runs the nightly tier daily, at the package's own minute of the day (from its
-  manifest's fingerprint), so the account's runners never take every package's heavy legs at
+- A schedule runs the nightly tier once a week, on the package's own day, never Monday, and at
+  its own minute (from its manifest's fingerprint), so the account's runners never take every package's heavy legs at
   once. Dispatch runs the tier it names, ci by default: bay dispatches the release and nightly
   tiers on a release's head.
 

@@ -267,12 +267,15 @@ fn jobNames(a: std.mem.Allocator, text: []const u8) error{ OutOfMemory, Unreadab
     return names.items;
 }
 
-/// The nightly tier's time for the package whose manifest fingerprint is `seed`: a minute of the
-/// day of its own, so the packages' heavy legs start apart rather than all at once on the
-/// account's shared runners.
+/// The nightly tier's time for the package whose manifest fingerprint is `seed`: once a week, on a
+/// day and at a minute of its own, so the packages' heavy legs start apart rather than all at once
+/// on the account's shared runners. No package's day is Monday, the weekly ci run's (`weekly`).
+/// A commit's nightly is the one dispatched on it; the schedule finds what changes outside the code.
 pub fn nightly(a: std.mem.Allocator, seed: u64) ![]const u8 {
     const minute_of_day = minuteOfDay(seed);
-    return a.print("{d} {d} * * *", .{ minute_of_day % 60, minute_of_day / 60 });
+    const day = spread(seed) / minutes_in_day % 6;
+    // Cron's days begin with Sunday, 0; Monday, 1, is left out.
+    return a.print("{d} {d} * * {d}", .{ minute_of_day % 60, minute_of_day / 60, if (day == 0) 0 else day + 1 });
 }
 
 /// The weekly ci run's time on main for the package whose manifest fingerprint is `seed`: Monday
@@ -282,8 +285,15 @@ pub fn weekly(a: std.mem.Allocator, seed: u64) ![]const u8 {
     return a.print("{d} 3 * * 1", .{minuteOfDay(seed) % 60});
 }
 
+const minutes_in_day = 24 * 60;
+
 fn minuteOfDay(seed: u64) u64 {
-    return std.hash.Wyhash.hash(0x6e696768746c79, std.mem.asBytes(&seed)) % (24 * 60);
+    return spread(seed) % minutes_in_day;
+}
+
+/// The number a package's times are dealt from.
+fn spread(seed: u64) u64 {
+    return std.hash.Wyhash.hash(0x6e696768746c79, std.mem.asBytes(&seed));
 }
 
 /// Where a caller's jobs run, `gate`, and its package's directory where that is another
@@ -711,8 +721,8 @@ test "every caller runs the ci tier on main weekly, Monday at 03 UTC at its nigh
         const text = try render(a, try matrix.parseJson(a, "{\"zig\":\"0.17.0\"}"), .{ .commit = pin }, .{ .gate = "." }, false, "ci.yml", seed);
         const week = try weekly(a, seed);
         const night = try nightly(a, seed);
-        // The two schedules, the nightly's daily and the ci tier's on Mondays, are distinct crons
-        // even where their times meet: a run tells which started it.
+        // The two schedules, the nightly's and the ci tier's on Mondays, are distinct crons: a run
+        // tells which started it.
         try std.testing.expect(!std.mem.eql(u8, week, night));
         try std.testing.expect(std.mem.endsWith(u8, week, " 3 * * 1"));
         try std.testing.expectEqualStrings(night[0 .. std.mem.findScalar(u8, night, ' ').? + 1], week[0 .. std.mem.findScalar(u8, week, ' ').? + 1]);
@@ -770,19 +780,21 @@ test "a caller turns Zig master's Linux job off for a package that runs on no x8
     try std.testing.expect(std.mem.find(u8, mac, "      held-toolchain: ''\n      master: false\n      pages: true\n") != null);
 }
 
-test "the nightly time is a minute of the day of the package's own, spread over the day" {
+test "the nightly time is a day of the week and a minute of the package's own, spread over both, and never Monday" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try std.testing.expectEqualStrings(try nightly(a, 42), try nightly(a, 42));
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var hours: [24]bool = @splat(false);
+    var days: [7]bool = @splat(false);
     for (0..32) |i| {
         const cron = try nightly(a, std.hash.Wyhash.hash(i, "fingerprint"));
         var fields = std.mem.tokenizeScalar(u8, cron, ' ');
         const minute = try std.fmt.parseInt(u8, fields.next().?, 10);
         const hour = try std.fmt.parseInt(u8, fields.next().?, 10);
-        for (0..3) |_| try std.testing.expectEqualStrings("*", fields.next().?);
+        for (0..2) |_| try std.testing.expectEqualStrings("*", fields.next().?);
+        days[try std.fmt.parseInt(u8, fields.next().?, 10)] = true;
         try std.testing.expect(fields.next() == null);
         try std.testing.expect(minute < 60 and hour < 24);
         hours[hour] = true;
@@ -790,7 +802,9 @@ test "the nightly time is a minute of the day of the package's own, spread over 
     }
     // Thirty-two packages land on thirty-odd distinct minutes, over most of the day.
     try std.testing.expect(seen.count() >= 30);
-    var spread: usize = 0;
-    for (hours) |h| spread += @intFromBool(h);
-    try std.testing.expect(spread >= 14);
+    var held: usize = 0;
+    for (hours) |h| held += @intFromBool(h);
+    try std.testing.expect(held >= 14);
+    // On every day of the week but Monday, the weekly ci run's.
+    try std.testing.expectEqual([7]bool{ true, false, true, true, true, true, true }, days);
 }

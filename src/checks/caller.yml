@@ -13,8 +13,8 @@ on:
     paths-ignore: ['docs/**', '*.md']
   pull_request:
   schedule:
-    # The nightly tier, the heavy legs, daily at this package's own minute: the account's
-    # runners are never asked for every package's at once.
+    # The nightly tier, the heavy legs, weekly on this package's own day and minute: the
+    # account's runners are never asked for every package's at once.
     - cron: '@NIGHTLY@'
     # The ci tier on main, weekly, Monday at 03 UTC at this package's own minute: the caches
     # carry the week, so this run saves the keys the week's landings restore. A warm-up only:

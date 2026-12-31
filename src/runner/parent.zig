@@ -56,10 +56,10 @@ pub fn jobs(io: std.Io, a: std.mem.Allocator, cpus: usize) error{OutOfMemory}!?u
 
 /// The workers a binary hands its tests to where the build has `binaries` of them and names no
 /// count: a hosted job's, `hosted`, one per CPU of its machine; at the desk its share of the
-/// build's jobs, `jobs`, null being one per CPU. One at least, which is the run itself.
-pub fn workers(binaries: usize, hosted: bool, jobs: ?u32, cpus: usize) usize {
+/// build's jobs, `given`, null being one per CPU. One at least, which is the run itself.
+pub fn workers(binaries: usize, hosted: bool, given: ?u32, cpus: usize) usize {
     if (hosted) return @max(1, cpus);
-    return @max(1, @min(jobs orelse cpus, cpus) / @max(1, binaries));
+    return @max(1, @min(given orelse cpus, cpus) / @max(1, binaries));
 }
 
 /// The `-j` in `line`, the words a process was started with, where that process is Zig's Maker

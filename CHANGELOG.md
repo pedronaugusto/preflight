@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `-Dci-results=<directory>` writes what each test did, for each run of a test binary: a JUnit XML file, which CI services show, and a JSON one, a failed test with all it wrote.
 - `-Dci-repeat=100` or `-Dci-repeat=30s` runs each test that many times, or as often as the time holds, each run on a seed of its own, and ends at the first failure.
 - `-Dci-unpassed` runs only the tests that have not passed since the last whole run: those that failed, crashed or never had their turn, in whichever run that was, and new ones.
 - A test says how many errors it logs: `@import("root").expectErrors(2)`. It fails on any other number, fewer as more. A test that logged one failed whatever it was a test of.

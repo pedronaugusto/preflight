@@ -14,7 +14,7 @@ pub const names = [_][]const u8{
     "ci-fuzzing",        "ci-coverage",     "ci-compile-only",   "ci-shard",
     "ci-roots-together", "ci-recorded",     "ci-recorded-setup", "ci-fuzz-instrumented",
     "ci-compile-part",   "ci-options-part", "ci-options-tier",   "ci-roots-target",
-    "ci-sources",        "ci-unpassed",     "ci-repeat",
+    "ci-sources",        "ci-unpassed",     "ci-repeat",         "ci-results",
 };
 
 /// Those a run at the desk alone takes: what it runs is chosen, and proves nothing of the package,

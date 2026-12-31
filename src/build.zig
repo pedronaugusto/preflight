@@ -250,6 +250,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,
         .vm = b.option(bool, "ci-vm", "Run what is built for riscv64 Linux or x86_64 FreeBSD on its own kernel under QEMU (qemu-system-riscv64, or qemu-system-x86_64 with KVM on an x86_64 Linux host, on PATH)") orelse false,
         .unpassed = b.option(bool, chosen.unpassed_option, "Run only the tests that have not passed since the last whole run: those that failed, crashed or never had their turn, and new ones. It does not see what code changed since; a whole run does, and nothing else proves the package") orelse false,
+        .results = b.option([]const u8, chosen.results_option, "A directory each run of a test binary writes what its tests did in, whatever they did: a JUnit XML file, which CI services show, and a JSON one. A fuzzing build writes none"),
         .repeat = b.option([]const u8, chosen.repeat_option, "Run each test many times, 100 for a hundred, 30s for as often as thirty seconds hold, each on a seed of its own; the first failure ends the run. Meant beside a test filter"),
         .workers = b.option(u32, chosen.workers_option, "The processes each test binary's tests run in at once: 1 runs them one after another. Unset, at the desk, its share of the build's jobs; in a hosted job, one per core"),
         .semantic = b.option(bool, "ci-semantic", "ci-check analyzes each object without emitting it (-fno-emit-bin), as the release tier's cross job checks every target") orelse false,
@@ -292,6 +293,8 @@ pub const CiOptions = struct {
     unpassed: bool = false,
     /// How often each test runs, as it was given (`chosen.Repeat.parse`).
     repeat: ?[]const u8 = null,
+    /// Where each run writes what its tests did, under the package or absolute (`results.zig`).
+    results: ?[]const u8 = null,
     /// The workers each test binary hands its tests to (`chosen.zig`); null leaves it to the run.
     workers: ?u32 = null,
     /// Whether `ci-check` analyzes its objects without emitting them (`objects.zig`).
@@ -434,6 +437,7 @@ const Steps = struct {
             .workers = steps.workers,
             .unpassed = steps.unpassed,
             .repeat = repeat,
+            .results = if (steps.results) |path| if (std.Io.Dir.path.isAbsolute(path)) .{ .cwd_relative = path } else package.path(path) else null,
         }, config.unsharded);
         const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = fuzzTests(b, package, roots, steps.profile_options.fuzzing) });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
@@ -888,7 +892,7 @@ fn lintOptions(b: *std.Build, run: *std.Build.Step.Run) void {
 }
 
 comptime {
-    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, chosen.workers_option, chosen.unpassed_option, chosen.repeat_option, compile_only_option, compile_part_option, options_part_option, options_tier_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
+    for ([_][]const u8{ prebuilt_checks, prebuilt_bay, run_bound.option, chosen.workers_option, chosen.unpassed_option, chosen.repeat_option, chosen.results_option, compile_only_option, compile_part_option, options_part_option, options_tier_option, dealt.option, recording.option, recording.setup_option, hardened.instrumented_option }) |name| {
         if (!own_options.isOwn(name)) @compileError("own_options.zig lacks preflight's option " ++ name);
     }
 }

@@ -8,6 +8,7 @@ const upstream = @import("preflight_default_test_runner");
 const timings = @import("preflight_timings");
 const order_module = @import("preflight_order");
 const passed = @import("preflight_passed");
+const results = @import("preflight_results");
 const options = @import("preflight_runner_options");
 const bound = @import("preflight_watchdog");
 const inbound = @import("runner/input.zig");
@@ -575,6 +576,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         if (std.mem.startsWith(u8, arg, order_module.records_flag)) records = arg[order_module.records_flag.len..];
         if (std.mem.startsWith(u8, arg, Supervisor.flag)) lifeline = arg[Supervisor.flag.len..];
         if (std.mem.startsWith(u8, arg, order_module.part_flag)) part = arg[order_module.part_flag.len..];
+        if (std.mem.startsWith(u8, arg, results.flag)) Results.directory = arg[results.flag.len..];
         if (std.mem.startsWith(u8, arg, passed.flag)) Passing.name = arg[passed.flag.len..];
         if (std.mem.eql(u8, arg, passed.unpassed_flag)) Passing.unpassed = true;
         if (std.mem.startsWith(u8, arg, order_module.repeat_flag)) Repeat.runs = std.fmt.parseUnsigned(u64, arg[order_module.repeat_flag.len..], 10) catch |err| std.debug.panic("preflight test runner: {s}: {t}", .{ arg, err });
@@ -868,6 +870,7 @@ fn serve(init: std.process.Init.Minimal) !void {
                 Coverage.write();
                 if (skipped_tests.items.len != 0) try counted();
                 try Passing.say(.ending, "");
+                try Results.write(started);
                 if (dispatcher) |d| {
                     const ending = d.finish();
                     try forward(passed_output.items);
@@ -887,6 +890,7 @@ fn serve(init: std.process.Init.Minimal) !void {
                 if (worker_token == null) {
                     try Passing.begin();
                     try counted();
+                    try Results.begin();
                 }
                 if (dispatching()) dispatcher = try startDispatch(init);
             },
@@ -894,6 +898,7 @@ fn serve(init: std.process.Init.Minimal) !void {
                 const index = try server.receiveBody_u32();
                 if (Passing.before(index)) |word| {
                     try noteSkipped(index, if (word == .skipped) .skip else .pass);
+                    Results.leaveOut(index);
                     try server.serveStringMessage(.test_started, &.{});
                     try server.serveTestResults(.{ .index = index, .flags = .{ .status = .skip, .fuzz = false, .log_err_count = 0, .leak_count = 0 } });
                 } else if (dispatcher) |d| try answer(&server, d, index) else try runTest(&server, init, index);
@@ -1890,8 +1895,11 @@ var dispatch_threaded: std.Io.Threaded = undefined;
 /// more tests than one, and this process can start others.
 fn dispatching() bool {
     if (!Supervisor.possible or worker_token != null) return false;
+    const left = order.len - Passing.leftOut();
+    // The dispatcher has what each test wrote, one that ended its process too.
+    if (Results.asked()) return left > 0;
     const count = workers orelse return false;
-    return count > 1 and order.len - Passing.leftOut() > 1;
+    return count > 1 and left > 1;
 }
 
 fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
@@ -1901,8 +1909,59 @@ fn startDispatch(init: std.process.Init.Minimal) !*dispatch.Dispatch {
     for (order, names) |index, *name| name.* = builtin.test_functions[index].name;
     const left_out = try gpa.alloc(bool, order.len);
     for (left_out, 0..) |*out, index| out.* = Passing.before(@intCast(index)) != null; // safe: the protocol's own index of a test is a u32
-    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, left_out, workers.?, testing.random_seed, &.{Supervisor.flag}, timeOver, if (Repeat.asked()) .ends_the_run else .fails_alone);
+    return dispatch.Dispatch.start(gpa, dispatch_threaded.io(), run_args, names, left_out, workers orelse 1, testing.random_seed, &.{Supervisor.flag}, timeOver, if (Repeat.asked()) .ends_the_run else .fails_alone);
 }
+
+/// What each test of this run did, written as the run ends into the directory the build names
+/// (`results.zig`, `-Dci-results`). A worker's tests are its dispatcher's to tell.
+const Results = struct {
+    var directory: ?[]const u8 = null;
+    /// A case for each test of `order`.
+    var cases: []results.Case = &.{};
+
+    fn asked() bool {
+        return directory != null and worker_token == null;
+    }
+
+    fn begin() !void {
+        if (!asked()) return;
+        cases = try std.heap.page_allocator.alloc(results.Case, order.len);
+        for (cases, order) |*case, index| case.* = .{ .test_name = builtin.test_functions[index].name };
+    }
+
+    fn leaveOut(index: u32) void {
+        if (cases.len != 0) cases[index].outcome = .passed_before;
+    }
+
+    fn note(index: u32, answered: dispatch.Result) !void {
+        if (cases.len == 0 or answered.late) return;
+        const case = &cases[index];
+        case.seconds = seconds(answered.took.nanoseconds);
+        case.leaks = answered.flags.leak_count;
+        case.logged_errors = answered.flags.log_err_count;
+        if (reported(answered.flags)) {
+            case.outcome = .failed;
+            case.output = try results.valid(std.heap.page_allocator, answered.output);
+        } else case.outcome = if (answered.flags.status == .skip) .skipped else .passed;
+    }
+
+    /// `<name>.xml` and `<name>.json`, `name` the run's own among the build's (`record.passedName`)
+    /// and its shard, each in place of an earlier run's.
+    fn write(started: std.Io.Clock.Timestamp) !void {
+        if (!asked()) return;
+        const a = std.heap.page_allocator;
+        const own = std.mem.cutSuffix(u8, Passing.name orelse return, ".passed") orelse return error.UnnamedRun;
+        const stem = if (run_shard.name.len == 0) own else try a.print("{s}-{s}", .{ own, run_shard.part });
+        const suite: results.Suite = .{ .artifact = options.artifact, .root = options.root, .shard = run_shard.name, .seed = testing.random_seed, .seconds = seconds(started.untilNow(io).raw.nanoseconds), .cases = cases };
+        try std.Io.Dir.cwd().createDirPath(io, directory.?);
+        for ([_]struct { []const u8, *const fn (results.Suite, *std.Io.Writer) std.Io.Writer.Error!void }{ .{ "xml", results.junit }, .{ "json", results.json } }) |form| {
+            var text: std.Io.Writer.Allocating = .init(a);
+            defer text.deinit();
+            try form[1](suite, &text.writer);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try a.print("{s}/{s}.{s}", .{ directory.?, stem, form[0] }), .data = text.written() });
+        }
+    }
+};
 
 /// What the tests that passed wrote, in their order, until the run ends: the build gives a failed
 /// test all it has read since the last one that failed, theirs with its own.
@@ -1921,6 +1980,7 @@ fn answer(server: *std.zig.Server, d: *dispatch.Dispatch, index: u32) !void {
     try server.serveStringMessage(.test_started, &.{});
     const result = d.result(index);
     if (Repeat.asked() and Repeat.failed == null and reported(result.flags)) Repeat.failed = builtin.test_functions[order[index]].name;
+    try Results.note(index, result);
     if (result.late) noteNotRun(index) else try noteSkipped(index, result.flags.status);
     if (reported(result.flags)) {
         try forward(result.output);

@@ -38,6 +38,8 @@ pub const Result = struct {
     /// Whether the test was not run, the time for the tests having run out before its turn, or a test
     /// before it having ended the run.
     late: bool = false,
+    /// How long its worker had it.
+    took: Io.Duration = .zero,
 
     /// A test not run: a skip to the build, which starts no process for it; the run fails for it
     /// as it ends.
@@ -249,8 +251,15 @@ const Worker = struct {
 
     fn run(w: *Worker) void {
         const d = w.dispatch;
-        while (d.take()) |index| d.put(index, if (d.over() or d.endedByFailure()) .not_run else w.one(index));
+        while (d.take()) |index| d.put(index, if (d.over() or d.endedByFailure()) .not_run else w.timed(index));
         w.stop();
+    }
+
+    fn timed(w: *Worker, index: u32) Result {
+        const started: Io.Clock.Timestamp = .now(w.dispatch.io, .awake);
+        var answered = w.one(index);
+        answered.took = started.untilNow(w.dispatch.io).raw;
+        return answered;
     }
 
     /// Test `index`, run on this worker: its result and output, or, where the worker ended

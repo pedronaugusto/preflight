@@ -5945,6 +5945,51 @@ test "-Dci-repeat runs each test as often as it says or as its time holds, and e
     try std.testing.expect(std.mem.find(u8, refused.stderr, "-Dci-repeat=often: a number of runs from 2, as 100, or of seconds, as 30s") != null);
 }
 
+test "-Dci-results writes what each test did as JUnit's XML and as JSON, a crash's with what it wrote, whatever the run gives" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data =
+        \\const std = @import("std");
+        \\test "passes" {}
+        \\test "skips" { return error.SkipZigTest; }
+        \\test "fails" { try std.testing.expectEqualStrings("<wanted>", "found"); }
+        \\test "crashes" { @panic("its own words"); }
+        \\
+    });
+    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |how| {
+        try std.testing.expect(!command.succeeded(try buildFixture(a, tmp.dir, try std.mem.concat(a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false", "-Dci-results=results" }, how }))));
+        var written = try tmp.dir.openDir(io, "results", .{ .iterate = true });
+        defer written.close(io);
+        var files: usize = 0;
+        var listing = written.iterate();
+        while (try listing.next(io)) |entry| : (files += 1) {
+            const text = try written.readFileAlloc(io, entry.name, a, .unlimited);
+            errdefer std.debug.print("{s}: {s}\n", .{ entry.name, text });
+            if (std.mem.endsWith(u8, entry.name, ".json")) {
+                const Case = struct { test_name: []const u8, outcome: []const u8, output: []const u8 };
+                const suite = try std.json.parseFromSliceLeaky(struct { cases: []const Case }, a, text, .{ .ignore_unknown_fields = true });
+                try std.testing.expectEqual(4, suite.cases.len);
+                for ([_][3][]const u8{ .{ "passes", "passed", "" }, .{ "skips", "skipped", "" }, .{ "fails", "failed", "found" }, .{ "crashes", "failed", "its own words" } }) |wanted| {
+                    const case = for (suite.cases) |each| {
+                        if (std.mem.endsWith(u8, each.test_name, wanted[0])) break each;
+                    } else return error.TestNotTold;
+                    try std.testing.expectEqualStrings(wanted[1], case.outcome);
+                    try std.testing.expect(std.mem.find(u8, case.output, wanted[2]) != null);
+                }
+                continue;
+            }
+            try std.testing.expect(std.mem.endsWith(u8, entry.name, ".xml"));
+            for ([_][]const u8{ "<testsuites tests=\"4\" failures=\"2\" skipped=\"1\" ", "classname=\"sample\" name=\"passes\"", "&lt;wanted&gt;", "its own words" }) |held| try std.testing.expect(std.mem.find(u8, text, held) != null);
+        }
+        try std.testing.expectEqual(2, files);
+    }
+}
+
 test "a crash fails its test alone, and the process the build starts again runs the tests after it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -26,6 +26,9 @@ pub const unpassed_option = "ci-unpassed";
 /// The build option that runs each test many times.
 pub const repeat_option = "ci-repeat";
 
+/// The build option that names where each run writes what its tests did (`results.zig`).
+pub const results_option = "ci-results";
+
 /// How often a test runs: a number of times, or again until a number of seconds has passed.
 pub const Repeat = union(enum) {
     times: u64,
@@ -58,13 +61,22 @@ pub const Chosen = struct {
     unpassed: bool = false,
     /// How often it runs each (`repeat_option`); null once.
     repeat: ?Repeat = null,
+    /// The directory each run writes what its tests did in (`results_option`).
+    results: ?std.Build.LazyPath = null,
 
-    /// The option only a run at the desk takes, where the build has one.
-    fn atTheDesk(chosen: Chosen) ?[]const u8 {
+    /// The option the build gives that preflight's runner alone knows, and that makes a run of the
+    /// past no answer: what has passed is no input Zig knows of, a test repeated is run for its
+    /// runs, and what a run writes is there only once it has run.
+    fn asking(chosen: Chosen) ?[]const u8 {
         if (chosen.unpassed) return unpassed_option;
-        return if (chosen.repeat != null) repeat_option else null;
+        if (chosen.repeat != null) return repeat_option;
+        return if (chosen.results != null) results_option else null;
     }
 };
+
+/// The runner's argument that names where a run writes what its tests did, `results.flag`; a test
+/// holds the two the same.
+pub const results_flag = "--preflight-results=";
 
 /// The runner's arguments that name how often a run's tests run, `order.repeat_flag` and
 /// `order.repeat_seconds_flag`; a test holds them the same.
@@ -108,7 +120,7 @@ pub fn countOf(run: *const Run) usize {
 
 /// Asks each run of a test binary under `tests` for `chosen`: to dispatch its tests to workers, to
 /// run only what has not passed, to run each many times. A binary whose runner is the package's own
-/// knows none of it, and is refused where the build asks for one of the last two. A binary in
+/// knows none of it, and is refused where the build asks for one of the last two, or for the results. A binary in
 /// `unsharded` runs in one process, as it does across jobs: its tests answer each other. A run
 /// that names an output of its own or captures one stays whole: its step owns what it writes.
 /// A run on a machine (`-Dci-vm`) has its workers inside it, on the cores the machine was given,
@@ -142,7 +154,7 @@ const Walk = struct {
     fn ask(walk: *Walk, run: *Run, binaries: usize) void {
         const chosen = walk.chosen;
         const artifact = served(run) orelse {
-            if (chosen.atTheDesk()) |name| if (ownRunner(run)) |own| {
+            if (chosen.asking()) |name| if (ownRunner(run)) |own| {
                 run.step.dependOn(&walk.b.addFail(walk.b.fmt("{s}: a test runner of its own knows no -D{s}: run the tests without it", .{ own.name, name })).step);
             };
             return;
@@ -154,9 +166,8 @@ const Walk = struct {
             .times => |times| run.addArg(walk.b.fmt("{s}{d}", .{ repeat_flag, times })),
             .seconds => |long| run.addArg(walk.b.fmt("{s}{d}", .{ repeat_seconds_flag, long })),
         };
-        // What has passed is no input Zig knows of, and a test repeated is run for its runs: a run
-        // of the past answers neither.
-        if (chosen.atTheDesk() != null) run.has_side_effects = true;
+        if (chosen.results) |directory| run.addDirectoryArg2(directory, .{ .prefix = results_flag, .make_absolute = true });
+        if (chosen.asking() != null) run.has_side_effects = true;
     }
 
     fn visit(walk: *Walk, step: *std.Build.Step) void {

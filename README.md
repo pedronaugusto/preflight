@@ -733,6 +733,13 @@ run has an allocator, an Io, a watchdog and a seed of its own. The first failure
 run, naming the test, which run of it failed and that run's seed; `PREFLIGHT_TEST_SEED` with it
 gives the first run the same. A test is never run again for having failed.
 
+`-Dci-results=zig-out/results` writes what each test did, where another program reads it: for each
+run of a test binary a JUnit XML file, as GitLab, Jenkins and GitHub's report actions take it, and a
+JSON one. Each holds every test with its outcome and its seconds, a failed one with all it wrote, one
+that crashed too; a test that did not run is a skipped one that says why. They are written as the run
+ends, whatever its tests did, so a service reads them of a red job. The files are named by the binary,
+its system and mode, and its shard.
+
 Custom runners can import `preflight_order`, whose `init` seeds, selects the
 shard's tests (by a hash of each test's fully qualified name, with the shard's seed) and orders them.
 Test runs carry no environment from the build: Zig keeps a run's environment in

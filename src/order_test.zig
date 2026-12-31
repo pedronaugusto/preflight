@@ -133,11 +133,13 @@ test "the build helper names a run's part with the runner's own argument" {
     try std.testing.expectEqualStrings(order.records_flag, @import("chosen.zig").records_flag);
     try std.testing.expectEqualStrings(order.repeat_flag, @import("chosen.zig").repeat_flag);
     try std.testing.expectEqualStrings(order.repeat_seconds_flag, @import("chosen.zig").repeat_seconds_flag);
+    try std.testing.expectEqualStrings(@import("preflight_results").flag, @import("chosen.zig").results_flag);
     try std.testing.expectEqualStrings(@import("preflight_passed").flag, @import("chosen.zig").passed_flag);
     try std.testing.expectEqualStrings(@import("preflight_passed").unpassed_flag, @import("chosen.zig").unpassed_flag);
 }
 
 test {
     _ = @import("passed_test.zig");
+    _ = @import("results_test.zig");
     _ = @import("printed_test.zig");
 }

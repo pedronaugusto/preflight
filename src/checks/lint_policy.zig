@@ -145,7 +145,7 @@ test "a document under the floor is refused, each rule named" {
         .{ .document = "{\"profile\":\"strict\"}", .under = &.{} },
         // A rule may be held above the floor.
         .{ .document = "{\"profile\":\"strict\",\"rules\":[{\"id\":\"Z006\",\"level\":\"gate\"}]}", .under = &.{} },
-        .{ .document = "{}", .under = &.{ "P007", "P008", "P009" } },
+        .{ .document = "{}", .under = &.{ "P007", "P008", "P009", "Z069", "A001" } },
         .{ .document = "{\"profile\":\"strict\",\"strict_suppressions\":false,\"rules\":[{\"id\":\"Z026\",\"level\":\"report\"},{\"id\":\"A001\",\"level\":\"off\"}]}", .under = &.{ "Z026", "A001", "strict_suppressions" } },
     };
     for (cases) |case| {

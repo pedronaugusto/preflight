@@ -2274,8 +2274,8 @@ test "a project's compiled glint rules run in its lint beside glint's, at the le
     try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = try std.mem.replaceOwned(u8, a, document, "{s}", "OWN_RULX") });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
-    if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") == null) std.debug.print("{s}\n", .{misspelt.stderr});
-    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is not a rule this run has") != null);
+    if (std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is neither a rule this run has nor a package in it that declares a ban") == null) std.debug.print("{s}\n", .{misspelt.stderr});
+    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "`OWN_RULX` is neither a rule this run has nor a package in it that declares a ban") != null);
     // The program that ran them is the lint alone: what every other command needs is not in it, and
     // one asked for is refused by its name, before any of its work.
     try afterGate(a, tmp.dir, "    if (lintProgram(&b.top_level_steps.get(\"lint-types\").?.step)) |program| b.step(\"lint-program\", \"Install the program of the lint\").dependOn(&b.addInstallArtifact(program, .{}).step);\n");

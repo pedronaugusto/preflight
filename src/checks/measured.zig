@@ -1003,7 +1003,7 @@ test "a leg's seconds are its own and those of what runs within it, and a leg on
     const a = arena.allocator();
     // aegis's: a check of its own within the hardened run, which one job of the legs holds.
     const inputs = try inputsOf(a,
-        \\{"zig":"0.17.1","hardened":true,"legs_seconds":{"ReleaseSafe":200},"jobs":[
+        \\{"zig":"0.17.1","hardened":true,"legs_seconds":{"ReleaseSafe":200,"ReleaseFast":100,"hardened":200},"jobs":[
         \\ {"name":"Contracts","step":"contracts","tiers":["release"],"setup":false,"within":"hardened"}]}
     );
     const plan: Plan = .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) };
@@ -1207,7 +1207,7 @@ test "a count measured for some modes is not written for one whose suite runs in
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"shards\":{\"linux\":{\"Debug\":2}},\"legs_seconds\":{\"ReleaseSafe\":600,\"ReleaseFast\":100,\"coverage\":100}}");
+    const inputs = try inputsOf(a, "{\"zig\":\"0.17.1\",\"shards\":{\"linux\":{\"Debug\":2}},\"legs_seconds\":{\"ReleaseSafe\":300,\"ReleaseFast\":100,\"coverage\":100}}");
     const plans = [_]Plan{
         .{ .tier = .ci, .jobs = try matrix.plan(a, inputs, .ci) },
         .{ .tier = .release, .jobs = try matrix.plan(a, inputs, .release) },

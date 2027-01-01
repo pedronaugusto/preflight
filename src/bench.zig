@@ -61,7 +61,7 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
         return null;
     }
     const build = configure.claim(b, "bench-build", "Build the benchmarks in ReleaseFast, and shakedown's comparison when shakedown is declared; execute nothing");
-    const step = configure.claim(b, "bench", "Build and run the timed benchmark programs; with shakedown, measure their rows");
+    const step = configure.claim(b, "bench", "Build and run the timed benchmark programs, each with the arguments after --; with shakedown, measure their rows");
     step.dependOn(build);
     if (shakedown) |dep| build.dependOn(&b.addInstallArtifact(dep.artifact("shakedown-bench-compare"), .{ .dest_dir = .{ .override = .{ .custom = "bench" } } }).step);
     var previous: ?*std.Build.Step = null;
@@ -73,6 +73,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
         build.dependOn(&b.addInstallArtifact(compile, .{ .dest_dir = .{ .override = .{ .custom = "bench" } } }).step);
         if (program.timed) {
             const run = b.addRunArtifact(compile);
+            // What the caller types after `--` is the program's: `--smoke`, or the one row to measure.
+            run.addPassthruArgs();
             run.setCwd(b.tmpPath());
             run.has_side_effects = true;
             if (previous) |before| run.step.dependOn(before);

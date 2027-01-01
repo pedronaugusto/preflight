@@ -42,6 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The comments name `xcode-27` as the macOS 27 image, which it is now.
 - `measured` writes a step that the job's time ran out on with the seconds it had taken, and names it as a lower bound. It left such a step out, so the longest step of a release was the one with no size, and the plan dealt it as an average one.
 - A release whose steps nothing has measured (`steps_seconds`) no longer puts half its Linux links and the 32-bit x86 suite beside the lint's types half: that half weighs as five links and that suite as eight. The links were dealt in turn, and such a job ran out of its minutes while the source checks' ended early.
+- `zig build bench -- --smoke` runs each row once. What followed `--` was dropped without a word, so a smoke, or one row asked for by name, measured every row in full.
 
 ## [0.28.1] - 2027-01-01
 

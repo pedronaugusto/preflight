@@ -8479,6 +8479,37 @@ test "the bench contract: ReleaseFast under zig-out/bench, and each program run 
     try std.testing.expect(!command.succeeded(broken));
 }
 
+test "what follows -- reaches every timed benchmark program, each argument whole and in order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.createDirPath(io, "bench");
+    // Each program fails on any arguments but these: one that is given none would measure in full.
+    try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    const wanted = [_][]const u8{ "--smoke", "--row", "two words" };
+        \\    if (args.len != wanted.len + 1) return error.ArgumentsLost;
+        \\    for (wanted, args[1..]) |want, arg| if (!std.mem.eql(u8, want, arg)) return error.ArgumentsChanged;
+        \\}
+        \\
+    });
+    const given = ".{ .programs = &.{ .{ .name = \"tick\", .source = \"bench/tick.zig\" }, .{ .name = \"tock\", .source = \"bench/tick.zig\" } }, .imports = &imports_hook, .target = target, .optimize = optimize }";
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
+    const ran = try buildFixture(a, tmp.dir, &.{ "bench", "--", "--smoke", "--row", "two words" });
+    if (!command.succeeded(ran)) try std.testing.expectEqualStrings("", ran.stderr);
+    try std.testing.expect(command.succeeded(ran));
+    // Without them the programs are given none, and fail by it.
+    const bare = try buildFixture(a, tmp.dir, &.{"bench"});
+    try std.testing.expect(!command.succeeded(bare));
+    try std.testing.expect(std.mem.find(u8, bare.stderr, "ArgumentsLost") != null);
+}
+
 test "ci-link links each benchmark in Debug for its target, never the ReleaseFast one, and no program of this machine's" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

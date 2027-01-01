@@ -37,12 +37,49 @@ const Tool = @import("tool.zig").Tool;
 /// test calls, behind a branch on the target (a `@compileError` for Windows), failed first in
 /// a consumer's build. `tool`, preflight's program, lists the declarations the root leaves
 /// unnamed (`preflight poisoned`).
+/// No step reads what these objects hold, and Zig deletes nothing from its cache: once compiled,
+/// each is removed from it (`Unread`), and Zig, which knows a compile by its inputs, takes the
+/// unchanged one as done. relic's cache held 109 GB of them after six rounds.
 /// `analysis_runner` is the test runner a target with no operating system compiles the tests
 /// with (src/runner/analysis.zig): one that names each test and needs no system.
 pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?bench.Built, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
 
+/// The runs that remove the objects nothing reads from Zig's cache. A build given preflight's
+/// program has them in `ci-check`; one that compiles it, in `check` alone, which runs the program
+/// in any case (`ci-check` compiles the package and no preflight).
+pub const Unread = struct {
+    removed: []const *std.Build.Step,
+
+    /// The folders one run removes: the command line of a Windows process holds 32,767 characters.
+    const at_once = 64;
+
+    fn of(b: *std.Build, tool: Tool, objects: *std.Build.Step, projections: []const *const Projection) Unread {
+        var unread: std.ArrayList(*std.Build.Step.Compile) = .empty;
+        for (objects.dependencies.items) |step| {
+            const object = step.cast(std.Build.Step.Compile) orelse continue;
+            // A C source's object stays: it changes as seldom as its source.
+            if (object.generated_bin == .none or object.root_module.root_source_file == null) continue;
+            for (projections) |projection| {
+                if (projection.named.contains(object)) break;
+            } else unread.append(b.allocator, object) catch @panic("OOM");
+        }
+        var removed: std.ArrayList(*std.Build.Step) = .empty;
+        var groups = std.mem.window(*std.Build.Step.Compile, unread.items, at_once, at_once);
+        while (groups.next()) |group| {
+            if (group.len == 0) break;
+            const run = tool.run(b);
+            run.setName("remove the objects nothing reads");
+            run.addArg("remove-objects");
+            for (group) |object| run.addDirectoryArg2(object.getEmittedBinDirectory(), .{ .make_absolute = true });
+            run.has_side_effects = true;
+            removed.append(b.allocator, &run.step) catch @panic("OOM");
+        }
+        return .{ .removed = removed.items };
+    }
+};
+
 /// Gives `read` each step whose program or test an object here compiles.
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) void {
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) Unread {
     const objects = steps.objects;
     const links = steps.links;
     // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
@@ -105,6 +142,11 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         const object = b.addObject(.{ .name = "ci-api", .root_module = api });
         objects.dependOn(&object.step);
     };
+    const tool = steps.tool orelse return .{ .removed = &.{} };
+    const unread: Unread = .of(b, tool, objects, &.{ &projection, &debug, &libc });
+    if (tool == .compiled) return unread;
+    for (unread.removed) |step| objects.dependOn(step);
+    return .{ .removed = &.{} };
 }
 
 /// `module` as a compile's root: where it names no target (`b.addModule` with a root file alone,
@@ -200,6 +242,8 @@ const Projection = struct {
     options: std.AutoHashMapUnmanaged(*std.Build.Step.Options, *std.Build.Step.Options) = .empty,
     /// The root modules of `artifacts`, each with what its compile was.
     rooted: std.AutoHashMapUnmanaged(Rooted, void) = .empty,
+    /// The objects whose file a module reads (`projectedPath`), which stay in the cache.
+    named: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty,
     /// The compiles `declared` leaves to an object of the same root (`rooted`).
     twins: std.ArrayList(*std.Build.Step) = .empty,
 
@@ -269,7 +313,9 @@ const Projection = struct {
         // needs none (`Steps.analysis_runner`), and analyzed.
         const freestanding = if (root_module.resolved_target) |target| target.result.os.tag == .freestanding else false;
         const object = std.Build.Step.Compile.create(original.step.owner, .{
-            .name = if (p.libc) p.b.fmt("{s}-libc", .{original.name}) else original.name,
+            // Another name than the package's own object of the same source has, which Zig would
+            // take for this one: that one is read, and this one goes (`Unread`).
+            .name = p.b.fmt("{s}-{s}", .{ original.name, if (p.libc) "checked-libc" else "checked" }),
             .root_module = root_module,
             .kind = if (original.kind.isTest()) .test_obj else .obj,
             .filters = original.filters,
@@ -342,7 +388,9 @@ const Projection = struct {
         const compiled = p.b.graph.generated_files.items[@backingInt(generated.index)].cast(std.Build.Step.Compile) orelse return lazy;
         const emitted = compiled.getEmittedBin().generated;
         if (emitted.index != generated.index) return lazy;
-        const projected = p.artifact(compiled).getEmittedBin().generated;
+        const object = p.artifact(compiled);
+        p.named.put(p.b.allocator, object, {}) catch @panic("OOM");
+        const projected = object.getEmittedBin().generated;
         return .{ .generated = .{ .index = projected.index, .up = generated.up, .sub_path = generated.sub_path } };
     }
 

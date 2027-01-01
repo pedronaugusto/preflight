@@ -128,6 +128,7 @@ pub fn main(init: std.process.Init) !void {
             try checks.docs.check(&c, try c.options(args.config));
         },
         .poisoned => |args| try poisonedCommand(&c, args),
+        .remove_objects => |args| try checks.cache.removeObjects(&c, .cwd(), args.folders),
         .lint => |args| try lintReported(&c, init, args),
     }
     if (c.errors != 0) return error.CheckFailed;
@@ -2398,7 +2399,8 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
 fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget) !void {
-    const argv = try c.buildOf(try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", "debug"));
+    // This program is that build's too, which removes each object once it is compiled (`objects.Unread`).
+    const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", "debug"), &.{try heldChecks(c)} }));
     // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
     // Zig's default is a job per CPU.
     var peak: ?src.Peak = null;

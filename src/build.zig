@@ -469,9 +469,10 @@ const Steps = struct {
         consumer.refuse(b, check);
         steps.optionsCompile(b, package, executable, check);
         const graphs = hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
-        objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
+        const unread = objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
+        for (unread.removed) |step| check.dependOn(step);
         addCommandSteps(b, package, executable, config);
         const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
         if (policy == .family) releaseModes(b, package, config);

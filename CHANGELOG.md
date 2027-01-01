@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `check` leaves no object in `.zig-cache`: once the package is compiled for a target, its objects are removed, since no step reads them and Zig never deletes one. A check that changes nothing compiles nothing again. A check of every target added a copy of each object to the cache after every change, and a package with many targets held over 100 GB of them in an evening.
 - A test binary's tests run in several processes at once at the desk too, its share of the build's jobs, as they do in a hosted job: tests that collide fail in both. `-Dci-workers=1` runs them in one process; it takes the place of `-Dci-parts`, which `preflight run` passed.
 
 ### Fixed

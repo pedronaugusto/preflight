@@ -26,6 +26,52 @@ pub fn trim(c: src.Context, path: []const u8, cap: Size) !void {
     for ([_][]const u8{ "o", "h", "z", "tmp" }) |name| try dir.deleteTree(c.io, name);
 }
 
+/// Removes each of `folders`, an object's own in a Zig cache (`o/<hash>`), under `dir`. One that
+/// is gone is done: Zig takes an unchanged compile as made, whose object went before. A path of
+/// any other shape is refused by name, and nothing is removed.
+pub fn removeObjects(c: *src.Context, dir: std.Io.Dir, folders: []const []const u8) !void {
+    const path = std.Io.Dir.path;
+    for (folders) |folder| {
+        const name = path.basename(folder);
+        const holder = path.basename(path.dirname(folder) orelse "");
+        const hash = name.len == std.Build.Cache.hex_digest_len and for (name) |byte| {
+            if (!std.ascii.isHex(byte)) break false;
+        } else true;
+        if (!hash or !std.mem.eql(u8, holder, "o")) return c.fail("remove-objects: {s} is no object's folder of a Zig cache (o/<hash>)", .{folder});
+    }
+    for (folders) |folder| try dir.deleteTree(c.io, folder);
+}
+
+test "an object's folder is removed, one that is gone is done, and a path of another shape removes nothing" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const one = "o/" ++ "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    const other = "o/" ++ "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b";
+    for ([_][]const u8{ one, other, "src" }) |folder| {
+        try tmp.dir.createDirPath(io, folder);
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ folder, "kept" }), .data = "x" });
+    }
+    var held: std.Io.Writer.Allocating = .init(a);
+    var c: src.Context = .{ .a = a, .io = io, .held = &held };
+    for ([_][]const u8{ "src", "o", "o/short", "o/" ++ "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "h/" ++ "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", "" }) |refused| {
+        try removeObjects(&c, tmp.dir, &.{ one, refused });
+        try std.testing.expectEqual(1, c.errors);
+        c.errors = 0;
+        try tmp.dir.access(io, one ++ "/kept", .{});
+    }
+    try removeObjects(&c, tmp.dir, &.{one});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, one, .{}));
+    try tmp.dir.access(io, other ++ "/kept", .{});
+    try removeObjects(&c, tmp.dir, &.{ one, other });
+    try std.testing.expectEqual(0, c.errors);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, other, .{}));
+    try tmp.dir.access(io, "src/kept", .{});
+}
+
 test "cache pruning keeps fetched packages and tools, missing cache stays missing" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();

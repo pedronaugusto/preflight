@@ -3679,6 +3679,60 @@ test "check compiles the tests for every target of the ci tier, where a test beh
     try std.testing.expect(std.mem.find(u8, result.stderr, "x86_64-windows") != null);
 }
 
+test "check leaves no object in the cache, compiles none again while nothing changes, and the package's own object of the same source is there to read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-windows-gnu\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/unread.zig", .data = "pub export fn unread() u32 {\n    return 1;\n}\npub fn main() void {}\n" });
+    try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
+        \\    const unread: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("ci/unread.zig"), .target = target, .optimize = optimize };
+        \\    const unread_program = b.addExecutable(.{ .name = "unread-sample", .root_module = b.createModule(unread) });
+        \\    b.step("unread-program", "Run it").dependOn(&b.addRunArtifact(unread_program).step);
+        \\    const unread_object = b.addObject(.{ .name = "unread-sample", .root_module = b.createModule(unread) });
+        \\    b.step("unread-object", "Install it").dependOn(&b.addInstallFile(unread_object.getEmittedBin(), "unread-sample.o").step);
+        \\    preflight.addCi(b, b, .{
+    );
+    for ([_]bool{ false, true }) |again| {
+        const checked = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false", "--summary", "all" });
+        if (!command.succeeded(checked)) std.debug.print("{s}\n", .{checked.stderr});
+        try std.testing.expect(command.succeeded(checked));
+        // The build here and the one of the other target both compile it, and both say so.
+        var said: usize = 0;
+        var lines = std.mem.splitScalar(u8, checked.stderr, '\n');
+        while (lines.next()) |line| if (std.mem.find(u8, line, "compile obj unread-sample-checked ") != null) {
+            said += 1;
+            if (again) try std.testing.expect(std.mem.find(u8, line, " cached") != null);
+        };
+        try std.testing.expect(said != 0);
+        try std.testing.expectEqualStrings("", try cachedObject(a, "unread-sample-checked"));
+        const own = try buildFixture(a, tmp.dir, &.{ "unread-object", "-Dci-lint=false" });
+        if (!command.succeeded(own)) std.debug.print("{s}\n", .{own.stderr});
+        try std.testing.expect(command.succeeded(own));
+    }
+}
+
+/// The path, in the fixtures' cache, of an object named `name` for any system; empty for none.
+fn cachedObject(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    const io = std.testing.io;
+    var made = try std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ try fixtureCache(a), "o" }), .{ .iterate = true });
+    defer made.close(io);
+    var folders = made.iterate();
+    while (try folders.next(io)) |folder| for ([_][]const u8{ "o", "obj" }) |extension| {
+        const object = try a.print("{s}{c}{s}.{s}", .{ folder.name, std.Io.Dir.path.sep, name, extension });
+        made.access(io, object, .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        return object;
+    };
+    return "";
+}
+
 fn lessThan(_: void, x: []const u8, y: []const u8) bool {
     return std.mem.lessThan(u8, x, y);
 }

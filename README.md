@@ -119,7 +119,8 @@ fails `zig build check` (`bay check`) and not only `test`'s smoke run. With them
 release tier's cross compiles: `check` runs `ci-check` for every configured target, as those
 hosted jobs do, so a test behind another system's branch, a Linux-only body on a Mac, fails
 on the machine at hand rather than first in the hosted run. A build that takes `-Dtarget`
-gets them. It also analyzes (`-Dci-semantic`, emitting nothing) the builds the
+gets them. The objects go from Zig's cache as they are compiled, since nothing reads them: Zig deletes none,
+and knows an unchanged compile without its object. It also analyzes (`-Dci-semantic`, emitting nothing) the builds the
 profile's runs make, each where the machine runs it: `ci-check` run again as the hardened,
 fuzzing, ThreadSanitizer and coverage runs run the build, which wire the tests' graphs as the
 plain build does not. A test module and the quarantine the hardened runner imports holding one

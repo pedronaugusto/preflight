@@ -49,6 +49,7 @@ pub const Cli = struct {
         extra_checks: ExtraChecks,
         snippets: Snippets,
         poisoned: Poisoned,
+        remove_objects: RemoveObjects,
     },
 
     pub const spec: ensign.Spec(@This()) = .{
@@ -546,6 +547,14 @@ pub const Poisoned = struct {
     };
 };
 
+pub const RemoveObjects = struct {
+    folders: []const []const u8 = &.{},
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Remove from Zig's cache the objects a check compiled and nothing reads, each with its folder",
+        .options = .{ .folders = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "An object's folder, o/<hash> of a Zig cache, repeated" } },
+    };
+};
+
 /// The command line `args` (after the program's name) as preflight reads it.
 fn parsed(arena: std.mem.Allocator, args: []const []const u8) !Cli {
     return switch (try ensign.parse(Cli, arena, args, .{})) {
@@ -680,6 +689,7 @@ test "the build's helper commands" {
     try std.testing.expectEqualStrings("/o/poisoned.d", poisoned.depfile);
     try std.testing.expectEqual(2, poisoned.roots.len);
     try std.testing.expectEqualStrings("/d/lib.zig", poisoned.roots[1]);
+    try std.testing.expectEqualStrings("/c/o/ab", (try parsed(a, &.{ "remove-objects", "/c/o/12", "/c/o/ab" })).command.remove_objects.folders[1]);
 }
 
 pub const Machine = struct {

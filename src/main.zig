@@ -2302,9 +2302,12 @@ comptime {
 /// A CPU's one build to objects, which alone compiles its inline assembly.
 const cross_object: CrossBuild = .{ .optimize = "debug", .label = "compile", .semantic = false };
 
-/// `zig build check`'s other targets: what the release tier's cross-compile jobs compile, for
-/// every configured target, so that a test behind a target's branch (a Linux-only body on a
-/// Mac) fails on the machine at hand rather than first in the hosted run. A planned job
+/// `zig build check`'s other targets, as the release tier's cross job builds them: every
+/// configured target by Zig's analysis, so that a test behind a target's branch (a Linux-only
+/// body on a Mac) fails on the machine at hand rather than first in the hosted run, and to
+/// objects one of each CPU the machine's own tests do not compile (`matrix.deskObjects`). What
+/// code generation alone refuses on another target of a CPU is the hosted suites' to find:
+/// relic's seven targets to objects took 17 GB and 35 minutes a check, for objects no step reads. A planned job
 /// (`PREFLIGHT_PLANNED`, hosted or `gate`'s) leaves it to the release tier's cross-compile jobs.
 fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "targets")) !void {
     var c = context;
@@ -2313,13 +2316,20 @@ fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     const config = try c.options(args.config);
     const log = checks.phases.Log.init(environ);
     const targets = try checks.matrix.fastTargets(c.a, config);
+    var here: std.ArrayList(src.Value) = .empty;
+    var labels: std.ArrayList([]const u8) = .empty;
     for (targets, 0..) |target, index| {
         const label = try checks.matrix.targetLabel(c.a, targets, index);
         if (checks.matrix.builtOn(target)) |system| if (!runsHere(system.runner)) {
             c.progress("targets: {s} is built on {s} alone, and not compiled on this host\n", .{ label, system.name });
             continue;
         };
-        try compileTarget(c, log, config, .{ .label = label, .target = target });
+        try here.append(c.a, target);
+        try labels.append(c.a, label);
+    }
+    const objects = try checks.matrix.deskObjects(c.a, here.items, builtin.target.cpu.arch);
+    for (here.items, labels.items, objects) |target, label, object| {
+        try compileTarget(c, log, config, .{ .label = label, .target = target }, if (object) cross_object else cross_checks[0]);
     }
 }
 
@@ -2406,18 +2416,21 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
     return built;
 }
 
-/// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
-fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget) !void {
+/// One target's build in Debug, timed: what `zig build check` does of each other target, to
+/// objects or by Zig's analysis alone, which compiles its C and assembly sources too (`kind`).
+fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget, kind: CrossBuild) !void {
+    const name = try c.a.print("{s} {s}", .{ kind.label, target.label });
     // This program is that build's too, which removes each object once it is compiled (`objects.add`).
-    const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", "debug"), &.{try heldChecks(c)} }));
+    const semantic: []const []const u8 = if (kind.semantic) &.{"-Dci-semantic=true"} else &.{};
+    const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", kind.optimize), &.{try heldChecks(c)}, semantic }));
     // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
     // Zig's default is a job per CPU.
     var peak: ?src.Peak = null;
     var measured = c;
     measured.peak = &peak;
-    const timer = checks.phases.Timer.begin(c, try c.a.print("compile {s}", .{target.label}));
+    const timer = checks.phases.Timer.begin(c, name);
     defer timer.endWith(c, log, if (peak) |p| checks.phases.Memory.sampled(p.tree, p.single, c.jobs orelse checks.phases.cpus()) else null);
-    checks.command.execute(measured, try c.a.print("compile {s}", .{target.label}), argv) catch |err| {
+    checks.command.execute(measured, name, argv) catch |err| {
         if (try checks.matrix.sdkElsewhere(c.a, target.target, builtin.target.os.tag)) |line| c.report("preflight: {s}\n", .{line});
         return err;
     };

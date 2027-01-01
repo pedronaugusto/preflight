@@ -116,10 +116,13 @@ package's own build, one that knows nothing of preflight, is told.
 on the machine at hand: the tests, the programs they run (an example among them), the
 installed artifacts, the public modules and the benchmarks in Debug, so a broken benchmark
 fails `zig build check` (`bay check`) and not only `test`'s smoke run. With them come the
-release tier's cross compiles: `check` runs `ci-check` for every configured target, as those
-hosted jobs do, so a test behind another system's branch, a Linux-only body on a Mac, fails
-on the machine at hand rather than first in the hosted run. A build that takes `-Dtarget`
-gets them. The objects go from Zig's cache as they are compiled, since nothing reads them: Zig deletes none,
+builds of the release tier's cross job: `check` runs `ci-check` for every configured target by Zig's analysis
+alone (`-Dci-semantic`), so a test behind another system's branch, a Linux-only body on a Mac, fails
+on the machine at hand rather than first in the hosted run, and so does a public function no test calls. One
+target of each CPU but the machine's own compiles to objects. An error that only code generation or inline
+assembly meets on another target of that CPU, or on the machine's own CPU under another system, is found by the
+hosted suites and the release tier's cross job; `bay dev ci-check -Dtarget=<target>` compiles any one to objects here.
+A build that takes `-Dtarget` gets them. The objects go from Zig's cache as they are compiled, since nothing reads them: Zig deletes none,
 and knows an unchanged compile without its object. It also analyzes (`-Dci-semantic`, emitting nothing) the builds the
 profile's runs make, each where the machine runs it: `ci-check` run again as the hardened,
 fuzzing, ThreadSanitizer and coverage runs run the build, which wire the tests' graphs as the

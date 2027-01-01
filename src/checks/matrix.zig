@@ -3223,6 +3223,23 @@ fn suiteBuilds(arch: std.Target.Cpu.Arch, jobs: []const Job) bool {
     return false;
 }
 
+/// Which of `targets` a developer's `check` compiles to objects, the others by Zig's analysis
+/// alone: the first of each CPU but `own`, the machine's, whose code its own tests compile. So
+/// each CPU's inline assembly and code generation meets one build here, as in the cross job
+/// (`crossJobs`). One that names no CPU is the machine's own.
+pub fn deskObjects(a: std.mem.Allocator, targets: []const src.Value, own: std.Target.Cpu.Arch) ![]const bool {
+    const objects = try a.alloc(bool, targets.len);
+    var arches: std.ArrayList(std.Target.Cpu.Arch) = .empty;
+    try arches.append(a, own);
+    for (targets, objects) |target, *object| {
+        const query = std.Target.Query.parse(.{ .arch_os_abi = try targetName(target) }) catch return error.InvalidCrossTarget;
+        const arch = query.cpu_arch orelse own;
+        object.* = std.mem.findScalar(std.Target.Cpu.Arch, arches.items, arch) == null;
+        if (object.*) try arches.append(a, arch);
+    }
+    return objects;
+}
+
 /// The memory a cross build at `-j1` may hold, its whole tree: Zig's build runner runs a step on
 /// the thread that finds its one job taken, so two compiles at most. warp's heaviest,
 /// aarch64-linux-gnu's Debug objects, held 2.0 GB in one compile and 3 GiB in its tree (its build
@@ -5711,6 +5728,19 @@ test "shards.cross deals the cross job's targets into that many jobs, each targe
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-freebsd\"],\"shards\":{\"cross\":2}}"), .release));
     try std.testing.expect(std.mem.find(u8, problem, "shards.cross: 2 jobs for 1 targets") != null);
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"targets\":[\"x86_64-freebsd\"],\"shards\":{\"cross\":0}}"), .release));
+}
+
+test "a developer's check compiles to objects the first target of each CPU its own tests leave out, and analyzes the others" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try std.json.parseFromSliceLeaky(src.Value, a,
+        \\{"targets": ["x86_64-linux-gnu", {"target": "aarch64-linux-gnu", "cpu": "baseline"}, "x86_64-macos", "riscv64-linux-musl", "aarch64-macos", "riscv64-freebsd"]}
+    , .{});
+    const targets = try fastTargets(a, config);
+    try std.testing.expectEqualSlices(bool, &.{ true, false, false, true, false, false, false }, try deskObjects(a, targets, .aarch64));
+    try std.testing.expectEqualSlices(bool, &.{ false, true, false, true, false, false, false }, try deskObjects(a, targets, .x86_64));
+    try std.testing.expectEqualSlices(bool, &.{}, try deskObjects(a, &.{}, .x86_64));
 }
 
 test "the cross job shares its runner's cores and memory among its builds: never more at once than the cores, the memory's compiles or the builds, and their jobs never past either" {

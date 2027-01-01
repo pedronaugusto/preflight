@@ -1032,7 +1032,11 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// Says, without failing, that a package that declares shakedown has no property yet: its fuzz
 /// job and hardened campaign have nothing to run until it has (`fuzz.properties`).
 fn nothingFuzzed(c: *src.Context, snapshot: facts.Snapshot) !void {
-    for ((try facts.refusals(c.a, snapshot, configure.properties_step)).build) |message| c.report("lint: {s}\n", .{message});
+    for ((try facts.refusals(c.a, snapshot, configure.properties_step)).build) |message| {
+        c.report("lint: {s}\n", .{message});
+        // Seen in a passing lint too, which holds the rest back.
+        c.notes += 1;
+    }
 }
 
 /// What a hosted run would refuse of each tier's jobs before they ran, met before the push: each

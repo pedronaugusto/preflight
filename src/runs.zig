@@ -14,6 +14,7 @@
 //! reads each run as the build wrote it: the bound program is never in it, nor the machine a run
 //! is booted on (`vm.zig`), whose kernel and image a reading would fetch and never boot.
 const std = @import("std");
+const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
 
 /// A run's own bound, how long it may make no progress, where the default is too short for it,
@@ -87,8 +88,11 @@ const Walk = struct {
     fn visit(walk: *Walk, step: *std.Build.Step) void {
         const entry = walk.seen.getOrPut(walk.b.allocator, step) catch @panic("OOM");
         if (entry.found_existing) return;
-        // A generator's run, which a test's compile waits for, is a run of the step too.
-        for (step.dependencies.items) |child| walk.visit(child);
+        // What the bound program is made of runs before it: none of it can run under it.
+        if (program) |bound| if (step == &bound.step) return;
+        // A generator's run, which a test's compile waits for, is a run of the step too, one that
+        // makes a module's source among them.
+        for (reach.from(walk.b, step)) |child| walk.visit(child);
         const run = step.cast(std.Build.Step.Run) orelse return;
         if (run.argv.items.len == 0) return;
         switch (run.stdio) {

@@ -11,6 +11,7 @@
 //! Only the graph is cut: every compile left is the one every shard builds, so a suite compiled
 //! apart (`-Dci-compile-only`, no shard) holds each shard's whole.
 const std = @import("std");
+const reach = @import("reach.zig");
 const Run = std.Build.Step.Run;
 
 /// The build option naming a sharded job's shard: `preflight run`'s, from `PREFLIGHT_SHARD`.
@@ -81,9 +82,9 @@ fn visit(b: *std.Build, step: *std.Build.Step, job: Shard, found: *std.AutoHashM
     }
 }
 
-/// Whether `step` reaches a run of a test binary.
+/// Whether `step` reaches a run of a test binary, one that makes a source of a program it runs too.
 fn waitsForTests(b: *std.Build, step: *std.Build.Step, waited: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) bool {
-    for (step.dependencies.items) |child| {
+    for (reach.from(b, step)) |child| {
         if ((waited.getOrPut(b.allocator, child) catch @panic("OOM")).found_existing) continue;
         if (child.cast(Run)) |run| if (testRun(run)) return true;
         if (waitsForTests(b, child, waited)) return true;

@@ -1702,7 +1702,7 @@ test "the namespace layout leaves out a file the build roots a module at: a dire
     try std.testing.expect(command.succeeded(entry));
 }
 
-test "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command; a bound naming no run is refused" {
+test "a run of the tests that is no test and never ends is ended at its bound, failing by its step and command, one that makes a module's source too; a bound naming no run is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1748,9 +1748,17 @@ test "a run of the tests that is no test and never ends is ended at its bound, f
     try std.testing.expect(std.mem.find(u8, hung.stderr, last) != null);
     // Ended at its bound, not the test's watchdog's.
     try std.testing.expect(took.toSeconds() < 240);
+    // A generator, which the tests wait for by a module's source alone.
+    const generates = "    tests.root_module.addAnonymousImport(\"spun\", .{ .root_source_file = spins.addOutputFileArg(\"spun.zig\") });\n";
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&spins.step);\n", generates);
+    try edit(a, tmp.dir, "build.zig", ".step = \"run exe hang\"", ".step = \"run exe hang (spun.zig)\"");
+    const generator = try buildFixture(a, tmp.dir, &.{ "test", "-Dci-lint=false" });
+    const ended = !command.succeeded(generator) and std.mem.find(u8, generator.stderr, "preflight: watchdog: `run exe hang (spun.zig)` made no progress for ") != null;
+    if (!ended) std.debug.print("{s}", .{generator.stderr});
+    try std.testing.expect(ended);
     // A bound that names no run would change nothing, silently: it is refused by name.
-    try edit(a, tmp.dir, "build.zig", ".step = \"run exe hang\"", ".step = \"run exe gone\"");
-    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&spins.step);\n", "");
+    try edit(a, tmp.dir, "build.zig", ".step = \"run exe hang (spun.zig)\"", ".step = \"run exe gone\"");
+    try edit(a, tmp.dir, "build.zig", generates, "");
     const stale = try buildFixture(a, tmp.dir, &.{ "test", "-Dci-lint=false" });
     const refused = "run_bounds: `run exe gone` names no run of the tests step that is no test";
     if (command.succeeded(stale) or std.mem.find(u8, stale.stderr, refused) == null) std.debug.print("{s}", .{stale.stderr});
@@ -4772,6 +4780,98 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
     const whole = command.succeeded(compiled) and std.mem.find(u8, compiled.stderr, "graph read: ") != null;
     if (!whole) std.debug.print("{s}\n", .{compiled.stderr});
     try std.testing.expect(whole);
+}
+
+test "a compile apart orders a program that makes a module's source ahead of the test that imports it, and takes one named that only a module needs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/maker.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = "pub const one = 1;\n" });
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/made.zig", .data =
+        \\const std = @import("std");
+        \\test "what the two programs wrote" {
+        \\    try std.testing.expectEqual(@import("maker").one, @import("shaper").one);
+        \\}
+        \\
+    });
+    // Three tests, one for each chain: a program ordered behind them waits on one of them,
+    // whichever chain it is in. The tests' step needs `maker` itself too, and `shaper` by the
+    // tests' modules alone.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    var made: [3]*std.Build.Step.Compile = undefined;
+        \\    for (&made, 0..) |*one, nth| one.* = b.addTest(.{ .name = b.fmt("made-{d}", .{nth}), .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/made.zig"), .target = target, .optimize = optimize }) });
+        \\    var programs: [2]*std.Build.Step.Compile = undefined;
+        \\    for (&programs, [_][]const u8{ "maker", "shaper" }) |*program, name| {
+        \\        program.* = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/maker.zig"), .target = b.graph.host }) });
+        \\        for (made) |one| one.root_module.addAnonymousImport(name, .{ .root_source_file = b.addRunArtifact(program.*).addOutputFileArg("made.zig") });
+        \\    }
+        \\    for (made) |one| step.dependOn(&b.addRunArtifact(one).step);
+        \\    step.dependOn(&programs[0].step);
+        \\
+    );
+    const behind = ".then = &.{ made[0], made[1], made[2], programs[0] }";
+    try edit(a, tmp.dir, "build.zig", "        .tests = step,\n", "        .tests = step,\n        .compiles = .{ .first = &.{tests}, " ++ behind ++ " },\n");
+    const argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", "-j64" });
+    const direct = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = .of(tmp.dir) } });
+    if (!command.succeeded(direct)) std.debug.print("{s}\n", .{direct.stderr});
+    try std.testing.expect(command.succeeded(direct));
+    try edit(a, tmp.dir, "build.zig", behind, ".then = &.{ programs[1], made[0] }");
+    try afterGate(a, tmp.dir,
+        \\    if (b.user_input_options.contains("ci-compile-only")) {
+        \\        var ordered = false;
+        \\        for (b.top_level_steps.get("ci-test").?.step.dependencies.items) |on| ordered = ordered or on == &programs[1].step;
+        \\        std.debug.print("graph read: shaper {s}\\n", .{if (ordered) "ordered" else "left out"});
+        \\    }
+        \\
+    );
+    const by_module = try seam.build(a, io, .{ .argv = argv, .cwd = .{ .dir = .of(tmp.dir) } });
+    const whole = command.succeeded(by_module) and std.mem.find(u8, by_module.stderr, "graph read: shaper ordered") != null;
+    if (!whole) std.debug.print("{s}\n", .{by_module.stderr});
+    try std.testing.expect(whole);
+}
+
+test "a program whose module's source a test's run makes is run by every shard, as one that waits for a test is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    const says = b.addTest(.{ .name = "says", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/says.zig"), .target = target }) });
+        \\    const reader = b.addExecutable(.{ .name = "reader", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/reader.zig"), .target = target }) });
+        \\    reader.root_module.addAnonymousImport("said", .{ .root_source_file = b.addRunArtifact(says).addOutputFileArg("said.zig") });
+        \\    const reading = b.addRunArtifact(reader);
+        \\    step.dependOn(&reading.step);
+        \\
+    );
+    // The graph each shard is given says it; nothing of it is built.
+    try afterGate(a, tmp.dir,
+        \\    var held = false;
+        \\    for (b.top_level_steps.get("ci-test").?.step.dependencies.items) |on| held = held or on == &reading.step;
+        \\    std.debug.print("graph read: reader {s}\\n", .{if (held) "held" else "left out"});
+        \\    _ = b.step("graph", "Nothing but the graph");
+        \\
+    );
+    for ([_][]const u8{ "1/2", "2/2" }) |shard| {
+        const read = try buildFixture(a, tmp.dir, &.{ "graph", "-Dci-lint=false", try a.print("-Dci-shard={s}", .{shard}) });
+        const whole = command.succeeded(read) and std.mem.find(u8, read.stderr, "graph read: reader held") != null;
+        if (!whole) std.debug.print("{s}: {s}\n", .{ shard, read.stderr });
+        try std.testing.expect(whole);
+    }
 }
 
 /// The record files a compile job of the ordered fixture writes, its share `part` (`i/n`, or

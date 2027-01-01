@@ -9,6 +9,7 @@
 //! ahead, longest first. Each rest is in one chain, so no more of them than there are chains ever
 //! run at once, and as the graph holds the bound, the job's `-j` (`jobs`) only has to be past it.
 const std = @import("std");
+const reach = @import("reach.zig");
 
 /// The compiles a package orders, for the job that compiles its suite apart. Every other build
 /// refuses a compile named here that the tests do not reach, and is otherwise as it was.
@@ -135,19 +136,21 @@ pub fn order(b: *std.Build, step: *std.Build.Step, named: Compiles) void {
     for (compiles.keys(), needs) |compile, *needed| {
         var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
         var found: std.ArrayList(usize) = .empty;
-        reach(b, compile, &compiles, &seen, &found);
+        needsOf(b, compile, &compiles, &seen, &found);
         needed.* = found.items;
     }
     const before = waits(b.allocator, needs, indices(b, &compiles, named.first), indices(b, &compiles, named.then)) catch @panic("OOM");
     for (compiles.keys(), before) |compile, wait| if (wait) |index| compile.dependOn(compiles.keys()[index]);
 }
 
-fn reach(b: *std.Build, step: *std.Build.Step, compiles: *const std.array_hash_map.Auto(*std.Build.Step, void), seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), found: *std.ArrayList(usize)) void {
-    for (step.dependencies.items) |dependency| {
+/// Adds to `found` each of `compiles` that `step` waits on, at any depth, through a module too: a
+/// wait set against one it passed over would close a loop.
+fn needsOf(b: *std.Build, step: *std.Build.Step, compiles: *const std.array_hash_map.Auto(*std.Build.Step, void), seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), found: *std.ArrayList(usize)) void {
+    for (reach.from(b, step)) |dependency| {
         const entry = seen.getOrPut(b.allocator, dependency) catch @panic("OOM");
         if (entry.found_existing) continue;
         if (compiles.getIndex(dependency)) |index| found.append(b.allocator, index) catch @panic("OOM");
-        reach(b, dependency, compiles, seen, found);
+        needsOf(b, dependency, compiles, seen, found);
     }
 }
 

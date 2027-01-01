@@ -16,6 +16,7 @@ const held = @import("held.zig");
 const vm = @import("vm.zig");
 const chosen = @import("chosen.zig");
 const dealt = @import("dealt.zig");
+const reach = @import("reach.zig");
 const compiling = @import("compiling.zig");
 const recording = @import("recording.zig");
 const seen_step = @import("seen.zig");
@@ -820,6 +821,11 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     }
     var reached: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     dependOnCompiles(b, step, config.tests, &reached);
+    // One the package orders that only a module of the tests needs is built either way: here it
+    // is one of the compiles ordered.
+    for ([_][]const *std.Build.Step.Compile{ config.compiles.first, config.compiles.then }) |list| for (list) |compile| {
+        if (under.contains(&compile.step) and !reached.contains(&compile.step)) step.dependOn(&compile.step);
+    };
     const kept: ?recording.Kept = if (part) |text| if (dealt.Shard.parse(text)) |share| compiling.deal(b, step, config.compiles, share.index, share.count) else refused: {
         step.dependOn(&b.addFail(b.fmt("-D{s}={s}: a compile job's share is i/n, from 1/n to n/n", .{ compile_part_option, text })).step);
         break :refused null;
@@ -840,7 +846,7 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
 
 /// Every step under `step`, at any depth.
 fn everyStep(b: *std.Build, step: *std.Build.Step, found: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) void {
-    for (step.dependencies.items) |dependency| {
+    for (reach.from(b, step)) |dependency| {
         const entry = found.getOrPut(b.allocator, dependency) catch @panic("OOM");
         if (!entry.found_existing) everyStep(b, dependency, found);
     }

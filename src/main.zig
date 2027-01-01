@@ -2314,7 +2314,7 @@ const cross_object: CrossBuild = .{ .optimize = "debug", .label = "compile", .se
 /// body on a Mac) fails on the machine at hand rather than first in the hosted run, and to
 /// objects one of each CPU the machine's own tests do not compile (`matrix.deskObjects`). What
 /// code generation alone refuses on another target of a CPU is the hosted suites' to find:
-/// relic's seven targets to objects took 17 GB and 35 minutes a check, for objects no step reads. A planned job
+/// relic's seven targets to objects took 18.5 GB a check, for objects no step reads; so, 4.1 GB. A planned job
 /// (`PREFLIGHT_PLANNED`, hosted or `gate`'s) leaves it to the release tier's cross-compile jobs.
 fn targetsCommand(context: src.Context, environ: *std.process.Environ.Map, args: @FieldType(Command, "targets")) !void {
     var c = context;

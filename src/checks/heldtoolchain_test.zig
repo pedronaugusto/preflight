@@ -582,6 +582,11 @@ test "a job on the machine a published Maker was compiled on takes it from its m
         try std.testing.expectEqualStrings(as_restored, as_kept);
     }
     try std.testing.expectEqualStrings(try given(a, kept, "        key: ", "", ""), try given(a, looked, "        key: ", "", ""));
+    // The toolchain job asks for its own by the same key, named by a program of std alone.
+    const building = try stepWith(try hosted(a, "actions/toolchain/action.yml"), "Restore Zig's Maker kept for that machine");
+    const as_asked = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, building, "        key: ", "", ""), "${{ runner.os }}", "OS"), "${{ steps.machine.outputs.zig }}", "ZIG"), "${{ steps.machine.outputs.native }}", "${{ steps.native.outputs.native }}");
+    const as_any = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, try given(a, restore, "        key: ", "", ""), "${{ runner.os }}", "OS"), "${{ inputs.zig-version }}", "ZIG");
+    try std.testing.expectEqualStrings(as_any, as_asked);
     // A cache entry is its OS's alone but where its path is written alike and both say so. The
     // path lies in the workspace, no part of it `.` or `..`, which the cache refuses with a
     // warning alone, the step green: under `../../_temp` every Windows job compiled its own
@@ -590,7 +595,7 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     try std.testing.expect(!std.Io.Dir.path.isAbsolute(path) and std.mem.findAny(u8, path, "$~\\") == null);
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| for ([_][]const u8{ "", ".", ".." }) |refused| try std.testing.expect(!std.mem.eql(u8, part, refused));
-    for ([_][]const u8{ kept, looked, restore, saved }) |step| {
+    for ([_][]const u8{ kept, looked, restore, saved, building }) |step| {
         try std.testing.expectEqualStrings(path, try given(a, step, "        path: ", "", ""));
         try std.testing.expect(std.mem.find(u8, step, "        enableCrossOsArchive: true\n") != null);
     }
@@ -634,6 +639,44 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     try std.testing.expect(none.term == .exited and none.term.exited == 0);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "output", .{}));
     for ([_][]const u8{ kept, looked }) |step| try std.testing.expect(std.mem.find(u8, step, "      if: steps.lay.outputs.native != ''") != null);
+}
+
+test "the toolchain job's program names its machine as the checks do, and places the Maker kept for it in Zig's global cache" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const program = if (std.Io.Dir.path.isAbsolute(test_options.kept_maker)) test_options.kept_maker else try std.Io.Dir.path.join(a, &.{ test_options.root, test_options.kept_maker });
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    try env.put("GITHUB_OUTPUT", try std.Io.Dir.path.join(a, &.{ root, "output" }));
+    // What an earlier write of the step left stays.
+    try tmp.dir.writeFile(io, .{ .sub_path = "output", .data = "earlier=1\n" });
+    try tmp.dir.createDirPath(io, "kept/o/92b5f5c7");
+    try tmp.dir.writeFile(io, .{ .sub_path = "kept/o/92b5f5c7/maker", .data = "program" });
+    for ([_]struct { words: []const []const u8, ends: u8 }{
+        .{ .words = &.{"machine"}, .ends = 0 },
+        .{ .words = &.{ "place", "kept", "global" }, .ends = 0 },
+        // None kept for the machine: nothing placed, and the build compiles its own.
+        .{ .words = &.{ "place", "none", "global" }, .ends = 0 },
+        // A job whose Zig names no cache of its own says so.
+        .{ .words = &.{ "place", "kept", "" }, .ends = 1 },
+        .{ .words = &.{"kept"}, .ends = 1 },
+    }) |case| {
+        const ran = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &.{program}, case.words }), .cwd = .{ .path = root }, .environ_map = &env });
+        errdefer std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(ran.term == .exited);
+        try std.testing.expectEqual(case.ends, ran.term.exited);
+    }
+    const self = try maker.machine(a, io);
+    try std.testing.expectEqualStrings(
+        try a.print("earlier=1\nnative={s}\nmachine={s}\nzig={s}\n", .{ self.key, self.name, @import("builtin").zig_version_string }),
+        try tmp.dir.readFileAlloc(io, "output", a, .limited(4096)),
+    );
+    try std.testing.expectEqualStrings("program", try tmp.dir.readFileAlloc(io, "global/o/92b5f5c7/maker", a, .limited(64)));
 }
 
 test "the x86_64 Linux and x64 Windows Makers preflight's run publishes are the ones a member's toolchain job keeps, six of each" {

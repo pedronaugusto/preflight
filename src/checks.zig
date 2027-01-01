@@ -144,6 +144,7 @@ test {
     _ = @import("checks/carry_test.zig");
     _ = @import("toolchain_name.zig");
     _ = @import("held/toolchain.zig");
+    _ = @import("held/maker.zig");
     _ = @import("held/tries.zig");
     _ = @import("tar_files.zig");
     _ = @import("whole.zig");

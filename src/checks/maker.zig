@@ -11,6 +11,7 @@
 const std = @import("std");
 const src = @import("source.zig");
 const seam = @import("input.zig");
+const kept = @import("../held/maker.zig");
 
 /// What `preflight maker` does: `machine` names the machine, `carry` compiles its Maker laid out
 /// as the toolchain's programs are, for preflight's run to publish, `take` takes the one the
@@ -23,34 +24,10 @@ pub const Action = enum { machine, carry, take, compile, place };
 pub const carried = "zig-maker";
 pub const carried_machine = "zig-maker.machine";
 
-/// The machine Zig builds for, as Zig finds it: `key` keys every cache of what Zig builds for
-/// it, `name` says which it is.
-pub const Machine = struct {
-    key: []const u8,
-    name: []const u8,
-};
-
-/// The machine this process runs on, by the detection Zig's own native target comes from.
-pub fn machine(a: std.mem.Allocator, io: std.Io) !Machine {
-    const target = try std.zig.system.resolveTargetQuery(io, .{});
-    return describe(a, &target);
-}
-
-/// `target`'s key and name: its triple (the system's version range, its C library's version
-/// where it has one), the CPU's model, the CPU's features and the dynamic linker, each a part
-/// of Zig's cache digest.
-pub fn describe(a: std.mem.Allocator, target: *const std.Target) !Machine {
-    const triple = try target.zigTriple(a);
-    var hash: std.hash.Wyhash = .init(0);
-    for ([_][]const u8{ triple, target.cpu.model.name, std.mem.sliceAsBytes(&target.cpu.features.ints), target.dynamic_linker.get() orelse "" }) |part| {
-        hash.update(part);
-        hash.update(&.{0});
-    }
-    return .{
-        .key = try a.print("{x:0>16}", .{hash.final()}),
-        .name = try a.print("{s} {s}", .{ triple, target.cpu.model.name }),
-    };
-}
+/// The machine a Maker serves, and its place in Zig's global cache (`held/maker.zig`).
+pub const Machine = kept.Machine;
+pub const machine = kept.machine;
+pub const place = kept.place;
 
 /// The Maker compiled for this machine into `programs`, a runner's directory as the toolchain
 /// lays it out (`carried`), its machine named beside it: what preflight's own run compiles on
@@ -89,7 +66,7 @@ pub fn take(c: src.Context, programs: []const u8, dir: []const u8, self: Machine
     var lines = std.mem.tokenizeAny(u8, named, "\r\n");
     const other: Machine = .{ .key = lines.next() orelse return error.MakerMachineUnnamed, .name = lines.next() orelse return error.MakerMachineUnnamed };
     if (!std.mem.eql(u8, other.key, self.key)) return .{ .other = other };
-    _ = try place(c, try std.Io.Dir.path.join(c.a, &.{ programs, carried }), dir);
+    _ = try place(c.a, c.io, try std.Io.Dir.path.join(c.a, &.{ programs, carried }), dir);
     return .taken;
 }
 
@@ -137,63 +114,6 @@ fn holdsMaker(c: src.Context, global: []const u8) !bool {
     return false;
 }
 
-/// The Maker in `dir` moved into `global`, Zig's global cache, each file with its mode; a file
-/// already there is the same file, as Zig's cache addresses each by its content.
-pub fn place(c: src.Context, dir: []const u8, global: []const u8) !usize {
-    const cwd = std.Io.Dir.cwd();
-    var from = cwd.openDir(c.io, dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return 0,
-        else => return err,
-    };
-    defer from.close(c.io);
-    try cwd.createDirPath(c.io, global);
-    var to = try cwd.openDir(c.io, global, .{});
-    defer to.close(c.io);
-    var placed: usize = 0;
-    var walker = try from.walk(c.a);
-    defer walker.deinit();
-    while (try walker.next(c.io)) |entry| {
-        if (entry.kind != .file) continue;
-        if (to.statFile(c.io, entry.path, .{})) |_| continue else |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        }
-        try from.copyFile(entry.path, to, entry.path, c.io, .{ .make_path = true });
-        placed += 1;
-    }
-    return placed;
-}
-
-test "a machine's key changes with each part of Zig's cache digest it holds, and its name says which machine" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const base = try std.zig.system.resolveTargetQuery(std.testing.io, .{});
-    const self = try describe(a, &base);
-    try std.testing.expectEqualStrings(self.key, (try describe(a, &base)).key);
-    try std.testing.expect(std.mem.endsWith(u8, self.name, base.cpu.model.name));
-    // Another CPU model of the same architecture: the Linux runners' znver3 and znver5.
-    var other_cpu = base;
-    other_cpu.cpu.model = for (base.cpu.arch.allCpuModels()) |model| {
-        if (model != base.cpu.model) break model;
-    } else unreachable;
-    try std.testing.expect(!std.mem.eql(u8, self.key, (try describe(a, &other_cpu)).key));
-    // One feature more or less.
-    var other_features = base;
-    const flipped: std.Target.Cpu.Feature.Set.Index = 0;
-    if (other_features.cpu.features.isEnabled(flipped)) other_features.cpu.features.removeFeature(flipped) else other_features.cpu.features.addFeature(flipped);
-    try std.testing.expect(!std.mem.eql(u8, self.key, (try describe(a, &other_features)).key));
-    // Another version of the system: macOS 26.7.2 against 26.7.3.
-    var other_version = base;
-    switch (other_version.os.versionRange()) {
-        .semver => other_version.os.version_range.semver.min.patch +%= 1,
-        .linux => other_version.os.version_range.linux.range.min.patch +%= 1,
-        .windows => other_version.os.version_range.windows.min = @fromBackingInt(@intCast(@backingInt(other_version.os.version_range.windows.min) +% 1)),
-        else => return,
-    }
-    try std.testing.expect(!std.mem.eql(u8, self.key, (try describe(a, &other_version)).key));
-}
-
 test "a Maker compiled for the machine is placed in Zig's global cache beside what is there, each file with its mode" {
     if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -215,11 +135,11 @@ test "a Maker compiled for the machine is placed in Zig's global cache beside wh
     try tmp.dir.writeFile(io, .{ .sub_path = "global/o/92b5f5c7/maker_zcu.o", .data = "object" });
     const global = try std.Io.Dir.path.join(a, &.{ root, "global" });
     try std.testing.expect(!try holdsMaker(c, global));
-    try std.testing.expectEqual(@as(usize, 1), try place(c, try std.Io.Dir.path.join(a, &.{ root, "made" }), global));
+    try std.testing.expectEqual(@as(usize, 1), try place(a, io, try std.Io.Dir.path.join(a, &.{ root, "made" }), global));
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "global/o/92b5f5c7/maker", .{})).permissions.toMode() & 0o777);
     try std.testing.expect(try holdsMaker(c, global));
     // None kept for the machine and none compiled: nothing to place.
-    try std.testing.expectEqual(@as(usize, 0), try place(c, try std.Io.Dir.path.join(a, &.{ root, "none" }), global));
+    try std.testing.expectEqual(@as(usize, 0), try place(a, io, try std.Io.Dir.path.join(a, &.{ root, "none" }), global));
 }
 
 test "a job takes the Maker its toolchain carries when it was compiled on the job's machine, and says which machine it was compiled on when not" {

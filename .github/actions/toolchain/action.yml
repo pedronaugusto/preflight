@@ -67,6 +67,27 @@ runs:
         NAME: toolchain-${{ inputs.preflight-ref }}-${{ inputs.runner }}
         COMMIT: ${{ inputs.preflight-ref }}
       run: zig run .preflight/src/published_fetch.zig -- "$NAME" "$COMMIT" .preflight-bin
+    # Zig's Maker, which the job's first `zig build` compiles where there is none: 65 s of a job
+    # whose limit is ten minutes. The repository keeps one for each machine its jobs ran on
+    # (the maker action), so a build from source takes its own machine's, by the same key and
+    # from the same path. None kept places nothing, and the build compiles it.
+    - name: Find the machine the toolchain is built on
+      id: machine
+      if: inputs.held == '' && steps.cache-maker.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
+      shell: bash
+      run: zig run .preflight/src/kept_maker.zig -- machine
+    - name: Restore Zig's Maker kept for that machine
+      id: kept
+      if: steps.machine.outputs.native != ''
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: .preflight-maker/zig-maker
+        key: zig-maker-${{ runner.os }}-${{ runner.arch }}-${{ steps.machine.outputs.zig }}-${{ steps.machine.outputs.native }}
+        enableCrossOsArchive: true
+    - name: Place the Maker in Zig's global cache
+      if: steps.kept.outputs.cache-hit == 'true'
+      shell: bash
+      run: zig run .preflight/src/kept_maker.zig -- place .preflight-maker/zig-maker "$ZIG_GLOBAL_CACHE_DIR"
     # The packages that build asks for, fetched first with each try bounded and a failed one made
     # again, so the build never goes to the network: one DNS miss in Zig's own fetch ended
     # shuttle's nightly, its four other toolchains cancelled with it.
@@ -80,13 +101,13 @@ runs:
         PREFLIGHT_JOB_TIMEOUT: ${{ inputs.job-timeout }}
       run: zig run .preflight/src/packages_fetch.zig -- -- --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
     # Built where the jobs take it, .preflight-bin/<runner>, each program with no Windows
-    # debug database beside it.
+    # debug database beside it. Its summary gives the seconds each program took to compile.
     - name: Build the toolchain for the runner
       if: inputs.held == '' && steps.cache-maker.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true' && steps.published.outputs.found != 'true'
       shell: bash
       env:
         RUNNER: ${{ inputs.runner }}
-      run: zig build --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
+      run: zig build --summary all --build-file .preflight/build.zig -Drepo-root="$GITHUB_WORKSPACE" toolchain -Dtoolchain-runners="$RUNNER" -p "$GITHUB_WORKSPACE/.preflight-bin"
     # Zig's Maker for the runner's kind, which preflight's own run compiled on it (zig.yml's
     # `makers`), joins the toolchain under the runner's directory, and the run's jobs on the same
     # machine take it from there. None published leaves the toolchain as it is; a job then

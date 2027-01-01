@@ -1445,7 +1445,7 @@ fn makerCommand(given: *src.Context, env: *std.process.Environ.Map, args: @Field
             try stdout(c, line);
         },
         .place => {
-            const placed = try maker.place(c, args.dir, args.into orelse return error.MissingMakerInto);
+            const placed = try maker.place(c.a, c.io, args.dir, args.into orelse return error.MissingMakerInto);
             try stdout(c, try c.a.print("Zig's Maker: {d} files into {s}\n", .{ placed, args.into.? }));
         },
     }

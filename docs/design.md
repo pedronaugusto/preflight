@@ -142,7 +142,9 @@ nightly runs there would prove it. That run alone compiles the Makers preflight 
 (`zig-maker-<commit>-<runner>`, and `-copy-<n>`), so a tag without one leaves a member's job
 that has no Maker of its own to compile it, about 90 s on Windows. GitHub keeps them ninety
 days, and a Maker serves only the OS version and CPU it was compiled on. Past either, a job
-takes the Maker its own repository's cache keeps for that machine, or compiles one. Nothing
+takes the Maker its own repository's cache keeps for that machine, or compiles one. The
+toolchain job does the same by a program of std alone (`src/kept_maker.zig`), as it has none of
+preflight's before it built them. Nothing
 fails.
 
 ## Tiers and bounds

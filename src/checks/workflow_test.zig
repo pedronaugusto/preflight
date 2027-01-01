@@ -1390,12 +1390,20 @@ test "a job with none of preflight's programs fetches what its first build of pr
     const a = arena.allocator();
     // The toolchain job: the same build, argument for argument, under the same condition.
     const toolchain = try read(a, ".github/actions/toolchain/action.yml");
-    const build = try following(toolchain, "run: zig build ");
+    // Its summary, which the fetch has no use for, is the one word the two do not share.
+    const build = try following(toolchain, "run: zig build --summary all ");
     const fetch = try following(toolchain, "run: zig run .preflight/src/packages_fetch.zig -- -- ");
     try std.testing.expectEqualStrings(build, fetch);
     try std.testing.expect(std.mem.find(u8, toolchain, "packages_fetch.zig --").? < std.mem.find(u8, toolchain, "run: zig build ").?);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, toolchain, "run: zig build "));
     try std.testing.expectEqualStrings(try stepCondition(toolchain, "run: zig build "), try stepCondition(toolchain, "run: zig run .preflight/src/packages_fetch.zig"));
+    // Before the first `zig build` of the two, which would compile it, the Maker kept for its
+    // machine: asked for where the build is, and placed where that looks for it.
+    const restore = std.mem.find(u8, toolchain, "    - name: Restore Zig's Maker kept for that machine\n") orelse return error.TestExpectedFind;
+    const placed = std.mem.find(u8, toolchain, "      run: zig run .preflight/src/kept_maker.zig -- place .preflight-maker/zig-maker \"$ZIG_GLOBAL_CACHE_DIR\"\n") orelse return error.TestExpectedFind;
+    try std.testing.expectEqualStrings(try stepCondition(toolchain, "run: zig build "), try stepCondition(toolchain, "run: zig run .preflight/src/kept_maker.zig -- machine"));
+    try std.testing.expect(std.mem.find(u8, toolchain, "run: zig run .preflight/src/kept_maker.zig -- machine").? < restore);
+    try std.testing.expect(restore < placed and placed < std.mem.find(u8, toolchain, "packages_fetch.zig --").?);
     // Bounded by the job's limit, which the workflow states once to GitHub and once to it.
     const workflow = try read(a, ".github/workflows/zig.yml");
     const building = try job(workflow, "toolchain");

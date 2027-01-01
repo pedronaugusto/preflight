@@ -7,7 +7,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "supported Zig versions", .patterns = &.{"src/zig_version.zig"} },
     .{ .name = "toolchain names", .patterns = &.{"src/toolchain_name.zig"} },
     .{ .name = "tar files", .patterns = &.{ "src/tar_files/input.zig", "src/tar_files.zig" } },
-    .{ .name = "held toolchain", .patterns = &.{ "src/held/tries.zig", "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig" } },
+    .{ .name = "held toolchain", .patterns = &.{ "src/held/tries.zig", "src/held/maker.zig", "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig", "src/kept_maker.zig" } },
     .{ .name = "toolchain carriage", .patterns = &.{ "src/carry.zig", "src/published_fetch.zig" } },
     .{ .name = "policies", .patterns = &.{"src/policies.zig"} },
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },
@@ -28,7 +28,7 @@ pub const layers: []const gantry.rules.Layer = &.{
 };
 pub const required = [_][]const u8{ "src/main.zig", "src/structure.zig", "src/build.zig", "src/runner.zig", "src/order.zig", "src/timings.zig", "src/watchdog.zig" };
 /// Roots a build compiles; nothing imports them.
-pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/runner/analysis.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig", "src/held_fetch.zig", "src/packages_fetch.zig", "src/published_fetch.zig" };
+pub const entries: []const []const u8 = &.{ "src/structure.zig", "src/build.zig", "src/runner.zig", "src/runner/analysis.zig", "src/layers_default.zig", "src/vm/guest.zig", "src/vm/freebsd/guest.zig", "src/vm/host.zig", "src/bound.zig", "src/held_fetch.zig", "src/packages_fetch.zig", "src/kept_maker.zig", "src/published_fetch.zig" };
 /// The modules the build helper injects into a package's test binaries.
 pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "preflight_order", .path = "src/order.zig" },

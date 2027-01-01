@@ -59,7 +59,9 @@ it takes three steps and no configuration file:
 
 3. In the project's git repository, generate the hosted workflow: `bay generate`.
 
-`bay ci` runs the gate locally. The hosted gate builds bay beside the checks and runs
+`bay ci` runs the gate locally. In the program `bay new` makes it finds one thing to mend: Zig's
+template greets with a `std.debug.print`, which the gate refuses outside tests (P005). Delete that
+statement from `src/main.zig`, with the comment above it. The hosted gate builds bay beside the checks and runs
 every step of a package that declares `.tools` or `.dev_dependencies` as `bay dev <step>`, so a
 step named like one of bay's commands is still the step; one with neither runs `zig build`.
 [sample/bay](sample/bay) is such a package: it ships with aegis and tests on shakedown, a

@@ -28,7 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `generate` makes the `ci` folder in a package that has none. The first one of a new project, pinned to a release, ended with `error: FileNotFound`.
-- The README's `dev` passes the gate on the project `bay new` makes: it takes a target and runs the program's tests as well as the library's. The lint refused it for both.
+- The README's `dev` passes the gate on the project `bay new` makes: it takes a target and runs the program's tests as well as the library's. The lint refused it for both. The README names the one statement of that program to delete, its greeting by `std.debug.print`.
 - A package that has taken shakedown up and has no property yet passes the lint, which says that nothing is fuzzed. It was refused until its first property, since its fuzz job and hardened campaign had nothing to fuzz. `fuzz` and `ci-properties`, asked for by name, still fail there.
 - A hardened fuzz campaign gives back at each input's end every block the input freed. It kept them all reserved until the campaign ended, so a long one ended with `error.OutOfMemory`, and the input that ran then was blamed.
 - The FreeBSD test machine's first process holds what `pwd_mkdb` writes to 64 KiB a stream. It read it without a limit.

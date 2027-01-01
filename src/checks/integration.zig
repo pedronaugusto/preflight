@@ -8830,10 +8830,17 @@ test "a project bay new makes takes up the gate by the README's own steps, and s
     try tmp.dir.writeFile(io, .{ .sub_path = "bay.work", .data = try a.print(".{{ .members = .{{ \"example\", \"{s}\" }} }}\n", .{here}) });
     try linkPackages(a, project, package_root);
     try edit(a, project, "build.zig.zon", ".dev_dependencies = .{", ".tools = .{ .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#33f5b90fee310441ec88ee654b5074f76d8b14ad\", .hash = \"preflight-0.28.1-LX1Zwnz7SwCjm9fUlSsgExoFMLZKirYMukAoWeVVS1C-\" } },\n    .dev_dependencies = .{");
-    // Then the README's `dev` in place of the empty one, and its two commands.
+    // Then the README's `dev` in place of the empty one, the greeting it says to delete, and its
+    // two commands.
     const build = try seam.packageFile(io, project, "build.zig", a);
     const empty = std.mem.find(u8, build, "pub fn dev(") orelse return error.NoDevFromBayNew;
     try project.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{ build[0..empty], try readmeDev(a) }) });
+    try edit(a, project, "src/main.zig",
+        \\    // Prints to stderr, unbuffered, ignoring potential errors.
+        \\    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
+        \\
+        \\
+    , "");
     try formatProject(a, project);
     _ = try projectStep(a, project, &env, &.{ bay, "generate", checks });
     _ = try projectStep(a, project, &env, &.{ bay, "ci", checks });

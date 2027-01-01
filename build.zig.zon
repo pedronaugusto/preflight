@@ -12,8 +12,8 @@
         },
 
         .gantry = .{
-            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.7.0#3fef44396ae0022a72a39a1c3d533775fa080024",
-            .hash = "gantry-0.7.0-1iNrkTCJEwCOe_xK43tmmtuaMY-zDwjZD_V6xN2ulQUU",
+            .url = "git+https://github.com/pedronaugusto/gantry?ref=v0.9.0#e640efd35d34488f186830ae542624e8fe1209b3",
+            .hash = "gantry-0.9.0-1iNrkcSKEwDF5LkcO3HwGC-nXwG3DSAx8qXspCO6dYWJ",
             .lazy = true,
         },
 
@@ -116,22 +116,22 @@
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.6.0#f289813897efa848ce0710e79389999d0cc46512",
-            .hash = "ensign-0.6.0-6eMTD1BICQBF6JEVfKKRcNAQFz2zdDPykWS_p6vPWO8C",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.7.0#2f0181bc35db77f5914b1743a132f316998224f7",
+            .hash = "ensign-0.7.0-6eMTD991CgDiEElG1mepn9VWm70AwcujR_nsDL0dy9NM",
             .lazy = true,
         },
         // The child processes preflight runs: conduit's Child kills the tree it started, waits
         // under a deadline and bounds what it collects.
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.14.0#cb062264385a677de874dc5a61e0a778362c05cc",
-            .hash = "conduit-0.14.0-4rIA78MTHgCpeWCZmF1wgVIyr8t-htqjHHJxumIVXOuF",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.15.0#b0005e1c8c58f4c2feb7cfec9a4c70ee38ddecdc",
+            .hash = "conduit-0.15.0-4rIA77QmHgBguDE0BglKAoFTHxbdbyUK_yNH36DeOEEo",
             .lazy = true,
         },
         // JSON and YAML read and written bounded: strand's parsers hold a document to limits and
         // convert each number from its digits.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.19.0#9d5d94451ea47699229c833f9eb68a834115b6a5",
-            .hash = "strand-0.19.0-8LNWVq-WNACr_GnYVpw656NfSinkk8jA78MbYgzgsLqy",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.21.0#393de4959c5c2912c0ddfaac747ce3fc29ba1707",
+            .hash = "strand-0.21.0-8LNWVtVNOQAVTcC7LzpY3LFi6-t6yUdBaunp2BRGi3oF",
             .lazy = true,
         },
 
@@ -140,8 +140,8 @@
             .hash = "aegis-0.7.0-rsxoui1IEgApoDllnN_VPRdbMe7LYm2hLSEkaT7HtLno",
         },
         .almanac = .{
-            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.3.0#44fc6705ffa231f9c34e620ff33d97ce3de4406f",
-            .hash = "almanac-0.3.0-sQeSOQQSDgDo1Sytcorq5W5BgOzXflphQotTlVasPEXB",
+            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.3.1#063ff76e61b2808babb8549215fc032ea950b619",
+            .hash = "almanac-0.3.1-sQeSOcBzDgBJYw6Qo9A6kxwTOzIP_5Tn3GAZ_155WtC1",
         },
         // The machines' gzip (vm/gzip.zig) and FreeBSD's image layer (vm/freebsd.zig): the family's
         // codecs. Lazy, fetched by a build that boots a machine and by preflight's own.
@@ -151,15 +151,15 @@
             .lazy = true,
         },
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.5.0#775141c87225ddf50e08fe1841fc936889adf906",
-            .hash = "hold-0.5.0-jtBiensPDQBLy0xfqM18XfEW-1Uqh7d6k6qAOgvTXD7T",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.6.1#dfd20a9e656029e044bc1285c40acbea7e94fb16",
+            .hash = "hold-0.6.1-jtBiepiyDQA80n4GzpBburUiikAYuN8FNkXQV1rQrqGS",
             .lazy = true,
         },
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.11.0#d05613a8c09b7247e22fd6b85ea745d596ff228c",
-            .hash = "shakedown-0.11.0-BR8U4-rzJwDEJvOC3zgB6VopjUc96zF5qt0oCDVq_Jh7",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.11.1#45d549f6bdcd0cd3dee449fc81463c0097022162",
+            .hash = "shakedown-0.11.1-BR8U46RYKQDpyMmTZqdEyzToplQBkpSJou8hAzCmpspZ",
         },
     },
 }

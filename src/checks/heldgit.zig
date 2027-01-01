@@ -1171,9 +1171,9 @@ test "git's build takes no directory of the host's: its defaults' /usr/local is 
 /// An xz tar of `entries`, each a name, its bytes and its mode.
 fn xzTar(a: std.mem.Allocator, entries: []const struct { []const u8, []const u8, u32 }) ![]const u8 {
     var tarred: std.Io.Writer.Allocating = .init(a);
-    var tar: std.tar.Writer = .{ .underlying_writer = &tarred.writer };
-    for (entries) |entry| try tar.writeFileBytes(entry[0], entry[1], .{ .mode = entry[2] });
-    try tar.finishPedantically();
+    var tar: hold.tar.Writer = .init(&tarred.writer, &.{}, .{});
+    for (entries) |entry| try tar.add(.{ .entry = .{ .name = entry[0], .mode = entry[2] } }, entry[1]);
+    try tar.finish();
     var compressed: std.Io.Writer.Allocating = .init(a);
     var state: warp.xz.Compress = try .init(a, .{});
     defer state.deinit();

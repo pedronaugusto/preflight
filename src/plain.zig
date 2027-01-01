@@ -4,6 +4,7 @@
 //! written, so two packages that pin a third at two revisions link both, and a
 //! package that builds under bay breaks for a consumer that builds without it.
 const std = @import("std");
+const hold = @import("hold");
 const input = @import("build/input.zig");
 const nested = @import("nested.zig");
 
@@ -251,9 +252,9 @@ pub fn testArchive(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: [
 /// `testArchive`, of the files named, each a path and its bytes.
 pub fn testArchiveOf(a: std.mem.Allocator, io: std.Io, global: std.Io.Dir, hash: []const u8, files: []const [2][]const u8) !void {
     var tar: std.Io.Writer.Allocating = .init(a);
-    var archive: std.tar.Writer = .{ .underlying_writer = &tar.writer };
-    for (files) |file| try archive.writeFileBytes(try a.print("{s}/{s}", .{ hash, file[0] }), file[1], .{});
-    try archive.finishPedantically();
+    var archive: hold.tar.Writer = .init(&tar.writer, &.{}, .{});
+    for (files) |file| try archive.add(.{ .entry = .{ .name = try a.print("{s}/{s}", .{ hash, file[0] }) } }, file[1]);
+    try archive.finish();
     var gzip: std.Io.Writer.Allocating = .init(a);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var raw: std.compress.flate.Compress.Raw = try .init(&gzip.writer, &window, .gzip);

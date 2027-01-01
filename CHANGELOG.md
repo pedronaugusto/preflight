@@ -22,9 +22,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `check` leaves no object in `.zig-cache`: once the package is compiled for a target, its objects are removed, since no step reads them and Zig never deletes one. A check that changes nothing compiles nothing again. A check of every target added a copy of each object to the cache after every change, and a package with many targets held over 100 GB of them in an evening.
 - A test binary's tests run in several processes at once at the desk too, its share of the build's jobs, as they do in a hosted job: tests that collide fail in both. `-Dci-workers=1` runs them in one process; it takes the place of `-Dci-parts`, which `preflight run` passed.
+- preflight is on gantry 0.9, ensign 0.7, conduit 0.15, strand 0.21, hold 0.6, almanac 0.3.1 and shakedown 0.11.1.
 
 ### Fixed
 
+- preflight's own programs compile for FreeBSD: `carry --path` and `maker carry` say there that no hosted runner runs it. Naming this machine's runner did not compile on a system without one.
 - What a run could not clean up or say, it says or fails by: a folder of the held toolchain left behind and a holder process gone before its run are warnings, and a program of the setup action whose stderr takes no line ends with a failure. Each was passed over in silence.
 - The comments name `xcode-27` as the macOS 27 image, which it is now.
 - `measured` writes a step that the job's time ran out on with the seconds it had taken, and names it as a lower bound. It left such a step out, so the longest step of a release was the one with no size, and the plan dealt it as an average one.

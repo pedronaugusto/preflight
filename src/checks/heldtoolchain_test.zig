@@ -4,6 +4,7 @@
 //! records the hashes the release a tag pins names and lets the record go under a commit pin, which builds;
 //! the run's pin check refuses a record of another release.
 const std = @import("std");
+const hold = @import("hold");
 const test_options = @import("test_options");
 const seam = @import("input.zig");
 const src = @import("source.zig");
@@ -26,9 +27,9 @@ fn tarball(a: std.mem.Allocator, files: []const [2][]const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = try .initCapacity(a, 1 << 16);
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
     var gzip = try std.compress.flate.Compress.init(&out.writer, window, .gzip, .default);
-    var tar: std.tar.Writer = .{ .underlying_writer = &gzip.writer };
-    for (files) |file| try tar.writeFileBytes(file[0], file[1], .{ .mode = 0o755 });
-    try tar.finishPedantically();
+    var tar: hold.tar.Writer = .init(&gzip.writer, &.{}, .{ .flush = false });
+    for (files) |file| try tar.add(.{ .entry = .{ .name = file[0], .mode = 0o755 } }, file[1]);
+    try tar.finish();
     try gzip.finish();
     return out.written();
 }
@@ -246,6 +247,7 @@ test "the toolchain job's program writes after what the file its output goes to 
 // `.preflight-bin/windows-zig-0.17.1`: the label had gained its Zig, and a shell
 // made a path of it. Each step here is the workflow's own line, run.
 test "a planned nightly's toolchains agree from step to step: each is packed for the release from where it is built, as the asset its upload names, and fetched back to where its jobs take it" {
+    const host = toolchain_name.Runner.host orelse return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -314,7 +316,7 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
             }
             try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, try std.Io.Dir.path.join(a, &.{ "fetched", ".preflight-bin", directory, "zig-maker.machine" }), .{}));
             // This machine's: carried to a job, whose path holds its programs, built or fetched.
-            if (!std.mem.eql(u8, directory, toolchain_name.Runner.host.directory())) continue;
+            if (!std.mem.eql(u8, directory, host.directory())) continue;
             on_path = true;
             for ([_][]const u8{ built, fetched }) |from| {
                 _ = try runStep(a, action, "zig run .preflight/src/carry.zig -- pack ", test_options.carry, &.{}, from, &env);
@@ -470,7 +472,7 @@ test "a job puts on its path the one directory the toolchain's cache entry holds
     const lines = try script(a, try stepWith(try hosted(a, "actions/prebuilt/action.yml"), "Put the restored checks and bay on the path"));
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const directory = toolchain_name.Runner.host.directory();
+    const directory = (toolchain_name.Runner.host orelse return error.SkipZigTest).directory();
     try tmp.dir.createDirPath(io, try std.Io.Dir.path.join(a, &.{ ".preflight-bin", directory }));
     try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ ".preflight-bin", directory, "preflight" }), .data = "" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -537,7 +539,7 @@ test "a job on the machine a published Maker was compiled on takes it from its m
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     const self = try maker.machine(a, io);
-    const runner = toolchain_name.Runner.host.directory();
+    const runner = (toolchain_name.Runner.host orelse return error.SkipZigTest).directory();
     const made = try std.Io.Dir.path.join(a, &.{ "from", runner, maker.carried, "o", "92b5f5c7" });
     try tmp.dir.createDirPath(io, made);
     try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ made, "maker" }), .data = "program" });

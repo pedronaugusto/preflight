@@ -9,6 +9,7 @@
 //! Std alone: run with `zig run` before any of preflight's programs can be, and before
 //! any of its dependencies is fetched.
 const std = @import("std");
+const builtin = @import("builtin");
 const tar_files = @import("tar_files.zig");
 const toolchain_name = @import("toolchain_name.zig");
 
@@ -35,7 +36,8 @@ pub fn main(init: std.process.Init) !void {
             .refused => |name| fail("carry: {s} holds `{s}`, which is no plain file under {s}: refused, nothing unpacked\n", .{ args[2], name, args[3] }),
         }
         if (args.len == 5) {
-            const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], toolchain_name.Runner.host.directory() }), a);
+            const host = toolchain_name.Runner.host orelse fail("carry: no hosted runner runs {t}, so no toolchain holds programs for it\n", .{builtin.target.os.tag});
+            const programs = try cwd.realPathFileAlloc(io, try std.Io.Dir.path.join(a, &.{ args[3], host.directory() }), a);
             const path = init.environ_map.get("GITHUB_PATH") orelse fail("carry: --path writes GITHUB_PATH, and the job has none\n", .{});
             try append(io, path, try a.print("{s}\n", .{programs}));
             try say(io, "carry: {s} on the path\n", .{programs});

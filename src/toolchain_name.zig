@@ -18,12 +18,12 @@ pub const Runner = enum {
     @"macos-intel",
 
     /// The runner this program runs on: the ARM runners of Linux and Windows and the Intel Mac
-    /// have programs of their own.
-    pub const host: Runner = switch (builtin.target.os.tag) {
+    /// have programs of their own. None on a system no hosted runner runs.
+    pub const host: ?Runner = switch (builtin.target.os.tag) {
         .linux => if (builtin.target.cpu.arch == .aarch64) .@"linux-arm" else .linux,
         .windows => if (builtin.target.cpu.arch == .aarch64) .@"windows-arm" else .windows,
         .macos => if (builtin.target.cpu.arch == .x86_64) .@"macos-intel" else .macos,
-        else => @compileError("no hosted runner runs " ++ @tagName(builtin.target.os.tag)),
+        else => null,
     };
 
     /// Where the runner's programs are, under the directory its toolchain is built, unpacked or

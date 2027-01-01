@@ -2483,6 +2483,25 @@ test "a field given a default, a constant's new value and a type respelled remov
     try std.testing.expectEqualStrings(try std.mem.join(a, "\n", &gone), try std.mem.join(a, "\n", try removed(a, before, narrowed)));
 }
 
+test "a release written for an older Zig is read through a form this one took out of the language: what did not change is no change" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before = try surfaceOf(a, &.{
+        .{ "src/root.zig", "pub const Map = @import(\"map.zig\").Map;\n" },
+        .{ "src/map.zig", "const empty = [_]u8{0} ** 4;\npub const Map = struct {\n    size: u32,\n    pub fn at(map: Map, n: u32) u8 {\n        return empty[(map.size + n) % 4];\n    }\n};\n" },
+    });
+    const after = try surfaceOf(a, &.{
+        .{ "src/root.zig", "pub const Map = @import(\"map.zig\").Map;\n" },
+        .{ "src/map.zig", "const empty: [4]u8 = @splat(0);\npub const Map = struct {\n    size: u32,\n    pub fn at(map: Map, n: u32) u8 {\n        return empty[(map.size + n) % 4];\n    }\n};\n" },
+    });
+    try std.testing.expectEqualStrings(try std.mem.join(a, "\n", after), try std.mem.join(a, "\n", before));
+    // Its build as well.
+    const modules = (try declaredModules(a, "const zeros = [_]u8{0} ** 4;\npub fn build(b: *@import(\"std\").Build) void {\n    _ = b.addModule(\"pkg\", .{ .root_source_file = b.path(\"src/root.zig\") });\n    _ = zeros;\n}\n")).?;
+    try std.testing.expectEqual(2, modules.len);
+    try std.testing.expectEqualStrings("src/root.zig", modules[1].root);
+}
+
 test "the modules a build exports are read from its literal addModule calls, and a build that computes one is not read" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

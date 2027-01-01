@@ -159,6 +159,12 @@ pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Buil
     return unnamed(b, name, description);
 }
 
+/// The step that removes the objects nothing reads (`objects.add`), by its name in the configuration.
+pub const unread_objects = "ci-unread-objects";
+
+/// What the name of each of those objects ends with, after the name of the compile it is made from.
+pub const unread_suffix = "-checked";
+
 /// A step of the top-level kind that no name reaches: others of preflight's may still depend on it.
 pub fn unnamed(b: *std.Build, name: []const u8, description: []const u8) *std.Build.Step {
     const detached = b.allocator.create(std.Build.Step.TopLevel) catch @panic("OOM");

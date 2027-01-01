@@ -706,6 +706,7 @@ pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []cons
         for (steps) |name| if (std.mem.eql(u8, step.name.slice(c), name)) try pending.append(a, @fromBackingInt(@intCast(index)));
     }
     const exempt = try reached(a, snapshot, unowed);
+    const unread = try reached(a, snapshot, configure.unread_objects);
     var seen: std.AutoHashMapUnmanaged(C.Step.Index, void) = .empty;
     while (pending.pop()) |index| {
         if ((try seen.getOrPut(a, index)).found_existing) continue;
@@ -735,12 +736,18 @@ pub fn testRoots(a: std.mem.Allocator, snapshot: Snapshot, steps: []const []cons
         const entry = try unrun.getOrPut(a, root);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         // A test compiled again for another target or as an object keeps its name.
-        try entry.value_ptr.put(a, compiled.root_name.slice(c), {});
+        try entry.value_ptr.put(a, packageName(c, compiled, unread.contains(@fromBackingInt(@intCast(index)))), {});
     }
     if (!any) return error.MissingConfiguredTestRoot;
     const out = try a.alloc(Unrun, unrun.count());
     for (unrun.keys(), unrun.values(), out) |root, artifacts, *item| item.* = .{ .root = root, .artifacts = artifacts.keys() };
     return .{ .run = ran.keys(), .unrun = out };
+}
+
+/// The name the package gives `compiled`, which an object nothing reads (`unread`) is made from.
+fn packageName(c: *const C, compiled: C.Step.Compile, unread: bool) []const u8 {
+    const name = compiled.root_name.slice(c);
+    return if (unread) std.mem.cutSuffix(u8, name, configure.unread_suffix) orelse name else name;
 }
 
 /// The root file of a test artifact of the checked package, as lint names it, or null for
@@ -774,6 +781,7 @@ pub fn generatedSources(context: *src.Context, a: std.mem.Allocator, snapshot: S
     var out: std.ArrayList(src.Source) = .empty;
     // The compiled roots' generated API root is preflight's, not the package's.
     const exempt = try reached(a, snapshot, unowed);
+    const unread = try reached(a, snapshot, configure.unread_objects);
     for (c.steps, 0..) |step, index| {
         if (!snapshot.checks(step.owner) or exempt.contains(@fromBackingInt(@intCast(index)))) continue;
         const artifact = step.extended.cast(c, C.Step.Compile) orelse continue;
@@ -792,7 +800,7 @@ pub fn generatedSources(context: *src.Context, a: std.mem.Allocator, snapshot: S
                 found = true;
             }
         }
-        if (!found) context.fail("lint: the test {s}'s root, {s}, is written by the step `{s}` as the build runs, so the lint, which reads the build as configured, cannot read it; only a build run again for coverage or a hardened run (-Dci-coverage, -Dci-hardened) makes such a root, and it runs no lint", .{ artifact.root_name.slice(c), path.generated.sub_path.slice(c), writingStep(c, path.generated.index) });
+        if (!found) context.fail("lint: the test {s}'s root, {s}, is written by the step `{s}` as the build runs, so the lint, which reads the build as configured, cannot read it; only a build run again for coverage or a hardened run (-Dci-coverage, -Dci-hardened) makes such a root, and it runs no lint", .{ packageName(c, artifact, unread.contains(@fromBackingInt(@intCast(index)))), path.generated.sub_path.slice(c), writingStep(c, path.generated.index) });
     }
     return out.items;
 }

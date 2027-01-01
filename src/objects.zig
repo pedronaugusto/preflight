@@ -64,7 +64,7 @@ const Unread = struct {
                 unread.append(b.allocator, object) catch @panic("OOM");
             }
         }
-        const all = configure.unnamed(b, "ci-unread-objects", "Remove the objects nothing reads from the cache");
+        const all = configure.unnamed(b, configure.unread_objects, "Remove the objects nothing reads from the cache");
         var groups = std.mem.window(*std.Build.Step.Compile, unread.items, at_once, at_once);
         while (groups.next()) |group| {
             if (group.len == 0) break;
@@ -82,7 +82,7 @@ const Unread = struct {
     /// its name among them, and would give a reader the folder of one that is gone: the package's
     /// own object of the same source, or this same one in a build whose options have a module read it.
     fn apart(b: *std.Build, object: *std.Build.Step.Compile) void {
-        const name = b.fmt("{s}-checked", .{object.name});
+        const name = b.fmt("{s}{s}", .{ object.name, configure.unread_suffix });
         const triple = object.root_module.resolved_target.?.query.zigTriple(b.allocator) catch @panic("OOM");
         object.step.name = b.fmt("compile {t} {s} {t} {s}", .{ object.kind, name, object.root_module.optimize orelse .debug, triple });
         object.name = name;

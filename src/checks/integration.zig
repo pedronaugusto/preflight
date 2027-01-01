@@ -7449,11 +7449,11 @@ test "an error one test logs fails that test alone, and a fuzz test after it run
     try std.testing.expect(!std.mem.endsWith(u8, second, "logs an error\n"));
 }
 
-/// The fixture's tests run with `seed` (the error-log test's), held to what every such run
-/// shows, and the order they ran in, a name a line.
+/// The fixture's tests run with `seed` (the error-log test's) in one process, whose order they
+/// share, held to what every such run shows, and the order they ran in, a name a line.
 fn errorLogRun(a: std.mem.Allocator, dir: std.Io.Dir, env: *std.process.Environ.Map, seed: u32) ![]const u8 {
     try env.put("PREFLIGHT_TEST_SEED", try a.print("{d}", .{seed}));
-    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = .of(dir) }, .environ_map = env });
+    const result = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-workers=1" }), .cwd = .{ .dir = .of(dir) }, .environ_map = env });
     if (command.succeeded(result)) std.log.err("the fixture's tests passed; it printed:\n{s}", .{result.stderr});
     try std.testing.expect(!command.succeeded(result));
     try std.testing.expect(std.mem.find(u8, result.stderr, "preflight-error-marker") != null);

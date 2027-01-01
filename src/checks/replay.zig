@@ -3,8 +3,8 @@
 //! the order the build would start them, from the caches unpacked where the compile left them.
 //! A test binary is driven as Zig's build drives it, over its test protocol (`--listen=-`):
 //! asked for its tests, then for each in turn, its answer counted, so preflight's runner
-//! dispatches each binary's tests to the runner's cores (`parent.workers`, by the
-//! machine it runs on), divides them between the job's shards (`PREFLIGHT_SHARD`) and
+//! dispatches each binary's tests to the runner's cores (`dispatch.job_workers_flag`,
+//! by the machine it runs on), divides them between the job's shards (`PREFLIGHT_SHARD`) and
 //! ends a test at the job's deadline (`PREFLIGHT_DEADLINE`), all from the environment the job
 //! starts it in. No build and no gate bounds a replay from outside, so it holds each run to that
 //! deadline itself: a run that has not ended by then is ended and named, by the test it was

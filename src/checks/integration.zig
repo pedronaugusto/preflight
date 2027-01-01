@@ -4030,7 +4030,7 @@ fn marks(dir: std.Io.Dir, path: []const u8) !usize {
     return found;
 }
 
-test "a binary's tests are dispatched to workers, each the next test as it is free, counted once: a hosted job's to one per core, a desk's to its share of the build's jobs, and -Dci-workers=1 runs them in one process" {
+test "a hosted job's tests are dispatched to a worker per core, each the next test as it is free, counted once; the desk's run in one process, or in as many as -Dci-workers says" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -4042,16 +4042,14 @@ test "a binary's tests are dispatched to workers, each the next test as it is fr
     const cores = std.Thread.getCpuCount() catch 1;
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    // The build's own -j comes with its command line, and the suite's jobs with the environment.
-    _ = env.swapRemove("PREFLIGHT_JOBS");
     const Case = struct { name: []const u8, args: []const []const u8 = &.{}, hosted: bool = false, most: usize };
     for ([_]Case{
         .{ .name = "asked", .args = &.{"-Dci-workers=1"}, .most = 1 },
         .{ .name = "two", .args = &.{"-Dci-workers=2"}, .most = 2 },
-        // The fixture has one test binary: its share is all of the build's jobs.
-        .{ .name = "alone", .args = &.{"-j1"}, .most = 1 },
-        .{ .name = "desk", .args = &.{"-j2"}, .most = 2 },
+        // Neither the desk nor a job goes by the build's -j.
+        .{ .name = "desk", .args = &.{"-j2"}, .most = 1 },
         .{ .name = "hosted", .args = &.{"-j1"}, .hosted = true, .most = cores },
+        .{ .name = "hosted-asked", .args = &.{"-Dci-workers=1"}, .hosted = true, .most = 1 },
     }) |case| {
         try tmp.dir.createDirPath(io, case.name);
         try env.put("SAMPLE_MARKS", try tmp.dir.realPathFileAlloc(io, case.name, a));

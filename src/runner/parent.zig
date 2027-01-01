@@ -1,7 +1,6 @@
 //! The command line of the process that started this one, as each system keeps it: what `outer.zig`
-//! finds a build's `-j` in, and the test runner, which deals a binary's tests to as many workers.
-//! The system's calls and nothing else, each reading as the system wrote it. Std alone, as the
-//! programs it is compiled into.
+//! finds a build's `-j` in. The system's calls and nothing else, each reading as the system wrote
+//! it. Std alone, as the programs it is compiled into.
 const std = @import("std");
 const builtin = @import("builtin");
 const Arguments = @import("arguments.zig").Arguments;
@@ -53,14 +52,6 @@ pub fn jobs(io: std.Io, a: std.mem.Allocator, cpus: usize) error{OutOfMemory}!?u
     var list: std.ArrayList([]const u8) = .empty;
     while (iterator.next()) |word| try list.append(a, word);
     return ofBuild(list.items, cpus);
-}
-
-/// The workers a binary hands its tests to where the build has `binaries` of them and names no
-/// count: a hosted job's, `hosted`, one per CPU of its machine; at the desk its share of the
-/// build's jobs, `given`, null being one per CPU. One at least, which is the run itself.
-pub fn workers(binaries: usize, hosted: bool, given: ?u32, cpus: usize) usize {
-    if (hosted) return @max(1, cpus);
-    return @max(1, @min(given orelse cpus, cpus) / @max(1, binaries));
 }
 
 /// The `-j` in `line`, the words a process was started with, where that process is Zig's Maker

@@ -12,7 +12,7 @@ pub const proc_stat = @import("proc_stat.zig");
 /// What `live` reads each process's words by, on macOS, and the runner those of a process that
 /// holds the tests' output.
 pub const Arguments = @import("arguments.zig").Arguments;
-/// What started this process, whose build's jobs the runner deals its tests by.
+/// What started this process, whose command line `cputime_test.zig` tests through this module.
 pub const starter = @import("parent.zig");
 /// One process's `/proc/<pid>/stat` line read from a `/proc` the caller opened, null for a process
 /// that ended since the listing: Linux's, which `cputime_test.zig` tests against a `/proc` of its own.

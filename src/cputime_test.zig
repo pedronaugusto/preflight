@@ -447,16 +447,3 @@ test "the jobs of the build a run is in are the last -j its Maker was given, and
         .{ "", null },
     }) |case| try std.testing.expectEqual(case[1], cpu_time.starter.ofBuild(try cpu_time.starter.words(arena.allocator(), case[0]), 8));
 }
-
-test "a binary hands its tests to its share of the build's jobs at the desk, and in a hosted job to a worker per core" {
-    const workers = cpu_time.starter.workers;
-    for ([_]struct { binaries: usize, hosted: bool = false, jobs: ?u32, wanted: usize }{
-        .{ .binaries = 1, .jobs = 2, .wanted = 2 },
-        .{ .binaries = 1, .jobs = null, .wanted = 8 },
-        .{ .binaries = 3, .jobs = null, .wanted = 2 },
-        .{ .binaries = 3, .jobs = 2, .wanted = 1 },
-        // More jobs than cores give no more workers than cores.
-        .{ .binaries = 1, .jobs = 64, .wanted = 8 },
-        .{ .binaries = 3, .hosted = true, .jobs = 1, .wanted = 8 },
-    }) |case| try std.testing.expectEqual(case.wanted, workers(case.binaries, case.hosted, case.jobs, 8));
-}

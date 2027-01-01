@@ -22,7 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `check` leaves no object in `.zig-cache`: once the package is compiled for a target, its objects are removed, since no step reads them and Zig never deletes one. A check that changes nothing compiles nothing again. A check of every target added a copy of each object to the cache after every change, and a package with many targets held over 100 GB of them in an evening. With the entry below, a check of relic, seven targets, holds at most 4.1 GB from an empty cache, where it held 18.5, and 4.4 GB after a change of one line, where it held 35.
 - `check` builds the other targets as the release tier's cross job does: each by Zig's analysis alone, which now reaches every public module's whole API, and to objects one target of each CPU but the machine's own. It compiled every target to objects that no step reads. What only code generation or inline assembly refuses on a further target of a CPU is found by the hosted suites and that job; `ci-check -Dtarget=<target>` compiles any one to objects.
-- A test binary's tests run in several processes at once at the desk too, its share of the build's jobs, as they do in a hosted job: tests that collide fail in both. `-Dci-workers=1` runs them in one process; it takes the place of `-Dci-parts`, which `preflight run` passed.
+- `-Dci-workers=4` runs each test binary's tests in four processes at once, at the desk as in a hosted job, so tests that collide in a job can be found at the desk. Unasked, the desk runs them in one process and a job in one per core, as before. It takes the place of `-Dci-parts`, which `preflight run` passed.
 - preflight is on gantry 0.9, ensign 0.7, conduit 0.15, strand 0.21, hold 0.6 and shakedown 0.11.1.
 
 ### Fixed

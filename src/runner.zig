@@ -1014,7 +1014,7 @@ const Supervisor = struct {
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{ .environ = init.environ });
         const sio = threaded.io();
         const job = readDeadline(init.environ) catch |err| std.debug.panic("test runner PREFLIGHT_DEADLINE: {t}", .{err});
-        const hands = Hands.of(sio, init.environ, args) catch |err| std.debug.panic("preflight test runner: the workers its tests are dealt to: {t}", .{err});
+        const hands = Hands.of(init.environ, args) catch |err| std.debug.panic("preflight test runner: the workers its tests are dealt to: {t}", .{err});
         const ending = supervise(sio, args, hands, bound.supervised(sio, job, worker_token != null)) catch |err| std.debug.panic("preflight test runner: supervising the tests: {t}", .{err});
         if (!ending.passed()) Passing.spoil(sio, args, &ending.by) catch |err| std.debug.panic("preflight test runner: the tests' process ended badly, and what passed could not be begun anew: {t}", .{err});
         exitAs(ending);
@@ -1937,24 +1937,20 @@ fn seconds(ns: i96) f64 {
 }
 
 /// How many workers this run hands its tests to, where the build leaves it to the run
-/// (`dispatch.binaries_flag`): the jobs of the build it is in are in no configuration, which Zig
-/// keeps. Asked by the supervisor, the process the build started.
+/// (`dispatch.job_workers_flag`): in a hosted job one per core, and null at the desk, where they run
+/// in this one process. The job is in no configuration, which Zig keeps. Asked by the supervisor,
+/// the process the build started.
 const Hands = struct {
-    fn of(sio: std.Io, environ: std.process.Environ, args: []const [:0]const u8) !?usize {
+    fn of(environ: std.process.Environ, args: []const [:0]const u8) !?usize {
         if (worker_token != null) return null;
-        const binaries = for (args[1..]) |arg| {
-            if (std.mem.startsWith(u8, arg, dispatch.binaries_flag)) break try std.fmt.parseUnsigned(usize, arg[dispatch.binaries_flag.len..], 10);
+        for (args[1..]) |arg| {
+            if (std.mem.eql(u8, arg, dispatch.job_workers_flag)) break;
         } else return null;
         var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer arena.deinit();
-        const a = arena.allocator();
-        const env = try environ.createMap(a);
-        const cpus = std.Thread.getCpuCount() catch 1;
-        const hosted = if (env.get("PREFLIGHT_JOB")) |job| job.len != 0 else false;
-        const outer = try cpu_time.starter.jobs(sio, a, cpus);
-        const named = if (env.get("PREFLIGHT_JOBS")) |text| if (text.len == 0) null else try std.fmt.parseUnsigned(u32, text, 10) else null;
-        const jobs = if (named) |held| @min(held, outer orelse held) else outer;
-        return cpu_time.starter.workers(binaries, hosted, jobs, cpus);
+        const env = try environ.createMap(arena.allocator());
+        const job = env.get("PREFLIGHT_JOB") orelse return null;
+        return if (job.len == 0) null else std.Thread.getCpuCount() catch 1;
     }
 };
 

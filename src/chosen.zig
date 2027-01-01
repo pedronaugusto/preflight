@@ -4,11 +4,10 @@
 //! Each binary's tests go to workers (`runner/dispatch.zig`): Zig's build runner asks a binary
 //! for its tests one at a time, so one run of a binary used one core of a machine's. The run the
 //! build talks to hands each worker the next test as it finishes one, so the
-//! cores stay busy until the last test, however long each takes. A hosted job has a worker per core;
-//! at the desk a binary has its share of the build's jobs, which the run finds out itself, as they
-//! are in no configuration. `-Dci-workers=1` runs each binary in one process. `shards` stays the
-//! count of jobs. Tests that collide when they run at once on one
-//! machine are isolation bugs of their package's, at the desk as in a job.
+//! cores stay busy until the last test, however long each takes. A hosted job has a worker per core,
+//! which the run finds out itself, as the job is in no configuration; at the desk each binary runs
+//! in one process, or in as many as `-Dci-workers` says. `shards` stays the count of jobs. Tests
+//! that collide when they run at once on one machine are isolation bugs of their package's.
 //!
 //! `-Dci-unpassed` runs only the tests that have not passed since the last whole run
 //! (`passed.zig`), and `-Dci-repeat` runs each test many times. A run that chose proves nothing of
@@ -55,7 +54,7 @@ test "a repeat is a number of runs or of seconds, and nothing else" {
 /// What a build asks of the runs of its test binaries.
 pub const Chosen = struct {
     /// The workers each hands its tests to (`workers_option`), one being the run itself; null
-    /// leaves it to the run (`parent.workers`).
+    /// leaves it to the run (`job_workers_flag`).
     workers: ?u32 = null,
     /// Whether it runs only the tests that have not passed (`unpassed_option`).
     unpassed: bool = false,
@@ -97,9 +96,9 @@ pub const flag = "--preflight-part=";
 /// `dispatch.workers_flag`: no worker starts where the two differ, which the dispatch's test counts.
 pub const workers_flag = "--preflight-workers=";
 
-/// The runner's argument naming how many test binaries share the build's jobs,
-/// `dispatch.binaries_flag`, held to it as the workers' is.
-pub const binaries_flag = "--preflight-binaries=";
+/// The runner's argument asking a hosted job's run for a worker per core, `dispatch.job_workers_flag`,
+/// held to it as the workers' is.
+pub const job_workers_flag = "--preflight-job-workers";
 
 /// The runner's argument naming where a run writes its count of tests, `order.records_flag`; a
 /// test holds the two the same.
@@ -128,9 +127,7 @@ pub fn countOf(run: *const Run) usize {
 pub fn ask(b: *std.Build, tests: *std.Build.Step, chosen: Chosen, unsharded: []const *std.Build.Step.Compile) void {
     var walk: Walk = .{ .b = b, .chosen = chosen, .unsharded = unsharded };
     walk.visit(tests);
-    var binaries: usize = 0;
-    for (walk.runs.items) |run| binaries += @intFromBool(walk.dispatches(run));
-    for (walk.runs.items) |run| walk.ask(run, binaries);
+    for (walk.runs.items) |run| walk.ask(run);
 }
 
 const Walk = struct {
@@ -151,7 +148,7 @@ const Walk = struct {
         return false;
     }
 
-    fn ask(walk: *Walk, run: *Run, binaries: usize) void {
+    fn ask(walk: *Walk, run: *Run) void {
         const chosen = walk.chosen;
         const artifact = served(run) orelse {
             if (chosen.asking()) |name| if (ownRunner(run)) |own| {
@@ -159,7 +156,7 @@ const Walk = struct {
             };
             return;
         };
-        if (walk.dispatches(run)) run.addArg(if (chosen.workers) |count| walk.b.fmt("{s}{d}", .{ workers_flag, count }) else walk.b.fmt("{s}{d}", .{ binaries_flag, binaries }));
+        if (walk.dispatches(run)) run.addArg(if (chosen.workers) |count| walk.b.fmt("{s}{d}", .{ workers_flag, count }) else job_workers_flag);
         // Tests that answer each other run whole, those that passed among them.
         if (!walk.isWhole(artifact) and chosen.unpassed) run.addArg(unpassed_flag);
         if (chosen.repeat) |repeat| switch (repeat) {

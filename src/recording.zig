@@ -42,6 +42,7 @@ const Compile = std.Build.Step.Compile;
 const Module = std.Build.Module;
 const Tool = @import("tool.zig").Tool;
 const dealt = @import("dealt.zig");
+const compiling = @import("compiling.zig");
 const vm = @import("vm.zig");
 const configure = @import("configure.zig");
 
@@ -66,7 +67,7 @@ pub const setup_option = "ci-recorded-setup";
 /// A compile job's share of its suite's compiles (`compiling.deal`): it records the runs of its
 /// own binaries alone, each under its order among them all, so the jobs' records together are
 /// the suite's.
-pub const Kept = @import("compiling.zig").Share;
+pub const Kept = compiling.Share;
 
 pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget, kept: ?Kept) ?std.Build.ResolvedTarget {
     var walk: Walk = .{ .b = b, .package = package, .step = step, .tool = tool, .dir = dir, .machine = machine };
@@ -132,7 +133,7 @@ const Walk = struct {
             // A run that names an output (a machine's kernel and image, a check that writes a
             // stamp) runs in the compile job, as a generator a compile waits for does, whether
             // the run that waits for it reads the output or not (`inputs`).
-            if (run != null) if (child.cast(Run)) |waited| if (makes(waited)) continue;
+            if (run != null) if (child.cast(Run)) |waited| if (compiling.makes(waited)) continue;
             if (run != null) if (child.cast(Run)) |waited| walk.needed.put(walk.b.allocator, waited, {}) catch @panic("OOM");
             switch (child.tag) {
                 .top_level, .run => walk.visit(child),
@@ -142,15 +143,6 @@ const Walk = struct {
             }
         }
         if (run) |found| walk.runs.append(walk.b.allocator, found) catch @panic("OOM");
-    }
-
-    /// Whether `run` makes a file another step reads: it names an output.
-    fn makes(run: *const Run) bool {
-        for (run.argv.items) |arg| switch (arg) {
-            .output_file, .output_file_dep, .output_directory => return true,
-            else => {},
-        };
-        return false;
     }
 
     fn refuse(walk: *Walk, name: []const u8, why: []const u8) void {
@@ -240,7 +232,7 @@ const Walk = struct {
     /// A step that writes outside the caches is refused.
     fn inputs(walk: *Walk, recorder: *Run, step: *std.Build.Step) void {
         for (step.dependencies.items) |child| switch (child.tag) {
-            .run => if (makes(child.cast(Run).?)) recorder.step.dependOn(child),
+            .run => if (compiling.makes(child.cast(Run).?)) recorder.step.dependOn(child),
             .top_level => walk.inputs(recorder, child),
             // A program made again for the machine is waited for in its place (`copy`).
             .compile => if (!walk.remade.contains(child.cast(Compile).?)) recorder.step.dependOn(child),

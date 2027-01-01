@@ -1007,7 +1007,8 @@ minutes late behind small ones (relic's ReleaseSafe suite, 8 minutes of a 13-min
 to 5 minutes in). The package names the order in `addCi`'s `compiles`: `first`, the suite's one
 or two, start as the job does; the rest wait on one another in chains beside them, the ones in
 `then` ahead, longest first, and any it names in neither after those. A name the tests do not
-reach fails them. No other job's order changes.
+reach fails them. No other job's order changes. The tools the build runs to make what it compiles
+wait on one another too, in four chains: 64 of Cupola's shader compilers at once took 12 GB.
 
 ```zig
 .compiles = .{ .first = &.{tests}, .then = &.{ servers, contract } },

@@ -839,12 +839,19 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     // (`fuzz.zig`, `hardened.fuzzCompiles`).
     const given: Hardened = config.hardened orelse .{ .fuzz_step = null };
     var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    if (threads) |own| done.put(b.allocator, own, {}) catch @panic("OOM");
+    var built: std.ArrayList(*std.Build.Step) = .empty;
+    built.append(b.allocator, step) catch @panic("OOM");
+    if (threads) |own| {
+        done.put(b.allocator, own, {}) catch @panic("OOM");
+        built.append(b.allocator, own) catch @panic("OOM");
+    }
     for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, configure.properties_step }) |given_step| {
         const own = b.top_level_steps.get(given_step orelse continue) orelse continue;
         if (&own.step == config.tests or (done.getOrPut(b.allocator, &own.step) catch @panic("OOM")).found_existing) continue;
         compilesAlone(b, &own.step);
+        built.append(b.allocator, &own.step) catch @panic("OOM");
     }
+    compiling.holdRuns(b, built.items);
     return kept;
 }
 

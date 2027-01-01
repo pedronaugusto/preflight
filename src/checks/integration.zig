@@ -4742,7 +4742,7 @@ fn orderedFixture(a: std.mem.Allocator, dir: std.Io.Dir, compiles: []const u8) !
     try edit(a, dir, "build.zig", "        .tests = step,\n", try a.print("        .tests = step,\n        .compiles = {s},\n", .{compiles}));
 }
 
-test "a compile apart's build starts the suite's compile at once, and no more others beside it than it has chains" {
+test "a compile apart's build starts the suite's compile at once, no more others beside it than it has chains, and four of the tools it runs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -4750,6 +4750,24 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try orderedFixture(a, tmp.dir, ".{ .first = &.{tests}, .then = &.{ helpers[3], helpers[1] } }");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/tool.zig", .data =
+        \\const std = @import("std");
+        \\
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = "" });
+        \\}
+        \\
+    });
+    try edit(a, tmp.dir, "build.zig", "    var helpers: [6]",
+        \\    const tool = b.addExecutable(.{ .name = "tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/tool.zig"), .target = b.graph.host }) });
+        \\    for (0..12) |nth| {
+        \\        const made = b.addRunArtifact(tool);
+        \\        _ = made.addOutputFileArg(b.fmt("made-{d}", .{nth}));
+        \\        tests.step.dependOn(&made.step);
+        \\    }
+        \\    var helpers: [6]
+    );
     // The build reads its own graph as the gate left it, which is what Zig's build runner starts
     // steps from, in whatever order its seed gives those that are ready.
     try afterGate(a, tmp.dir,
@@ -4762,8 +4780,19 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
         \\            for (dependency.dependencies.items) |on| waits += @intFromBool(on.cast(std.Build.Step.Compile) != null);
         \\            if (compile == tests) {
         \\                if (waits != 0) @panic("the suite's compile waits on another");
+        \\                var tools: usize = 0;
+        \\                var ready: usize = 0;
+        \\                for (dependency.dependencies.items) |on| if (on.cast(std.Build.Step.Run) != null) {
+        \\                    tools += 1;
+        \\                    for (on.dependencies.items) |ahead| {
+        \\                        if (ahead.cast(std.Build.Step.Run) != null) break;
+        \\                    } else ready += 1;
+        \\                };
+        \\                if (tools != 12) @panic("the suite's compile lacks the tools it runs");
+        \\                if (ready != 4) @panic("more of the tools start at once than the runner has cores");
         \\                continue;
         \\            }
+        \\            if (std.mem.eql(u8, compile.name, "tool")) continue;
         \\            others += 1;
         \\            starting += @intFromBool(waits == 0);
         \\            if ((compile == helpers[3] or compile == helpers[1]) and waits != 0) @panic("the longest of the rest are not ahead");
@@ -4776,6 +4805,57 @@ test "a compile apart's build starts the suite's compile at once, and no more ot
     );
     const compiled = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", "-j64" }), .cwd = .{ .dir = .of(tmp.dir) } });
     const whole = command.succeeded(compiled) and std.mem.find(u8, compiled.stderr, "graph read: ") != null;
+    if (!whole) std.debug.print("{s}\n", .{compiled.stderr});
+    try std.testing.expect(whole);
+}
+
+test "a tool whose program is made of what another tool writes is held behind it in a compile apart, one that only a module needs among the four" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/tool.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = "" });
+        \\}
+        \\
+    });
+    // The suite's compile names four runs of `late` ahead of the run that makes a source of it,
+    // and needs four more by its module alone.
+    try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
+        \\    var tools: [2]*std.Build.Step.Compile = undefined;
+        \\    for (&tools, [_][]const u8{ "early", "late" }) |*tool, name| tool.* = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/tool.zig"), .target = b.graph.host }) });
+        \\    const source = b.addRunArtifact(tools[0]);
+        \\    tools[1].root_module.addAnonymousImport("made", .{ .root_source_file = source.addOutputFileArg("made.zig") });
+        \\    var late: [8]*std.Build.Step.Run = undefined;
+        \\    for (&late, 0..) |*run, nth| {
+        \\        run.* = b.addRunArtifact(tools[1]);
+        \\        const written = run.*.addOutputFileArg(b.fmt("late-{d}.zig", .{nth}));
+        \\        if (nth < 4) tests.step.dependOn(&run.*.step) else tests.root_module.addAnonymousImport(b.fmt("late-{d}", .{nth}), .{ .root_source_file = written });
+        \\    }
+        \\    tests.step.dependOn(&source.step);
+        \\
+    );
+    try afterGate(a, tmp.dir,
+        \\    if (b.user_input_options.contains("ci-compile-only")) {
+        \\        var free: usize = 0;
+        \\        for (late) |run| for (run.step.dependencies.items) |ahead| {
+        \\            if (ahead.cast(std.Build.Step.Run) != null) break;
+        \\        } else {
+        \\            free += 1;
+        \\        };
+        \\        std.debug.print("graph read: {d} held by none\\n", .{free});
+        \\    }
+        \\
+    );
+    const compiled = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", "-Dci-compile-only=true", "-j64" }), .cwd = .{ .dir = .of(tmp.dir) } });
+    // Four chains, the source's run at the head of one.
+    const whole = command.succeeded(compiled) and std.mem.find(u8, compiled.stderr, "graph read: 3 held by none") != null;
     if (!whole) std.debug.print("{s}\n", .{compiled.stderr});
     try std.testing.expect(whole);
 }

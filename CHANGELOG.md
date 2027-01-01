@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `compile_jobs` divides the ThreadSanitizer run's compile too, by `tsan`: `{"tsan": 2}` deals the binaries of the step it runs between two jobs. It refused the key, so a run whose compile outgrew its job could not be divided.
+
+### Fixed
+
+- A job that compiles a suite apart runs four of the build's own tools at once. It started every one that was ready: 64 of Cupola's shader compilers held 12 GB of the runner's memory.
+
 ## [0.29.0] - 2027-01-01
 
 ### Added

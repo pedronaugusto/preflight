@@ -8,6 +8,8 @@
 //! `first` start at once, and the rest wait on one another in chains, the ones it names `then`
 //! ahead, longest first. Each rest is in one chain, so no more of them than there are chains ever
 //! run at once, and as the graph holds the bound, the job's `-j` (`jobs`) only has to be past it.
+//! The tools a build runs to make what it compiles are in chains too (`holdRuns`): at that `-j`,
+//! 64 of Cupola's shader compilers started at once and held 12 GB.
 const std = @import("std");
 const reach = @import("reach.zig");
 
@@ -143,6 +145,81 @@ pub fn order(b: *std.Build, step: *std.Build.Step, named: Compiles) void {
     for (compiles.keys(), before) |compile, wait| if (wait) |index| compile.dependOn(compiles.keys()[index]);
 }
 
+/// Whether `run` makes a file another step reads: it names an output.
+pub fn makes(run: *const std.Build.Step.Run) bool {
+    for (run.argv.items) |arg| switch (arg) {
+        .output_file, .output_file_dep, .output_directory => return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Puts the runs under `roots`, the steps a compile job may build, that make a file in chains,
+/// each waiting on the one ahead: no more than `at_once` of a step's own run at once. Only runs
+/// under the same of `roots` share a chain, so that building one step never runs what only
+/// another needs. A run that names no output and has none captured is a test's or a check's,
+/// which the job records or leaves out by what it waits on (`recording.zig`).
+pub fn holdRuns(b: *std.Build, roots: []const *std.Build.Step) void {
+    var walked: std.array_hash_map.Auto(*std.Build.Step, Place) = .empty;
+    for (roots, 0..) |root, nth| for (root.dependencies.items) |dependency| {
+        _ = walk(b, dependency, @as(Roots, 1) << @intCast(nth), &walked);
+    };
+    var steps: std.ArrayList(*std.Build.Step) = .empty;
+    var places: std.ArrayList(Place) = .empty;
+    for (walked.keys(), walked.values()) |step, place_of| if (step.cast(std.Build.Step.Run)) |run| if (makes(run) or run.captured_stdout != null or run.captured_stderr != null) {
+        steps.append(b.allocator, step) catch @panic("OOM");
+        places.append(b.allocator, place_of) catch @panic("OOM");
+    };
+    const before = runWaits(b.allocator, places.items) catch @panic("OOM");
+    for (steps.items, before) |step, wait| if (wait) |index| step.dependOn(steps.items[index]);
+}
+
+/// A bit for each of `holdRuns`' roots.
+const Roots = u8;
+
+/// Where a step is in the graph: past every step it depends on (`level`), and under which roots.
+const Place = struct { level: usize, under: Roots };
+
+/// Places `step` and all it waits on, through a module too, under `root`, each after what it
+/// needs; its level.
+fn walk(b: *std.Build, step: *std.Build.Step, root: Roots, walked: *std.array_hash_map.Auto(*std.Build.Step, Place)) usize {
+    if (walked.get(step)) |known| if (known.under & root != 0) return known.level;
+    var level: usize = 0;
+    for (reach.from(b, step)) |dependency| level = @max(level, walk(b, dependency, root, walked) + 1);
+    const entry = walked.getOrPut(b.allocator, step) catch @panic("OOM");
+    entry.value_ptr.* = .{ .level = level, .under = root | if (entry.found_existing) entry.value_ptr.under else 0 };
+    return level;
+}
+
+/// The run each waits on, or null for one that starts as soon as its own dependencies let it. A
+/// run waits only on one of its own level or below, and of its own level on one listed ahead, so
+/// the waits never close a loop, and one that needs nothing built never waits for one that does.
+/// Caller owns the result.
+fn runWaits(a: std.mem.Allocator, runs: []const Place) std.mem.Allocator.Error![]?usize {
+    const order_of = try a.alloc(usize, runs.len);
+    defer a.free(order_of);
+    for (order_of, 0..) |*slot, index| slot.* = index;
+    std.mem.sort(usize, order_of, runs, struct {
+        fn before(all: []const Place, one: usize, other: usize) bool {
+            return all[one].level < all[other].level;
+        }
+    }.before);
+    const before = try a.alloc(?usize, runs.len);
+    errdefer a.free(before);
+    const Chains = struct { last: [at_once]?usize = @splat(null), next: usize = 0 };
+    var chains: std.AutoHashMapUnmanaged(Roots, Chains) = .empty;
+    defer chains.deinit(a);
+    for (order_of) |index| {
+        const entry = try chains.getOrPut(a, runs[index].under);
+        if (!entry.found_existing) entry.value_ptr.* = .{};
+        const own = entry.value_ptr;
+        before[index] = own.last[own.next];
+        own.last[own.next] = index;
+        own.next = (own.next + 1) % at_once;
+    }
+    return before;
+}
+
 /// Adds to `found` each of `compiles` that `step` waits on, at any depth, through a module too: a
 /// wait set against one it passed over would close a loop.
 fn needsOf(b: *std.Build, step: *std.Build.Step, compiles: *const std.array_hash_map.Auto(*std.Build.Step, void), seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void), found: *std.ArrayList(usize)) void {
@@ -253,6 +330,30 @@ test "no other compile starts ahead of the suite's but the first of each chain, 
             } else starting += 1;
         }
         try std.testing.expect(starting <= @max(fewest_chains, at_once -| first.len));
+    }
+}
+
+test "no more tools run at once than the runner has cores, and none waits on one past it or under other steps" {
+    const a = std.testing.allocator;
+    var random = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const rng = random.random();
+    for (0..500) |_| {
+        var buffer: [40]Place = undefined;
+        const runs = buffer[0..rng.uintAtMost(usize, buffer.len)];
+        for (runs) |*run| run.* = .{ .level = rng.uintLessThan(usize, 5), .under = rng.intRangeAtMost(Roots, 1, 3) };
+        const before = try runWaits(a, runs);
+        defer a.free(before);
+        var starting: [4]usize = @splat(0);
+        var followed: [buffer.len]bool = @splat(false);
+        for (runs, before, 0..) |run, wait, index| if (wait) |on| {
+            try std.testing.expectEqual(run.under, runs[on].under);
+            try std.testing.expect(runs[on].level < run.level or (runs[on].level == run.level and on < index));
+            try std.testing.expect(!followed[on]);
+            followed[on] = true;
+        } else {
+            starting[run.under] += 1;
+        };
+        for (starting) |count| try std.testing.expect(count <= at_once);
     }
 }
 

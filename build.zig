@@ -263,6 +263,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 7, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
     .{ .part = 7, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it", .beside = true },
     .{ .part = 7, .name = "a project bay new makes takes up the gate by the README's own steps, and shakedown before its first property" },
+    .{ .part = 7, .name = "a tool whose program is made of what another tool writes is held behind it in a compile apart, one that only a module needs among the four", .beside = true },
     .{ .part = 7, .name = "a compile apart orders a program that makes a module's source ahead of the test that imports it, and takes one named that only a module needs", .beside = true },
     .{ .part = 7, .name = "a program whose module's source a test's run makes is run by every shard, as one that waits for a test is", .beside = true },
     .{ .part = 7, .name = "what follows -- reaches every timed benchmark program, each argument whole and in order" },

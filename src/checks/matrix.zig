@@ -5734,9 +5734,9 @@ test "a developer's check compiles to objects the first target of each CPU its o
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const config = try std.json.parseFromSliceLeaky(src.Value, a,
+    const config = try src.parseValue(a,
         \\{"targets": ["x86_64-linux-gnu", {"target": "aarch64-linux-gnu", "cpu": "baseline"}, "x86_64-macos", "riscv64-linux-musl", "aarch64-macos", "riscv64-freebsd"]}
-    , .{});
+    );
     const targets = try fastTargets(a, config);
     try std.testing.expectEqualSlices(bool, &.{ true, false, false, true, false, false, false }, try deskObjects(a, targets, .aarch64));
     try std.testing.expectEqualSlices(bool, &.{ false, true, false, true, false, false, false }, try deskObjects(a, targets, .x86_64));

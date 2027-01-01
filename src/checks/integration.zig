@@ -8973,7 +8973,8 @@ fn formatProject(a: std.mem.Allocator, project: std.Io.Dir) !void {
 /// What `argv` writes to stderr in `project`, where it has to succeed.
 fn projectStep(a: std.mem.Allocator, project: std.Io.Dir, env: *std.process.Environ.Map, argv: []const []const u8) ![]const u8 {
     const ran = try seam.build(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = .of(project) }, .environ_map = env });
-    if (!command.succeeded(ran)) std.debug.print("{s} {s}:\n{s}", .{ std.Io.Dir.path.basename(argv[0]), argv[1], ran.stderr });
+    // Where it fails, the comparison shows all it said.
+    if (!command.succeeded(ran)) try std.testing.expectEqualStrings("", ran.stderr);
     try std.testing.expect(command.succeeded(ran));
     return ran.stderr;
 }

@@ -2,7 +2,7 @@
 //! coverage services take, and Cobertura's XML, GitLab's and Jenkins'. Each file by its path under
 //! the package, its lines and its arms, which are LCOV's branches and Cobertura's conditions.
 const std = @import("std");
-const coverage = @import("coverage_report.zig");
+const coverage = @import("report.zig");
 
 /// A file's line and what is known of it: whether it ran, and its arms in order.
 const Line = struct { number: u32, ran: bool, arms: []const bool };

@@ -1,7 +1,7 @@
 //! The least of itself a package has its tests run, and the coverage report held to it.
 const std = @import("std");
-const src = @import("source.zig");
-const counted = @import("coverage_report.zig");
+const src = @import("../source.zig");
+const counted = @import("report.zig");
 
 /// The least share of the package's lines and branches its tests are to run, in percent
 /// (`ci/preflight.json`'s `coverage`); none where the package asks for none.

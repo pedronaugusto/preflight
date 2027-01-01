@@ -67,8 +67,8 @@ test {
     _ = @import("compiling.zig");
     _ = @import("checks/github.zig");
     _ = @import("checks/counts.zig");
-    _ = @import("checks/coverage_forms.zig");
-    _ = @import("checks/coverage_least.zig");
+    _ = @import("checks/coverage/forms.zig");
+    _ = @import("checks/coverage/least.zig");
     _ = @import("checks/measured.zig");
     _ = lock;
     _ = plan_file;

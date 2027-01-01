@@ -21,9 +21,9 @@ const instrument = @import("instrument.zig");
 const matrix = @import("matrix.zig");
 const jobs_given = @import("../jobs.zig");
 const release_data = @import("release/data.zig");
-const forms = @import("coverage_forms.zig");
-const counted = @import("coverage_report.zig");
-const Least = @import("coverage_least.zig").Least;
+const forms = @import("coverage/forms.zig");
+const counted = @import("coverage/report.zig");
+const Least = @import("coverage/least.zig").Least;
 /// Where the package's site's parts go (`pages.zig`'s `directory`), under its directory.
 const pages_directory = ".zig-cache/preflight-pages";
 

@@ -4,7 +4,7 @@
 //! reads it).
 const std = @import("std");
 const src = @import("source.zig");
-const Least = @import("coverage_least.zig").Least;
+const Least = @import("coverage/least.zig").Least;
 
 /// The source checks' configuration, `ci/preflight.json`.
 pub const preflight = [_][]const u8{

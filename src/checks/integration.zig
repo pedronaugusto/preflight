@@ -8854,11 +8854,14 @@ test "a project bay new makes takes up the gate by the README's own steps, and s
     try formatProject(a, project);
     _ = try projectStep(a, project, &env, &.{ bay, "generate", checks });
     const said = try projectStep(a, project, &env, &.{ bay, "dev", "lint", checks });
-    try std.testing.expect(std.mem.find(u8, said, "lint: ci-properties: nothing is fuzzed yet") != null);
+    const told = std.mem.find(u8, said, "lint: ci-properties: nothing is fuzzed yet") != null;
+    if (!told) std.debug.print("bay dev lint:\n{s}", .{said});
+    try std.testing.expect(told);
     // Asked for by name, the fuzz step says the same, and fails.
     const fuzzed = try seam.build(a, io, .{ .argv = &.{ bay, "dev", "fuzz", checks }, .cwd = .{ .dir = .of(project) }, .environ_map = &env });
-    try std.testing.expect(!command.succeeded(fuzzed));
-    try std.testing.expect(std.mem.find(u8, fuzzed.stderr, "ci-properties: nothing is fuzzed yet") != null);
+    const refused = !command.succeeded(fuzzed) and std.mem.find(u8, fuzzed.stderr, "ci-properties: nothing is fuzzed yet") != null;
+    if (!refused) std.debug.print("bay dev fuzz:\n{s}", .{fuzzed.stderr});
+    try std.testing.expect(refused);
 }
 
 /// The project's build files as `zig fmt` leaves them.

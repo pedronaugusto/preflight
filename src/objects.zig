@@ -61,7 +61,10 @@ pub const Unread = struct {
             if (object.generated_bin == .none or object.root_module.root_source_file == null) continue;
             for (projections) |projection| {
                 if (projection.named.contains(object)) break;
-            } else unread.append(b.allocator, object) catch @panic("OOM");
+            } else {
+                apart(b, object);
+                unread.append(b.allocator, object) catch @panic("OOM");
+            }
         }
         var removed: std.ArrayList(*std.Build.Step) = .empty;
         var groups = std.mem.window(*std.Build.Step.Compile, unread.items, at_once, at_once);
@@ -75,6 +78,17 @@ pub const Unread = struct {
             removed.append(b.allocator, &run.step) catch @panic("OOM");
         }
         return .{ .removed = removed.items };
+    }
+
+    /// Names `object` as no compile whose file is read is named. Zig knows a compile by its inputs,
+    /// its name among them, and would give a reader the folder of one that is gone: the package's
+    /// own object of the same source, or this same one in a build whose options have a module read it.
+    fn apart(b: *std.Build, object: *std.Build.Step.Compile) void {
+        const name = b.fmt("{s}-checked", .{object.name});
+        object.out_filename = b.fmt("{s}{s}", .{ name, object.out_filename[object.name.len..] });
+        const triple = object.root_module.resolved_target.?.query.zigTriple(b.allocator) catch @panic("OOM");
+        object.step.name = b.fmt("compile {t} {s} {t} {s}", .{ object.kind, name, object.root_module.optimize orelse .debug, triple });
+        object.name = name;
     }
 };
 
@@ -313,9 +327,7 @@ const Projection = struct {
         // needs none (`Steps.analysis_runner`), and analyzed.
         const freestanding = if (root_module.resolved_target) |target| target.result.os.tag == .freestanding else false;
         const object = std.Build.Step.Compile.create(original.step.owner, .{
-            // Another name than the package's own object of the same source has, which Zig would
-            // take for this one: that one is read, and this one goes (`Unread`).
-            .name = p.b.fmt("{s}-{s}", .{ original.name, if (p.libc) "checked-libc" else "checked" }),
+            .name = if (p.libc) p.b.fmt("{s}-libc", .{original.name}) else original.name,
             .root_module = root_module,
             .kind = if (original.kind.isTest()) .test_obj else .obj,
             .filters = original.filters,

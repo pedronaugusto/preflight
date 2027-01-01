@@ -3679,7 +3679,7 @@ test "check compiles the tests for every target of the ci tier, where a test beh
     try std.testing.expect(std.mem.find(u8, result.stderr, "x86_64-windows") != null);
 }
 
-test "check leaves no object in the cache, compiles none again while nothing changes, and the package's own object of the same source is there to read" {
+test "check leaves no object in the cache, compiles none again while nothing changes, and every build after it finds or makes what it reads" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -3689,12 +3689,19 @@ test "check leaves no object in the cache, compiles none again while nothing cha
     try fixture(a, tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"targets\":[\"x86_64-windows-gnu\"]}\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/unread.zig", .data = "pub export fn unread() u32 {\n    return 1;\n}\npub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/reader.zig", .data = "const program = @embedFile(\"program\");\npub fn main() void {\n    if (program.len == 0) unreachable;\n}\n" });
     try edit(a, tmp.dir, "build.zig", "    preflight.addCi(b, b, .{",
         \\    const unread: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("ci/unread.zig"), .target = target, .optimize = optimize };
         \\    const unread_program = b.addExecutable(.{ .name = "unread-sample", .root_module = b.createModule(unread) });
         \\    b.step("unread-program", "Run it").dependOn(&b.addRunArtifact(unread_program).step);
         \\    const unread_object = b.addObject(.{ .name = "unread-sample", .root_module = b.createModule(unread) });
         \\    b.step("unread-object", "Install it").dependOn(&b.addInstallFile(unread_object.getEmittedBin(), "unread-sample.o").step);
+        \\    // A build whose option has a program embed the one nothing read before.
+        \\    if (b.option(bool, "unread-read", "Embed it") orelse false) {
+        \\        const reader = b.addExecutable(.{ .name = "unread-reader", .root_module = b.createModule(.{ .root_source_file = b.path("ci/reader.zig"), .target = target, .optimize = optimize }) });
+        \\        reader.root_module.addAnonymousImport("program", .{ .root_source_file = unread_program.getEmittedBin() });
+        \\        b.step("unread-reader", "Run it").dependOn(&b.addRunArtifact(reader).step);
+        \\    }
         \\    preflight.addCi(b, b, .{
     );
     for ([_]bool{ false, true }) |again| {
@@ -3710,9 +3717,19 @@ test "check leaves no object in the cache, compiles none again while nothing cha
         };
         try std.testing.expect(said != 0);
         try std.testing.expectEqualStrings("", try cachedObject(a, "unread-sample-checked"));
-        const own = try buildFixture(a, tmp.dir, &.{ "unread-object", "-Dci-lint=false" });
-        if (!command.succeeded(own)) std.debug.print("{s}\n", .{own.stderr});
-        try std.testing.expect(command.succeeded(own));
+        // By hand after it: the package's own compiles of the same source, and a build in which a
+        // program reads what nothing read, for this machine and for the other target.
+        for ([_][]const []const u8{
+            &.{ "unread-object", "-Dci-lint=false" },
+            &.{ "unread-program", "-Dci-lint=false" },
+            &.{ "ci-check", "-Dci-lint=false", "-Dunread-read=true" },
+            &.{ "ci-check", "-Dci-lint=false", "-Dunread-read=true", "-Dtarget=x86_64-windows-gnu" },
+            &.{ "unread-reader", "-Dci-lint=false", "-Dunread-read=true" },
+        }) |args| {
+            const after = try buildFixture(a, tmp.dir, args);
+            if (!command.succeeded(after)) std.debug.print("{s}: {s}\n", .{ args[0], after.stderr });
+            try std.testing.expect(command.succeeded(after));
+        }
     }
 }
 

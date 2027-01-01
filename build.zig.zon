@@ -1,13 +1,13 @@
 .{
     .name = .preflight,
-    .version = "0.28.1",
+    .version = "0.29.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x52c46579c2597d2d,
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .glint = .{
-            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.16.0#f42abe920bcd68eccd0bbc4ee602332707d82bdf",
-            .hash = "glint-0.16.0-3jcpoYplJwANJcdkLffE4JwIlPy3wROltV-fEyT2n6kW",
+            .url = "git+https://github.com/pedronaugusto/glint?ref=v0.17.0#0289f4c498f9f94638a547c3d7b50f646c2e4b38",
+            .hash = "glint-0.17.0-3jcpoeLyJwCAhfld9VbyiCSBTF6_rnJEQ5-EtsApNf5t",
             .lazy = true,
         },
 
@@ -110,8 +110,8 @@
         },
 
         .bay = .{
-            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.5.5#8a396d13cce02a15ccee6fa78dfab5154a512413",
-            .hash = "bay-0.5.5-uwJ5Zy1xGwDTHneREx3Yqkh8KQRDUy9fVcC_V3WMPxUS",
+            .url = "git+https://github.com/pedronaugusto/bay?ref=v0.6.0#7b8f7e51260c9b86e8ecf29e7165e3ca04a569fe",
+            .hash = "bay-0.6.0-uwJ5Z1mIGwBZaeuf3m1QpUdTAhmjihaWGiiQ7Cq0jtmd",
             .lazy = true,
         },
 

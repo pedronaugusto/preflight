@@ -14,7 +14,7 @@ prove raw-pointer lifetimes.
 ## Install
 
 Requires Zig 0.17. Add preflight as a tool with bay (0.5.2 or newer) at a release tag,
-`bay add --tool git+https://github.com/pedronaugusto/preflight#v0.28.1`, which pins the tag
+`bay add --tool git+https://github.com/pedronaugusto/preflight#v0.29.0`, which pins the tag
 and the commit it names, or as a lazy dependency without bay; [Usage](#usage) shows both.
 
 ## Stability
@@ -435,7 +435,7 @@ read alike. It names one of glint's profiles, `standard` where it names none:
 | Z003 syntax, Z013 dead import, Z026 discarded error, Z011 deprecated call, Z034 what the next Zig refuses, P005 debug print | gate | gate |
 | P006 disallowed declarations: what `disallowed` adds. A package's own doors (airlock's durability, aegis's whole-file read) are its declared rules, which bind where it is imported | gate | gate |
 | P007 unchecked operations, P008 same-typed ids, P009 frame pointer carried out: glint's shipped bans | report | gate |
-| the rules the program's packages declare in their `lint_rules` (aegis's A001, A004, A007-A013, A015, A021) | a ban a gate, hygiene a report, an opt-in rule off until named | the same |
+| the rules the program's packages declare in their `lint_rules` (aegis's A001, A004, A007-A013, A015, A021) | a ban on a type's internals a gate, every other ban and hygiene a report, an opt-in rule off until named | every ban a gate, hygiene a report, an opt-in rule off until named |
 | P003 function length, D001 dead declarations, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031, Z032 | report, until a package is clean under them and gates them itself | the same |
 | Z024 line length | off | off |
 
@@ -909,7 +909,7 @@ release's tag and the hash of each toolchain the package's jobs take. A release 
 file, or whose file names no toolchain for a runner the package needs, stops it, named:
 
 ```json
-{"toolchain": {"tag": "v0.28.1", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
+{"toolchain": {"tag": "v0.29.0", "hashes": {"linux-zig-0.17.1": "N-V-__8A...", "macos-zig-0.17.1": "N-V-__8A..."}}}
 ```
 
 and copies the record into the caller. The toolchain job `zig fetch`es its runner's asset and

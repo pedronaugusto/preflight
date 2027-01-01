@@ -83,15 +83,18 @@ pub fn changelogNamesChanges(c: *src.Context, modules: []const surface.Module, b
     };
     const breaking = try breakingSince(c.a, try c.read("CHANGELOG.md"), since);
     // Reported where it was found.
-    const change = surfaceSince(c, tag, modules, builds, try movesIn(c.a, breaking)) catch |err| switch (err) {
+    const since_tag = surfaceSince(c, tag, modules, builds, try movesIn(c.a, breaking)) catch |err| switch (err) {
         error.SurfaceUnreadable, error.HistoryUnreadable => return,
+        else => return err,
+    };
+    const change = switch (since_tag) {
+        .change => |change| change,
         // What the tag exported is unknown, as a package's with no release is: said once, and
-        // the release after it, whose `build.zig` names its modules, is the next one compared.
-        error.BaselineUnreadable => {
-            c.report("preflight: " ++ unread_baseline ++ "; the changes since it are compared with nothing, as a package's that has released nothing are\n", .{ tag, literal_module, tag });
+        // the release after it, which can be read, is the next one compared.
+        .unknown => |why| {
+            c.report("preflight: {s}; the changes since it are compared with nothing, as a package's that has released nothing are\n", .{why});
             return;
         },
-        else => return err,
     };
     const gone = change.removed;
     if (gone.len != 0 and said != .breaking) {
@@ -497,26 +500,35 @@ fn must(c: *src.Context, argv: []const []const u8) ![]const u8 {
 /// it, so a module moved or gone is compared too. `configured` is what the configured build
 /// exports now (`modulesSince`), and `builds` its modules, which a facade is read through. What a
 /// container of `moves` holds unchanged at its new path is no change.
-pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds, moves: []const surface.Move) !surface.Change {
-    const modules = try modulesSince(c, tag, configured);
+pub fn surfaceSince(c: *src.Context, tag: []const u8, configured: []const surface.Module, builds: *Builds, moves: []const surface.Move) !Since {
+    const modules = switch (try modulesSince(c, tag, configured)) {
+        .known => |modules| modules,
+        .unknown => |why| return .{ .unknown = why },
+    };
     var then = try surfaceAt(c, tag, modules.then, builds);
     defer then.deinit();
-    var now: surface.Reading = try .init(c.a, c.a, c.io, modules.now, Tree{ .c = c }, builds);
+    if (then.unread.len != 0) return .{ .unknown = try unparsed(c.a, tag, then.unread) };
+    var now = try surfaceNow(c, modules.now, builds);
     defer now.deinit();
-    return surface.compare(c.a, &then, &now, moves);
+    return .{ .change = try surface.compare(c.a, &then, &now, moves) };
+}
+
+/// What `surfaceSince` finds: the change, or why what the tag exported can never be known. A tag
+/// stays as it is, and each release after it is compared with it: failing for it would refuse
+/// every one, so the caller says it.
+pub const Since = union(enum) { change: surface.Change, unknown: []const u8 };
+
+fn unparsed(a: std.mem.Allocator, tag: []const u8, files: []const surface.Unread) ![]const u8 {
+    return a.print("{s} does not parse at {s}, so what it exported is unknown", .{ tag, try surface.Unread.listed(a, files) });
 }
 
 /// The `addModule` the public surface reads a module from: its name and its root as literals.
 pub const literal_module = "`b.addModule(\"name\", .{ .root_source_file = b.path(\"src/root.zig\") })`";
 
-/// What a tag whose `build.zig` names a module or its root through other than a literal gives:
-/// formatted with its tag, `literal_module` and its tag again.
-pub const unread_baseline = "build.zig at {s} names a module or its root through other than a literal ({s}), so what {s} exported is unknown";
-
 /// The modules the package exported at `tag` and exports now, each read from its `build.zig`
 /// (`surface.declaredModules`). Each module the configured build exports must be one the text
 /// says, or the text is not the whole of it, and the tag's cannot be read from its text either.
-fn modulesSince(c: *src.Context, tag: []const u8, configured: []const surface.Module) !struct { then: []const surface.Module, now: []const surface.Module } {
+fn modulesSince(c: *src.Context, tag: []const u8, configured: []const surface.Module) !union(enum) { known: struct { then: []const surface.Module, now: []const surface.Module }, unknown: []const u8 } {
     const now = try surface.declaredModules(c.a, try c.read("build.zig")) orelse {
         c.fail("build.zig: an `addModule` names its module or its root through other than a literal ({s}), so what {s} exported cannot be read beside it", .{ literal_module, tag });
         return error.SurfaceUnreadable;
@@ -529,16 +541,18 @@ fn modulesSince(c: *src.Context, tag: []const u8, configured: []const surface.Mo
             return error.SurfaceUnreadable;
         }
     }
-    const text = try (Revision{ .c = c, .name = tag }).read(c.a, "build.zig") orelse return .{ .then = &.{}, .now = now };
+    const text = try (Revision{ .c = c, .name = tag }).read(c.a, "build.zig") orelse return .{ .known = .{ .then = &.{}, .now = now } };
     // A tag whose `build.zig` names a module through other than a literal (strand-schema's
-    // v0.1.0, through a helper) can never be read, and each release after it is compared with
-    // it: failing here would refuse every one. Its callers say so (`unread_baseline`).
-    const then = try c.a.dupe(surface.Module, try surface.declaredModules(c.a, text) orelse return error.BaselineUnreadable);
+    // v0.1.0, through a helper) can never be read.
+    const then = try c.a.dupe(surface.Module, try surface.declaredModules(c.a, text) orelse {
+        if (try surface.unreadIn(c.a, "build.zig", text)) |file| return .{ .unknown = try unparsed(c.a, tag, &.{file}) };
+        return .{ .unknown = try c.a.print("build.zig at {s} names a module or its root through other than a literal ({s}), so what {s} exported is unknown", .{ tag, literal_module, tag }) };
+    });
     // A module is the one of its name, wherever its root was.
     for (then) |*module| for (now) |said| {
         if (std.mem.eql(u8, said.name, module.name) and !std.mem.eql(u8, said.root, module.root)) module.built = said.root;
     };
-    return .{ .then = then, .now = now };
+    return .{ .known = .{ .then = then, .now = now } };
 }
 
 /// The configured build's modules, which the public surface reads a facade through: known
@@ -559,7 +573,18 @@ pub const Builds = struct {
 
 /// The working tree's public surface, a facade read through the modules `builds` gives.
 pub fn surfaceOf(c: *src.Context, modules: []const surface.Module, builds: *Builds) ![]const []const u8 {
-    return surface.list(c.a, c.a, c.io, modules, Tree{ .c = c }, builds);
+    var now = try surfaceNow(c, modules, builds);
+    defer now.deinit();
+    return now.lines();
+}
+
+/// The working tree's public surface read; a file of it that does not parse is a failure, named.
+fn surfaceNow(c: *src.Context, modules: []const surface.Module, builds: *Builds) !surface.Reading {
+    var now: surface.Reading = try .init(c.a, c.a, c.io, modules, Tree{ .c = c }, builds);
+    if (now.unread.len == 0) return now;
+    defer now.deinit();
+    c.fail("the package does not parse at {s}, so what it exports cannot be read", .{try surface.Unread.listed(c.a, now.unread)});
+    return error.SurfaceUnreadable;
 }
 
 /// The public surface at `revision`, its files read there and a facade read through the
@@ -763,6 +788,52 @@ test "a declaration this Zig respells is the one the tag had: both sides read as
     try std.testing.expectEqual(@as(usize, 1), changed.errors);
 }
 
+test "a tag in a form this Zig dropped is compared as this Zig spells it; one that no rewrite makes parse is named, and compared with nothing" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir, "0.1.0");
+    defer f.deinit();
+    // zecs's v0.3.0: a repeated array in a test's body, in the file a public type is named from.
+    const root = "const types = @import(\"types.zig\");\npub fn find(id: types.Id) bool {\n    return id != 0;\n}\n";
+    const body = "pub const Id = u64;\n\ntest \"zeros\" {\n    const zeros = {s};\n    _ = zeros;\n}\n";
+    try f.write("src/a.zig", root);
+    try f.write("src/types.zig", try std.mem.replaceOwned(u8, f.arena.allocator(), body, "{s}", "[_]u8{0} ** 4"));
+    try f.commit("Find");
+    try f.git(&.{ "tag", "v0.1.0" });
+    try f.write("src/types.zig", try std.mem.replaceOwned(u8, f.arena.allocator(), body, "{s}", "@as([4]u8, @splat(0))"));
+    try f.unreleased("### Changed\n\n- Zig 0.17's spellings.\n");
+    try f.commit("Respell");
+    var c = f.context();
+    try changelogUnbound(&c, &package_modules);
+    if (c.errors != 0) std.debug.print("{s}\n", .{f.held.written()});
+    try std.testing.expectEqual(@as(usize, 0), c.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "compared with nothing") == null);
+    // A change beside it is still found.
+    try f.write("src/a.zig", "const types = @import(\"types.zig\");\npub fn find(id: types.Id, from: u32) bool {\n    return id != from;\n}\n");
+    var changed = f.context();
+    try changelogUnbound(&changed, &package_modules);
+    try std.testing.expectEqual(@as(usize, 1), changed.errors);
+
+    // The next tag's file holds an error no rewrite knows, below a repetition over three lines.
+    try f.write("src/types.zig", "pub const Id = u64;\nconst zeros = [_]u8{\n    0,\n} ** 4;\nconst broken = ;\n");
+    try f.commit("Broken");
+    try f.git(&.{ "tag", "v0.1.1" });
+    try f.write("src/types.zig", "pub const Id = u32;\n");
+    try f.commit("Mended");
+    var builds: Builds = .{};
+    var mended = f.context();
+    const why = (try surfaceSince(&mended, "v0.1.1", &package_modules, &builds, &.{})).unknown;
+    try std.testing.expect(std.mem.startsWith(u8, why, "v0.1.1 does not parse at src/types.zig:5 ("));
+    try std.testing.expectEqual(@as(usize, 0), mended.errors);
+    // The working tree's own is refused.
+    f.held.clearRetainingCapacity();
+    try f.write("src/types.zig", "pub const Id = ;\n");
+    var broken = f.context();
+    try std.testing.expectError(error.SurfaceUnreadable, surfaceSince(&broken, "v0.1.0", &package_modules, &builds, &.{}));
+    try std.testing.expectEqual(@as(usize, 1), broken.errors);
+    try std.testing.expect(std.mem.find(u8, f.held.written(), "does not parse at src/types.zig:1 (") != null);
+}
+
 test "an added public declaration needs an entry; one that only adds needs no breaking one" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -846,7 +917,7 @@ test "a file whose name git quotes is read at the tag as any other" {
     try f.write("src/caf\u{e9}.zig", "pub fn kept() void {}\n");
     var c = f.context();
     var builds: Builds = .{};
-    const change = try surfaceSince(&c, "v0.1.1", &package_modules, &builds, &.{});
+    const change = (try surfaceSince(&c, "v0.1.1", &package_modules, &builds, &.{})).change;
     try std.testing.expectEqual(@as(usize, 1), change.removed.len);
     try std.testing.expect(std.mem.find(u8, change.removed[0], "gone") != null);
     try std.testing.expectEqual(@as(usize, 0), change.added.len);

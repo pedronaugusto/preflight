@@ -52,7 +52,62 @@ const max_depth = 32;
 pub fn list(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, modules: []const Module, reader: anytype, builds: anytype) ![]const []const u8 {
     var surface: Reading = try .init(a, gpa, io, modules, reader, builds);
     defer surface.deinit();
-    return (try surface.written(&try surface.named(null, &.empty, &.empty))).lines;
+    return surface.lines();
+}
+
+/// A file that does not parse in this Zig's language, nor after the forms it dropped are rewritten:
+/// what it declares is unknown.
+pub const Unread = struct {
+    path: []const u8,
+    line: usize,
+    what: []const u8,
+
+    /// The files of `unread`, each `path:line (what)`.
+    pub fn listed(a: std.mem.Allocator, unread: []const Unread) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (unread, 0..) |file, n| try out.print(a, "{s}{s}:{d} ({s})", .{ if (n == 0) "" else ", ", file.path, file.line, file.what });
+        return out.items;
+    }
+};
+
+/// A file's text as this Zig parses it: the forms it took out of the language (`a ** n`), in which
+/// a release may be written, rewritten as `bay fix` writes them (`glint.Dropped`).
+const Parsed = struct {
+    text: []const u8,
+    tree: Ast,
+
+    fn init(a: std.mem.Allocator, text: []const u8) !Parsed {
+        const source = try a.dupeSentinel(u8, text, 0);
+        var tree = try Ast.parse(a, source, .{});
+        if (tree.errors.len == 0) return .{ .text = text, .tree = tree };
+        const repaired = try glint.Dropped.repair(a, source);
+        if (repaired.rewritten == 0) return .{ .text = text, .tree = tree };
+        tree.deinit(a);
+        return .{ .text = repaired.text, .tree = try Ast.parse(a, repaired.text, .{}) };
+    }
+};
+
+/// Where `text`, the file at `path`, does not parse even so, its line the file's own; null when it
+/// does.
+pub fn unreadIn(a: std.mem.Allocator, path: []const u8, text: []const u8) !?Unread {
+    const parsed: Parsed = try .init(a, text);
+    const tree = parsed.tree;
+    if (tree.errors.len == 0) return null;
+    const first = tree.errors[0]; // safe: there is one
+    var what: std.Io.Writer.Allocating = .init(a);
+    tree.renderError(first, &what.writer) catch return error.OutOfMemory;
+    // Back over the rewrites before it, to where the file has it.
+    const offset: usize = tree.tokenStart(first.token) + tree.errorOffset(first);
+    var taken: usize = 0;
+    var put: usize = 0;
+    const at = for ((try glint.Dropped.sites(a, try a.dupeSentinel(u8, text, 0))).edits) |change| {
+        const start = change.start + put - taken;
+        if (offset < start) break offset + taken - put;
+        if (offset < start + change.text.len) break change.start;
+        taken += change.end - change.start;
+        put += change.text.len;
+    } else offset + taken - put;
+    return .{ .path = path, .line = 1 + std.mem.count(u8, text[0..@min(at, text.len)], "\n"), .what = what.written() };
 }
 
 /// A surface read and not yet written: two of them are named for each other (`named`), so
@@ -71,6 +126,9 @@ pub const Reading = struct {
     /// `src/map.zig:Map.Entry` (a file by its path alone), and what is declared there.
     origins: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
     declared: std.StringHashMapUnmanaged(Place) = .empty,
+    /// The files that do not parse. With any, the lines are not the whole surface, and a
+    /// comparison with them would find changes nobody made.
+    unread: []const Unread,
 
     const Exported = struct { name: []const u8, file: glint.Project.FileId };
 
@@ -81,6 +139,7 @@ pub const Reading = struct {
             .a = a,
             .project = try glint.Project.init(gpa, try migrated(a, gpa, io, files.inputs, files.edges), files.edges, .{ .lowering = false, .io = io }),
             .roots = undefined,
+            .unread = files.unread,
         };
         errdefer surface.project.deinit();
         var roots: std.ArrayList(Exported) = .empty;
@@ -97,6 +156,11 @@ pub const Reading = struct {
 
     pub fn deinit(surface: *Reading) void {
         surface.project.deinit();
+    }
+
+    /// The surface's lines, sorted and without repeats.
+    pub fn lines(surface: *const Reading) ![]const []const u8 {
+        return (try surface.written(&try surface.named(null, &.empty, &.empty))).lines;
     }
 
     /// Every public path of a container.
@@ -262,12 +326,14 @@ const Loaded = struct {
     edges: []const glint.Project.Import,
     /// Each file's place in `inputs`, by its path.
     index: std.StringHashMapUnmanaged(u32),
+    unread: []const Unread,
 
     fn init(a: std.mem.Allocator, gpa: std.mem.Allocator, modules: []const Module, reader: anytype, builds: anytype) !Loaded {
         var paths: std.ArrayList([]const u8) = .empty;
         var texts: std.ArrayList([]const u8) = .empty;
         var index: std.StringHashMapUnmanaged(u32) = .empty;
         var edges: std.ArrayList(glint.Project.Import) = .empty;
+        var unread: std.ArrayList(Unread) = .empty;
         // One read of each file, for the module map and the project alike.
         var cache: std.StringHashMapUnmanaged(?[]const u8) = .empty;
         const cached: Cached(@TypeOf(reader)) = .{ .reader = reader, .cache = &cache };
@@ -276,8 +342,11 @@ const Loaded = struct {
         // Each file's relative imports, read in turn: the files a module's root reaches.
         var next: usize = 0;
         while (next < paths.items.len) : (next += 1) {
-            var tree = try Ast.parse(a, try a.dupeSentinel(u8, texts.items[next], 0), .{});
+            const parsed: Parsed = try .init(a, texts.items[next]);
+            var tree = parsed.tree;
             defer tree.deinit(a);
+            if (tree.errors.len != 0) try unread.append(a, (try unreadIn(a, paths.items[next], texts.items[next])).?); // safe: it reads the same text
+            texts.items[next] = parsed.text;
             for (tree.nodes.items(.tag), 0..) |tag, n| {
                 if (tag != .builtin_call_two and tag != .builtin_call_two_comma) continue;
                 const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
@@ -309,7 +378,7 @@ const Loaded = struct {
         }
         const inputs = try a.alloc(glint.Project.Input, paths.items.len);
         for (inputs, paths.items, texts.items) |*input, path, text| input.* = .{ .name = path, .bytes = text };
-        return .{ .inputs = inputs, .edges = edges.items, .index = index };
+        return .{ .inputs = inputs, .edges = edges.items, .index = index, .unread = unread.items };
     }
 };
 
@@ -343,7 +412,7 @@ fn migrated(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, inputs: []
 /// an export says any of them through anything else: what such a build exports is known only
 /// by running it, and a build read as exporting less than it does would hide what it removed.
 pub fn declaredModules(a: std.mem.Allocator, text: []const u8) !?[]const Module {
-    var tree = try Ast.parse(a, try a.dupeSentinel(u8, text, 0), .{});
+    var tree = (try Parsed.init(a, text)).tree;
     defer tree.deinit(a);
     if (tree.errors.len != 0) return null;
     var out: std.ArrayList(Module) = .empty;

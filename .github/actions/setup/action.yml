@@ -34,11 +34,11 @@ inputs:
   held:
     description: The caller's held-toolchain, empty under a pin by commit; under a pin by tag the checks come from the artifact alone (the prebuilt action)
     default: ''
-  cache-root:
-    description: Where Zig's caches are (global/ and local/) for a suite compiled apart, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; empty keeps them in the runner's temporary directory
+  apart:
+    description: "'true' for a suite compiled apart: the package's cache (local/) is beside Zig's own (global/) under one root, the same path for the compile and its jobs, as Zig's cache digest names inputs by path and a macOS binary its debug information's objects; else it stays in the package"
     default: ''
   compiled:
-    description: The pattern of the artifacts a suite compiled apart takes (compiled-<runner>-<key>-*), each compile's archive unpacked into cache-root in place of the caches restored here
+    description: The pattern of the artifacts a suite compiled apart takes (compiled-<runner>-<key>-*), each compile's archive unpacked into the caches' root in place of the caches restored here
   compiled-count:
     description: The archives the pattern finds when each of the job's compiles made its own (the planner's `compiles`); fewer fails the job, naming the compile that failed, and leaves the run's other suites to run
     default: ''
@@ -97,16 +97,22 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then zig_path=$(cygpath -w "$zig_path"); fi
         echo "ZIG=$zig_path" >> "$GITHUB_ENV"
     # Zig's own cache (what it builds for itself, the fetched packages) is kept apart from
-    # the package's (.zig-cache, setup-zig's ZIG_LOCAL_CACHE_DIR), each cached on its own.
+    # the package's (.zig-cache, setup-zig's ZIG_LOCAL_CACHE_DIR), each cached on its own. It is
+    # at one path in every job of a system, a suite compiled apart or not: GitHub finds an entry
+    # by its path as well as its key, and the jobs compiled apart, which had a path of their own,
+    # never found the packages main had saved (both of cupola's Windows compiles fetched them for
+    # three minutes). A runner of a kind has the same temporary directory; macOS and Linux, whose
+    # compile of a Mac's suite runs on Linux, share /tmp.
     - name: Keep Zig's own cache apart from the package's
       shell: bash
       run: |
-        global="${RUNNER_TEMP}/zig-global"
+        root=/tmp/preflight-zig
+        if [ "$RUNNER_OS" = Windows ]; then root="${RUNNER_TEMP}\\preflight-zig"; fi
+        global="$root/global"
         # A suite compiled apart: both caches under one root, the same for the compile and its jobs.
-        if [ -n "$CACHE_ROOT" ]; then
-          global="$CACHE_ROOT/global"
-          echo "PREFLIGHT_CACHE_ROOT=$CACHE_ROOT" >> "$GITHUB_ENV"
-          ZIG_LOCAL_CACHE_DIR="$CACHE_ROOT/local"
+        if [ "$APART" = true ]; then
+          echo "PREFLIGHT_CACHE_ROOT=$root" >> "$GITHUB_ENV"
+          ZIG_LOCAL_CACHE_DIR="$root/local"
           echo "ZIG_LOCAL_CACHE_DIR=$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
         fi
         # A suite job that replays its compile's runs, for every later step: `preflight prepare`
@@ -128,7 +134,7 @@ runs:
         echo "PREFLIGHT_SAVES=$SAVES" >> "$GITHUB_ENV"
         echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       env:
-        CACHE_ROOT: ${{ inputs.cache-root }}
+        APART: ${{ inputs.apart }}
         JOB_TIMEOUT: ${{ inputs.job-timeout }}
         SAVES: ${{ inputs.saves }}
         REPLAY: ${{ inputs.replay }}
@@ -155,9 +161,8 @@ runs:
     - name: Unpack what the compiles made
       if: inputs.compiled != ''
       shell: bash
-      run: preflight compiled unpack --from "$RUNNER_TEMP/compiled" --root "$CACHE_ROOT" ${COUNT:+--count "$COUNT"}
+      run: preflight compiled unpack --from "$RUNNER_TEMP/compiled" --root "$PREFLIGHT_CACHE_ROOT" ${COUNT:+--count "$COUNT"}
       env:
-        CACHE_ROOT: ${{ inputs.cache-root }}
         COUNT: ${{ inputs.compiled-count }}
     # Each cache is restored here and, in a run on main, saved after the gate (the save
     # action), whatever the gate's outcome: a job that ran out of its minutes cold still warms the next run's, which

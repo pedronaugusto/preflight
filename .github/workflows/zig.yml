@@ -454,11 +454,10 @@ jobs:
           # Its runner's toolchain alone, which the planner names in its matrix entry.
           toolchain: toolchain-${{ inputs.preflight-ref }}-${{ matrix.toolchain }}
           held: ${{ inputs.held-toolchain }}
-          # A suite compiled apart: Zig's caches at one path for the compile and its jobs, as
-          # Zig's cache digest names each input by path and a macOS test binary the objects that
-          # hold its debug information. A runner of a kind has the same temporary directory;
-          # macOS and Linux, whose compile of a Mac's suite runs on Linux, share /tmp.
-          cache-root: ${{ matrix.compiled && (runner.os == 'Windows' && format('{0}\preflight-zig', runner.temp) || '/tmp/preflight-zig') || '' }}
+          # A suite compiled apart: the package's cache too at one path for the compile and its
+          # jobs, as Zig's cache digest names each input by path and a macOS test binary the
+          # objects that hold its debug information.
+          apart: ${{ matrix.compiled && 'true' || '' }}
           # The suite's jobs take what its compiles made.
           compiled: ${{ matrix.operation != 'compile' && matrix.compiled || '' }}
           # As many as its own compiles: one that failed fails this job by name, no other.

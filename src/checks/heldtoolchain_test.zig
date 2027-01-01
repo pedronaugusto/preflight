@@ -494,6 +494,71 @@ test "a job puts on its path the one directory the toolchain's cache entry holds
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "github_path", .{}));
 }
 
+test "every job of a system restores and saves the fetched packages at one path, a suite compiled apart or not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    // GitHub finds a cache entry by its path as well as its key. Each step of the workflows and
+    // the actions that names the packages' key names the packages of the one global cache, and
+    // one step alone says where that is.
+    var tree = try std.Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(a, &.{ test_options.root, ".github" }), .{ .iterate = true });
+    defer tree.close(io);
+    var files = try tree.walk(a);
+    defer files.deinit();
+    var cached: usize = 0;
+    var placed: usize = 0;
+    while (try files.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".yml")) continue;
+        const text = try tree.readFileAlloc(io, entry.path, a, .limited(1024 * 1024));
+        placed += std.mem.count(u8, text, "echo \"ZIG_GLOBAL_CACHE_DIR=");
+        for ([_][]const u8{ " key: zig-packages-", " key: ${{ inputs.packages-key }}" }) |key| {
+            var at: usize = 0;
+            while (std.mem.findPos(u8, text, at, key)) |found| : (at = found + key.len) {
+                const start = std.mem.findLast(u8, text[0..found], "uses: ") orelse return error.TestExpectedStep;
+                try std.testing.expect(std.mem.startsWith(u8, text[start..], "uses: actions/cache/"));
+                try std.testing.expectEqualStrings("${{ env.ZIG_GLOBAL_CACHE_DIR }}/p", try given(a, text[start..found], "        path: ", "", ""));
+                cached += 1;
+            }
+        }
+    }
+    // The setup's restore and the save action's save.
+    try std.testing.expectEqual(2, cached);
+    try std.testing.expectEqual(1, placed);
+    // Its shell is bash, which preflight's Windows suite has no promise of.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const step = try stepWith(try hosted(a, "actions/setup/action.yml"), "Keep Zig's own cache apart from the package's");
+    // It makes no directory here: the paths are a runner's.
+    const lines = try a.print("mkdir() {{ :; }}\n{s}", .{try script(a, step)});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    for ([_][2][]const u8{
+        .{ "Linux", "/tmp/preflight-zig" },
+        .{ "macOS", "/tmp/preflight-zig" },
+        .{ "Windows", "D:\\a\\_temp\\preflight-zig" },
+    }) |system| for ([_][]const u8{ "", "true" }) |apart| {
+        var env = try std.testing.environ.createMap(a);
+        defer env.deinit();
+        try env.put("RUNNER_OS", system[0]);
+        try env.put("RUNNER_TEMP", if (std.mem.eql(u8, system[0], "Windows")) "D:\\a\\_temp" else "/home/runner/work/_temp");
+        try env.put("ZIG_LOCAL_CACHE_DIR", "/work/.zig-cache");
+        try env.put("APART", apart);
+        try env.put("GITHUB_ENV", try std.Io.Dir.path.join(a, &.{ root, "env" }));
+        try env.put("GITHUB_OUTPUT", try std.Io.Dir.path.join(a, &.{ root, "output" }));
+        try tmp.dir.writeFile(io, .{ .sub_path = "env", .data = "" });
+        const ran = try seam.build(a, io, .{ .argv = &.{ "bash", "-c", lines }, .cwd = .{ .path = root }, .environ_map = &env });
+        if (ran.term != .exited or ran.term.exited != 0) std.debug.print("{s}", .{ran.stderr});
+        try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+        const set = try a.print("\n{s}", .{try tmp.dir.readFileAlloc(io, "env", a, .limited(64 * 1024))});
+        try std.testing.expect(std.mem.find(u8, set, try a.print("\nZIG_GLOBAL_CACHE_DIR={s}/global\n", .{system[1]})) != null);
+        // The package's cache moves with a suite compiled apart alone, under the root it packs.
+        const moved = std.mem.find(u8, set, try a.print("\nPREFLIGHT_CACHE_ROOT={s}\nZIG_LOCAL_CACHE_DIR={s}/local\n", .{ system[1], system[1] })) != null;
+        try std.testing.expectEqual(apart.len != 0, moved);
+        try std.testing.expectEqual(apart.len != 0, std.mem.find(u8, set, "\nZIG_LOCAL_CACHE_DIR=") != null);
+    };
+}
+
 test "a job on the machine a published Maker was compiled on takes it from its machine's key, where the toolchain job keeps it" {
     // Its shell is bash, which preflight's Windows suite has no promise of; the toolchain job
     // that runs it is a Linux one.

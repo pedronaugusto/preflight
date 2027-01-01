@@ -1125,7 +1125,7 @@ test "the shared workflow and its actions hand every decision to preflight or a 
     // The check finds one: the shell the setup ran before.
     try std.testing.expectEqualStrings("cksum", (try shellTool("      run: |\n        # the build arguments\n        echo \"args=$(printf %s \"$BUILD_ARGS\" | cksum | cut -d' ' -f1)\"\n")).?);
     try contains(zig[pack..pack_end], "        run: preflight compiled pack --root \"$PREFLIGHT_CACHE_ROOT\" --out \"$RUNNER_TEMP/${{ matrix.compiled }}.tar\"\n");
-    try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$CACHE_ROOT\" ${COUNT:+--count \"$COUNT\"}\n");
+    try contains(try read(a, ".github/actions/setup/action.yml"), "      run: preflight compiled unpack --from \"$RUNNER_TEMP/compiled\" --root \"$PREFLIGHT_CACHE_ROOT\" ${COUNT:+--count \"$COUNT\"}\n");
     try contains(try read(a, ".github/actions/setup/action.yml"), "        COUNT: ${{ inputs.compiled-count }}\n");
     try contains(zig, "          compiled-count: ${{ matrix.operation != 'compile' && matrix.compiles || '' }}\n");
 }

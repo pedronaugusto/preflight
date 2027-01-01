@@ -155,32 +155,34 @@ fn traced() bool {
     return options.filtered and job_deadline == null;
 }
 
-/// What `std.testing.allocator` takes its memory from, one per test: the page
-/// allocator, as upstream's runner does, or in the hardened run the package's
-/// shakedown's quarantine, a mapping per block with an inaccessible page after it,
-/// whose address is never handed out again. Then a block std's allocator takes
-/// whole (one larger than three quarters of its buckets) faults at the line on a
+/// What `std.testing.allocator` takes its memory from, one per test and one per fuzz
+/// input: the page allocator, as upstream's runner does, or in the hardened run the
+/// package's shakedown's quarantine, a mapping per block with an inaccessible page after
+/// it, whose address is not handed out again before the test or the input ends. Then a
+/// block std's allocator takes whole (one larger than three quarters of its buckets) faults at the line on a
 /// read or write after it is freed or past the page it ends on, and a bucket of
 /// smaller blocks does once every block in it is freed; std's allocator still
 /// reports leaks, double frees and a damaged block footer. Every run fails the same way.
 const Backing = struct {
     const Quarantine = if (options.quarantine) @import("preflight_quarantine").alloc.Quarantine else void;
-    var quarantine: Quarantine = undefined;
+    /// The running test's, and the running fuzz input's, which the test's stands aside for. An
+    /// input's end gives back every block it freed: on the test's, each stayed reserved until
+    /// the campaign ended, and the system came to refuse an input a mapping.
+    var of_test: Backing = undefined;
+    var of_input: Backing = undefined;
 
-    fn begin() std.mem.Allocator {
+    quarantine: Quarantine,
+
+    fn begin(backing: *Backing) std.mem.Allocator {
+        @disableInstrumentation();
         if (!options.quarantine) return std.heap.page_allocator;
-        quarantine = .init(.{ .guard = .after });
-        return quarantine.allocator();
+        backing.quarantine = .init(.{ .guard = .after });
+        return backing.quarantine.allocator();
     }
 
-    fn end() void {
-        if (options.quarantine) quarantine.deinit();
-    }
-
-    /// The running test's, which its fuzz inputs share.
-    fn current() std.mem.Allocator {
-        if (!options.quarantine) return std.heap.page_allocator;
-        return quarantine.allocator();
+    fn end(backing: *Backing) void {
+        @disableInstrumentation();
+        if (options.quarantine) backing.quarantine.deinit();
     }
 };
 
@@ -214,9 +216,9 @@ pub fn fuzz(
 }
 
 /// A fuzz test's inputs in the fuzzing build, each checked as a test is: its own
-/// `std.testing.allocator` and its own `std.testing.io`, the Io ended before the
-/// allocator's leaks are counted. Upstream's loop gives each input a fresh allocator
-/// but keeps the test's Io, whose threads outlive the input: a task of an `Io.Group`
+/// `std.testing.allocator`, on memory of its own (`Backing`), and its own
+/// `std.testing.io`, the Io ended before the allocator's leaks are counted. Upstream's
+/// loop gives each input a fresh allocator but keeps the test's Io, whose threads outlive the input: a task of an `Io.Group`
 /// wakes its awaiter and only then frees itself on its worker, so a group the input
 /// awaited could still hold its task when the input's leaks were counted, and that
 /// free then went to the next input's allocator (bzip2's
@@ -225,14 +227,12 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
     return struct {
         var ctx: Context = undefined;
         var argv0: std.Io.Threaded.Argv0 = undefined;
-        var backing: std.mem.Allocator = undefined;
 
         fn fuzz(context: Context, fuzz_options: testing.FuzzInputOptions) anyerror!void {
             @disableInstrumentation();
             const abi = std.Build.abi.fuzz;
             ctx = context;
             argv0 = testing.io_instance.argv0;
-            backing = Backing.current();
             // The test's own allocator and Io stand aside for the inputs, and come back
             // for the rest of the test and its own checks.
             testing.io_instance.deinit();
@@ -254,12 +254,13 @@ fn Inputs(comptime Context: type, comptime testOne: fn (context: Context, *std.t
         /// session, the fuzzer keeping it (`f/crash`); a test run of it records the traces.
         fn one() callconv(.c) bool {
             @disableInstrumentation();
-            testing.allocator_instance = .init(backing, untraced_options);
+            testing.allocator_instance = .init(Backing.of_input.begin(), untraced_options);
             testing.io_instance = .init(testing.allocator, .{ .argv0 = argv0, .environ = testing.environ });
             Logged.begin();
             const outcome = testOne(ctx, @constCast(&testing.Smith{ .in = null }));
             testing.io_instance.deinit();
             const leaks = testing.allocator_instance.deinit();
+            Backing.of_input.end();
             const skipped = if (outcome) |_| false else |err| switch (err) {
                 error.SkipZigTest => true,
                 else => {
@@ -381,14 +382,14 @@ const Fuzzing = if (builtin.fuzz) struct {
         const test_fn = builtin.test_functions[indexes[i]];
         testing.environ = testsEnviron(process.environ);
         testing.log_level = log_level;
-        testing.allocator_instance = .init(Backing.begin(), allocator_options);
+        testing.allocator_instance = .init(Backing.of_test.begin(), allocator_options);
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(process.args), .environ = testing.environ });
         Logged.begin();
         fuzz_called = false;
         const outcome: anyerror!void = test_fn.func();
         testing.io_instance.deinit();
         const leaks = testing.allocator_instance.deinit();
-        Backing.end();
+        Backing.of_test.end();
         outcome catch |err| if (err != error.SkipZigTest) {
             report("{s}: {t}; seed {d}\n", .{ test_fn.name, err, testing.random_seed });
             if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
@@ -2089,7 +2090,7 @@ const Once = struct {
 fn once(test_fn: std.lang.TestFn, init: std.process.Init.Minimal, watchdog: *Watchdog) Once {
     testing.environ = testsEnviron(init.environ);
     testing.log_level = log_level;
-    testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
+    testing.allocator_instance = .init(Backing.of_test.begin(), if (traced()) allocator_options else untraced_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     Logged.begin();
     Alone.waited = 0;
@@ -2108,7 +2109,7 @@ fn once(test_fn: std.lang.TestFn, init: std.process.Init.Minimal, watchdog: *Wat
     watchdog.phase.store(.io_teardown, .release);
     testing.io_instance.deinit();
     const leaks = testing.allocator_instance.deinit();
-    Backing.end();
+    Backing.of_test.end();
     const mislogged = Logged.failed(test_fn.name, status == .skip);
     if (leaks != 0 or mislogged) report("preflight: failed test {s}; seed {d}\n", .{ test_fn.name, testing.random_seed });
     // The build fails a test by the errors it is told of: none are told where the test logged what
@@ -2257,12 +2258,12 @@ fn traceLeaks(test_fn: std.lang.TestFn, init: std.process.Init.Minimal) void {
     const first = Logged.now();
     defer Logged.restore(first);
     Logged.begin();
-    testing.allocator_instance = .init(Backing.begin(), allocator_options);
+    testing.allocator_instance = .init(Backing.of_test.begin(), allocator_options);
     testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
     if (test_fn.func()) |_| {} else |err| report("preflight: {s} ended {t} when run again\n", .{ test_fn.name, err });
     testing.io_instance.deinit();
     const again = testing.allocator_instance.deinit();
-    Backing.end();
+    Backing.of_test.end();
     if (again == 0) report("preflight: {s} leaked nothing when run again: its leak depends on what ran before it\n", .{test_fn.name});
 }
 
@@ -2278,7 +2279,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         defer Alone.leave();
         testing.environ = testsEnviron(init.environ);
         testing.log_level = log_level;
-        testing.allocator_instance = .init(Backing.begin(), if (traced()) allocator_options else untraced_options);
+        testing.allocator_instance = .init(Backing.of_test.begin(), if (traced()) allocator_options else untraced_options);
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.args), .environ = testing.environ });
         Logged.begin();
         const status: []const u8 = if (test_fn.func()) |_| "pass" else |err| switch (err) {
@@ -2292,7 +2293,7 @@ fn terminal(init: std.process.Init.Minimal) !void {
         watchdog.phase.store(.io_teardown, .release);
         testing.io_instance.deinit();
         const leaks = testing.allocator_instance.deinit();
-        Backing.end();
+        Backing.of_test.end();
         const spoiled = Logged.failed(test_fn.name, std.mem.eql(u8, status, "skip")) or leaks != 0;
         if (leaks != 0 and !traced()) {
             watchdog.phase.store(.body, .release);

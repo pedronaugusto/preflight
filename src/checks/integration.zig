@@ -7560,6 +7560,53 @@ test "a fuzz input's group tasks on std.testing.io are freed before its leaks ar
     try std.testing.expect(command.succeeded(fuzzed));
 }
 
+test "a fuzz input gives back every block it freed when it ends, so a campaign holds no more for each input it runs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // Each input notes where its blocks were, each a mapping of its own in the hardened run,
+    // and asks the system which of those noted before it are mapped still: msync refuses an
+    // address that is not. Another mapping may have taken a few of them since.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/testing/hardened.zig", .data =
+        \\const std = @import("std");
+        \\const blocks = 64;
+        \\var noted: [16 * blocks]usize = undefined;
+        \\var count: usize = 0;
+        \\test "frees many blocks" {
+        \\    try std.testing.fuzz({}, struct {
+        \\        fn one(_: void, smith: *std.testing.Smith) !void {
+        \\            var bytes: [8]u8 = undefined;
+        \\            smith.bytes(&bytes);
+        \\            var held: usize = 0;
+        \\            for (noted[0..count]) |address| {
+        \\                const page: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(address);
+        \\                if (std.posix.msync(page[0..std.heap.pageSize()], std.posix.MSF.ASYNC)) |_| held += 1 else |_| {}
+        \\            }
+        \\            if (held > blocks) {
+        \\                std.debug.print("{d} blocks freed by earlier inputs are mapped still\\n", .{held});
+        \\                return error.BlocksHeld;
+        \\            }
+        \\            for (0..blocks) |_| {
+        \\                const block = try std.testing.allocator.alloc(u8, 256 * 1024);
+        \\                defer std.testing.allocator.free(block);
+        \\                if (count == noted.len) continue;
+        \\                noted[count] = std.mem.alignBackward(usize, @intFromPtr(block.ptr), std.heap.pageSize());
+        \\                count += 1;
+        \\            }
+        \\        }
+        \\    }.one, .{});
+        \\}
+        \\
+    });
+    const fuzzed = try buildFixture(a, tmp.dir, &.{"hardened-fuzz"});
+    if (!try fuzzerRan(fuzzed)) return;
+    if (!command.succeeded(fuzzed)) std.debug.print("{s}", .{fuzzed.stderr});
+    try std.testing.expect(command.succeeded(fuzzed));
+}
+
 test "the coverage job reports each line and arm the tests ran as run, and each they never reach as not, per file" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

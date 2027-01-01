@@ -15,6 +15,7 @@ const seam = @import("input.zig");
 const dealt = @import("../dealt.zig");
 const times = @import("times.zig");
 const strand = @import("strand");
+const hold = @import("hold");
 const linked_cache = @import("../testing/linked_cache.zig");
 const PackageServer = @import("../testing/package_server.zig").PackageServer;
 const offline = @import("../testing/offline.zig");
@@ -9679,13 +9680,12 @@ fn unpackedFile(a: std.mem.Allocator, archive: []const u8, name: []const u8) !?[
     var input: std.Io.Reader = .fixed(archive);
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
     var inflate: std.compress.flate.Decompress = .init(&input, .gzip, window);
-    var file_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    var link_name: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    var files: std.tar.Iterator = .init(&inflate.reader, .{ .file_name_buffer = &file_name, .link_name_buffer = &link_name });
+    var files: hold.tar.Reader = .init(a, &inflate.reader, &.{}, .{});
+    defer files.deinit();
     while (try files.next()) |file| {
         if (!std.mem.eql(u8, file.name, name)) continue;
         var bytes: std.Io.Writer.Allocating = .init(a);
-        try files.streamRemaining(file, &bytes.writer);
+        _ = try files.contents().streamRemaining(&bytes.writer);
         return bytes.written();
     }
     return null;

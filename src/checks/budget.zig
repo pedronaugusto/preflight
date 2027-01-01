@@ -106,7 +106,7 @@ fn stepOf(fuzzer: []const []const u8) ?[]const u8 {
 /// What `bounded` runs: a command, where and with what environment.
 pub const Bounded = struct {
     argv: []const []const u8,
-    cwd: std.process.Child.Cwd,
+    cwd: seam.Cwd,
     environ_map: ?*const std.process.Environ.Map,
 };
 

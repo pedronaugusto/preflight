@@ -313,7 +313,7 @@ fn ensureCwd(c: src.Context, recorded: format.Recorded) !void {
     if (recorded.cwd) |path| try std.Io.Dir.cwd().createDirPath(c.io, path);
 }
 
-fn cwdOf(recorded: format.Recorded) std.process.Child.Cwd {
+fn cwdOf(recorded: format.Recorded) input.Cwd {
     return if (recorded.cwd) |path| .{ .path = path } else .inherit;
 }
 

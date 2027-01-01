@@ -6,11 +6,27 @@ const std = @import("std");
 const aegis = @import("aegis");
 const conduit = @import("conduit");
 
+/// Where a program runs: this process's own directory, an open one, or the one at a path.
+pub const Cwd = union(enum) {
+    inherit,
+    dir: std.Io.Dir,
+    path: []const u8,
+
+    /// The directory as conduit takes it: a path, or null for this process's own.
+    pub fn resolve(cwd: Cwd, gpa: std.mem.Allocator, io: std.Io) std.Io.Dir.RealPathFileAllocError!?[]const u8 {
+        return switch (cwd) {
+            .inherit => null,
+            .path => |path| path,
+            .dir => |dir| try dir.realPathFileAlloc(io, ".", gpa),
+        };
+    }
+};
+
 /// A program a run starts: its arguments, where it runs and its environment (null: this
 /// process's own).
 pub const Command = struct {
     argv: []const []const u8,
-    cwd: std.process.Child.Cwd = .inherit,
+    cwd: Cwd = .inherit,
     environ_map: ?*const std.process.Environ.Map = null,
     /// What its standard input gives it, then its end; null leaves it none to read.
     input: ?[]const u8 = null,
@@ -36,12 +52,7 @@ pub const RunError = conduit.Child.SpawnError || conduit.Child.OutputError || co
 /// holds when the drain ends (conduit's `stdoutHeld`) is not too long: all the program wrote
 /// is there.
 fn collect(gpa: std.mem.Allocator, io: std.Io, command: Command, limit: usize) RunError!Ran {
-    const cwd: ?[]const u8 = switch (command.cwd) {
-        .inherit => null,
-        .path => |path| path,
-        .dir => |dir| try dir.realPathFileAlloc(io, ".", gpa),
-    };
-    var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = cwd, .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = if (command.input == null) .ignore else .pipe, .stdout = .pipe, .stderr = .pipe } } });
+    var child = try conduit.Child.spawn(gpa, io, .{ .argv = command.argv, .cwd = try command.cwd.resolve(gpa, io), .environ = command.environ_map, .stdio = .{ .streams = .{ .stdin = if (command.input == null) .ignore else .pipe, .stdout = .pipe, .stderr = .pipe } } });
     defer child.deinit(io);
     // One byte past the limit says whether a stream wrote more than it.
     const most: aegis.units.Bytes(usize) = .fromRaw(limit + 1);

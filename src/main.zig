@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
         .targets => |args| try targetsCommand(c, init.environ_map, args),
         .options => |args| try optionsCommand(c, init.environ_map, args),
         .cache => |args| try checks.cache.trim(c, args.path, .fromRaw(args.cap)),
-        .maker => |args| try makerCommand(c, init.environ_map, args),
+        .maker => |args| try makerCommand(&c, init.environ_map, args),
         .machine => |args| try machineCommand(c, init.environ_map, args),
         .compiled => |args| try compiledCommand(c, args),
         .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
@@ -1394,7 +1394,8 @@ fn stdout(c: src.Context, text: []const u8) !void {
 
 /// `preflight maker`: each action of the hosted jobs' Maker (`checks/maker.zig`), its outputs in
 /// GITHUB_OUTPUT and what it did in the job's summary, or on standard output outside a job.
-fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
+fn makerCommand(given: *src.Context, env: *std.process.Environ.Map, args: @FieldType(Command, "maker")) !void {
+    const c = given.*;
     const maker = checks.maker;
     const self = try maker.machine(c.a, c.io);
     if (args.action != .machine and args.action != .carry and args.dir.len == 0) return error.MissingMakerDirectory;
@@ -1404,7 +1405,7 @@ fn makerCommand(c: src.Context, env: *std.process.Environ.Map, args: @FieldType(
             // Laid out as the toolchain is, under the runner's directory, which the toolchain
             // job's published fetch joins to the toolchain it holds.
             const host = @import("toolchain_name.zig").Runner.host orelse {
-                c.fail("maker: no hosted runner runs {t}, so no toolchain carries its Maker", .{builtin.target.os.tag});
+                given.fail("maker: no hosted runner runs {t}, so no toolchain carries its Maker", .{builtin.target.os.tag});
                 return;
             };
             const programs = try std.Io.Dir.path.join(c.a, &.{ args.into orelse return error.MissingMakerInto, host.directory() });
@@ -2032,7 +2033,11 @@ fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     const deadline = if (environ) |map| try watchdog.parseDeadline(map.get("PREFLIGHT_DEADLINE")) else null;
     const quiet = try quietOf(if (environ) |map| map.get("PREFLIGHT_QUIET") else null);
     var said: bounded.Said = .{};
-    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = child.cwd, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.errors != null) &said else null });
+    const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = switch (child.cwd) {
+        .inherit => .inherit,
+        .dir => |dir| .{ .dir = dir },
+        .path => |path| .{ .path = path },
+    }, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.errors != null) &said else null });
     if (child.said) |slot| slot.* = try c.a.dupe(u8, said.text());
     if (child.errors) |slot| slot.* = said.errors;
     // The bound runs it with std; the context holds how it ended as conduit's runs say it.

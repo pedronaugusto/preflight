@@ -71,7 +71,7 @@ pub const OwnedFile = @import("../owned.zig").OwnedFile;
 pub const Child = struct {
     name: []const u8,
     argv: []const []const u8,
-    cwd: std.process.Child.Cwd = .inherit,
+    cwd: seam.Cwd = .inherit,
     environ_map: ?*const std.process.Environ.Map = null,
     /// Its output whole once it ends, each stream's, as `bounded.Command.whole` writes it, where runs
     /// side by side would interleave their lines; the plain run (no bound) forwards it as it comes.
@@ -192,15 +192,11 @@ pub const Context = struct {
     }
 
     /// Where a child runs as conduit takes it: a path, or null for this process's own directory.
-    pub fn cwdPath(c: Context, cwd: std.process.Child.Cwd) !?[]const u8 {
-        return switch (cwd) {
-            .inherit => null,
-            .path => |path| path,
-            .dir => |dir| try dir.realPathFileAlloc(c.io, ".", c.a),
-        };
+    pub fn cwdPath(c: Context, cwd: seam.Cwd) !?[]const u8 {
+        return cwd.resolve(c.a, c.io);
     }
 
-    pub fn childCwd(c: Context) std.process.Child.Cwd {
+    pub fn childCwd(c: Context) seam.Cwd {
         return if (c.dir) |dir| .{ .dir = dir.get() } else .inherit;
     }
 

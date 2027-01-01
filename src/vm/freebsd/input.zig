@@ -38,8 +38,9 @@ pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocato
     return aegis.own.readFile(io, dir, path, gpa, limit.bytes());
 }
 
-/// What `argv`, a program of the machine's, wrote and how it ended: its words are shown, and
-/// nothing is read from them. Owned by the caller.
+/// What `argv`, a program of the machine's, wrote, each stream at most `Limit.text`, and how it
+/// ended: its words are shown, and nothing is read from them. Owned by the caller.
 pub fn output(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8) std.process.RunError!std.process.RunResult {
-    return std.process.run(gpa, io, .{ .argv = argv });
+    const most: std.Io.Limit = .limited64(Limit.text.bytes().raw());
+    return std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = most, .stderr_limit = most });
 }

@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The FreeBSD test machine's first process holds what `pwd_mkdb` writes to 64 KiB a stream. It read it without a limit.
 - preflight's own programs compile for FreeBSD: `carry --path` and `maker carry` say there that no hosted runner runs it. Naming this machine's runner did not compile on a system without one.
 - What a run could not clean up or say, it says or fails by: a folder of the held toolchain left behind and a holder process gone before its run are warnings, and a program of the setup action whose stderr takes no line ends with a failure. Each was passed over in silence.
 - The comments name `xcode-27` as the macOS 27 image, which it is now.

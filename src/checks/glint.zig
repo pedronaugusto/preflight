@@ -7,7 +7,7 @@ const aegis = @import("aegis");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const lint_policy = @import("lint_policy.zig");
 const Policy = lint_policy.Policy;
 pub const assembly = @import("glint/assembly.zig");
@@ -22,13 +22,10 @@ pub const Inputs = struct {
     /// rules its packages declare.
     policy: *Policy,
     /// Whose floor the policy is held to (`ci/preflight.json`'s `policy`).
-    held: family.Policy = .adapt,
+    held: policies.Policy = .adapt,
     build: assembly.Build = .{},
     /// Apply the findings' fixes to the package's sources (`zig build fix`).
     fix: bool = false,
-    /// The release tier's bar: every shipped ban's finding fails, the reported ones too. The
-    /// family's policy holds it in every tier; without it a landing only reads the reported ones.
-    release: bool = false,
     /// The package's compiled roots (`--compiled`): binaries its build compiled with Zig's
     /// self-hosted x86_64 backend, for each system: its test roots and the root that references
     /// its exported modules' public declarations. A site a ban decides by a type is decided where a
@@ -94,8 +91,8 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     try glint.Known.settle(&report, c.io, c.directory(), known, true);
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
-    judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release or inputs.held == .family);
-    if (inputs.held == .family) cleanUnder(c, chosen, declared, kept, &assembled.project, &report);
+    judge(c, chosen, declared, kept, &assembled.project, &report, inputs.held == .strict);
+    if (inputs.held == .strict) cleanUnder(c, chosen, declared, kept, &assembled.project, &report);
     assertions(c, &assembled.project, &report);
 }
 
@@ -205,7 +202,7 @@ fn assertions(c: *src.Context, project: *const glint.Project, report: *const gli
     appendTo(c.*, c.directory(), path, text.written()) catch |err| c.report("preflight: assertions: the job's summary {s} was not written ({t})\n", .{ path, err });
 }
 
-fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, kept: []const Policy.Vendored, project: *const glint.Project, report: *const glint.Report, release: bool) void {
+fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, kept: []const Policy.Vendored, project: *const glint.Project, report: *const glint.Report, bans_fail: bool) void {
     var failing: usize = 0;
     var warned: usize = 0;
     var shown: std.AutoHashMapUnmanaged(glint.Rule, usize) = .empty;
@@ -230,7 +227,7 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
             continue;
         }
         all.writer.writeByte('\n') catch @panic("OOM");
-        const fails = chosen.fails(d.rule, d.level, release);
+        const fails = chosen.fails(d.rule, d.level, bans_fail);
         // A ban the profile leaves reported is one line, after these: its sites are in the list.
         if (!fails and std.mem.findScalar(glint.Rule, chosen.summed(), d.rule) != null) {
             const sum = summed.getOrPutValue(c.a, d.rule, .{ .first = d }) catch @panic("OOM");
@@ -307,7 +304,7 @@ fn judge(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDef
         c.fail("glint: the run did not complete ({d} run errors, malformed or stale suppressions and known findings that are gone, {d} of them suppressions that suppress nothing): an incomplete run is not a pass", .{ unfinished, report.stale_suppressions });
     }
     c.report("preflight: glint: {d} files, {d} findings fail, {d} reported, {d} suppressed, {d} incomplete\n", .{ project.count(), failing, warned, report.suppressed, unfinished });
-    notReached(c, chosen, declared, report.not_reached, release);
+    notReached(c, chosen, declared, report.not_reached, bans_fail);
     counted(c, "not read, of the bans that only report here (glint does not resolve what it reads there)", report.unread);
     counted(c, "known findings held, which fail nothing", report.known.held);
     byRule(c, declared, shown);
@@ -391,11 +388,11 @@ fn loadCompiled(c: *src.Context, gpa: std.mem.Allocator, paths: []const []const 
 /// The sites each ban read in code no compiled root holds, said by rule: never a finding and
 /// never a pass, counted, so a run whose ban sites went undecided says so. Those of a rule whose
 /// finding fails this run are said of a lint that passes too: its green is not theirs.
-fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, rules: []const glint.Report.RuleSites, release: bool) void {
+fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, rules: []const glint.Report.RuleSites, bans_fail: bool) void {
     var gating: std.Io.Writer.Allocating = .init(c.a);
     var reporting: std.Io.Writer.Allocating = .init(c.a);
     for (rules) |rule| {
-        const line = if (failsNamed(chosen, declared, rule.name, release)) &gating else &reporting;
+        const line = if (failsNamed(chosen, declared, rule.name, bans_fail)) &gating else &reporting;
         line.writer.print("{s}{s} {d}", .{ if (line.written().len == 0) "" else ", ", rule.name, rule.sites }) catch @panic("OOM");
     }
     if (gating.written().len != 0) {
@@ -405,7 +402,7 @@ fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.Ru
     if (reporting.written().len != 0) c.report("preflight: glint: not reached, of the rules that only report here: {s}\n", .{reporting.written()});
 }
 
-/// Names the rules the family's policy reports (`lint_policy.reported`) that find nothing in the
+/// Names the rules the strict policy reports (`lint_policy.reported`) that find nothing in the
 /// package, for it to gate them. A rule with a site this run did not decide, or one the package
 /// carries as known, is none of them. A vendored copy's finding fails at no level, so it is no place of the
 /// package's.
@@ -441,9 +438,9 @@ fn ruleNamed(declared: []const glint.RuleDefinition, name: []const u8) ?glint.Ru
 
 /// Whether a finding of the rule `name` fails this run. A project's own compiled rule, which
 /// `ruleNamed` does not know, does.
-fn failsNamed(chosen: *const Policy, declared: []const glint.RuleDefinition, name: []const u8, release: bool) bool {
+fn failsNamed(chosen: *const Policy, declared: []const glint.RuleDefinition, name: []const u8, bans_fail: bool) bool {
     const rule = ruleNamed(declared, name) orelse return true;
-    return chosen.fails(rule, chosen.config().level(rule), release);
+    return chosen.fails(rule, chosen.config().level(rule), bans_fail);
 }
 
 /// The vendored files that are still their upstream's copy, by the SHA-256 their entries record.
@@ -607,23 +604,23 @@ const Fixture = struct {
     }
     /// Runs the check on the files written so far, `document` their glint.json, held to the
     /// policy `held`, with the roots `compile` named compiled from them; the errors it counted.
-    fn run(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build) !usize {
+    fn run(self: *Fixture, held: policies.Policy, document: []const u8, build: assembly.Build) !usize {
         return self.checked(held, document, build, .{});
     }
     /// As `run`, with glint's fixes written (`zig build fix`); the errors of the run before them.
-    fn fixing(self: *Fixture, held: family.Policy, document: []const u8) !usize {
+    fn fixing(self: *Fixture, held: policies.Policy, document: []const u8) !usize {
         return self.checked(held, document, .{}, .{ .fix = true });
     }
-    fn checked(self: *Fixture, held: family.Policy, document: []const u8, build: assembly.Build, mode: struct { fix: bool = false, release: bool = false }) !usize {
+    fn checked(self: *Fixture, held: policies.Policy, document: []const u8, build: assembly.Build, mode: struct { fix: bool = false }) !usize {
         self.c.errors = 0;
         try self.file(Policy.document_path, document);
         var chosen = (try lint_policy.read(&self.c, .all)) orelse return self.c.errors;
-        try check(&self.c, .{ .gpa = std.testing.allocator, .policy = &chosen, .held = held, .build = build, .compiled = try self.compiled(), .fix = mode.fix, .release = mode.release });
+        try check(&self.c, .{ .gpa = std.testing.allocator, .policy = &chosen, .held = held, .build = build, .compiled = try self.compiled(), .fix = mode.fix });
         return self.c.errors;
     }
 };
 
-/// The least glint.json the family's policy takes.
+/// The least glint.json the strict policy takes.
 const strict = "{\"profile\":\"strict\"}";
 
 test "fix rewrites a source in a form this Zig took out of the language before a build reads it, and names a site glint does not rewrite" {
@@ -684,34 +681,34 @@ test "a clean repository passes and one finding of the policy's gate fails it" {
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
     // A pointer conversion is P007's site: a suppression names it.
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p); // glint-ignore: P007 -- the same type\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
-    // A discarded error fails unless its reason is written at the site; under the family's
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
+    // A discarded error fails unless its reason is written at the site; under the strict
     // policy a repository cannot lower it to a report, and without it the report is its choice.
     try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    f() catch {};\n}\n");
     const reported = "\"rules\":[{\"id\":\"Z026\",\"level\":\"report\"}]}";
     try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);
-    try std.testing.expect(try f.run(.family, "{\"profile\":\"strict\"," ++ reported, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, "{\"profile\":\"strict\"," ++ reported, .{}) != 0);
     try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{" ++ reported, .{}));
     try f.file("src/root.zig", "pub fn drop(f: anytype) void {\n    // glint-ignore: Z026 -- cleanup after a failure the caller already gets\n    f() catch {};\n}\n");
     try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
 }
 
-test "the shipped bans are findings under the family's policy and reports elsewhere" {
+test "the shipped bans are findings under the strict policy and reports elsewhere" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
     defer f.deinit();
     try f.compile("src/root.zig");
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{}));
-    // Under the family's policy a document that holds them at a report is refused.
-    try std.testing.expect(try f.run(.family, "{}", .{}) != 0);
+    // Under the strict policy a document that holds them at a report is refused.
+    try std.testing.expect(try f.run(.strict, "{}", .{}) != 0);
 }
 
 test "the gate fails on what Policy.fails says" {
@@ -721,20 +718,20 @@ test "the gate fails on what Policy.fails says" {
     defer f.deinit();
     try f.compile("src/root.zig");
     // One finding of a shipped ban, and one of a style rule, each reported by glint's own defaults:
-    // the release tier fails on the first alone.
+    // without a policy the document decides of both alike, in every tier.
     const cases = [_]struct { rule: glint.Rule, source: []const u8 }{
         .{ .rule = .P007, .source = "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n" },
         .{ .rule = .Z006, .source = "pub const BadName = 1;\n" },
     };
     for (cases) |case| {
         try f.file("src/root.zig", case.source);
-        for ([_]glint.Config.Level{ .report, .gate }) |level| for ([_]bool{ false, true }) |release| {
+        for ([_]glint.Config.Level{ .report, .gate }) |level| {
             const document = try f.c.a.print("{{\"rules\":[{{\"id\":\"{t}\",\"level\":\"{t}\"}}]}}", .{ case.rule, level });
             const chosen = try Policy.read(f.c.a, document, null, .{});
-            const fails = chosen.fails(case.rule, level, release);
-            try std.testing.expectEqual(level == .gate or (release and case.rule == .P007), fails);
-            try std.testing.expectEqual(fails, try f.checked(.adapt, document, .{}, .{ .release = release }) != 0);
-        };
+            try std.testing.expectEqual(level == .gate, chosen.fails(case.rule, level, false));
+            try std.testing.expectEqual(level == .gate, try f.run(.adapt, document, .{}) != 0);
+            try std.testing.expectEqual(level == .gate or case.rule == .P007, chosen.fails(case.rule, level, true));
+        }
     }
 }
 
@@ -767,17 +764,17 @@ test "two revisions of one package are linted by its rules once, and two package
     errdefer std.debug.print("{s}\n", .{said.written()});
     // The older revision's manifest: the same package's, then another's.
     try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .checks, .version = \"0.1.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
-    try std.testing.expectEqual(@as(usize, 1), try f.run(.family, strict, .{ .modules = &modules }));
+    try std.testing.expectEqual(@as(usize, 1), try f.run(.strict, strict, .{ .modules = &modules }));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said.written(), "X001: src/root.zig:4:"));
     said.clearRetainingCapacity();
     try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .other, .version = \"0.1.0\", .fingerprint = 0x8, .paths = .{\"\"} }\n");
-    try std.testing.expectEqual(@as(usize, 1), try f.run(.family, strict, .{ .modules = &modules }));
+    try std.testing.expectEqual(@as(usize, 1), try f.run(.strict, strict, .{ .modules = &modules }));
     for ([_][]const u8{ "`X001` is declared by two packages", "zig-pkg/checks-0.2.0/src/root.zig", "zig-pkg/checks-0.1.0/src/root.zig" }) |part| {
         try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }
 }
 
-test "what a package's reported rule finds fails every tier under the family's policy, and the release tier alone without it" {
+test "what a package's reported rule finds fails under the strict policy, and is reported without it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
@@ -797,16 +794,16 @@ test "what a package's reported rule finds fails every tier under the family's p
     };
     var printed_lines: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &printed_lines;
-    for ([_]family.Policy{ .adapt, .family }) |held| for ([_]bool{ false, true }) |release| {
-        errdefer std.debug.print("{t}, release {}:\n{s}\n", .{ held, release, printed_lines.written() });
+    for ([_]policies.Policy{ .adapt, .strict }) |held| {
+        errdefer std.debug.print("{t}:\n{s}\n", .{ held, printed_lines.written() });
         printed_lines.clearRetainingCapacity();
-        const errors = try f.checked(held, strict, .{ .modules = &modules }, .{ .release = release });
-        try std.testing.expectEqual(@as(usize, if (held == .family or release) 1 else 0), errors);
+        const errors = try f.run(held, strict, .{ .modules = &modules });
+        try std.testing.expectEqual(@as(usize, if (held == .strict) 1 else 0), errors);
         try std.testing.expect(std.mem.find(u8, printed_lines.written(), "X001: src/root.zig:3:") != null);
-    };
+    }
 }
 
-test "a ban on what a package replaces is one line with its number of sites where it only reports, a release's check among them, and each site under strict" {
+test "a ban on what a package replaces is one line with its number of sites where it only reports, and each site under strict" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
@@ -826,13 +823,10 @@ test "a ban on what a package replaces is one line with its number of sites wher
     var said: std.Io.Writer.Allocating = .init(f.c.a);
     f.c.held = &said;
     errdefer std.debug.print("{s}\n", .{said.written()});
-    for ([_]bool{ false, true }) |release| {
-        said.clearRetainingCapacity();
-        try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, "{}", .{ .modules = &modules }, .{ .release = release }));
-        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said.written(), "X001"));
-        try std.testing.expect(std.mem.find(u8, said.written(), "glint: X001: 3 sites, only reported: ") != null);
-        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, try f.c.read(findings_path), "X001: src/root.zig:"));
-    }
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, "{}", .{ .modules = &modules }));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, said.written(), "X001"));
+    try std.testing.expect(std.mem.find(u8, said.written(), "glint: X001: 3 sites, only reported: ") != null);
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, try f.c.read(findings_path), "X001: src/root.zig:"));
     // At gate, by the profile or by the package's name in `rules`: each of its sites.
     for ([_][]const u8{ strict, "{\"rules\":[{\"id\":\"checks\",\"level\":\"gate\"}]}" }) |document| {
         said.clearRetainingCapacity();
@@ -841,7 +835,7 @@ test "a ban on what a package replaces is one line with its number of sites wher
     }
 }
 
-test "the family's policy reports an opt-in rule no glint.json names, in one line, and says when no place is left" {
+test "the strict policy reports an opt-in rule no glint.json names, in one line, and says when no place is left" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
@@ -862,11 +856,11 @@ test "the family's policy reports an opt-in rule no glint.json names, in one lin
     errdefer std.debug.print("{s}\n", .{said.written()});
     const two = "const checks = @import(\"checks\");\npub fn run() void {\n    checks.bare();\n    checks.bare();\n}\n// TODO: a limit\n";
     try f.file("src/root.zig", two);
-    try std.testing.expectEqual(@as(usize, 0), try f.checked(.family, strict, .{ .modules = &modules }, .{ .release = true }));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{ .modules = &modules }));
     for ([_][]const u8{ "glint: A012: 2 sites, only reported: ", "glint: Z073: src/root.zig:6:", "preflight: glint: no place left of Z072: " }) |part| {
         try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
     }
-    // A package outside the family's policy asks for the rule by name.
+    // A package outside the strict policy asks for the rule by name.
     said.clearRetainingCapacity();
     try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, strict, .{ .modules = &modules }, .{}));
     for ([_][]const u8{ "A012", "Z073", "no place left" }) |part| try std.testing.expect(std.mem.find(u8, said.written(), part) == null);
@@ -875,16 +869,16 @@ test "the family's policy reports an opt-in rule no glint.json names, in one lin
     try f.file("src/root.zig", "const checks = @import(\"checks\");\npub fn run() void {\n    checks.held();\n}\n");
     const gated = "{\"profile\":\"strict\",\"rules\":[{\"id\":\"Z072\",\"level\":\"gate\"}]}";
     f.c.notes = 0;
-    try std.testing.expectEqual(@as(usize, 0), try f.checked(.family, gated, .{ .modules = &modules }, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.checked(.strict, gated, .{ .modules = &modules }, .{}));
     try std.testing.expect(f.c.notes != 0);
     try std.testing.expect(std.mem.find(u8, said.written(), "preflight: glint: no place left of A012, Z073: ") != null);
     // At gate it holds the package from then on.
     said.clearRetainingCapacity();
     try f.file("src/root.zig", two);
-    try std.testing.expectEqual(@as(usize, 2), try f.checked(.family, "{\"profile\":\"strict\",\"rules\":[{\"id\":\"A012\",\"level\":\"gate\"}]}", .{ .modules = &modules }, .{}));
+    try std.testing.expectEqual(@as(usize, 2), try f.checked(.strict, "{\"profile\":\"strict\",\"rules\":[{\"id\":\"A012\",\"level\":\"gate\"}]}", .{ .modules = &modules }, .{}));
 }
 
-test "the known findings a package names fail nothing, at a release neither, and one that is gone fails the run until it leaves the file" {
+test "the known findings a package names fail nothing, and one that is gone fails the run until it leaves the file" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const f = try Fixture.init(tmp.dir);
@@ -899,11 +893,9 @@ test "the known findings a package names fail nothing, at a release neither, and
     try f.file("known.json", "{\"findings\": [{\"rule\": \"Z026\"}]}");
     try std.testing.expect(try f.run(.adapt, document, .{}) != 0);
     try f.file("known.json", "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"src/root.zig\", \"code\": \"f() catch {};\"}]}");
-    for ([_]bool{ false, true }) |release| {
-        said.clearRetainingCapacity();
-        try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, document, .{}, .{ .release = release }));
-        try std.testing.expect(std.mem.find(u8, said.written(), "known findings held, which fail nothing: Z026 1") != null);
-    }
+    said.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.adapt, document, .{}));
+    try std.testing.expect(std.mem.find(u8, said.written(), "known findings held, which fail nothing: Z026 1") != null);
     try f.file("src/root.zig", "pub fn drop(f: anytype) !void {\n    try f();\n}\n");
     said.clearRetainingCapacity();
     try std.testing.expect(try f.run(.adapt, document, .{}) != 0);
@@ -922,10 +914,10 @@ test "a clean run leaves its lists empty, not as the run before it wrote them" {
     try dirty.writer.writeAll("pub fn same(p: *const u8) *const u8 {\n    return @ptrCast(p); // glint-ignore: P007 -- the same type\n}\n");
     try dirty.writer.writeAll("pub fn plain() u32 {\n    return 1; // glint-ignore: P007 -- nothing here\n}\n");
     try f.file("src/root.zig", dirty.written());
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     for ([_][]const u8{ findings_path, sites_path }) |path| try std.testing.expect((try f.c.read(path)).len != 0);
     try f.file("src/root.zig", "pub fn answer() u32 {\n    return 42;\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
     for ([_][]const u8{ findings_path, sites_path }) |path| try std.testing.expectEqualStrings("", try f.c.read(path));
 }
 
@@ -950,16 +942,16 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     try f.compile("src/vendor/fiat.zig");
     const cast = "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n";
     try f.file("src/root.zig", cast);
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     try f.file("src/root.zig", "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // glint-ignore: P007 -- p points at a u32 the kernel wrote\n}\n");
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
     // The old escape form is read no more: the run is incomplete until `zig build fix` rewrites it.
     try f.file("src/root.zig", "pub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p)); // aegis: boundary(A019): p points at a u32 the kernel wrote\n}\n");
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     try f.file("src/root.zig", "pub const x = 1;\n");
     try f.file("src/root_test.zig", cast);
     try f.file("src/testing/harness.zig", cast);
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
     try f.file("src/root_test.zig", "pub const t = 1;\n");
     try f.file("src/testing/harness.zig", "pub const h = 1;\n");
     // An upstream's file kept unchanged: its verification is the reason its danger sites carry,
@@ -972,9 +964,9 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     var vendored: std.Io.Writer = .fixed(&buffer);
     try vendored.print(entry, .{&digest});
     try f.file("src/vendor/fiat.zig", cast);
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, vendored.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, vendored.buffered(), .{}));
     try f.file("src/vendor/fiat.zig", cast ++ "pub const edited = 1;\n");
-    try std.testing.expect(try f.run(.family, vendored.buffered(), .{}) != 0);
+    try std.testing.expect(try f.run(.strict, vendored.buffered(), .{}) != 0);
     const unsure = "const flags = struct { var checked: bool = true; };\npub fn f() void {\n    @setRuntimeSafety(flags.checked);\n}\n";
     // Zig wants `@setRuntimeSafety`'s operand known at compile time, so no build compiles this
     // copy: no root holds it.
@@ -983,7 +975,7 @@ test "a shipped ban's site fails in production unless a suppression names it; te
     try f.file("src/vendor/fiat.zig", unsure);
     vendored = .fixed(&buffer);
     try vendored.print(entry, .{&digest});
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, vendored.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, vendored.buffered(), .{}));
 }
 
 test "fix leaves an upstream's unchanged copy as its upstream wrote it, and every finding there is its upstream's" {
@@ -993,7 +985,7 @@ test "fix leaves an upstream's unchanged copy as its upstream wrote it, and ever
     defer f.deinit();
     // fiat-crypto's generated files read `@import("builtin").mode`, which this Zig deprecates.
     const deprecated = "const mode = @import(\"builtin\").mode;\npub fn checked() bool {\n    return mode == .Debug;\n}\n";
-    // And a discarded error, which the family's policy gates: every finding of the copy is its
+    // And a discarded error, which the strict policy gates: every finding of the copy is its
     // upstream's, whatever the rule.
     const copy = deprecated ++ "pub fn drop(f: anytype) void {\n    f() catch {};\n}\n";
     var digest: [32]u8 = undefined;
@@ -1003,15 +995,15 @@ test "fix leaves an upstream's unchanged copy as its upstream wrote it, and ever
     try config.print("{{\"profile\":\"strict\",\"vendored\":[{{\"path\":\"src/vendor/fiat.zig\",\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}]}}", .{&digest});
     try f.file("src/vendor/fiat.zig", copy);
     try f.file("src/root.zig", deprecated);
-    _ = try f.fixing(.family, config.buffered());
+    _ = try f.fixing(.strict, config.buffered());
     // The package's own file takes the fix; the copy keeps the upstream's bytes, which its
     // entry's SHA-256 names: an edit of them would make it the package's own code.
     try std.testing.expectEqualStrings(copy, try f.c.read("src/vendor/fiat.zig"));
     try std.testing.expect(!std.mem.eql(u8, deprecated, try f.c.read("src/root.zig")));
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, config.buffered(), .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, config.buffered(), .{}));
     // The package's own deprecated spelling still fails.
     try f.file("src/root.zig", deprecated);
-    try std.testing.expect(try f.run(.family, config.buffered(), .{}) != 0);
+    try std.testing.expect(try f.run(.strict, config.buffered(), .{}) != 0);
 }
 
 test "fix leaves an upstream's unchanged copy in a form this Zig took out of the language as its upstream wrote it" {
@@ -1052,7 +1044,7 @@ test "the list of every finding names a vendored file's carried sites as carried
     var buffer: [512]u8 = undefined;
     var config: std.Io.Writer = .fixed(&buffer);
     try config.print("{{\"profile\":\"strict\",\"vendored\":[{{\"path\":\"src/vendor/fiat.zig\",\"upstream\":\"fiat-crypto\",\"verification\":\"fiat's CI regenerates it\",\"sha256\":\"{x}\"}}]}}", .{&digest});
-    try std.testing.expect(try f.run(.family, config.buffered(), .{}) != 0);
+    try std.testing.expect(try f.run(.strict, config.buffered(), .{}) != 0);
     const list = try f.dir.get().readFileAlloc(f.c.io, findings_path, f.c.a, .limited(1 << 20));
     var lines = std.mem.splitScalar(u8, list, '\n');
     var carried: usize = 0;
@@ -1077,7 +1069,7 @@ test "a site a ban cannot decide is a finding" {
     defer f.deinit();
     // `@setRuntimeSafety` with a computed argument: P007 cannot show the checks stay on.
     try f.file("src/root.zig", "pub fn run(comptime on: bool) void {\n    @setRuntimeSafety(on);\n}\n");
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
 }
 
 test "a typed ban's site no compiled root holds is counted and not judged; where a root holds it, it is decided" {
@@ -1089,13 +1081,13 @@ test "a typed ban's site no compiled root holds is counted and not judged; where
     f.c.held = &held;
     try f.file("src/root.zig", "pub fn run(p: *const u8) *const u8 {\n    return @ptrCast(p);\n}\n");
     // No root holds the conversion: the run counts it, says so, and finds nothing of it.
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, .{}));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, .{}));
     try std.testing.expect(std.mem.find(u8, held.written(), "preflight: glint: not reached (no compiled root holds them): P007 1") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "P007: src/root.zig:"));
-    // Its file compiled as a root: P007 decides the site, a finding the family's policy fails.
+    // Its file compiled as a root: P007 decides the site, a finding the strict policy fails.
     held.clearRetainingCapacity();
     try f.compile("src/root.zig");
-    try std.testing.expect(try f.run(.family, strict, .{}) != 0);
+    try std.testing.expect(try f.run(.strict, strict, .{}) != 0);
     try std.testing.expect(std.mem.find(u8, held.written(), "P007: src/root.zig:2:") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, held.written(), "not reached"));
 }
@@ -1149,7 +1141,7 @@ test "a debug print and a deprecated call are findings the standard library's de
     try f.dir.get().deleteFile(f.c.io, "src/root.zig");
     try f.dir.get().deleteFile(f.c.io, "src/deprecated.zig");
     held.clearRetainingCapacity();
-    try std.testing.expectEqual(@as(usize, 0), try f.run(.family, strict, build));
+    try std.testing.expectEqual(@as(usize, 0), try f.run(.strict, strict, build));
     try std.testing.expect(std.mem.find(u8, held.written(), "src/sync.zig:") == null);
     // Without the standard library the import names nothing the run maps: the run stops.
     try std.testing.expect(try f.run(.adapt, "{}", .{}) != 0);

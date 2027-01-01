@@ -21,7 +21,7 @@ const compiling = @import("compiling.zig");
 const recording = @import("recording.zig");
 const seen_step = @import("seen.zig");
 const own_options = @import("own_options.zig");
-const family = @import("family.zig");
+const policies = @import("policies.zig");
 const Tool = @import("tool.zig").Tool;
 
 pub const Config = struct {
@@ -50,8 +50,8 @@ pub const Config = struct {
     /// that runs no native tests (a freestanding target), and visibly so.
     hardened: ?Hardened = .{},
     /// Installed artifacts the build makes ReleaseFast or ReleaseSmall although the caller
-    /// chose no mode, each with the measurement that says why: under the family's policy
-    /// (`ci/preflight.json`) any other one fails the lint, since what the family ships is
+    /// chose no mode, each with the measurement that says why: under the strict policy
+    /// (`ci/preflight.json`) any other one fails the lint, since what it ships is
     /// ReleaseSafe.
     release_fast: []const ReleaseFast = &.{},
     /// Continuous fuzzing: the step `zig build fuzz` and the fuzz job (`ci-fuzz`)
@@ -127,7 +127,7 @@ pub fn programModule(b: *std.Build, pkg: *std.Build, target: std.Build.ResolvedT
     const ensign = pkg.dependencyLazy("ensign", .{ .target = target, .optimize = .safe }) catch return null;
     const conduit = pkg.dependencyLazy("conduit", .{ .target = target, .optimize = .safe }) catch return null;
     const strand = pkg.dependencyLazy("strand", .{ .target = target, .optimize = .safe }) catch return null;
-    // The site's docs archive (`checks/pages.zig`): the family's tar and gzip.
+    // The site's docs archive (`checks/pages.zig`): hold's tar and warp's gzip.
     const hold = pkg.dependencyLazy("hold", .{ .target = target, .optimize = .safe }) catch return null;
     const warp = pkg.dependencyLazy("warp", .{ .target = target, .optimize = .safe }) catch return null;
     // CHANGELOG.md read as bay, which releases from it, reads it.
@@ -247,7 +247,7 @@ pub fn declareCiOptions(b: *std.Build) CiOptions {
         .smoke = b.option(bool, "ci-bench-smoke", "Smoke benchmark rows in local tests (hosted CI compiles only)") orelse true,
         .sdk = b.option([]const u8, "ci-sdk", "Native macOS SDK root, supplied by the hosted runner"),
         .lint_enabled = b.option(bool, "ci-lint", "Run glint's lint beside the tests; false leaves it out, and only it: the other source checks run either way") orelse true,
-        .release = b.option(bool, "ci-release", "The release tier's source checks: every shipped ban's finding fails, the reported ones included, as every lint does under the family's policy, and the lint reads the code of every system the package names, the ones an everyday lint leaves included") orelse false,
+        .release = b.option(bool, "ci-release", "The release tier's source checks: the lint reads the code of every system the package names, the ones an everyday lint leaves included") orelse false,
         .checks = b.option([]const u8, prebuilt_checks, "Path of a preflight built from this commit, which the hosted runner holds, in place of compiling the checks"),
         .bay = b.option([]const u8, prebuilt_bay, "Path of the bay built beside it, which the hosted runner holds, in place of compiling bay"),
         .bound = b.option(bool, run_bound.option, "Run every run of preflight's steps under its bound; false only for reading the configured graph, which then holds each run as the build wrote it") orelse true,
@@ -425,10 +425,10 @@ const Steps = struct {
         const executable = checksTool(steps.checks, b, pkg, host) orelse return;
         const linter = lintTool(b, pkg, host, executable, config.lint_rules) orelse return;
         // What the project holds itself to, from its configuration: a policy misspelt is refused,
-        // and held to the family's meanwhile, so nothing it would have caught passes.
+        // and held to the strict one meanwhile, so nothing it would have caught passes.
         const policy = configure.policy(package, config.config) orelse refused: {
-            config.tests.dependOn(&b.addFail(b.fmt("{s}: {s}", .{ config.config, family.refusal })).step);
-            break :refused .family;
+            config.tests.dependOn(&b.addFail(b.fmt("{s}: {s}", .{ config.config, policies.refusal })).step);
+            break :refused .strict;
         };
         const timeout = config.test_timeout.duration() orelse fail: {
             config.tests.dependOn(&b.addFail("test_timeout: a bound needs its reason and must fit u64 nanoseconds; off needs its reason").step);
@@ -488,7 +488,7 @@ const Steps = struct {
         if (removed) |step| check.dependOn(step);
         addCommandSteps(b, package, executable, config);
         const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed), removed orelse steps.objects);
-        if (policy == .family) releaseModes(b, package, config);
+        if (policy == .strict) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
         // After every run of the tests is a step's: the fuzzing sessions' build says which passed.
         if (steps.profile_options.fuzzing and !steps.compile_only) fuzz.sayBegan(b, config.tests, &.{ fuzzed, configure.properties_step, campaign orelse fuzzed }, executable);
@@ -993,7 +993,7 @@ fn scriptPath(b: *std.Build, own: []const u8, root: []const u8) []const u8 {
     return if (same) "build.zig" else b.pathJoin(&.{ root, "build.zig" });
 }
 
-/// Under the family's policy, each installed artifact the build of `package` makes ReleaseFast or ReleaseSmall
+/// Under the strict policy, each installed artifact the build of `package` makes ReleaseFast or ReleaseSmall
 /// while the caller chose no mode fails the lint, unless `Config.release_fast` names it with its measurement; a name that
 /// matches no such artifact fails too, so an exception cannot outlive its artifact. Installed is
 /// what an install step below the default one copies out: a test the default build only compiles
@@ -1020,7 +1020,7 @@ fn releaseModes(b: *std.Build, package: *std.Build, config: Config) void {
         } else false;
         if (named) {
             used.put(b.allocator, artifact.name, {}) catch @panic("OOM");
-        } else lint.step.dependOn(&b.addFail(b.fmt("release: {s} is installed {t} although no mode was chosen; the family ships ReleaseSafe, or Config.release_fast names it with its measurement", .{ artifact.name, mode })).step);
+        } else lint.step.dependOn(&b.addFail(b.fmt("release: {s} is installed {t} although no mode was chosen; the strict policy ships ReleaseSafe, or Config.release_fast names it with its measurement", .{ artifact.name, mode })).step);
     }
     for (config.release_fast) |entry| {
         if (entry.reason.len == 0) lint.step.dependOn(&b.addFail(b.fmt("release: {s}: Config.release_fast needs the measurement that says why", .{entry.artifact})).step);

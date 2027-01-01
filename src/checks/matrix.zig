@@ -5,7 +5,7 @@ const keys = @import("keys.zig");
 const option_values = @import("option_values.zig");
 const heldgit = @import("heldgit.zig");
 const Lock = @import("lock.zig").Lock;
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const zig_version = @import("../zig_version.zig");
 const toolchain_name = @import("../toolchain_name.zig");
 
@@ -13,7 +13,7 @@ const toolchain_name = @import("../toolchain_name.zig");
 /// decided, and none is a key of that file.
 pub const Facts = struct {
     /// Whose policy the package keeps: `policy` in the `ci/preflight.json` beside the file.
-    policy: family.Policy,
+    policy: policies.Policy,
     /// The Zig the package builds with, as its manifest names it (`manifest.buildZig`), or null
     /// where it names none. Every job builds with it, a job that declares another verified
     /// release (`zig`) aside.
@@ -1762,12 +1762,12 @@ fn validNightlySuites(a: std.mem.Allocator, config: src.Value) !void {
 
 /// The jobs of a tier that runs on its own account: ci, release or nightly.
 fn tierJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayList(Job)) !void {
-    // Under the family's policy the hardened profile is every package's (aegis's design §7), and
+    // Under the strict policy the hardened profile is every package's (aegis's design §7), and
     // a package with nothing to fuzz says so in its build's profile. Without it a package runs
     // the profile when it says `"hardened": true`.
     const policy = inputs.facts.policy;
     const profiled = switch (policy) {
-        .family => true,
+        .strict => true,
         .adapt => hardened: {
             const given = src.get(inputs.config, "hardened");
             break :hardened given == .boolean and given.boolean;
@@ -1775,8 +1775,8 @@ fn tierJobs(a: std.mem.Allocator, inputs: Inputs, tier: Tier, out: *std.ArrayLis
     };
     // The hardened runs, ThreadSanitizer's and the fuzz campaign among them, are Linux's.
     if (profiled and !supports(inputs.config, host_names[0])) {
-        problem = if (policy == .family)
-            "systems: the hardened profile, every package's under the family's policy, runs on x86_64 Linux, which `systems` leaves out"
+        problem = if (policy == .strict)
+            "systems: the hardened profile, every package's under the strict policy, runs on x86_64 Linux, which `systems` leaves out"
         else
             "systems: `\"hardened\": true` runs on x86_64 Linux, which `systems` leaves out; declare x86_64-linux, or drop the profile";
         return error.InvalidSystems;
@@ -2944,8 +2944,7 @@ fn checkSoleTargets(a: std.mem.Allocator, config: src.Value, jobs: *std.ArrayLis
 /// build. The lint's other half, glint over the types its compiled roots give it, is
 /// `typesLeg`, in another job: relic's whole lint ran cold past a ci job's ten minutes
 /// (compiled roots 146 s, glint 45 s, the hosted configures 81 s). The release
-/// bar (`-Dci-release`) fails on every finding of a rule a package declares; under the family's
-/// policy a landing's does too, and without it a landing prints those its profile reports.
+/// bar (`-Dci-release`) reads the code of every system the package names.
 /// In the nightly, which plans no snippets job, the source checks hold the types leg.
 fn lintJob(a: std.mem.Allocator, config: src.Value, tier: Tier, bar: Tier) !Job {
     var job = single(tier, .{
@@ -3312,8 +3311,8 @@ fn validate(a: std.mem.Allocator, inputs: Inputs) !void {
     try checkLock(a, inputs.lock);
     try checkLegsFit(a, inputs);
     const hardened = src.get(inputs.config, "hardened");
-    if (hardened != .null_value and inputs.facts.policy == .family) {
-        problem = "hardened: every package's under `\"policy\": \"family\"` (ci/preflight.json), so it is not set here; drop it";
+    if (hardened != .null_value and inputs.facts.policy == .strict) {
+        problem = "hardened: every package's under `\"policy\": \"strict\"` (ci/preflight.json), so it is not set here; drop it";
         return error.InvalidHardenedProfile;
     }
     if (hardened != .null_value and hardened != .boolean) {
@@ -3943,7 +3942,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
     const given = try src.parseValue(a, text);
     var inputs: Inputs = .{ .config = given, .facts = .{ .policy = .adapt, .zig = zig_version.releases[0], .fuzzed = false, .sdk_targets = &.{} } };
     if (given != .object) return inputs;
-    inputs.facts.policy = try family.of(src.get(given, family.key));
+    inputs.facts.policy = try policies.of(src.get(given, policies.key));
     if (src.get(given, "zig") != .null_value) inputs.facts.zig = try src.string(src.get(given, "zig"), "");
     inputs.facts.fuzzed = src.get(given, "fuzzed") == .boolean and src.get(given, "fuzzed").boolean;
     if (src.get(given, "sdk_targets") != .null_value) {
@@ -3959,7 +3958,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
         inputs.lock = try inputs.lock.with(a, size, src.get(given, size));
         inputs.config = try src.without(a, inputs.config, size);
     }
-    for ([_][]const u8{ family.key, "zig", "fuzzed", "sdk_targets" }) |fact| inputs.config = try src.without(a, inputs.config, fact);
+    for ([_][]const u8{ policies.key, "zig", "fuzzed", "sdk_targets" }) |fact| inputs.config = try src.without(a, inputs.config, fact);
     return inputs;
 }
 
@@ -4157,7 +4156,7 @@ test "every job of a tier ends within its minutes: ten in ci, twenty in release 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inputs = try parseJson(a, "{\"policy\":\"family\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"configurations\":[{\"name\":\"plain\"}],\"jobs\":[{\"name\":\"own\",\"step\":\"own\",\"tiers\":[\"ci\",\"release\",\"nightly\"]}]}");
+    const inputs = try parseJson(a, "{\"policy\":\"strict\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"configurations\":[{\"name\":\"plain\"}],\"jobs\":[{\"name\":\"own\",\"step\":\"own\",\"tiers\":[\"ci\",\"release\",\"nightly\"]}]}");
     for ([_]Tier{ .ci, .release, .nightly, .fuzz }) |tier| {
         for (try plan(a, inputs, tier)) |job| try std.testing.expectEqual(jobMinutes(tier), job.job_timeout);
     }
@@ -4230,7 +4229,7 @@ test "a generated ci tier runs its suite in Debug on every host, and the release
     defer arena.deinit();
     const a = arena.allocator();
     // relic's shards: two macOS jobs and three Windows ones, each tier within its runners.
-    const inputs = try parseJson(a, "{\"shards\":{\"macos\":2,\"windows\":3},\"policy\":\"family\"}");
+    const inputs = try parseJson(a, "{\"shards\":{\"macos\":2,\"windows\":3},\"policy\":\"strict\"}");
     for ([_]Tier{ .ci, .release }) |tier| {
         const jobs = try plan(a, inputs, tier);
         for (hosts) |host| {
@@ -4271,14 +4270,14 @@ test "the release tier is the ci tier's jobs, ReleaseSafe on Linux too, ReleaseF
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-gnu\"],\"sdk_targets\":[],\"policy\":\"strict\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
     const jobs = try plan(a, inputs, .release);
     try expectNames(a, jobs, &.{
         "source checks",                      "documented snippets",
         "test (ubuntu-latest, Debug)",        "test (macos-latest, ReleaseSafe)",
         "test (windows-latest, ReleaseSafe)", "Cross compile",
         "SDK link (Windows)",
-        // Linux's ReleaseSafe and ReleaseFast suites and, under the family's policy, where the
+        // Linux's ReleaseSafe and ReleaseFast suites and, under the strict policy, where the
         // hardened profile is every package's, its safety-on run: a job each, as the tier has the
         // runners for them.
                         "test (ubuntu-latest, ReleaseSafe)",
@@ -4317,7 +4316,7 @@ test "the toolchain is built for the runners a tier's jobs run on, and Linux, on
         .{ .os = hosts[1], .name = "on macOS" },
         .{ .os = hosts[1], .name = "on macOS again" },
     }, "0.17.0"));
-    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true}");
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"strict\",\"fuzzed\":true}");
     // The ci tier runs nothing on ARM, so its run builds no ARM toolchain; the nightly takes all.
     try std.testing.expect(std.mem.find(u8, try toolchainRunners(a, try plan(a, inputs, .ci), "0.17.0"), "arm") == null);
     // The nightly's fuzz campaigns and ThreadSanitizer run take 0.17.1's (`toolZig`).
@@ -4334,7 +4333,7 @@ test "the nightly tier is the heavy legs: the release suites on macOS and Window
     defer arena.deinit();
     const a = arena.allocator();
     // Each leg a job, to name them all.
-    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"family\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
+    const inputs = try parseJson(a, "{\"targets\":[\"aarch64-linux-gnu\",\"x86_64-linux-musl\"],\"policy\":\"strict\",\"fuzzed\":true,\"legs_seconds\":{\"ReleaseSafe\":500,\"ReleaseFast\":500,\"hardened\":500,\"coverage\":500}}");
     const jobs = try plan(a, inputs, .nightly);
     try expectNames(a, jobs, &.{
         "source checks",
@@ -5263,7 +5262,7 @@ test "every suite the release tier runs and the ci tier does not runs nightly to
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inputs = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\",\"aarch64-macos\",\"powerpc64-linux-musl\"],\"policy\":\"family\",\"jobs\":[{\"name\":\"report formats\",\"step\":\"check-reports\",\"tiers\":[\"release\"]},{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}");
+    const inputs = try parseJson(a, "{\"targets\":[\"x86_64-windows-gnu\",\"aarch64-macos\",\"powerpc64-linux-musl\"],\"policy\":\"strict\",\"jobs\":[{\"name\":\"report formats\",\"step\":\"check-reports\",\"tiers\":[\"release\"]},{\"name\":\"sizes\",\"step\":\"check-sizes\"}]}");
     const ci = try plan(a, inputs, .ci);
     const release = try plan(a, inputs, .release);
     const nightly = try plan(a, inputs, .nightly);
@@ -6491,13 +6490,13 @@ test "the hardened fuzz campaign is planned for a hardened package that declares
     const a = arena.allocator();
     // shakedown's own: hardened, declaring no shakedown, so its build has no fuzz tests, and its
     // campaign found none to fuzz every night.
-    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":true,\"fuzzed\":false}", "{\"policy\":\"family\",\"fuzzed\":false}", "{\"hardened\":true,\"fuzzed\":true,\"fuzz_minutes\":0}" }) |text| {
+    for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":true,\"fuzzed\":false}", "{\"policy\":\"strict\",\"fuzzed\":false}", "{\"hardened\":true,\"fuzzed\":true,\"fuzz_minutes\":0}" }) |text| {
         const nightly = try plan(a, try parseJson(a, text), .nightly);
         try std.testing.expectEqual(0, jobsNamed(nightly, "hardened-fuzz"));
         try std.testing.expectEqual(0, jobsNamed(nightly, "fuzz"));
         try std.testing.expect(jobsNamed(nightly, "hardened-tsan") > 0);
     }
-    for ([_][]const u8{ "{\"hardened\":true,\"fuzzed\":true}", "{\"policy\":\"family\",\"fuzzed\":true}" }) |text| {
+    for ([_][]const u8{ "{\"hardened\":true,\"fuzzed\":true}", "{\"policy\":\"strict\",\"fuzzed\":true}" }) |text| {
         const nightly = try plan(a, try parseJson(a, text), .nightly);
         try std.testing.expectEqual(1, jobsNamed(nightly, "hardened-fuzz"));
         try std.testing.expectEqual(1, jobsNamed(nightly, "fuzz"));
@@ -6506,16 +6505,16 @@ test "the hardened fuzz campaign is planned for a hardened package that declares
     try std.testing.expectEqual(0, jobsNamed(try plan(a, try parseJson(a, "{\"fuzzed\":true}"), .nightly), "hardened-fuzz"));
 }
 
-test "the hardened runs are every package's under the family's policy, and without it a package's that says hardened" {
+test "the hardened runs are every package's under the strict policy, and without it a package's that says hardened" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const Case = struct { []const u8, ?bool };
     for ([_]Case{
-        // The family's: every package's, so the key says nothing there and is refused.
-        .{ "{\"policy\":\"family\"}", true },
-        .{ "{\"policy\":\"family\",\"hardened\":true}", null },
-        .{ "{\"policy\":\"family\",\"hardened\":false}", null },
+        // The strict policy's: every package's, so the key says nothing there and is refused.
+        .{ "{\"policy\":\"strict\"}", true },
+        .{ "{\"policy\":\"strict\",\"hardened\":true}", null },
+        .{ "{\"policy\":\"strict\",\"hardened\":false}", null },
         // A stranger's: only when asked for.
         .{ "{}", false },
         .{ "{\"hardened\":false}", false },
@@ -6777,7 +6776,7 @@ test "every job builds with the package's own Zig, as bay builds it on the machi
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inputs = try parseJson(a, "{\"zig\":\"0.17.1\",\"targets\":[\"aarch64-linux-gnu\"],\"policy\":\"family\",\"fuzzed\":true}");
+    const inputs = try parseJson(a, "{\"zig\":\"0.17.1\",\"targets\":[\"aarch64-linux-gnu\"],\"policy\":\"strict\",\"fuzzed\":true}");
     for (std.enums.values(Tier)) |tier| {
         const jobs = try plan(a, inputs, tier);
         for (jobs) |job| try std.testing.expectEqualStrings("0.17.1", job.zig.?);
@@ -6892,7 +6891,7 @@ test "a fact the planner reads, and what preflight records, are refused in ci/wo
         .{ .config = "{\"sdk_targets\":[]}", .said = "`sdk_targets` is not a key of this file: preflight reads it from the package's build" },
         .{ .config = "{\"fuzzed\":true}", .said = "`fuzzed` is not a key of this file: preflight reads it from build.zig.zon, which declares shakedown or not" },
         .{ .config = "{\"zig\":\"0.17.1\"}", .said = "`zig` is not a key of this file: preflight reads it from build.zig.zon's `.zig_version`, else its `.minimum_zig_version`" },
-        .{ .config = "{\"policy\":\"family\"}", .said = "`policy` is not a key of this file: `policy` belongs in ci/preflight.json" },
+        .{ .config = "{\"policy\":\"strict\"}", .said = "`policy` is not a key of this file: `policy` belongs in ci/preflight.json" },
         .{ .config = "{\"toolchain\":{}}", .said = "`toolchain` is not a key of this file: preflight writes it in ci/preflight.lock.json" },
         .{ .config = "{\"legs_seconds\":{}}", .said = "`legs_seconds` is not a key of this file: preflight writes it in ci/preflight.lock.json" },
     }) |case| {
@@ -6900,13 +6899,13 @@ test "a fact the planner reads, and what preflight records, are refused in ci/wo
         try std.testing.expectError(error.UnknownWorkflowOption, plan(a, .{ .config = try src.parseValue(a, case.config), .facts = facts }, .ci));
         try std.testing.expectEqualStrings(case.said, problem);
     }
-    // The family's policy decides the hardened profile, whatever the key would say.
-    var family_facts = facts;
-    family_facts.policy = .family;
+    // The strict policy decides the hardened profile, whatever the key would say.
+    var strict_facts = facts;
+    strict_facts.policy = .strict;
     for ([_][]const u8{ "{\"hardened\":true}", "{\"hardened\":false}" }) |text| {
         problem = "";
-        try std.testing.expectError(error.InvalidHardenedProfile, plan(a, .{ .config = try src.parseValue(a, text), .facts = family_facts }, .ci));
-        try std.testing.expect(std.mem.startsWith(u8, problem, "hardened: every package's under `\"policy\": \"family\"`"));
+        try std.testing.expectError(error.InvalidHardenedProfile, plan(a, .{ .config = try src.parseValue(a, text), .facts = strict_facts }, .ci));
+        try std.testing.expect(std.mem.startsWith(u8, problem, "hardened: every package's under `\"policy\": \"strict\"`"));
     }
 }
 
@@ -7058,7 +7057,7 @@ test "a package that names no systems is planned as one naming every default sys
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = "\"policy\":\"family\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"shards\":{\"riscv64\":2}";
+    const body = "\"policy\":\"strict\",\"fuzzed\":true,\"targets\":[\"aarch64-linux-gnu\",\"x86_64-windows-msvc\",\"x86_64-linux-musl\"],\"shards\":{\"riscv64\":2}";
     const named = "[\"x86_64-linux\",\"aarch64-macos\",\"x86_64-windows\",\"aarch64-linux\",\"aarch64-windows\",\"riscv64-linux\",\"x86_64-freebsd\"]";
     const plain = try parseJson(a, "{" ++ body ++ "}");
     const listed = try parseJson(a, "{" ++ body ++ ",\"systems\":" ++ named ++ "}");
@@ -7076,7 +7075,7 @@ test "a package runs its suites on the systems it names and no other, and the co
     const a = arena.allocator();
     // A platform layer that runs on the desktop systems: no riscv64 Linux, no FreeBSD, and the
     // Intel Mac taken by name.
-    const inputs = try parseJson(a, "{\"policy\":\"family\",\"targets\":[\"x86_64-linux-musl\"],\"systems\":[\"x86_64-linux\",\"aarch64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\",\"aarch64-windows\"]}");
+    const inputs = try parseJson(a, "{\"policy\":\"strict\",\"targets\":[\"x86_64-linux-musl\"],\"systems\":[\"x86_64-linux\",\"aarch64-linux\",\"aarch64-macos\",\"x86_64-macos\",\"x86_64-windows\",\"aarch64-windows\"]}");
     const nightly = try plan(a, inputs, .nightly);
     var intel: usize = 0;
     for (nightly) |job| {
@@ -7128,7 +7127,7 @@ test "a package on no x86_64 Linux runs its landing's suite on the systems it na
     // The hardened runs and the fuzz job are Linux's: the profile, or a fuzzed package's
     // minutes, with no x86_64 Linux is refused by name.
     problem = "";
-    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"policy\":\"family\",\"systems\":[\"aarch64-macos\"]}"), .release));
+    try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"policy\":\"strict\",\"systems\":[\"aarch64-macos\"]}"), .release));
     try std.testing.expect(std.mem.find(u8, problem, "the hardened profile") != null);
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"hardened\":true,\"systems\":[\"aarch64-macos\"]}"), .release));
     try std.testing.expectError(error.InvalidSystems, plan(a, try parseJson(a, "{\"fuzzed\":true,\"systems\":[\"aarch64-macos\"]}"), .ci));

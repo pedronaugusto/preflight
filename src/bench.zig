@@ -1,7 +1,7 @@
 //! Build and execution wiring. Measuring and comparison belong to shakedown.
 const std = @import("std");
 const configure = @import("configure.zig");
-const family = @import("family.zig");
+const policies = @import("policies.zig");
 const input = @import("build/input.zig");
 
 /// A repository's benchmark programs and their package modules.
@@ -47,8 +47,8 @@ pub const Built = struct { step: *std.Build.Step, linked: []const *std.Build.Ste
 
 /// The step that builds the benchmarks, or null when there are none. With shakedown the programs
 /// measure through `shakedown.bench` and `bench-ab` compares two revisions; without it they are
-/// built, smoke-run and run, and nothing is compared. The family's policy requires shakedown.
-pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Build.Step, bench: ?Bench, smoke: bool, policy: family.Policy) ?Built {
+/// built, smoke-run and run, and nothing is compared. The strict policy requires shakedown.
+pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Build.Step, bench: ?Bench, smoke: bool, policy: policies.Policy) ?Built {
     const given = bench orelse {
         if (configure.exists(package, "bench")) tests.dependOn(&b.addFail("bench/: give addCi its .bench").step);
         return null;
@@ -56,8 +56,8 @@ pub fn add(b: *std.Build, package: *std.Build, pkg: *std.Build, tests: *std.Buil
     // With shakedown, the programs measure through shakedown.bench and the comparison reads what they
     // write: both are the package's own shakedown, never a copy of preflight's.
     const shakedown = configure.declared(b, "shakedown", .{ .target = b.graph.host, .optimize = .fast }) catch return null;
-    if (shakedown == null and policy == .family) {
-        tests.dependOn(&b.addFail("addCi .bench: under the family's policy benchmarks measure through shakedown.bench; declare shakedown: a dev dependency with bay, else a lazy one").step);
+    if (shakedown == null and policy == .strict) {
+        tests.dependOn(&b.addFail("addCi .bench: under the strict policy benchmarks measure through shakedown.bench; declare shakedown: a dev dependency with bay, else a lazy one").step);
         return null;
     }
     const build = configure.claim(b, "bench-build", "Build the benchmarks in ReleaseFast, and shakedown's comparison when shakedown is declared; execute nothing");

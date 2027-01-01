@@ -374,7 +374,7 @@ test "site.json names the package from its manifest, its configuration, its CHAN
     defer arena.deinit();
     const a = arena.allocator();
     const config = try src.parseValue(a,
-        \\{"policy": "family", "site": {"description": "Knots, tied.", "category": "data", "license": "MIT OR Apache-2.0"}}
+        \\{"policy": "strict", "site": {"description": "Knots, tied.", "category": "data", "license": "MIT OR Apache-2.0"}}
     );
     const log = "# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-12-19\n\n### Added\n\n- A knot.\n";
     const made = try site(a, sample_manifest, config, log, &.{ "knot", "knot_extra" }, sample_systems, sample_run);

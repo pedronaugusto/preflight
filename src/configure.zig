@@ -1,7 +1,7 @@
 //! Repository files the build script reads, declared to Zig's configuration
 //! cache so that creating, changing or deleting one configures the build again.
 const std = @import("std");
-const family = @import("family.zig");
+const policies = @import("policies.zig");
 const input = @import("build/input.zig");
 
 /// Whether `sub_path`, relative to the build root, exists. The root and each
@@ -38,15 +38,15 @@ pub fn read(b: *std.Build, sub_path: []const u8, limit: u64) ?[]const u8 {
         std.debug.panic("{s}: {t}", .{ sub_path, err });
 }
 
-/// The policy the configuration at `sub_path` names (`family.key`), read as the build
+/// The policy the configuration at `sub_path` names (`policies.key`), read as the build
 /// configures; adapting when there is no configuration. Null for one that names no policy, or
 /// is no JSON object, which the caller refuses.
-pub fn policy(b: *std.Build, sub_path: []const u8) ?family.Policy {
+pub fn policy(b: *std.Build, sub_path: []const u8) ?policies.Policy {
     const text = read(b, sub_path, 64 * 1024 * 1024) orelse return .adapt;
     // std.json, not strand: this runs in the build runner, built into every package's build, which fetches strand only for the programs that read with it.
     const config = std.json.parseFromSliceLeaky(std.json.Value, b.allocator, text, .{}) catch return null;
     if (config != .object) return null;
-    return family.of(config.object.get(family.key) orelse .null) catch null;
+    return policies.of(config.object.get(policies.key) orelse .null) catch null;
 }
 
 /// The directories a build makes beside its manifest -- its outputs and the

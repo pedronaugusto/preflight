@@ -257,7 +257,7 @@ test "a planned nightly's toolchains agree from step to step: each is packed for
     const prebuilt = try hosted(a, "actions/prebuilt/action.yml");
     const config = try src.parseValue(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.Io.Dir.path.join(a, &.{ test_options.root, "sample/ci/workflow.json" }), a, .limited(1024 * 1024)));
     // What `generate` reads beside it: the sample's manifest and build.
-    const inputs: matrix.Inputs = .{ .config = config, .facts = .{ .policy = .family, .zig = "0.17.1", .fuzzed = true, .sdk_targets = &.{} } };
+    const inputs: matrix.Inputs = .{ .config = config, .facts = .{ .policy = .strict, .zig = "0.17.1", .fuzzed = true, .sdk_targets = &.{} } };
     var shared = std.testing.tmpDir(.{});
     defer shared.cleanup();
     var cache = try LinkedCache.init(a, io, shared.dir, "cache", test_options.zig_global_cache);

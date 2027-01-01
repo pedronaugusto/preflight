@@ -294,16 +294,19 @@ as step `name`. It is built for `toolTarget(b)`; build the modules you add to it
 
 ## Design
 
-### The family's policy
+### The strict policy
 
-preflight works on any Zig project, adapting to what it has. A project opts into the family's
-bar with one key, `"policy": "family"` in `ci/preflight.json`, which the build and the checks
-both read. Under it:
+preflight works on any Zig project, adapting to what it has. Any project may ask for more
+with one key, `"policy": "strict"` in `ci/preflight.json`, which the build and the checks
+both read. glint's profile `strict` is a starting point, which a project may set rules below.
+preflight's policy `strict` holds that profile as a floor, and adds the hardened runs, a fuzz
+target for every parser and the release bar. Under it:
 
 - the hardened profile runs for every package, on shakedown's quarantine (so `hardened` is
   no key of its `ci/workflow.json`, and a hardened run with no shakedown declared is refused);
 - `glint.json` holds every rule at glint's profile `strict` or above, so it names that profile;
-- the shipped bans' findings fail the lint in every tier, those at `report` included (Repository facts);
+- a parser no fuzz target reaches fails the lint;
+- the findings of the shipped bans and of the packages' rules fail the lint, those at `report` included (Repository facts);
 - what the build installs is ReleaseSafe unless `Config.release_fast` says why;
 - the CHANGELOG is checked in bay's format (it is too for a package developed with bay);
 - benchmarks measure through shakedown.
@@ -439,17 +442,17 @@ read alike. It names one of glint's profiles, `standard` where it names none:
 | P003 function length, D001 dead declarations, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031, Z032 | report, until a package is clean under them and gates them itself | the same |
 | Z024 line length | off | off |
 
-glint's other profiles are `core`, `reviewed` and `none`; the family's policy takes nothing below
+glint's other profiles are `core`, `reviewed` and `none`; the strict policy takes nothing below
 `strict`.
 
-Under the family's policy four opt-in rules are reported in every package, with no `glint.json` naming them:
+Under the strict policy four opt-in rules are reported in every package, with no `glint.json` naming them:
 aegis's A012 and A021 where aegis is in the program, each in one line with its number of sites, and glint's Z072
 (code left in a comment) and Z073 (a task in a comment that names no issue). A package with no place left of one is
 told so, and gates it in its own `glint.json`.
 
-A rule at `gate` fails the run on what it finds; one at `report` prints and never fails, but for
-the shipped bans, which the release tier fails on, and under the family's policy every tier. glint leaves no site undecided: a site is a finding, a
-report or nothing, and a run error (a file it cannot parse, an import no mapping names, a
+A rule at `gate` fails the run on what it finds; one at `report` prints and never fails, in a
+release's run as in every other, but for the shipped bans under the strict policy. glint leaves
+no site undecided: a site is a finding, a report or nothing, and a run error (a file it cannot parse, an import no mapping names, a
 budget run out, a configuration naming nothing) stops the run. The lint maps the modules of
 the build for every target `ci/workflow.json` names and every system the package runs on, so a
 module only one of them adds is read on every run.
@@ -498,7 +501,7 @@ more) and a line of the shipped bans' findings.
 }
 ```
 
-`rules` sets a rule to `off`, `report` or `gate` over the profile's level. Under the family's
+`rules` sets a rule to `off`, `report` or `gate` over the profile's level. Under the strict
 policy a rule below what `strict` gives it fails by name; without it the level is the
 project's, and the lint names each rule set below its profile's. A package's rule (`A004`)
 resolves once the run reads the packages' `lint_rules`. An id that is neither glint's nor a
@@ -692,11 +695,11 @@ nothing is read from the README or the LICENSE file. The schema is described in
 
 ### Hardened profile
 
-Under the family's policy every package runs the hardened profile (aegis's design §7), and without it a package that says `"hardened": true` in `ci/workflow.json` (see "The family's policy"); only a configuration that runs no native tests (a freestanding target) sets `Config.hardened = null`, visibly. `Config.hardened` chooses its steps: `.{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }`, by default `test` for both. A package with nothing to fuzz says so, `.fuzz_step = null`, and its campaign has nothing to run. Under the family's policy the planner schedules the hardened jobs for every package, the safety-on run in the release tier and ThreadSanitizer and the fuzz campaign in the nightly tier, and `"hardened"` in `ci/workflow.json` may only be `true`. Dedicated steps must execute tests. A package whose fuzz step finds no fuzz tests receives Zig's `no fuzz tests found` failure rather than a compile-only green campaign. The fuzz step's tests run on preflight's runner, as `tests` do. A fuzz test that ends without calling `std.testing.fuzz` in the fuzzing build (one that skips when `builtin.fuzz` is set) fails the campaign by name: the build found it a fuzz test in the unfuzzed build, and the fuzzer would select it forever. A property that is not the fuzzer's says so where it is written (shakedown's `.fuzz = false`).
+Under the strict policy every package runs the hardened profile (aegis's design §7), and without it a package that says `"hardened": true` in `ci/workflow.json` (see "The strict policy"); only a configuration that runs no native tests (a freestanding target) sets `Config.hardened = null`, visibly. `Config.hardened` chooses its steps: `.{ .fuzz_step = "profile-tests", .tsan_step = "profile-tests", .fuzz_iterations = 1000 }`, by default `test` for both. A package with nothing to fuzz says so, `.fuzz_step = null`, and its campaign has nothing to run. Under the strict policy the planner schedules the hardened jobs for every package, the safety-on run in the release tier and ThreadSanitizer and the fuzz campaign in the nightly tier, and `"hardened"` in `ci/workflow.json` may only be `true`. Dedicated steps must execute tests. A package whose fuzz step finds no fuzz tests receives Zig's `no fuzz tests found` failure rather than a compile-only green campaign. The fuzz step's tests run on preflight's runner, as `tests` do. A fuzz test that ends without calling `std.testing.fuzz` in the fuzzing build (one that skips when `builtin.fuzz` is set) fails the campaign by name: the build found it a fuzz test in the unfuzzed build, and the fuzzer would select it forever. A property that is not the fuzzer's says so where it is written (shakedown's `.fuzz = false`).
 
-**What ships is ReleaseSafe.** `bay install` builds a package's programs ReleaseSafe. Under the family's policy, an installed artifact the build itself makes ReleaseFast or ReleaseSmall, when the caller chose no mode, fails the lint unless `Config.release_fast` names it with the measurement that says why (`.{ .artifact = "decoder", .reason = "..." }`). A name that matches no such artifact fails too.
+**What ships is ReleaseSafe.** `bay install` builds a package's programs ReleaseSafe. Under the strict policy, an installed artifact the build itself makes ReleaseFast or ReleaseSmall, when the caller chose no mode, fails the lint unless `Config.release_fast` names it with the measurement that says why (`.{ .artifact = "decoder", .reason = "..." }`). A name that matches no such artifact fails too.
 
-`zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice in one test or one fuzz input), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the family's policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
+`zig build hardened` runs the ordinary suite with `-Dci-hardened=true`; its test modules use Debug or ReleaseSafe with the LLVM backend selected explicitly for native sanitizer and fuzz instrumentation. Its `std.testing.allocator` takes its memory from the package's shakedown's quarantine (`shakedown.alloc.Quarantine`, a mapping per block with an inaccessible page after it, no address handed out twice in one test or one fuzz input), so a read or write after free of a block std's allocator takes whole faults at the line, in every run. Under the strict policy a package with a hardened run declares shakedown; without it, one that declares none runs on std's allocator. Normal build modes remain caller-selected. A measured source loop can explicitly disable safety at its boundary, with its reason and matched measurements. Source-site rules belong to glint, architectural rules to gantry. No startup-allocation policy is forced on a consumer.
 
 `zig build hardened-fuzz` executes the installed Zig 0.17 bounded native fuzzer, with caller options forwarded, on the hardened profile's `fuzz_step`, and where that is the tests, on the package's own property tests alone (`ci-properties`, as the fuzz job's): Zig's `--fuzz` runs each test of each binary it reaches once before it fuzzes, so a campaign on the tests ran the whole suite first, which the `hardened` run runs, and relic's left its deadline no time for an input. On a hosted job its campaign ends 30 s before the job's deadline, whatever runs `--fuzz` still counts, and passes on what it fuzzed ("ended at the job's deadline after N runs") where every compile and every test's one run before the fuzzers passed; the gate's bound, at the deadline itself, is the hard stop for a hang. The current compiler supports native 64-bit non-Windows hosts; foreign targets and unsupported backends must fail execution. Seed corpora belong in `std.testing.fuzz` options. Zig reports campaign counts and instrumented coverage, retains corpus/coverage beneath `.zig-cache/v`, and reports failing inputs and reproduction details. Hosted jobs retain the actual configured local-cache v directory, including on failure, for seven days. Preserve those files and the printed test seed when reproducing; accumulated coverage is not a coverage guarantee.
 
@@ -896,7 +899,7 @@ after it, its program in `PREFLIGHT_GIT`. On the machine at hand `zig build ci-h
 builds it; a hosted job builds it in a step of its own (`preflight prepare --held-git`, 30 minutes),
 before its tools' attempts.
 
-It holds what the family's interop suites run through git: HTTP and HTTPS as a client
+It holds what an interop suite runs through git: HTTP and HTTPS as a client
 (TLS and a SOCKS proxy through curl), the daemon, `http-backend`, credential helpers,
 iconv (the platform's own) and, on macOS, the fsmonitor daemon. Perl's, Python's and Tcl's
 commands, translations, PCRE and expat are left out, and a test that asks for one fails by
@@ -1242,7 +1245,7 @@ refused, so a misspelt option fails the plan instead of quietly changing nothing
   code. Each release's `site.json` names the systems with the runner each one's suites ran on
   (docs/release-data.md).
 - `targets`, `build_args`, `hardened`: what the tiers build and run, described below;
-  `hardened` only without the family's policy, under which every package is.
+  `hardened` only without the strict policy, under which every package is.
 - `at_most`: the jobs a run of each tier may hold at once, `jobs` in all and `macos` of them on
   macOS, by `ci`, `release` and `nightly`, each tier and each number optional (above).
 - `option_values`: how the values of the package's options are compiled (`options`, above).

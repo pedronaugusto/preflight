@@ -1,6 +1,6 @@
 //! The untrusted-input report: the parsers and decoders a package exports
-//! with no fuzz target. Under the family's policy a parser with none fails the
-//! check (the family's bar: a fuzz target for every parser); otherwise it is a
+//! with no fuzz target. Under the strict policy a parser with none fails the
+//! check (its bar: a fuzz target for every parser); otherwise it is a
 //! report.
 //!
 //! A parser is a public function of the package's own code (not a test,
@@ -22,7 +22,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const src = @import("source.zig");
 const Policy = @import("lint_policy.zig").Policy;
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const fuzz_calls = @import("../fuzz/calls.zig");
 
 pub const Parser = struct { path: []const u8, name: []const u8, line: usize, decl: Decl };
@@ -72,9 +72,9 @@ pub fn report(a: std.mem.Allocator, sources: []const src.Source, tests: []const 
     return .{ .parsers = parsers.items, .unfuzzed = unfuzzed.items, .stale = stale.items };
 }
 
-/// Whether the report fails the check: under the family's policy, any parser with no fuzz target.
-pub fn fails(policy: family.Policy, r: Report) bool {
-    return policy == .family and r.unfuzzed.len != 0;
+/// Whether the report fails the check: under the strict policy, any parser with no fuzz target.
+pub fn fails(policy: policies.Policy, r: Report) bool {
+    return policy == .strict and r.unfuzzed.len != 0;
 }
 
 /// Whether `entry`, a name in `fuzz.parsers` or `fuzz.trusted`, names the function `name`
@@ -292,7 +292,7 @@ pub fn summary(c: *src.Context, sources: []const src.Source, tests: []const src.
     }
     const path = output orelse return;
     var text: std.Io.Writer.Allocating = .init(c.a);
-    try text.writer.print("\nUntrusted input with no fuzz target ({s})\n\n| Parser | Where |\n|---|---|\n", .{if (failing) "fails under the family's policy" else "report only"});
+    try text.writer.print("\nUntrusted input with no fuzz target ({s})\n\n| Parser | Where |\n|---|---|\n", .{if (failing) "fails under the strict policy" else "report only"});
     for (r.unfuzzed) |p| try text.writer.print("| `{s}` | `{s}:{d}` |\n", .{ p.name, p.path, p.line });
     try text.writer.print("\n{d} parsers, {d} with no fuzz target.\n", .{ r.parsers.len, r.unfuzzed.len });
     const file = try c.directory().createFile(c.io, path, .{ .truncate = false, .read = true });
@@ -496,12 +496,12 @@ test "a parser in what glint.json names as test support is none of the package's
     }
 }
 
-test "a parser with no fuzz target fails the check under the family's policy, and is a report without it" {
+test "a parser with no fuzz target fails the check under the strict policy, and is a report without it" {
     const unfuzzed = [_]Parser{.{ .path = "src/x.zig", .name = "parseX", .line = 1, .decl = undefined }};
     const r: Report = .{ .parsers = &unfuzzed, .unfuzzed = &unfuzzed, .stale = &.{} };
-    try std.testing.expect(fails(.family, r));
+    try std.testing.expect(fails(.strict, r));
     try std.testing.expect(!fails(.adapt, r));
-    try std.testing.expect(!fails(.family, .{ .parsers = &unfuzzed, .unfuzzed = &.{}, .stale = &.{} }));
+    try std.testing.expect(!fails(.strict, .{ .parsers = &unfuzzed, .unfuzzed = &.{}, .stale = &.{} }));
 }
 
 test "a fuzz target in a test root the source checks do not walk reaches the package's parser, and a parser there is none of the package's" {

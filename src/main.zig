@@ -703,7 +703,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
     if (roots_at != null) timer = .begin(c.*, "compiled roots");
     const typed = try typedRoots(c, snapshot, args, workflow.config, if (roots_at) |made| made.path else null);
     if (roots_at != null) timer.end(c.*, log);
-    try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .release = args.release, .half = args.half, .compiled = typed.roots }, log);
+    try lint(c, init.gpa, config, &policy, sources, tests, .{ .modules = build_modules, .std_dir = args.zig_std, .exported = exported_roots }, exported, .{ .fix = args.fix, .half = args.half, .compiled = typed.roots }, log);
     if (args.half == .types) return typed.waiting;
     // The build names its packages from its root, under bay the development build's.
     const build_root = if (c.bay) |bay| try facts.developmentRoot(c.*, bay) else ".";
@@ -1305,7 +1305,7 @@ fn surfaceCommand(c: *src.Context, args: @FieldType(Command, "surface")) !void {
 
 /// Gives a downloaded test executable back the permission to run that an
 /// artifact upload drops.
-fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, release: bool, half: @import("cli.zig").Half = .both, compiled: []const checks.glint.Root = &.{} }, log: checks.phases.Log) !void {
+fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *checks.lint_policy.Policy, sources: []const src.Source, tests: []const src.Source, build: checks.glint.assembly.Build, exported: []const checks.surface.Module, mode: struct { fix: bool, half: @import("cli.zig").Half = .both, compiled: []const checks.glint.Root = &.{} }, log: checks.phases.Log) !void {
     for (sources) |s| if (s.tree.errors.len > 0) {
         c.fail("{s}: invalid Zig source", .{s.path});
     };
@@ -1315,7 +1315,7 @@ fn lint(c: *src.Context, gpa: std.mem.Allocator, config: src.Value, policy: *che
     // run; the types half is glint's alone.
     if (mode.half != .source) {
         const timer = stage(c, "glint");
-        try checks.glint.check(c, .{ .gpa = gpa, .policy = policy, .held = src.policy(config), .build = build, .fix = mode.fix, .release = mode.release, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
+        try checks.glint.check(c, .{ .gpa = gpa, .policy = policy, .held = src.policy(config), .build = build, .fix = mode.fix, .compiled = mode.compiled, .project_rules = @import("preflight_project_rules").rules });
         timer.end(c.*, log);
         if (c.errors != 0 or mode.half == .types) return;
     }

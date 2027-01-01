@@ -9,7 +9,7 @@ const matrix = @import("matrix.zig");
 const heldgit = @import("heldgit.zig");
 const heldtoolchain = @import("heldtoolchain.zig");
 const lock_file = @import("lock.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const package_manifest = @import("manifest.zig");
 
 const template = @embedFile("caller.yml");
@@ -192,8 +192,8 @@ pub fn inputs(c: src.Context, path: []const u8, reading: lock_file.Reading) !mat
     const directory = std.Io.Dir.path.dirname(path) orelse ".";
     // One key, read by the build, the checks and the planner alike.
     const preflight = try std.Io.Dir.path.join(c.a, &.{ directory, "preflight.json" });
-    const policy = family.of(src.get(try c.options(preflight), family.key)) catch {
-        c.report("{s}: {s}\n", .{ preflight, family.refusal });
+    const policy = policies.of(src.get(try c.options(preflight), policies.key)) catch {
+        c.report("{s}: {s}\n", .{ preflight, policies.refusal });
         return error.InvalidWorkflowConfig;
     };
     const package = std.Io.Dir.path.dirname(directory) orelse ".";

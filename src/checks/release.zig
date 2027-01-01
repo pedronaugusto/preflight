@@ -8,7 +8,7 @@ const aegis = @import("aegis");
 const changelog = @import("changelog");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const zon = @import("../zon.zig");
 const surface = @import("surface.zig");
 const assembly = @import("glint/assembly.zig");
@@ -38,10 +38,10 @@ fn versionIn(c: *src.Context, said: *[]const u8) ![]const u8 {
 /// were tagged with the manifest at 0.8.7). A package that has released
 /// nothing yet has nothing to match.
 /// Whether the CHANGELOG is held to bay's format (`versionAgrees`, `changelogNamesChanges`): the
-/// project releases with bay, or holds itself to the family's policy. Otherwise it is the
+/// project releases with bay, or holds itself to the strict policy. Otherwise it is the
 /// project's own, and preflight doesn't read it.
-pub fn held(c: *const src.Context, policy: family.Policy) bool {
-    return c.bay != null or policy == .family;
+pub fn held(c: *const src.Context, policy: policies.Policy) bool {
+    return c.bay != null or policy == .strict;
 }
 
 pub fn versionAgrees(c: *src.Context) !void {

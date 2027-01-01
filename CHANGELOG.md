@@ -6,10 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- The policy in `ci/preflight.json` is named `"policy": "strict"`. The name it had is refused, and the refusal says what to write. What it holds a project to is as it was: glint's profile `strict` as a floor, the hardened runs, a fuzz target for every parser and ReleaseSafe releases.
+
 ### Added
 
 - `compile_jobs` divides the ThreadSanitizer run's compile too, by `tsan`: `{"tsan": 2}` deals the binaries of the step it runs between two jobs. It refused the key, so a run whose compile outgrew its job could not be divided.
-- The family's policy reports four opt-in rules in every package, whatever its `glint.json` names: aegis's A012 and A021, each in one line with its number of sites, and glint's Z072 and Z073. None fails a run or a release. The lint names those with no place left in the package, for it to gate them. A package without the family's policy sees no change.
+- The strict policy reports four opt-in rules in every package, whatever its `glint.json` names: aegis's A012 and A021, each in one line with its number of sites, and glint's Z072 and Z073. None fails a run or a release. The lint names those with no place left in the package, for it to gate them. A package without the strict policy sees no change.
+
+### Changed
+
+- Without the strict policy a release fails on what every other run fails on: a rule `glint.json` sets to `report` only reports there too. P007, P008, P009 and the rules the packages declare failed a release whatever the project had set.
 
 ### Fixed
 

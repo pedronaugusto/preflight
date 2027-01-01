@@ -6,7 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const configure = @import("configure.zig");
-const family = @import("family.zig");
+const policies = @import("policies.zig");
 const chosen = @import("chosen.zig");
 const recorded = @import("recorded.zig");
 const Tool = @import("tool.zig").Tool;
@@ -17,10 +17,10 @@ pub const Options = struct {
     test_log_level: std.log.Level,
     /// The hardened run: `std.testing.allocator` is backed by the package's own
     /// shakedown's quarantine, which the runner imports as `preflight_quarantine`, or by
-    /// std's allocator in a package with no shakedown outside the family's policy.
+    /// std's allocator in a package with no shakedown outside the strict policy.
     quarantine: bool = false,
-    /// The family's policy refuses a hardened run without shakedown's quarantine.
-    policy: family.Policy,
+    /// The strict policy refuses a hardened run without shakedown's quarantine.
+    policy: policies.Policy,
     /// Test binaries that run whole, on shard 1/n (`Config.unsharded`).
     unsharded: []const *std.Build.Step.Compile = &.{},
     /// A coverage build's (`-Dci-coverage`): the root modules of the tests it instruments
@@ -291,8 +291,8 @@ test "timeout rejects nanoseconds that cannot fit the runner option" {
 /// The hardened run's runner imports the package's shakedown, for its quarantine, as
 /// `preflight_quarantine`: the shakedown the test module's graph holds already, so it is
 /// the one copy, or else the one the package declares. Whether it did: a package that
-/// declares none runs on std's allocator, and under the family's policy is refused by name.
-fn quarantine(b: *std.Build, run: *std.Build.Step.Run, artifact: *std.Build.Step.Compile, policy: family.Policy) bool {
+/// declares none runs on std's allocator, and under the strict policy is refused by name.
+fn quarantine(b: *std.Build, run: *std.Build.Step.Run, artifact: *std.Build.Step.Compile, policy: policies.Policy) bool {
     const root = artifact.root_module;
     var graph: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
     graph.put(b.allocator, root, {}) catch @panic("OOM");
@@ -306,7 +306,7 @@ fn quarantine(b: *std.Build, run: *std.Build.Step.Run, artifact: *std.Build.Step
         for (module.import_table.values()) |imported| graph.put(b.allocator, imported, {}) catch @panic("OOM");
     }
     const dep = (configure.declared(b, "shakedown", .{ .target = root.resolved_target.?, .optimize = root.optimize orelse .debug }) catch return false) orelse {
-        if (policy == .family) refuse("{s}: under the family's policy the hardened run backs std.testing.allocator with shakedown's quarantine; declare shakedown: a dev dependency with bay, else a lazy one", b, run, .{artifact.name});
+        if (policy == .strict) refuse("{s}: under the strict policy the hardened run backs std.testing.allocator with shakedown's quarantine; declare shakedown: a dev dependency with bay, else a lazy one", b, run, .{artifact.name});
         return false;
     };
     root.addImport("preflight_quarantine", dep.module("shakedown"));

@@ -9,7 +9,7 @@ const Io = std.Io;
 const gantry = @import("gantry");
 const zon = @import("../zon.zig");
 const configure = @import("../configure.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 
 /// A configuration's JSON, as strand reads it: its numbers as the digits written, its objects'
 /// members in the order written. Read through `get`, `string`, `number`, `integer` and `items`.
@@ -326,10 +326,10 @@ pub const Context = struct {
     }
 };
 
-/// The policy `config` names, the family's for one it misnames: the build and the lint
+/// The policy `config` names, the strict one for one it misnames: the build and the lint
 /// refuse that by name, and nothing they would have held passes meanwhile.
-pub fn policy(config: Value) family.Policy {
-    return family.of(get(config, family.key)) catch .family;
+pub fn policy(config: Value) policies.Policy {
+    return policies.of(get(config, policies.key)) catch .strict;
 }
 
 pub fn get(v: Value, key: []const u8) Value {

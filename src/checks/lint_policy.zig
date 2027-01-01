@@ -1,12 +1,12 @@
 //! The package's lint as glint reads it, from its `glint.json` and its `build.zig.zon`: the one
 //! policy every source check asks what the package's sources are, which files are test code and
-//! how a finding weighs, and the floor the family's policy holds it to.
+//! how a finding weighs, and the floor the strict policy holds it to.
 const std = @import("std");
 const gantry = @import("gantry");
 const glint = @import("glint");
 const src = @import("source.zig");
 const seam = @import("input.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 
 pub const Policy = glint.Policy;
 
@@ -39,16 +39,16 @@ fn text(c: *src.Context, path: []const u8) !?[]const u8 {
     };
 }
 
-/// The opt-in rules the family's policy reports in every package, whatever its glint.json says of
+/// The opt-in rules the strict policy reports in every package, whatever its glint.json says of
 /// them: aegis's A012 (a list that grows with no limit) and A021, code left in a comment (Z072) and a
 /// task in one that names no issue (Z073). A package that is clean under one gates it in its own
 /// glint.json, which the lint says.
 pub const reported = [_][]const u8{ "A012", "A021", "Z072", "Z073" };
 
 /// Gives `policy` the rules the run's packages declare and the project's own. Where `held` is the
-/// family's it is held to the family's floor, glint's profile `strict`, which no rule may be under, and
+/// strict one it is held to its floor, glint's profile `strict`, which no rule may be under, and
 /// `reported` are at report where they were off. False where it is refused, each refusal failed.
-pub fn resolve(c: *src.Context, policy: *Policy, held: family.Policy, declared: []const glint.RuleDefinition, project_rules: []const glint.ProjectRule) !bool {
+pub fn resolve(c: *src.Context, policy: *Policy, held: policies.Policy, declared: []const glint.RuleDefinition, project_rules: []const glint.ProjectRule) !bool {
     const compiled = try c.a.alloc(glint.RuleDefinition, project_rules.len);
     for (project_rules, compiled) |rule, *definition| definition.* = rule.definition;
     var said: Policy.Diagnostics = .init(c.a);
@@ -60,9 +60,9 @@ pub fn resolve(c: *src.Context, policy: *Policy, held: family.Policy, declared: 
         },
     };
     tell(c, &said, .all);
-    if (held != .family) return true;
+    if (held != .strict) return true;
     const under = try policy.below(c.a, .strict);
-    for (under) |rule| c.fail("{s}: {s} is at {t}, under the {t} of glint's profile `strict`, the least the family's policy takes", .{ Policy.document_path, rule.name, rule.level, rule.floor });
+    for (under) |rule| c.fail("{s}: {s} is at {t}, under the {t} of glint's profile `strict`, the least the strict policy takes", .{ Policy.document_path, rule.name, rule.level, rule.floor });
     // A rule of aegis's is none of a program without aegis.
     for (reported) |name| _ = try policy.raise(name, .report);
     return under.len == 0;
@@ -162,10 +162,10 @@ test "a document under the floor is refused, each rule named" {
         var held: std.Io.Writer.Allocating = .init(arena.allocator());
         var c: src.Context = .{ .a = arena.allocator(), .io = std.testing.io, .held = &held };
         var policy = try Policy.read(c.a, case.document, manifest_text, .{});
-        try std.testing.expectEqual(case.under.len == 0, try resolve(&c, &policy, .family, &definitions, &.{}));
+        try std.testing.expectEqual(case.under.len == 0, try resolve(&c, &policy, .strict, &definitions, &.{}));
         try std.testing.expectEqual(case.under.len, c.errors);
         for (case.under) |name| try std.testing.expect(std.mem.find(u8, held.written(), try c.a.print("glint.json: {s} is at ", .{name})) != null);
-        // Without the family's policy the document is the project's own choice.
+        // Without the strict policy the document is the project's own choice.
         c.errors = 0;
         var own = try Policy.read(c.a, case.document, manifest_text, .{});
         try std.testing.expect(try resolve(&c, &own, .adapt, &definitions, &.{}));

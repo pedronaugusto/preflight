@@ -98,7 +98,7 @@ test {
     _ = @import("zig_version.zig");
     _ = @import("zon.zig");
     _ = @import("jobs.zig");
-    _ = @import("family.zig");
+    _ = @import("policies.zig");
     _ = @import("profile_test.zig");
     _ = @import("bench_driver.zig");
     _ = source;

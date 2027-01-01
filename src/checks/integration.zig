@@ -314,7 +314,7 @@ test "format checks owned sources and ignores extracted dependency packages" {
         try tmp.dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ path, "value.zig" }), .data = foreign });
     }
     // An example ships nowhere: the danger rules hold the sources (in them the same conversion
-    // is P007's site, which the family's gate test fails).
+    // is P007's site, which the strict policy's gate test fails).
     try tmp.dir.createDir(io, "examples", .default_dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "examples/value.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\n" });
     const valid = try buildFixture(a, tmp.dir, &.{"lint"});
@@ -467,7 +467,7 @@ test "lint decides a typed ban's site from the build's compiled roots, and count
     try fixture(a, tmp.dir);
     const source = try aegis.own.readFile(io, tmp.dir, "src/sample.zig", a, .fromRaw(1024 * 1024));
     // A pointer conversion the public surface reaches: the roots the build compiles hold it, so
-    // P007 decides it, a finding the family's policy fails.
+    // P007 decides it, a finding the strict policy fails.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = try std.mem.concat(a, u8, &.{ source, "\npub fn view(p: *u8) *u32 {\n    return @ptrCast(@alignCast(p));\n}\n" }) });
     const formatted = try seam.build(a, io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon", "src", "ci" }, .cwd = .{ .dir = .of(tmp.dir) } });
     try std.testing.expect(formatted.term == .exited and formatted.term.exited == 0);
@@ -2181,7 +2181,7 @@ fn failedAt(output: []const u8, id: []const u8, site: []const u8) bool {
     return false;
 }
 
-test "the family's policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" {
+test "the strict policy fails each gated finding at its site: a debug print (P005), runtime safety switched off, a shipped ban's old escape form and a pointer made of an integer (P007), a deprecated std function (Z011)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2272,7 +2272,7 @@ test "a project's compiled glint rules run in its lint beside glint's, at the le
     if (command.succeeded(found) or std.mem.find(u8, found.stderr, "OWN_RULE") == null) std.debug.print("{s}\n", .{found.stderr});
     try std.testing.expect(!command.succeeded(found));
     try std.testing.expect(std.mem.find(u8, found.stderr, "preflight-project-rule-marker") != null);
-    // Off by its name, in the family's policy too: the lint passes, and the rule says nothing.
+    // Off by its name, in the strict policy too: the lint passes, and the rule says nothing.
     const document = "{\"profile\": \"strict\", \"rules\": [{\"id\": \"{s}\", \"level\": \"off\"}]}\n";
     try tmp.dir.writeFile(io, .{ .sub_path = "glint.json", .data = try std.mem.replaceOwned(u8, a, document, "{s}", "OWN_RULE") });
     const off = try lintFixture(a, tmp.dir);
@@ -2321,7 +2321,7 @@ test "a key ci/preflight.json does not hold fails the lint by name, with where i
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"hardened\": true, \"sources\": [\"src\"], \"test_dependancies\": []}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"strict\", \"hardened\": true, \"sources\": [\"src\"], \"test_dependancies\": []}\n" });
     const result = try lintFixture(a, tmp.dir);
     try std.testing.expect(result.term == .exited and result.term.exited != 0);
     for ([_][]const u8{ "ci/preflight.json: `hardened` is not a key of this file: `hardened` belongs in ci/workflow.json", "ci/preflight.json: `sources` is not a key of this file: `sources` belongs in glint.json", "ci/preflight.json: `test_dependancies` is not a key of this file; the nearest key is `test_dependencies`" }) |said| {
@@ -2342,7 +2342,7 @@ test "a check that runs a step the lint sits under, or that the build has no ste
     // `test` holds the lint beside the tests, so the lint would run itself again, as cloak's did;
     // `after` runs it too, a step the build adds once preflight's are there.
     try afterGate(a, tmp.dir, "    b.step(\"after\", \"The lint, by another name\").dependOn(&b.top_level_steps.get(\"lint\").?.step);\n");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"strict\", \"checks\": [\"test\", \"after\", \"gone\", \"check-imports\"]}\n" });
     const refused = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(refused));
     for ([_][]const u8{
@@ -2370,7 +2370,7 @@ test "the steps `checks` names and the consumer check are one build after the li
     // compiling the tests for its target, inside this test's bound: work that is not what it
     // tests, which ran it past 300 s on a busy machine.
     // Named twice, it is one build's step.
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"strict\", \"checks\": [\"check-imports\", \"check-imports\"]}\n" });
     // The consumer check is named nowhere: the lint runs it where the build has it.
     const beside = try lintFixtureWith(a, tmp.dir, &.{"-Dci-lint=false"});
     errdefer std.debug.print("{s}\n", .{beside.stderr});
@@ -2454,7 +2454,7 @@ test "the build of the lint's checks takes the preflight the lint's was given, a
         \\}
         \\
     }) });
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"family\", \"checks\": [\"holds-preflight\"]}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"strict\", \"checks\": [\"holds-preflight\"]}\n" });
     // The step sees a compile where there is one: the same build, given no preflight.
     const compiling = try seam.build(a, io, .{ .argv = &.{ zig_exe, "build", "--cache-dir", try fixtureCache(a), "holds-preflight" }, .cwd = .{ .dir = .of(tmp.dir) } });
     try std.testing.expect(!command.succeeded(compiling));
@@ -2947,7 +2947,7 @@ test "a program the package's build installs ReleaseFast fails the lint of its d
     try std.testing.expect(command.succeeded(named));
 }
 
-test "without the family's policy a shipped ban reports and fails only the release tier, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" {
+test "without the strict policy a shipped ban only reports, in a release's run too, the CHANGELOG is the project's own, a program installed ReleaseFast is its choice, and a policy misspelt is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -2956,7 +2956,7 @@ test "without the family's policy a shipped ban reports and fails only the relea
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try adapting(tmp.dir);
-    // Each on one fixture, read by one lint, as the family's policy refuses each (the tests
+    // Each on one fixture, read by one lint, as the strict policy refuses each (the tests
     // before): a shipped ban, a pointer made of an integer (P007);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "pub fn at(address: usize) *const u8 {\n    return @ptrFromInt(address);\n}\ntest {}\n" });
     // a CHANGELOG that is not bay's to read here;
@@ -2975,16 +2975,17 @@ test "without the family's policy a shipped ban reports and fails only the relea
     try std.testing.expect(command.succeeded(adapted));
     try std.testing.expect(std.mem.find(u8, adapted.stderr, "P007") != null);
     try std.testing.expect(!failedAt(adapted.stderr, "P007", "src/sample.zig:2:"));
-    // The release tier fails the ban at its site.
+    // The release tier fails on no more than the project's profile does.
     const release = try lintFixtureWith(a, tmp.dir, &.{"-Dci-release"});
-    if (command.succeeded(release) or !failedAt(release.stderr, "P007", "src/sample.zig:2:")) std.debug.print("{s}\n", .{release.stderr});
-    try std.testing.expect(!command.succeeded(release));
-    try std.testing.expect(failedAt(release.stderr, "P007", "src/sample.zig:2:"));
+    if (!command.succeeded(release) or std.mem.find(u8, release.stderr, "P007") == null) std.debug.print("{s}\n", .{release.stderr});
+    try std.testing.expect(command.succeeded(release));
+    try std.testing.expect(std.mem.find(u8, release.stderr, "P007") != null);
+    try std.testing.expect(!failedAt(release.stderr, "P007", "src/sample.zig:2:"));
     // A policy misspelt is refused by name, never read as none.
-    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"famliy\"}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ci/preflight.json", .data = "{\"policy\": \"strcit\"}\n" });
     const misspelt = try lintFixture(a, tmp.dir);
     try std.testing.expect(!command.succeeded(misspelt));
-    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "the one policy is \"family\"") != null);
+    try std.testing.expect(std.mem.find(u8, misspelt.stderr, "the one policy is \"strict\"") != null);
 }
 
 test "hosted output appends to existing records" {
@@ -8694,7 +8695,7 @@ test "a package with benchmarks configures on a branch git keeps packed, its dir
     try std.testing.expect(command.succeeded(again));
 }
 
-test "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the family's policy refuses them" {
+test "without shakedown a stranger's benchmarks are built, smoke-run and run, with nothing compared; the strict policy refuses them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -8709,7 +8710,7 @@ test "without shakedown a stranger's benchmarks are built, smoke-run and run, wi
     try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.replaceOwned(u8, a, bench_build, "BENCH", given) });
     const refused = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
     try std.testing.expect(!command.succeeded(refused));
-    try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy benchmarks measure through shakedown.bench") != null);
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "under the strict policy benchmarks measure through shakedown.bench") != null);
     try adapting(tmp.dir);
     const tested = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
     if (!command.succeeded(tested)) std.debug.print("{s}\n", .{tested.stderr});
@@ -9188,7 +9189,7 @@ test "the hardened run backs the test allocator with shakedown's quarantine: a r
     }
 }
 
-test "without shakedown a stranger's hardened run is on std's allocator; the family's policy refuses it" {
+test "without shakedown a stranger's hardened run is on std's allocator; the strict policy refuses it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -9198,7 +9199,7 @@ test "without shakedown a stranger's hardened run is on std's allocator; the fam
     try withoutShakedown(a, tmp.dir);
     const refused = try buildFixture(a, tmp.dir, &.{"hardened"});
     try std.testing.expect(!command.succeeded(refused));
-    try std.testing.expect(std.mem.find(u8, refused.stderr, "under the family's policy the hardened run backs std.testing.allocator with shakedown's quarantine") != null);
+    try std.testing.expect(std.mem.find(u8, refused.stderr, "under the strict policy the hardened run backs std.testing.allocator with shakedown's quarantine") != null);
     try adapting(tmp.dir);
     const ran = try buildFixture(a, tmp.dir, &.{"hardened"});
     if (!command.succeeded(ran)) std.debug.print("{s}", .{ran.stderr});

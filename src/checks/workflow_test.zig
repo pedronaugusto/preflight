@@ -12,7 +12,7 @@ const zig_exe = @import("test_options").zig;
 const held_checks = @import("test_options").checks;
 const matrix = @import("matrix.zig");
 const lock = @import("lock.zig");
-const family = @import("../family.zig");
+const policies = @import("../policies.zig");
 const heldgit = @import("heldgit.zig");
 const data = @import("release/data.zig");
 
@@ -433,7 +433,7 @@ pub fn ownInputs(a: std.mem.Allocator) !struct { matrix.Inputs, []const u8 } {
             .lock = try lock.parse(a, try read(a, "sample/ci/preflight.lock.json"), .whole),
             // `plan` reads the macOS targets that link a framework from the sample's build (none
             // does), and whether it has the fuzz job's step: it has, as it declares shakedown.
-            .facts = .{ .policy = try family.of(src.get(try src.parseValue(a, try read(a, "sample/ci/preflight.json")), family.key)), .zig = zig, .fuzzed = true, .sdk_targets = &.{} },
+            .facts = .{ .policy = try policies.of(src.get(try src.parseValue(a, try read(a, "sample/ci/preflight.json")), policies.key)), .zig = zig, .fuzzed = true, .sdk_targets = &.{} },
         },
         zig,
     };

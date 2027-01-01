@@ -9,7 +9,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "tar files", .patterns = &.{ "src/tar_files/input.zig", "src/tar_files.zig" } },
     .{ .name = "held toolchain", .patterns = &.{ "src/held/tries.zig", "src/held/toolchain/input.zig", "src/held/toolchain.zig", "src/held_fetch.zig", "src/packages_fetch.zig" } },
     .{ .name = "toolchain carriage", .patterns = &.{ "src/carry.zig", "src/published_fetch.zig" } },
-    .{ .name = "family policy", .patterns = &.{"src/family.zig"} },
+    .{ .name = "policies", .patterns = &.{"src/policies.zig"} },
     .{ .name = "recorded runs", .patterns = &.{"src/recorded.zig"} },
     .{ .name = "fuzz calls", .patterns = &.{"src/fuzz/calls.zig"} },
     .{ .name = "test runner modules", .patterns = &.{ "src/order.zig", "src/passed.zig", "src/results.zig", "src/timings.zig", "src/watchdog.zig", "src/runner/proc_stat.zig", "src/runner/pseudo_file.zig", "src/runner/arguments.zig", "src/runner/parent.zig", "src/runner/cputime.zig", "src/runner/printed.zig", "src/whole.zig", "src/printed_errors.zig" } },

@@ -132,15 +132,13 @@ fn say(io: std.Io, comptime format: []const u8, args: anytype) !void {
     try writer.interface.flush();
 }
 
-/// Written to stderr.
+/// Written to stderr. A program whose stderr takes no line ends there, its status saying it failed.
 pub fn note(comptime format: []const u8, args: anytype) void {
     var buffer: [256]u8 = undefined;
     const stderr = std.debug.lockStderr(&buffer);
     defer std.debug.unlockStderr();
-    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
-    stderr.file_writer.interface.print(format, args) catch return;
-    // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the status says the rest
-    stderr.file_writer.interface.flush() catch return;
+    stderr.file_writer.interface.print(format, args) catch std.process.exit(1);
+    stderr.file_writer.interface.flush() catch std.process.exit(1);
 }
 
 pub fn fail(comptime format: []const u8, args: anytype) noreturn {

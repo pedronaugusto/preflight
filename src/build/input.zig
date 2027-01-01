@@ -37,6 +37,12 @@ pub fn file(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocato
     return aegis.own.readFile(io, dir, path, gpa, .fromRaw(limit.bytes()));
 }
 
+/// The Zig file at `path` under `dir` as a tokenizer reads it, ended by a zero byte, owned by the
+/// caller: at most 64 MiB, far past any file Zig compiles in reason.
+pub fn zig(io: std.Io, dir: std.Io.Dir, path: []const u8, gpa: std.mem.Allocator) aegis.own.ReadFileError![:0]u8 {
+    return aegis.own.readFileSentinel(io, dir, path, gpa, .fromRaw(64 * 1024 * 1024), 0);
+}
+
 /// How much of a program's output a run takes.
 pub const Output = enum {
     /// A line or a few (`git rev-parse`).

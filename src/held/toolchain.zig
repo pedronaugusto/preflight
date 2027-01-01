@@ -178,8 +178,7 @@ const Project = struct {
         io.random(&random);
         const name = (prefix ++ std.fmt.hex(std.mem.readInt(u64, &random, .little))).*;
         try under.createDirPath(io, &name);
-        // glint-ignore: Z026 -- the error that ended it is the one to say
-        errdefer under.deleteTree(io, &name) catch {};
+        errdefer under.deleteTree(io, &name) catch |err| std.log.warn("{s}: left behind ({t})", .{ name, err });
         const dir = try under.openDir(io, &name, .{});
         errdefer dir.close(io);
         // Zig knows a project by its build file, and writes the manifest it saves the package in.

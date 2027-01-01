@@ -241,11 +241,9 @@ const Lifeline = struct {
         defer _ = io.swapCancelProtection(protection);
         const end = lifeline.holder.stdin.?;
         lifeline.holder.stdin = null;
-        // glint-ignore: Z026 -- a holder that is gone, or hears the pipe's end alone, finds a tree that has ended
-        end.writeStreamingAll(io, ".") catch {};
+        end.writeStreamingAll(io, ".") catch |err| std.log.warn("preflight: the process that ends a run with this one was gone before the run ended ({t})", .{err});
         end.close(io);
-        // glint-ignore: Z026 -- the holder ends of itself at the pipe's end, waited for or not
-        _ = lifeline.holder.wait(io) catch {};
+        if (lifeline.holder.wait(io)) |_| {} else |err| std.log.warn("preflight: the process that ends a run with this one could not be waited for ({t})", .{err});
     }
 };
 

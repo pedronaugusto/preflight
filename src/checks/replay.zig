@@ -402,8 +402,8 @@ const Session = struct {
     passed: bool = true,
     /// The test the process was asked for and has not answered.
     active: ?u32 = null,
-    /// Set once `serve` has returned.
-    answered: aegis.Signal(void) = .init(),
+    /// What `serve` returned, once it has.
+    answered: aegis.Signal(anyerror!Ended) = .init(),
     input_buffer: [64]u8 = undefined,
     output_buffer: [4096]u8 = undefined,
 
@@ -422,20 +422,23 @@ const Session = struct {
     fn served(session: *Session, metadata: *?Metadata) !?Ended {
         const io = session.c.io;
         const until = session.until;
-        var serving = try io.concurrent(serve, .{ session, metadata });
+        var serving = try io.concurrent(answer, .{ session, metadata });
         // Ends the reading where a process that left the tree still holds the output.
-        // glint-ignore: Z026 -- nothing to a serving that has returned: what it said is taken below, or came too late
-        defer if (serving.cancel(io)) |_| {} else |_| {};
-        while (session.answered.get() == null) {
-            _ = session.answered.waitTimeout(io, until) catch |err| switch (err) {
+        defer serving.cancel(io);
+        while (true) {
+            if (session.answered.waitTimeout(io, until)) |ended| return try ended.* else |err| switch (err) {
                 error.Timeout => if (over(session.c, until) and session.answered.get() == null) {
                     _ = try session.child.killWait(io, .zero);
                     return null;
                 },
                 error.Canceled => return error.Canceled,
-            };
+            }
         }
-        return try serving.await(io);
+    }
+
+    /// `serve`, what it returned set for the task that waits on it.
+    fn answer(session: *Session, metadata: *?Metadata) void {
+        aegis.assert.invariant(session.answered.set(session.c.io, session.serve(metadata)), "a session is served once");
     }
 
     /// Names a process ended at the job's deadline by what it was waited for; false, as its run
@@ -459,7 +462,6 @@ const Session = struct {
     /// then each in turn, until all are answered or the process ends.
     fn serve(session: *Session, metadata: *?Metadata) !Ended {
         const c = session.c;
-        defer aegis.assert.invariant(session.answered.set(c.io, {}), "a session is served once");
         var writer = session.child.stdinWriter(c.io, &session.input_buffer) orelse return error.TestInput;
         const w = &writer.interface;
         const out = session.child.stdoutFile() orelse return error.TestOutput;

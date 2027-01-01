@@ -73,8 +73,9 @@ pub fn ofBuild(line: []const []const u8, cpus: usize) ?u32 {
     for (line[3..]) |word| {
         if (std.mem.eql(u8, word, "--")) break;
         const text = std.mem.cutPrefix(u8, word, "-j") orelse continue;
-        // glint-ignore: Z026 -- the Maker refuses any other -j, so a word that is no count is another option's value
-        count = std.fmt.parseUnsigned(u32, text, 10) catch continue;
+        // The Maker refuses any other -j, so a word that is no count is another option's value and
+        // leaves the count as it was.
+        count = std.fmt.parseUnsigned(u32, text, 10) catch count;
     }
     const found = count orelse return null;
     return if (found == 0 or found >= cpus) null else found;

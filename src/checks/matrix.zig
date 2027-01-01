@@ -1450,7 +1450,7 @@ pub fn publishesPages(config: src.Value) !bool {
 
 /// The image the package's Apple Silicon jobs run on (`macos_image` in ci/workflow.json), by
 /// GitHub's label; null for `macos-latest`. A package built against an SDK newer than that image's
-/// names one that holds it: `xcode-27`, the macOS 26 runner with Xcode 27's.
+/// names one that holds it: `xcode-27`, the macOS 27 image.
 fn macosImage(a: std.mem.Allocator, config: src.Value) !?[]const u8 {
     const value = src.get(config, "macos_image");
     if (value == .null_value) return null;
@@ -3930,8 +3930,7 @@ pub fn parseJson(a: std.mem.Allocator, text: []const u8) !Inputs {
         var linking: std.ArrayList([]const u8) = .empty;
         try linking.append(a, macos_target);
         const targets = src.get(given, "targets");
-        // glint-ignore: Z026 -- a target that names none is refused where the plan reads the targets
-        if (targets == .array) for (targets.array) |target| try linking.append(a, targetName(target) catch continue);
+        if (targets == .array) for (targets.array) |target| try linking.append(a, try targetName(target));
         inputs.facts.sdk_targets = linking.items;
     }
     for ([_][]const u8{ setup_key, "legs_seconds", steps_key, "options_seconds", seed_key }) |size| {

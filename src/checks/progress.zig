@@ -114,6 +114,8 @@ pub const Running = struct {
     started: std.Io.Clock.Timestamp,
     /// How long it runs before the first line.
     first: Elapsed = .literal("30s"),
+    /// Set once the command has ended.
+    ended: aegis.Signal(void) = .init(),
     watching: ?std.Io.Future(void) = null,
 
     pub fn start(running: *Running) void {
@@ -121,7 +123,8 @@ pub const Running = struct {
     }
 
     pub fn stop(running: *Running) void {
-        if (running.watching) |*watching| watching.cancel(running.c.io);
+        aegis.assert.invariant(running.ended.set(running.c.io, {}), "a command ends once");
+        if (running.watching) |*watching| watching.await(running.c.io);
         running.watching = null;
     }
 
@@ -129,12 +132,13 @@ pub const Running = struct {
         // Lines at once, twice, four times the first wait: each wait is as long as all before it.
         var wait = running.first;
         while (true) {
-            // glint-ignore: Z026 -- `stop` cancels the watch once the command has ended: there is no more to say
-            running.c.io.sleep(wait.toIoDuration(), .awake) catch |err| switch (err) {
+            if (running.ended.waitTimeout(running.c.io, .{ .duration = .{ .raw = wait.toIoDuration(), .clock = .awake } })) |_| return else |err| switch (err) {
+                error.Timeout => {
+                    const ran = running.say();
+                    if (ran.compare(wait) == .gt) wait = ran;
+                },
                 error.Canceled => return,
-            };
-            const ran = running.say();
-            if (ran.compare(wait) == .gt) wait = ran;
+            }
         }
     }
 

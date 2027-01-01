@@ -1126,6 +1126,7 @@ const Supervisor = struct {
         if (held) try nameHolders(sio, output, stderr);
         // The tests' output is through first: a failed answering is the run's error after it.
         if (answered) |failed| return failed;
+        if (overdue.unsaid) |failed| return failed;
         return .{ .term = term, .status = status, .held = held, .by = token };
     }
 
@@ -1138,16 +1139,23 @@ const Supervisor = struct {
         tree: Tree,
         /// Set once the tests' process has ended.
         ended: std.Io.Event = .unset,
+        /// Why stderr did not take the line that says it ended them: the run's error.
+        unsaid: ?std.Io.Writer.Error = null,
 
         fn watch(overdue: *Overdue, sio: std.Io, left: std.Io.Duration) void {
             if (!bound.expired(sio, &overdue.ended, left)) return;
             // Before the line: a stderr nobody reads takes none, and the tests end all the same.
             overdue.tree.kill();
+            say(sio, left) catch |err| {
+                overdue.unsaid = err;
+            };
+        }
+
+        fn say(sio: std.Io, left: std.Io.Duration) std.Io.Writer.Error!void {
             var line: [256]u8 = undefined;
-            // glint-ignore: Z026 -- a duration prints in well under the 80 bytes left
-            const text = std.mem.print(&line, "\npreflight test runner: the job's time is running out and the tests' process, {f} after it started, was not ended by its own watchdog: it is ended with every process it started\n", .{left}) catch unreachable; // unreachable: a duration prints in well under the 80 bytes left
-            // glint-ignore: Z026 -- a stderr that takes no line loses only the line: the tests' ending says they were killed
-            std.Io.File.stderr().writeStreamingAll(sio, text) catch return;
+            var stderr = std.Io.File.stderr().writerStreaming(sio, &line);
+            try stderr.interface.print("\npreflight test runner: the job's time is running out and the tests' process, {f} after it started, was not ended by its own watchdog: it is ended with every process it started\n", .{left});
+            try stderr.interface.flush();
         }
     };
 
@@ -1274,8 +1282,8 @@ const Supervisor = struct {
             defer arena.deinit();
             var bytes: [4 + description_most]u8 = undefined;
             var text: std.Io.Writer = .fixed(bytes[4..]);
-            // glint-ignore: Z026 -- the lines that fit are the answer
-            cpu_time.describe(sio, arena.allocator(), root, &text) catch {};
+            // The lines that fit are the answer, its end marked where one did not.
+            cpu_time.describe(sio, arena.allocator(), root, &text) catch Watchdog.cut(&text);
             std.mem.writeInt(u32, bytes[0..4], @intCast(text.end), .little); // safe: at most `description_most`
             try answers.writeStreamingAll(sio, bytes[0 .. 4 + text.end]);
         }

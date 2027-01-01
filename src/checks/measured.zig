@@ -17,6 +17,7 @@
 //! and says how evenly that one and the one in force deal each suite.
 //! A person runs it on a run's artifacts and commits what it writes; no run tunes itself.
 const std = @import("std");
+const aegis = @import("aegis");
 const src = @import("source.zig");
 const matrix = @import("matrix.zig");
 const Lock = @import("lock.zig").Lock;
@@ -311,10 +312,12 @@ fn rooted(directory: []const u8) []const u8 {
     return if (directory.len == 0) "." else directory;
 }
 
-/// The `seconds` a test took, in whole microseconds.
+/// The microseconds of a second.
+const second_micros: f64 = @floatFromInt(@divExact(aegis.units.Unit.second.nanoseconds(), aegis.units.Unit.microsecond.nanoseconds()));
+
+/// The `seconds` a test took, in whole microseconds: a sum of them is the same in any order.
 fn micros(seconds: f64) u64 {
-    // glint-ignore: A011 -- a line gives fractional seconds, which no aegis duration takes; whole microseconds make a sum the same in any order
-    return @intFromFloat(@round(@min(@max(seconds, 0), 1e6) * std.time.us_per_s));
+    return @intFromFloat(@round(@min(@max(seconds, 0), 1e6) * second_micros));
 }
 
 /// Whether the release among `plans` deals links by its steps' seconds (`matrix.dealsLinks`).

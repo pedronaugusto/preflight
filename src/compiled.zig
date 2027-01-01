@@ -48,6 +48,7 @@
 //! to it (`dependOnFileContents`), so an import added or dropped configures again.
 const std = @import("std");
 const configure = @import("configure.zig");
+const input = @import("build/input.zig");
 const package_listing = @import("package_listing.zig");
 const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
@@ -709,8 +710,7 @@ fn generatedFile(b: *std.Build, generated: @FieldType(std.Build.LazyPath, "gener
 /// and that `module`'s imports hold no module by.
 fn pathImports(b: *std.Build, path: []const u8, module: *const std.Build.Module) []const []const u8 {
     const arena = b.allocator;
-    // glint-ignore: A009 -- std alone by design: the build module is compiled into every package's build, aegis's own among them, so it cannot import aegis
-    const text = std.Io.Dir.cwd().readFileAllocOptions(b.graph.io, path, arena, .limited(64 * 1024 * 1024), .of(u8), 0) catch |err|
+    const text = input.zig(b.graph.io, std.Io.Dir.cwd(), path, arena) catch |err|
         std.debug.panic("the compiled roots read {s}, a module's file, to know which modules share a compile: {t}", .{ path, err });
     var found: std.ArrayList([]const u8) = .empty;
     var tokenizer: std.zig.Tokenizer = .init(text);

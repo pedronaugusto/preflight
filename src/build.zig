@@ -503,7 +503,7 @@ const Steps = struct {
         // `-Dci-lint=false` leaves out glint's lint alone; the rest of the checks run either way.
         // What a suite's job runs, which a compile apart records for it (`Recorded`).
         const replayed: Recorded = .of(b, config, steps.profile_options);
-        const kept = testsOnly(b, steps.tests_only, config, steps.compile_only, steps.compile_part, &steps.away_runs);
+        const kept = testsOnly(b, steps.tests_only, config, steps.compile_only, steps.compile_part, replayed.step, &steps.away_runs);
         if (!steps.profile_options.runAgain()) for ([_]*std.Build.Step{ config.tests, steps.ci }) |step| for (source) |source_check| step.dependOn(source_check);
         // `zig build test -- --test-filter X` named tests the runs never saw: Zig filters tests
         // when it compiles them, so the tests take no arguments after `--`, and a run of the
@@ -808,9 +808,10 @@ fn underRunner(b: *std.Build, roots: [2]*std.Build.Step, profile: Hardened) [3]*
 /// apart (`compile_only`, `-Dci-compile-only`), every compile they reach and none of their runs:
 /// the suite's jobs build the same step with the same arguments, find each compile in the
 /// caches it hands them, and run. A compile apart builds the package's own ThreadSanitizer
-/// step, where it is not the tests, the same way: hardened-tsan's build runs it. A sharded job's
+/// step, where it is not the tests, the same way: hardened-tsan's build runs it, and takes its
+/// share (`part`) of that step's compiles (`threads`, null for every other build). A sharded job's
 /// leaves out the runs another shard runs (`away_runs`, `dealt.zig`).
-fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool, part: ?[]const u8, away_runs: *const std.AutoHashMapUnmanaged(*std.Build.Step, void)) ?recording.Kept {
+fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only: bool, part: ?[]const u8, threads: ?*std.Build.Step, away_runs: *const std.AutoHashMapUnmanaged(*std.Build.Step, void)) ?recording.Kept {
     // In every build, so that a name the compile job could not order fails at the desk.
     var under: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     everyStep(b, config.tests, &under);
@@ -826,16 +827,19 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     for ([_][]const *std.Build.Step.Compile{ config.compiles.first, config.compiles.then }) |list| for (list) |compile| {
         if (under.contains(&compile.step) and !reached.contains(&compile.step)) step.dependOn(&compile.step);
     };
-    const kept: ?recording.Kept = if (part) |text| if (dealt.Shard.parse(text)) |share| compiling.deal(b, step, config.compiles, share.index, share.count) else refused: {
-        step.dependOn(&b.addFail(b.fmt("-D{s}={s}: a compile job's share is i/n, from 1/n to n/n", .{ compile_part_option, text })).step);
+    if (threads) |own| compilesAlone(b, own);
+    const suite = threads orelse step;
+    const kept: ?recording.Kept = if (part) |text| if (dealt.Shard.parse(text)) |share| compiling.deal(b, suite, config.compiles, share.index, share.count) else refused: {
+        suite.dependOn(&b.addFail(b.fmt("-D{s}={s}: a compile job's share is i/n, from 1/n to n/n", .{ compile_part_option, text })).step);
         break :refused null;
     } else null;
-    compiling.order(b, step, config.compiles);
+    compiling.order(b, suite, config.compiles);
     // The package's own ThreadSanitizer and fuzz steps, and the property tests the fuzz job
     // fuzzes, where they are not the tests: what a fuzz job's compile apart builds again
     // (`fuzz.zig`, `hardened.fuzzCompiles`).
     const given: Hardened = config.hardened orelse .{ .fuzz_step = null };
     var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    if (threads) |own| done.put(b.allocator, own, {}) catch @panic("OOM");
     for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, configure.properties_step }) |given_step| {
         const own = b.top_level_steps.get(given_step orelse continue) orelse continue;
         if (&own.step == config.tests or (done.getOrPut(b.allocator, &own.step) catch @panic("OOM")).found_existing) continue;

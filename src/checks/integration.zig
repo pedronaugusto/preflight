@@ -4946,6 +4946,48 @@ test "a suite compiled in two jobs deals its binaries one to each and the rest i
     try std.testing.expectEqual(@as(usize, 1), second.helpers);
 }
 
+test "the ThreadSanitizer run's build deals the compiles of the step it runs, the package's own or the tests, each to one of its compile jobs" {
+    if ((builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) or (builtin.target.cpu.arch != .x86_64 and builtin.target.cpu.arch != .aarch64)) return error.SkipZigTest;
+    for ([_]struct { given: []const u8, step: []const u8, compiles: usize }{
+        .{ .given = "unit", .step = "unit", .compiles = 3 },
+        .{ .given = "test", .step = "ci-test", .compiles = 6 },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try orderedFixture(a, tmp.dir, ".{ .first = &.{ tests, helpers[0] } }");
+        try edit(a, tmp.dir, "build.zig", "        .tests = step,\n", try a.print("        .tests = step,\n        .hardened = .{{ .fuzz_step = null, .tsan_step = \"{s}\" }},\n", .{case.given}));
+        try edit(a, tmp.dir, "build.zig", "    var helpers: [6]",
+            \\    const unit = b.step("unit", "Run the unit tests and two programs");
+            \\    unit.dependOn(&b.addRunArtifact(tests).step);
+            \\    var helpers: [6]
+        );
+        try edit(a, tmp.dir, "build.zig", "        if (nth != 5)", "        if (nth < 2) unit.dependOn(&b.addRunArtifact(helper.*).step);\n        if (nth != 5)");
+        // Configured alone: what the run's build makes of the step it is given to build.
+        try afterGate(a, tmp.dir, try a.print(
+            \\    for (b.top_level_steps.get("{s}").?.step.dependencies.items) |dependency| {{
+            \\        if (dependency.cast(std.Build.Step.Compile)) |compile| std.debug.print("dealt {{s}}\n", .{{compile.name}});
+            \\    }}
+            \\    _ = b.step("nothing", "Build nothing");
+            \\
+        , .{case.step}));
+        var shares: [2]std.ArrayList([]const u8) = @splat(.empty);
+        for (&shares, 1..) |*share, number| {
+            const configured = try seam.build(a, std.testing.io, .{ .argv = try fixtureBuild(a, &.{ "nothing", "-Dci-lint=false", "-Dci-hardened=true", "-Dci-tsan=true", "-Dci-compile-only=true", try a.print("-Dci-compile-part={d}/2", .{number}) }), .cwd = .{ .dir = .of(tmp.dir) } });
+            if (!command.succeeded(configured)) std.debug.print("{s}\n", .{configured.stderr});
+            try std.testing.expect(command.succeeded(configured));
+            var lines = std.mem.splitScalar(u8, configured.stderr, '\n');
+            while (lines.next()) |line| if (std.mem.startsWith(u8, line, "dealt ")) try share.append(a, std.mem.trimEnd(u8, line["dealt ".len..], "\r"));
+        }
+        try std.testing.expectEqual(case.compiles, shares[0].items.len + shares[1].items.len);
+        for (shares[0].items) |name| for (shares[1].items) |other| try std.testing.expect(!std.mem.eql(u8, name, other));
+        // The suite's two binaries, one to each.
+        try std.testing.expect(std.mem.eql(u8, "helper-0", shares[1].items[0]) or std.mem.eql(u8, "helper-0", shares[1].items[shares[1].items.len - 1]));
+    }
+}
+
 test "a compile the order names that the tests do not reach, or that it names twice, fails the tests by its name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

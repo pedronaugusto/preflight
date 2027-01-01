@@ -1172,14 +1172,16 @@ fn everyRunnerHas(os: []const u8, cpu: src.Value) bool {
 
 /// The compile jobs a suite compiles in (`compile_jobs`, by its runner's key and its mode, as
 /// `shards`; a machine's suite by the machine's, `riscv64` or `freebsd`; a leg of the Linux legs'
-/// job by Linux's and the leg's mode): its binaries dealt among them (`compiling.deal`), as one
+/// job by Linux's and the leg's mode; the ThreadSanitizer run by `tsan`): its binaries dealt among them (`compiling.deal`), as one
 /// job's memory or minutes cannot hold them all. relic's two ReleaseSafe suite parts for the Mac
 /// peak at 7.4 GB each: both beside its programs are past a 16 GB runner, and one after the
 /// other about 21 minutes; its Linux ReleaseFast leg and its riscv64 suite compiled for 16 of
 /// their 19 minutes.
 fn compileJobsOf(a: std.mem.Allocator, config: src.Value, job: Job, suite: Job.Folded) !usize {
     // The compile job deals the binaries of `ci-test` (build.zig's `testsOnly`): the runner's
-    // suite, a leg of the Linux legs' job that runs it, a machine's suite.
+    // suite, a leg of the Linux legs' job that runs it, a machine's suite. hardened-tsan's build
+    // takes the share with its other options (`hardened.forward`) and deals the step it runs.
+    if (std.mem.eql(u8, suite.step, tsan_leg)) return countOf(a, config, "compile_jobs", tsan_name, .debug);
     if (!std.mem.eql(u8, suite.step, "ci-test")) return 1;
     const host = switch (job.machine) {
         .riscv64 => emulated_host_name,
@@ -1553,6 +1555,9 @@ const suite_tiers = [_]Tier{ .ci, .release, .nightly };
 /// machines' under QEMU and KVM. The hardened runs, ThreadSanitizer's among them, and the
 /// cross job build no standard suite.
 const suite_legs = host_names ++ arm_host_names ++ .{ emulated_host_name, freebsd_host_name, intel_mac_name };
+/// The keys of `compile_jobs`: the suites' legs, and the ThreadSanitizer run's, which builds the
+/// tests again in a mode of its own.
+const compile_legs = suite_legs ++ .{tsan_name};
 
 /// `suite_args`' arguments for `tier` given to its standard suite jobs (`ci-test`, every
 /// host's, mode's and target's; not the source checks, snippets, compiles, links, hardened
@@ -3404,10 +3409,10 @@ fn validateConfig(a: std.mem.Allocator, config: src.Value) !void {
             return error.InvalidShardCount;
         }
         for (compile_jobs.object) |member| {
-            for (suite_legs) |known| {
+            for (compile_legs) |known| {
                 if (std.mem.eql(u8, known, member.key)) break;
             } else {
-                problem = try a.print("compile_jobs: `{s}` is no runner's host nor machine: linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd or macos_intel", .{member.key});
+                problem = try a.print("compile_jobs: `{s}` is no runner's host nor machine, nor the ThreadSanitizer run: {s}", .{ member.key, try std.mem.join(a, ", ", &compile_legs) });
                 return error.InvalidShardCount;
             }
             for (std.enums.values(Mode)) |mode| _ = try countOf(a, config, "compile_jobs", member.key, mode);
@@ -4830,10 +4835,30 @@ test "compile_jobs compiles a runner's suite in that many jobs, each with its sh
     try std.testing.expectError(error.TooManyJobs, plan(a, try allowed(a, try parseJson(a, try std.mem.replaceOwned(u8, a, shape, "COUNT", "16")), .nightly, 19, 3), .nightly));
     try std.testing.expect(std.mem.startsWith(u8, problem, "the nightly tier asks for "));
     // A host that runs no suite, or a mode that is none, is refused by name.
-    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"tsan\":2}}"), .nightly));
-    try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs: `tsan` is no runner's host nor machine"));
+    try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"cross\":2}}"), .nightly));
+    try std.testing.expectEqualStrings("compile_jobs: `cross` is no runner's host nor machine, nor the ThreadSanitizer run: linux, macos, windows, linux_arm, windows_arm, riscv64, freebsd, macos_intel, tsan", problem);
     try std.testing.expectError(error.InvalidShardCount, plan(a, try parseJson(a, "{\"compile_jobs\":{\"macos\":{\"Safe\":2}}}"), .nightly));
     try std.testing.expect(std.mem.startsWith(u8, problem, "compile_jobs.macos: `Safe` is no mode"));
+}
+
+test "compile_jobs divides the ThreadSanitizer run's compile by `tsan`, and the run takes every share's caches" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const nightly = try plan(a, try parseJson(a, "{\"hardened\":true,\"compile_timeout_minutes\":19,\"compile_jobs\":{\"tsan\":2}}"), .nightly);
+    const run = for (nightly) |job| {
+        if (job.operation == .execute and std.mem.eql(u8, job.step, tsan_leg)) break job;
+    } else return error.TestExpectedJob;
+    try std.testing.expectEqual(@as(?usize, 2), run.compiles);
+    try std.testing.expect(std.mem.find(u8, run.args, compile_part_flag) == null);
+    var parts: usize = 0;
+    for (nightly) |job| if (job.operation == .compile and std.mem.find(u8, job.args, compile_part_flag) != null) {
+        parts += 1;
+        try std.testing.expectEqualStrings(tsan_leg, job.step);
+        try std.testing.expect(std.mem.find(u8, job.args, try a.print("{s}={d}/2 ", .{ compile_part_flag, parts })) != null);
+        try std.testing.expect(std.mem.startsWith(u8, job.compiled.?, run.compiled.?[0 .. run.compiled.?.len - 1]));
+    };
+    try std.testing.expectEqual(@as(usize, 2), parts);
 }
 
 test "each suite job compiled apart takes its own compiles and no other's, so a compile that fails fails its own suites alone" {

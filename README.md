@@ -1076,7 +1076,8 @@ and one after the other about 21 minutes. Each compile job's log prints every bi
 peak memory (`--summary all`), which is what the count is chosen from. The count is fixed. Every suite compiled apart takes its count the
 same way: a leg of the Linux legs' job by `linux` and the leg's mode, a machine's suite by its
 machine, `riscv64` or `freebsd` (relic's `{"linux": {"ReleaseFast": 2}, "riscv64":
-{"ReleaseSafe": 2}}`, whose two compiled for 16 of their 19 minutes).
+{"ReleaseSafe": 2}}`, whose two compiled for 16 of their 19 minutes). The ThreadSanitizer run takes its own by
+`tsan`, a number or `{"Debug": 2}`: its one build is Debug's, and the binaries dealt are those of the step it runs.
 
 Each suite job compiled apart takes its own compiles and no other's: its matrix entry holds how
 many (`compiles`), and its unpack refuses fewer, naming the compile that made none. A compile

@@ -62,23 +62,15 @@ pub const setup_option = "ci-recorded-setup";
 /// Records the runs of `roots` (what a suite's job's `ci-test` runs), under `dir`, by a run of
 /// `tool` each that `step` (the compile job's `ci-test`) depends on: those reached through the
 /// steps that group others and through runs. A run a compile waits for (a generator) runs in the
-/// compile job, as the compile does. `machine` is where the runs replay: null takes the target
-/// of the test binaries they run, which is returned, for the setup step's runs.
-/// A compile job's share of its suite's compiles (`compiling.deal`): it records the runs of its
-/// own binaries alone, each under its order among them all, so the jobs' records together are
-/// the suite's.
-pub const Kept = compiling.Share;
-
+/// compile job, as the compile does. `machine` is where the runs replay: null takes the one the
+/// build's options name (`machineOf`), which is returned, for the setup step's runs.
 pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []const *std.Build.Step, tool: Tool, dir: []const u8, machine: ?std.Build.ResolvedTarget, kept: ?Kept) ?std.Build.ResolvedTarget {
     var walk: Walk = .{ .b = b, .package = package, .step = step, .tool = tool, .dir = dir, .machine = machine };
     for (roots) |root| switch (root.tag) {
         .top_level, .run => walk.visit(root),
         else => if (!made(root.tag)) walk.refuse(root.name, "is a step of the tests that writes outside the caches it is carried in"),
     };
-    if (walk.machine == null) for (walk.runs.items) |run| {
-        if (run.stdio != .zig_test) continue;
-        const tests = run.producer orelse continue;
-        const target = tests.root_module.resolved_target.?;
+    if (walk.machine == null) if (machineOf(b, walk.runs.items)) |target| {
         // Tests for a target only a machine runs (`-Dci-vm`) replay on the runner that boots it,
         // the compile's own system and architecture, at its baseline CPU: what the runner runs is
         // the machine's host side, and every runner of the kind has that CPU.
@@ -88,13 +80,42 @@ pub fn add(b: *std.Build, package: *std.Build, step: *std.Build.Step, roots: []c
             .abi = b.graph.host.result.abi,
             .cpu_model = .baseline,
         }) else target;
-        break;
     };
     for (walk.runs.items, 0..) |run, order| {
         if (kept) |share| if (!share.records(if (run.producer) |producer| &producer.step else null)) continue;
         walk.record(run, order);
     }
     return walk.machine;
+}
+
+/// A compile job's share of its suite's compiles (`compiling.deal`): it records the runs of its
+/// own binaries alone, each under its order among them all, so the jobs' records together are
+/// the suite's.
+pub const Kept = compiling.Share;
+
+/// The target the tests among `runs` are built for: the one the build was given (`-Dtarget`,
+/// `-Dcpu`), as `standardTargetOptions` reads it. Given none, it is the package's default, so that
+/// of the first test that is not built for the build's own machine (`b.graph.host`), as the tests
+/// of a package's tools are: taken from one of those, the runs would be recorded for the
+/// compiling runner's own CPU. Null where no run is a test.
+fn machineOf(b: *std.Build, runs: []const *Run) ?std.Build.ResolvedTarget {
+    var found: ?std.Build.ResolvedTarget = null;
+    for (runs) |run| {
+        if (run.stdio != .zig_test) continue;
+        const tests = run.producer orelse continue;
+        found = tests.root_module.resolved_target.?;
+        if (!found.?.query.eql(b.graph.host.query)) break;
+    }
+    const triple = scalar(b, "target");
+    const cpu = scalar(b, "cpu");
+    if (found == null or (triple == null and cpu == null)) return found;
+    // A target Zig cannot read has failed the build where the package asked for it.
+    return b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = triple orelse "native", .cpu_features = cpu }) catch return found);
+}
+
+fn scalar(b: *std.Build, name: []const u8) ?[]const u8 {
+    const given = b.user_input_options.get(name) orelse return null;
+    return if (given == .scalar) given.scalar else null;
 }
 
 /// Whether a step of `tag` makes what it makes in the caches, or only checks: the compile job's

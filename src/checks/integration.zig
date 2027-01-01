@@ -5142,13 +5142,14 @@ test "a compile for another machine records the setup step's program and the tes
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{\"setup_step\": \"sample-setup\"}" });
     // relic's ci-setup: built for the build's own machine (`b.graph.host`), which a Mac's
     // compile on Linux is not. Recorded as built, the Mac's replay would start a Linux program.
+    // Its tests come first, and still the machine is the one the options name.
     try edit(a, tmp.dir, "build.zig", "    step.dependOn(&b.addRunArtifact(tests).step);\n",
-        \\    step.dependOn(&b.addRunArtifact(tests).step);
         \\    const setup_tool = b.addExecutable(.{ .name = "sample-setup", .root_module = b.createModule(.{ .root_source_file = b.path("src/testing/helper.zig"), .target = b.graph.host, .optimize = .debug }) });
         \\    const setup_run = b.addRunArtifact(setup_tool);
         \\    setup_run.addPassthruArgs();
         \\    b.step("sample-setup", "The sample's tools").dependOn(&setup_run.step);
         \\    step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "sample-setup-tests", .root_module = setup_tool.root_module })).step);
+        \\    step.dependOn(&b.addRunArtifact(tests).step);
         \\
     );
     // A machine of another system than this one, and the first bytes its programs start with.

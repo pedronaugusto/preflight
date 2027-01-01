@@ -3893,45 +3893,53 @@ test "a hosted run's runner writes each slow test and its binary's time to its p
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = "const std = @import(\"std\");\ntest \"takes its time\" {\n    try std.testing.io.sleep(.fromMilliseconds(1200), .awake);\n}\ntest \"is quick\" {}\n" });
-    try tmp.dir.createDirPath(io, "progress");
-    try tmp.dir.createDirPath(io, "timings");
     var env = try std.testing.environ.createMap(a);
     defer env.deinit();
-    try env.put("PREFLIGHT_PROGRESS", try tmp.dir.realPathFileAlloc(io, "progress", a));
-    try env.put(times.variable, try tmp.dir.realPathFileAlloc(io, "timings", a));
-    const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false" }), .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &env });
-    if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
-    try std.testing.expect(command.succeeded(result));
-    var progress = try tmp.dir.openDir(io, "progress", .{ .iterate = true });
-    defer progress.close(io);
-    var files = progress.iterate();
-    var text: std.ArrayList(u8) = .empty;
-    while (try files.next(io)) |entry| try text.appendSlice(a, try progress.readFileAlloc(io, entry.name, a, .limited(64 * 1024)));
-    // The slow test by name, the quick one only in its binary's line.
-    try std.testing.expect(std.mem.find(u8, text.items, "takes its time: 1.") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "is quick") == null);
-    try std.testing.expect(std.mem.find(u8, text.items, ": 2 tests in ") != null);
-    try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
-    // Every test's time, the quick one's too, each a line the job's gather takes.
-    var timings_dir = try tmp.dir.openDir(io, "timings", .{ .iterate = true });
-    defer timings_dir.close(io);
-    var timed: std.Io.Writer.Allocating = .init(a);
-    var timing_files = timings_dir.iterate();
-    while (try timing_files.next(io)) |entry| try times.joined(a, &timed.writer, try timings_dir.readFileAlloc(io, entry.name, a, .limited(64 * 1024)), "ci-test", 0, ".");
-    var slow: ?f64 = null;
-    var quick: ?f64 = null;
-    var lines = std.mem.tokenizeScalar(u8, timed.written(), '\n');
-    while (lines.next()) |line| {
-        const each = try strand.json.parseLeaky(times.Line, a, line, .{});
-        try std.testing.expectEqualStrings("pass", each.status);
-        if (std.mem.endsWith(u8, each.test_name, "takes its time")) slow = each.seconds;
-        if (std.mem.endsWith(u8, each.test_name, "is quick")) quick = each.seconds;
+    for ([_]struct { workers: []const u8, said: []const u8 }{
+        .{ .workers = "-Dci-workers=1", .said = ": 2 tests in " },
+        .{ .workers = "-Dci-workers=2", .said = ": 2 tests across 2 workers in " },
+    }) |how| {
+        for ([_][]const u8{ "progress", "timings" }) |directory| {
+            try tmp.dir.deleteTree(io, directory);
+            try tmp.dir.createDirPath(io, directory);
+        }
+        try env.put("PREFLIGHT_PROGRESS", try tmp.dir.realPathFileAlloc(io, "progress", a));
+        try env.put(times.variable, try tmp.dir.realPathFileAlloc(io, "timings", a));
+        const result = try seam.build(a, io, .{ .argv = try fixtureBuild(a, &.{ "ci-test", "-Dci-lint=false", how.workers }), .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &env });
+        if (!command.succeeded(result)) std.debug.print("{s}\n", .{result.stderr});
+        try std.testing.expect(command.succeeded(result));
+        var progress = try tmp.dir.openDir(io, "progress", .{ .iterate = true });
+        defer progress.close(io);
+        var files = progress.iterate();
+        var text: std.ArrayList(u8) = .empty;
+        while (try files.next(io)) |entry| try text.appendSlice(a, try progress.readFileAlloc(io, entry.name, a, .limited(64 * 1024)));
+        // The slow test by name, the quick one only in its binary's line.
+        try std.testing.expect(std.mem.find(u8, text.items, "takes its time: 1.") != null);
+        try std.testing.expect(std.mem.find(u8, text.items, "is quick") == null);
+        if (std.mem.find(u8, text.items, how.said) == null) std.debug.print("{s}: the progress holds:\n{s}\n", .{ how.workers, text.items });
+        try std.testing.expect(std.mem.find(u8, text.items, how.said) != null);
+        try std.testing.expect(std.mem.find(u8, text.items, "the 1 under a second") != null);
+        // Every test's time, the quick one's too, each a line the job's gather takes.
+        var timings_dir = try tmp.dir.openDir(io, "timings", .{ .iterate = true });
+        defer timings_dir.close(io);
+        var timed: std.Io.Writer.Allocating = .init(a);
+        var timing_files = timings_dir.iterate();
+        while (try timing_files.next(io)) |entry| try times.joined(a, &timed.writer, try timings_dir.readFileAlloc(io, entry.name, a, .limited(64 * 1024)), "ci-test", 0, ".");
+        var slow: ?f64 = null;
+        var quick: ?f64 = null;
+        var lines = std.mem.tokenizeScalar(u8, timed.written(), '\n');
+        while (lines.next()) |line| {
+            const each = try strand.json.parseLeaky(times.Line, a, line, .{});
+            try std.testing.expectEqualStrings("pass", each.status);
+            if (std.mem.endsWith(u8, each.test_name, "takes its time")) slow = each.seconds;
+            if (std.mem.endsWith(u8, each.test_name, "is quick")) quick = each.seconds;
+        }
+        if (slow == null or quick == null) std.debug.print("the timings lack a test; they hold:\n{s}\n", .{timed.written()});
+        // Over a second, as the count above says of it: Windows ends a sleep at a tick of its timer,
+        // which can be a little under the 1.2 s asked for by the runner's finer clock.
+        try std.testing.expect(slow.? >= 1.0);
+        try std.testing.expect(quick.? < 1.0);
     }
-    if (slow == null or quick == null) std.debug.print("the timings lack a test; they hold:\n{s}\n", .{timed.written()});
-    // Over a second, as the count above says of it: Windows ends a sleep at a tick of its timer,
-    // which can be a little under the 1.2 s asked for by the runner's finer clock.
-    try std.testing.expect(slow.? >= 1.0);
-    try std.testing.expect(quick.? < 1.0);
 }
 
 test "a hosted run's runner names a test that runs on, and one its watchdog ends, in its progress file while the build holds their output" {
@@ -6000,7 +6008,7 @@ test "-Dci-repeat runs each test as often as it says or as its time holds, and e
         \\    const file = try std.Io.Dir.cwd().createFile(std.testing.io, "{f}", .{{ .read = true, .truncate = false }});
         \\    defer file.close(std.testing.io);
         \\    var buffer: [16]u8 = undefined;
-        \\    try file.writePositionalAll(std.testing.io, try std.mem.print(&buffer, "{{d}}\\n", .{{std.testing.random_seed}}), try file.length(std.testing.io));
+        \\    try file.writePositionalAll(std.testing.io, try std.mem.print(&buffer, "{{d}}\n", .{{std.testing.random_seed}}), try file.length(std.testing.io));
         \\    if ({s} and runs == 7) return error.Seventh;
         \\}}
         \\

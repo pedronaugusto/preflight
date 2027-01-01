@@ -339,7 +339,10 @@ const Steps = struct {
     smoke: bool,
     vm: bool,
     bound: bool,
-    parts: bool,
+    unpassed: bool,
+    repeat: ?[]const u8,
+    results: ?[]const u8,
+    workers: ?u32,
     semantic: bool,
     sources: bool,
     roots_together: bool,
@@ -373,7 +376,7 @@ const Steps = struct {
         const links_step = configure.claim(b, "ci-link", "Link tests, benchmarks and helpers on a runner with its native SDK");
         const read = b.allocator.create(std.ArrayList(*std.Build.Step)) catch @panic("OOM");
         read.* = .empty;
-        return .{ .read = read, .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .parts = controls.parts, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
+        return .{ .read = read, .lint = lint, .tests_only = tests_only, .ci = ci, .objects = objects_step, .links = links_step, .lint_enabled = controls.lint_enabled, .release = controls.release, .sdk = controls.sdk, .checks = controls.checks, .smoke = controls.smoke, .vm = controls.vm, .bound = controls.bound, .unpassed = controls.unpassed, .repeat = controls.repeat, .results = controls.results, .workers = controls.workers, .semantic = controls.semantic, .sources = controls.sources, .roots_together = controls.roots_together, .options_part = controls.options_part, .options_tier = controls.options_tier, .compile_only = controls.compile_only, .compile_part = controls.compile_part, .recorded = controls.recorded, .recorded_setup = controls.recorded_setup, .away_runs = dealt.away(b, config.tests, shard), .profile_options = controls.profile_options };
     }
 
     /// The program the lint runs: the checks', or, where the project gives its own glint rules

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.28.1] - 2027-01-01
+
 ### Fixed
 
 - A release tag written for an earlier Zig is compared as this Zig spells it: a form the language dropped (`a ** n`) is rewritten, as `bay fix` rewrites it, before the public surface is read. A file that held one did not parse, and the types named from it were asked for as breaking changes. A file that still does not parse is named with its line, and the changes since that tag are compared with nothing.

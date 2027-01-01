@@ -39,9 +39,15 @@ fn text(c: *src.Context, path: []const u8) !?[]const u8 {
     };
 }
 
-/// Gives `policy` the rules the run's packages declare and the project's own, and holds it to the
-/// family's floor where `held` is the family's: glint's profile `strict`, which no rule may be
-/// under. False where it is refused, each refusal failed.
+/// The opt-in rules the family's policy reports in every package, whatever its glint.json says of
+/// them: aegis's A012 (a list that grows with no limit) and A021, code left in a comment (Z072) and a
+/// task in one that names no issue (Z073). A package that is clean under one gates it in its own
+/// glint.json, which the lint says.
+pub const reported = [_][]const u8{ "A012", "A021", "Z072", "Z073" };
+
+/// Gives `policy` the rules the run's packages declare and the project's own. Where `held` is the
+/// family's it is held to the family's floor, glint's profile `strict`, which no rule may be under, and
+/// `reported` are at report where they were off. False where it is refused, each refusal failed.
 pub fn resolve(c: *src.Context, policy: *Policy, held: family.Policy, declared: []const glint.RuleDefinition, project_rules: []const glint.ProjectRule) !bool {
     const compiled = try c.a.alloc(glint.RuleDefinition, project_rules.len);
     for (project_rules, compiled) |rule, *definition| definition.* = rule.definition;
@@ -57,6 +63,8 @@ pub fn resolve(c: *src.Context, policy: *Policy, held: family.Policy, declared: 
     if (held != .family) return true;
     const under = try policy.below(c.a, .strict);
     for (under) |rule| c.fail("{s}: {s} is at {t}, under the {t} of glint's profile `strict`, the least the family's policy takes", .{ Policy.document_path, rule.name, rule.level, rule.floor });
+    // A rule of aegis's is none of a program without aegis.
+    for (reported) |name| _ = try policy.raise(name, .report);
     return under.len == 0;
 }
 

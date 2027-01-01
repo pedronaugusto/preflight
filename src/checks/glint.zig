@@ -95,6 +95,7 @@ pub fn check(c: *src.Context, inputs: Inputs) !void {
     const kept = upstreamCopies(c, chosen);
     if (inputs.fix) try applyFixes(c, kept, &assembled.project, &report);
     judge(c, chosen, declared, kept, &assembled.project, &report, inputs.release or inputs.held == .family);
+    if (inputs.held == .family) cleanUnder(c, chosen, declared, kept, &assembled.project, &report);
     assertions(c, &assembled.project, &report);
 }
 
@@ -404,12 +405,41 @@ fn notReached(c: *src.Context, chosen: *const Policy, declared: []const glint.Ru
     if (reporting.written().len != 0) c.report("preflight: glint: not reached, of the rules that only report here: {s}\n", .{reporting.written()});
 }
 
-/// Whether a finding of the rule `name` fails this run: one of glint's, or one a package of the
-/// program declares. A project's own compiled rule, which neither is, does.
+/// Names the rules the family's policy reports (`lint_policy.reported`) that find nothing in the
+/// package, for it to gate them. A rule with a site this run did not decide, or one the package
+/// carries as known, is none of them. A vendored copy's finding fails at no level, so it is no place of the
+/// package's.
+fn cleanUnder(c: *src.Context, chosen: *const Policy, declared: []const glint.RuleDefinition, kept: []const Policy.Vendored, project: *const glint.Project, report: *const glint.Report) void {
+    if (!report.complete) return;
+    var line: std.Io.Writer.Allocating = .init(c.a);
+    for (lint_policy.reported) |name| {
+        const rule = ruleNamed(declared, name) orelse continue;
+        if (chosen.config().level(rule) != .report) continue;
+        const found = for (report.diagnostics) |d| {
+            if (d.rule == rule and copyOf(kept, project.at(d.span.file).input.name) == null) break true;
+        } else false;
+        if (found or hasSites(report.not_reached, name) or hasSites(report.unread, name) or hasSites(report.known.held, name)) continue;
+        line.writer.print("{s}{s}", .{ if (line.written().len == 0) "" else ", ", name }) catch @panic("OOM");
+    }
+    if (line.written().len != 0) c.report("preflight: glint: no place left of {s}: set it to gate in {s}, so that none comes back\n", .{ line.written(), Policy.document_path });
+}
+
+fn hasSites(rules: []const glint.Report.RuleSites, name: []const u8) bool {
+    for (rules) |rule| if (std.mem.eql(u8, rule.name, name)) return rule.sites != 0;
+    return false;
+}
+
+/// The rule `name` names: one of glint's, or one a package of the program declares.
+fn ruleNamed(declared: []const glint.RuleDefinition, name: []const u8) ?glint.Rule {
+    if (std.meta.stringToEnum(glint.Rule, name)) |rule| return rule;
+    for (declared) |definition| if (std.mem.eql(u8, definition.name, name)) return definition.id;
+    return null;
+}
+
+/// Whether a finding of the rule `name` fails this run. A project's own compiled rule, which
+/// `ruleNamed` does not know, does.
 fn failsNamed(chosen: *const Policy, declared: []const glint.RuleDefinition, name: []const u8, release: bool) bool {
-    const rule = std.meta.stringToEnum(glint.Rule, name) orelse for (declared) |definition| {
-        if (std.mem.eql(u8, definition.name, name)) break definition.id;
-    } else return true;
+    const rule = ruleNamed(declared, name) orelse return true;
     return chosen.fails(rule, chosen.config().level(rule), release);
 }
 
@@ -806,6 +836,47 @@ test "a ban on what a package replaces is one line with its number of sites wher
         try std.testing.expectEqual(@as(usize, 3), try f.checked(.adapt, document, .{ .modules = &modules }, .{}));
         try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, said.written(), "X001: src/root.zig:"));
     }
+}
+
+test "the family's policy reports an opt-in rule no glint.json names, in one line, and says when no place is left" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try Fixture.init(tmp.dir);
+    defer f.deinit();
+    try f.file("zig-pkg/checks-0.1.0/src/root.zig",
+        \\pub fn bare() void {}
+        \\pub fn held() void {}
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .A012, .name = "bare", .kind = .ban, .reads = .replaces, .default = false, .purpose = "p" }}, .replaces = .{.{ .rule = .A012, .decl = bare, .with = .{held}, .why = "w" }} };
+        \\
+    );
+    try f.file("zig-pkg/checks-0.1.0/build.zig.zon", ".{ .name = .checks, .version = \"0.1.0\", .fingerprint = 0x7, .paths = .{\"\"} }\n");
+    const modules = [_]src.BuildModule{
+        .{ .root = "src/root.zig", .imports = &.{.{ .name = "checks", .module = 1 }} },
+        .{ .root = "zig-pkg/checks-0.1.0/src/root.zig", .imports = &.{} },
+    };
+    var said: std.Io.Writer.Allocating = .init(f.c.a);
+    f.c.held = &said;
+    errdefer std.debug.print("{s}\n", .{said.written()});
+    const two = "const checks = @import(\"checks\");\npub fn run() void {\n    checks.bare();\n    checks.bare();\n}\n// TODO: a limit\n";
+    try f.file("src/root.zig", two);
+    try std.testing.expectEqual(@as(usize, 0), try f.checked(.family, strict, .{ .modules = &modules }, .{ .release = true }));
+    for ([_][]const u8{ "glint: A012: 2 sites, only reported: ", "glint: Z073: src/root.zig:6:", "preflight: glint: no place left of Z072: " }) |part| {
+        try std.testing.expect(std.mem.find(u8, said.written(), part) != null);
+    }
+    // A package outside the family's policy asks for the rule by name.
+    said.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(usize, 0), try f.checked(.adapt, strict, .{ .modules = &modules }, .{}));
+    for ([_][]const u8{ "A012", "Z073", "no place left" }) |part| try std.testing.expect(std.mem.find(u8, said.written(), part) == null);
+    // Clean under all the program has, one of which the package gates already. A021 is no rule here.
+    said.clearRetainingCapacity();
+    try f.file("src/root.zig", "const checks = @import(\"checks\");\npub fn run() void {\n    checks.held();\n}\n");
+    const gated = "{\"profile\":\"strict\",\"rules\":[{\"id\":\"Z072\",\"level\":\"gate\"}]}";
+    try std.testing.expectEqual(@as(usize, 0), try f.checked(.family, gated, .{ .modules = &modules }, .{}));
+    try std.testing.expect(std.mem.find(u8, said.written(), "preflight: glint: no place left of A012, Z073: ") != null);
+    // At gate it holds the package from then on.
+    said.clearRetainingCapacity();
+    try f.file("src/root.zig", two);
+    try std.testing.expectEqual(@as(usize, 2), try f.checked(.family, "{\"profile\":\"strict\",\"rules\":[{\"id\":\"A012\",\"level\":\"gate\"}]}", .{ .modules = &modules }, .{}));
 }
 
 test "the known findings a package names fail nothing, at a release neither, and one that is gone fails the run until it leaves the file" {

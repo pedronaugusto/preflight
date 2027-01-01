@@ -442,6 +442,11 @@ read alike. It names one of glint's profiles, `standard` where it names none:
 glint's other profiles are `core`, `reviewed` and `none`; the family's policy takes nothing below
 `strict`.
 
+Under the family's policy four opt-in rules are reported in every package, with no `glint.json` naming them:
+aegis's A012 and A021 where aegis is in the program, each in one line with its number of sites, and glint's Z072
+(code left in a comment) and Z073 (a task in a comment that names no issue). A package with no place left of one is
+told so, and gates it in its own `glint.json`.
+
 A rule at `gate` fails the run on what it finds; one at `report` prints and never fails, but for
 the shipped bans, which the release tier fails on, and under the family's policy every tier. glint leaves no site undecided: a site is a finding, a
 report or nothing, and a run error (a file it cannot parse, an import no mapping names, a

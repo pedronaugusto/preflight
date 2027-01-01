@@ -9,7 +9,7 @@ const conduit = @import("conduit");
 /// Where a program runs: this process's own directory, an open one, or the one at a path.
 pub const Cwd = union(enum) {
     inherit,
-    dir: std.Io.Dir,
+    dir: aegis.own.Unowned(std.Io.Dir),
     path: []const u8,
 
     /// The directory as conduit takes it: a path, or null for this process's own.
@@ -17,7 +17,7 @@ pub const Cwd = union(enum) {
         return switch (cwd) {
             .inherit => null,
             .path => |path| path,
-            .dir => |dir| try dir.realPathFileAlloc(io, ".", gpa),
+            .dir => |dir| try dir.get().realPathFileAlloc(io, ".", gpa),
         };
     }
 };

@@ -80,7 +80,7 @@ const Package = struct {
     }
 
     fn git(p: *Package, args: []const []const u8) !void {
-        const result = try seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{"git"}, args }), .cwd = .{ .dir = p.tmp.dir }, .environ_map = &p.env });
+        const result = try seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{"git"}, args }), .cwd = .{ .dir = .of(p.tmp.dir) }, .environ_map = &p.env });
         if (result.term != .exited or result.term.exited != 0) {
             std.debug.print("git {s}: {s}\n", .{ args[0], result.stderr });
             return error.FixtureCommandFailed;
@@ -102,7 +102,7 @@ const Package = struct {
         const program = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, test_options.preflight, p.arena.allocator());
         var dir = try p.tmp.dir.openDir(std.testing.io, directory, .{});
         defer dir.close(std.testing.io);
-        return seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = dir }, .environ_map = &p.env });
+        return seam.build(p.arena.allocator(), std.testing.io, .{ .argv = try std.mem.concat(p.arena.allocator(), []const u8, &.{ &.{program}, args }), .cwd = .{ .dir = .of(dir) }, .environ_map = &p.env });
     }
 
     /// A second package of the repository, in `directory`, as the first is but with no caller.

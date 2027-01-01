@@ -2035,7 +2035,7 @@ fn runBounded(c: src.Context, child: src.Child) anyerror!bool {
     var said: bounded.Said = .{};
     const ended = try bounded.run(c.io, .{ .name = child.name, .argv = child.argv, .cwd = switch (child.cwd) {
         .inherit => .inherit,
-        .dir => |dir| .{ .dir = dir },
+        .dir => |dir| .{ .dir = dir.get() },
         .path => |path| .{ .path = path },
     }, .environ_map = child.environ_map, .limit = child.limit, .deadline = deadline, .quiet = quiet, .measure = c.peak != null, .whole = child.whole, .said = if (child.said != null or child.errors != null) &said else null });
     if (child.said) |slot| slot.* = try c.a.dupe(u8, said.text());

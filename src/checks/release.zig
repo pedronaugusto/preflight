@@ -684,7 +684,7 @@ const Fixture = struct {
     fn git(f: *Fixture, args: []const []const u8) !void {
         const a = f.arena.allocator();
         const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-c", "user.name=Preflight", "-c", "user.email=preflight@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false" }, args });
-        const result = try seam.runReport(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = f.dir.get() }, .environ_map = &f.env }, .text);
+        const result = try seam.runReport(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = f.dir }, .environ_map = &f.env }, .text);
         if (!succeeded(result)) return error.FixtureGitFailed;
     }
 

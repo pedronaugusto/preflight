@@ -234,7 +234,7 @@ test "the toolchain job's program writes after what the file its output goes to 
         try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "a line before\n" });
         const quoted = try std.mem.replaceOwned(u8, a, record, "\"", "\\\"");
         try tmp.dir.writeFile(io, .{ .sub_path = "appended.cmd", .data = try a.print("@\"{s}\" linux \"{s}\" --record \"{s}\" --zig \"{s}\" --cache \"{s}\" --from \"{s}\" >> log 2>&1\r\n", .{ program, bin, quoted, fetches, cache.path, releases }) });
-        const ran = try seam.build(a, io, .{ .argv = &.{ "cmd.exe", "/d", "/c", ".\\appended.cmd" }, .cwd = .{ .dir = tmp.dir } });
+        const ran = try seam.build(a, io, .{ .argv = &.{ "cmd.exe", "/d", "/c", ".\\appended.cmd" }, .cwd = .{ .dir = .of(tmp.dir) } });
         errdefer std.debug.print("{s}{s}", .{ ran.stdout, ran.stderr });
         try std.testing.expectEqual(@as(u8, 0), ran.term.exited);
     }
@@ -650,7 +650,7 @@ test "generate makes a damaged toolchain record again under a release's tag, and
     try env.put("GIT_CONFIG_NOSYSTEM", "1");
     try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
     c.environ_map = &env;
-    const repository = try seam.build(a, std.testing.io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &env });
+    const repository = try seam.build(a, std.testing.io, .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &env });
     try std.testing.expect(repository.term == .exited and repository.term.exited == 0);
     // Every other command refuses it.
     try std.testing.expectError(error.InvalidLock, workflow.inputs(c, "ci/workflow.json", .whole));

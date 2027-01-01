@@ -60,7 +60,7 @@ test "a run ends with the bound program, whatever signal ends that" {
     for ([_][]const u8{ "TERM", "KILL" }) |signal| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const result = try seam.build(a, io, .{ .argv = &.{ "/bin/sh", "-c", script, "sh", program, signal }, .cwd = .{ .dir = tmp.dir } });
+        const result = try seam.build(a, io, .{ .argv = &.{ "/bin/sh", "-c", script, "sh", program, signal }, .cwd = .{ .dir = .of(tmp.dir) } });
         errdefer std.debug.print("{s}: {s}{s}", .{ signal, result.stdout, result.stderr });
         try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
     }
@@ -108,7 +108,7 @@ test "a build run beside others that leaves a process holding its output ends, a
     try environ.put("PREFLIGHT_TARGETS", "x86_64-windows-gnu");
     try environ.put("PREFLIGHT_JOBS", "2");
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
-    const result = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+    const result = try seam.build(a, io, .{ .argv = &.{ program, "run" }, .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &environ });
     errdefer std.debug.print("{s}", .{result.stderr});
     try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
     try std.testing.expect(std.mem.find(u8, result.stderr, "written late") != null);
@@ -134,7 +134,7 @@ test "a build a check starts takes the jobs PREFLIGHT_JOBS names, and a value th
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
     for ([_]struct { jobs: ?[]const u8, exit: u8 = 0 }{ .{ .jobs = null }, .{ .jobs = "2" }, .{ .jobs = "all", .exit = 1 } }) |case| {
         if (case.jobs) |jobs| try environ.put("PREFLIGHT_JOBS", jobs);
-        const result = try seam.build(a, io, .{ .argv = &.{ program, "extra-checks" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        const result = try seam.build(a, io, .{ .argv = &.{ program, "extra-checks" }, .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &environ });
         errdefer std.debug.print("{s}", .{result.stderr});
         try std.testing.expectEqual(conduit.Term{ .exited = case.exit }, result.term);
         if (case.exit != 0) try std.testing.expect(std.mem.find(u8, result.stderr, "PREFLIGHT_JOBS is a count of jobs, at least 1, not all\n") != null);
@@ -201,7 +201,7 @@ test "a run is told the jobs of the build it is in, the fewer of its -j and PREF
         .{ .args = &.{ "--", "-j1" }, .told = alone },
     }) |case| {
         if (case.named) |jobs| try environ.put("PREFLIGHT_JOBS", jobs) else _ = environ.swapRemove("PREFLIGHT_JOBS");
-        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &given, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &given, case.args }), .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &environ });
         errdefer std.debug.print("given {s}, PREFLIGHT_JOBS {s}:\n{s}", .{ if (case.args.len == 0) "nothing" else case.args[case.args.len - 1], case.named orelse "unset", result.stderr });
         try std.testing.expectEqual(conduit.Term{ .exited = 0 }, result.term);
         try std.testing.expectEqualStrings(case.told, try tmp.dir.readFileAlloc(io, "told", a, .limited(4096)));
@@ -259,7 +259,7 @@ test "every build a command of preflight's starts is held to the jobs it is give
         try tmp.dir.createDirPath(io, ".zig-cache");
         if (case.step) |step| try environ.put("STEP", step);
         try environ.put("PREFLIGHT_TARGETS", "x86_64-linux-gnu");
-        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &.{program}, case.args }), .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+        const result = try seam.build(a, io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &.{program}, case.args }), .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &environ });
         errdefer std.debug.print("{s} {s}:\n{s}", .{ case.args[0], case.step orelse "", result.stderr });
         const asked = try tmp.dir.readFileAlloc(io, "asked", a, .limited(1 << 20));
         try tmp.dir.deleteFile(io, "asked");
@@ -289,7 +289,7 @@ fn quietFetch(a: std.mem.Allocator, quiet: []const u8, script: []const u8) !seam
     try environ.put("BAY", try std.Io.Dir.path.join(a, &.{ package, "bay" }));
     try environ.put("PREFLIGHT_QUIET", quiet);
     const program = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.preflight, a);
-    const result = try seam.build(a, io, .{ .argv = &.{ program, "fetch" }, .cwd = .{ .dir = tmp.dir }, .environ_map = &environ });
+    const result = try seam.build(a, io, .{ .argv = &.{ program, "fetch" }, .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &environ });
     errdefer std.debug.print("{s}", .{result.stderr});
     try std.testing.expect(std.mem.find(u8, result.stderr, "no build here") != null);
     return result;

@@ -96,7 +96,7 @@ test "the consumer check fetches nothing: a pin the store lacks fails it, named 
     const check = try std.Io.Dir.cwd().realPathFileAlloc(io, test_options.consumer, a);
     // As `addConsumerCheck` runs it, with a Zig that is not there: one it ran, to fetch, would
     // fail the check with another message.
-    const ran = try seam.run(a, io, .{ .argv = &.{ check, "/nonexistent/zig", "project", "packages", "package", "program.zig", "package", "global", "consumers", "package" }, .cwd = .{ .dir = tmp.dir } }, .line);
+    const ran = try seam.run(a, io, .{ .argv = &.{ check, "/nonexistent/zig", "project", "packages", "package", "program.zig", "package", "global", "consumers", "package" }, .cwd = .{ .dir = .of(tmp.dir) } }, .line);
     try std.testing.expect(ran.term == .exited and ran.term.exited == 1);
     try std.testing.expectEqualStrings("error: check-consumer: package's graph as plain zig builds it is not all fetched, and this check fetches nothing: `preflight fetch` does (the build's fetch-consumer step)\nhttps://e.invalid/" ++ outer ++ " (" ++ outer ++ "), pinned by package, is not in Zig's package store\n", ran.stderr);
 }

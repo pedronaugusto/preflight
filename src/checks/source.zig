@@ -197,7 +197,7 @@ pub const Context = struct {
     }
 
     pub fn childCwd(c: Context) seam.Cwd {
-        return if (c.dir) |dir| .{ .dir = dir.get() } else .inherit;
+        return if (c.dir) |dir| .{ .dir = dir } else .inherit;
     }
 
     /// Writes to stderr, as a command-line tool reports. A reader of stderr that has gone

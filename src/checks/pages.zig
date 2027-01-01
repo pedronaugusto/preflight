@@ -668,7 +668,7 @@ fn track(a: std.mem.Allocator, dir: std.Io.Dir) !void {
     try env.put("GIT_CONFIG_NOSYSTEM", "1");
     try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
     for ([_][]const []const u8{ &.{ "git", "init", "-q" }, &.{ "git", "add", "-A" } }) |argv| {
-        const ran = try seam.run(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = dir }, .environ_map = &env }, .line);
+        const ran = try seam.run(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = .of(dir) }, .environ_map = &env }, .line);
         if (ran.term != .exited or ran.term.exited != 0) return error.FixtureGitFailed;
     }
 }

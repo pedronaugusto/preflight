@@ -421,7 +421,10 @@ fn cleanUnder(c: *src.Context, chosen: *const Policy, declared: []const glint.Ru
         if (found or hasSites(report.not_reached, name) or hasSites(report.unread, name) or hasSites(report.known.held, name)) continue;
         line.writer.print("{s}{s}", .{ if (line.written().len == 0) "" else ", ", name }) catch @panic("OOM");
     }
-    if (line.written().len != 0) c.report("preflight: glint: no place left of {s}: set it to gate in {s}, so that none comes back\n", .{ line.written(), Policy.document_path });
+    if (line.written().len == 0) return;
+    c.report("preflight: glint: no place left of {s}: set it to gate in {s}, so that none comes back\n", .{ line.written(), Policy.document_path });
+    // Seen in a passing lint too, which holds the rest back.
+    c.notes += 1;
 }
 
 fn hasSites(rules: []const glint.Report.RuleSites, name: []const u8) bool {
@@ -871,7 +874,9 @@ test "the family's policy reports an opt-in rule no glint.json names, in one lin
     said.clearRetainingCapacity();
     try f.file("src/root.zig", "const checks = @import(\"checks\");\npub fn run() void {\n    checks.held();\n}\n");
     const gated = "{\"profile\":\"strict\",\"rules\":[{\"id\":\"Z072\",\"level\":\"gate\"}]}";
+    f.c.notes = 0;
     try std.testing.expectEqual(@as(usize, 0), try f.checked(.family, gated, .{ .modules = &modules }, .{}));
+    try std.testing.expect(f.c.notes != 0);
     try std.testing.expect(std.mem.find(u8, said.written(), "preflight: glint: no place left of A012, Z073: ") != null);
     // At gate it holds the package from then on.
     said.clearRetainingCapacity();

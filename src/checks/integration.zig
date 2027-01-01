@@ -5900,38 +5900,46 @@ test "-Dci-unpassed runs what failed, crashed or was cut off in whichever run it
     defer tmp.cleanup();
     try fixture(a, tmp.dir);
     try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n", "    const tests = b.addTest(.{ .root_module = module, .filters = b.option([]const []const u8, \"test-filter\", \"Select tests by name\") orelse &.{} });\n");
-    const runs: Unpassed = .{ .a = a, .dir = tmp.dir, .ran = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "ran" }) };
-    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |how| {
+    const runs: Unpassed = .{ .a = a, .dir = .of(tmp.dir), .ran = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "ran" }) };
+    const leaves = "_ = try std.process.spawn(std.testing.io, .{ .argv = &.{ \"/bin/sh\", \"-c\", \"sleep 20\" }, .stdin = .ignore, .stdout = .ignore });";
+    const cases = [_]Unpassed.Case{
         // Every test passes in a whole run, one skipping itself.
-        try runs.expect(.{ .how = how, .ran = "one skips three two" });
+        .{ .ran = "one skips three two" },
         // Its code changes, and it fails under a filter: a run of what has not passed is red by it.
-        try runs.expect(.{ .how = how, .one = "return error.Broken;", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true });
-        try runs.expect(.{ .how = how, .one = "return error.Broken;", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true });
+        .{ .one = "return error.Broken;", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true },
+        .{ .one = "return error.Broken;", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true },
         // It crashes there in place of failing.
-        try runs.expect(.{ .how = how, .ran = "one skips three two" });
-        try runs.expect(.{ .how = how, .one = "@panic(\"crashes\");", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true });
-        try runs.expect(.{ .how = how, .one = "@panic(\"crashes\");", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true });
+        .{ .ran = "one skips three two" },
+        .{ .one = "@panic(\"crashes\");", .args = &.{"-Dtest-filter=one"}, .ran = "one", .red = true },
+        .{ .one = "@panic(\"crashes\");", .args = &.{"-Dci-unpassed"}, .ran = "one", .red = true },
         // Mended, it runs once more, and then nothing is left; a whole run runs every test.
-        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "one", .said = "preflight: 1 of 4 tests ran, the others having passed since the last whole run" });
-        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "", .said = "preflight: every test passed since the last whole run, so none ran" });
-        try runs.expect(.{ .how = how, .two = "// Changed.", .ran = "one skips three two" });
-        if (builtin.target.os.tag == .windows) continue;
+        .{ .args = &.{"-Dci-unpassed"}, .ran = "one", .said = "preflight: 1 of 4 tests ran, the others having passed since the last whole run" },
+        .{ .args = &.{"-Dci-unpassed"}, .ran = "", .said = "preflight: every test passed since the last whole run, so none ran" },
+        .{ .two = "// Changed.", .ran = "one skips three two" },
         // Tests that all passed in a run that was red as it ended, by a process one of them left
         // holding their output: which is no test's to say, so every one runs again.
-        const leaves = "_ = try std.process.spawn(std.testing.io, .{ .argv = &.{ \"/bin/sh\", \"-c\", \"sleep 20\" }, .stdin = .ignore, .stdout = .ignore });";
-        try runs.expect(.{ .how = how, .one = leaves, .ran = "one skips three two", .red = true });
-        try runs.expect(.{ .how = how, .args = &.{"-Dci-unpassed"}, .ran = "one skips three two" });
-    }
+        .{ .one = leaves, .ran = "one skips three two", .red = true, .shell = true },
+        .{ .args = &.{"-Dci-unpassed"}, .ran = "one skips three two", .shell = true },
+    };
+    for ([_][]const []const u8{ &.{"-Dci-workers=1"}, &.{"-Dci-workers=4"} }) |how| for (cases) |case| {
+        if (case.shell and builtin.target.os.tag == .windows) continue;
+        const result = try runs.build(how, case);
+        errdefer std.debug.print("one: {s}; {s} {s}: {s}\n", .{ case.one, how[0], if (case.args.len == 0) "" else case.args[0], result.stderr });
+        try std.testing.expectEqual(case.red, !command.succeeded(result));
+        try std.testing.expectEqualStrings(case.ran, try runs.named());
+        try std.testing.expect(std.mem.find(u8, result.stderr, case.said) != null);
+        if (case.said.len == 0) try std.testing.expect(std.mem.find(u8, result.stderr, "since the last whole run") == null);
+    };
 }
 
 /// The runs of the test above: a package of four tests, each naming itself in `ran` as it runs.
 const Unpassed = struct {
     a: std.mem.Allocator,
-    dir: std.Io.Dir,
+    /// The package's directory, the test's own.
+    dir: aegis.own.Unowned(std.Io.Dir),
     ran: []const u8,
 
     const Case = struct {
-        how: []const []const u8,
         args: []const []const u8 = &.{},
         one: []const u8 = "",
         two: []const u8 = "",
@@ -5939,32 +5947,34 @@ const Unpassed = struct {
         ran: []const u8,
         red: bool = false,
         said: []const u8 = "",
+        /// Whether a test of it runs `/bin/sh`, or it follows one that did.
+        shell: bool = false,
     };
 
-    fn expect(runs: Unpassed, case: Case) !void {
+    /// Runs the package's tests as `case` has them, with `how` and its arguments.
+    fn build(runs: Unpassed, how: []const []const u8, case: Case) !seam.Ran {
         const io = std.testing.io;
-        try runs.dir.createDirPath(io, "ran");
-        for ([_][]const u8{ "one", "two", "three", "skips" }) |name| runs.dir.deleteFile(io, try runs.a.print("ran/{s}", .{name})) catch |err| switch (err) {
+        const dir = runs.dir.get();
+        try dir.createDirPath(io, "ran");
+        for ([_][]const u8{ "one", "two", "three", "skips" }) |name| dir.deleteFile(io, try runs.a.print("ran/{s}", .{name})) catch |err| switch (err) {
             error.FileNotFound => {},
             else => return err,
         };
         var text: std.Io.Writer.Allocating = .init(runs.a);
         try text.writer.print("const std = @import(\"std\");\nfn record(comptime name: []const u8) !void {{\n    try std.Io.Dir.cwd().writeFile(std.testing.io, .{{ .sub_path = \"{f}/\" ++ name, .data = \"\" }});\n}}\n", .{std.zig.fmtString(runs.ran)});
         for ([_][2][]const u8{ .{ "one", case.one }, .{ "two", case.two }, .{ "three", "" }, .{ "skips", "return error.SkipZigTest;" } }) |each| try text.writer.print("test \"{s}\" {{\n    try record(\"{s}\");\n    {s}\n}}\n", .{ each[0], each[0], each[1] });
-        try runs.dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
-        const result = try buildFixture(runs.a, runs.dir, try std.mem.concat(runs.a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false" }, case.how, case.args }));
-        const asked = try std.mem.join(runs.a, " ", case.args);
-        errdefer std.debug.print("one: {s}; {s}: {s}\n", .{ case.one, asked, result.stderr });
-        try std.testing.expectEqual(case.red, !command.succeeded(result));
+        try dir.writeFile(io, .{ .sub_path = "src/sample.zig", .data = text.written() });
+        return buildFixture(runs.a, dir, try std.mem.concat(runs.a, []const u8, &.{ &.{ "ci-test", "-Dci-lint=false", "-Dci-bench-smoke=false" }, how, case.args }));
+    }
+
+    /// The tests the last run ran, in the order of their names.
+    fn named(runs: Unpassed) ![]const u8 {
         var names: std.ArrayList([]const u8) = .empty;
-        // In the order of their names.
-        for ([_][]const u8{ "one", "skips", "three", "two" }) |name| if (runs.dir.access(io, try runs.a.print("ran/{s}", .{name}), .{})) |_| try names.append(runs.a, name) else |err| switch (err) {
+        for ([_][]const u8{ "one", "skips", "three", "two" }) |name| if (runs.dir.get().access(std.testing.io, try runs.a.print("ran/{s}", .{name}), .{})) |_| try names.append(runs.a, name) else |err| switch (err) {
             error.FileNotFound => {},
             else => return err,
         };
-        try std.testing.expectEqualStrings(case.ran, try std.mem.join(runs.a, " ", names.items));
-        try std.testing.expect(std.mem.find(u8, result.stderr, case.said) != null);
-        if (case.said.len == 0) try std.testing.expect(std.mem.find(u8, result.stderr, "since the last whole run") == null);
+        return std.mem.join(runs.a, " ", names.items);
     }
 };
 

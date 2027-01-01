@@ -386,6 +386,27 @@ const Steps = struct {
         return .{ .compiled = b.addExecutable(.{ .name = "preflight-lint", .root_module = programModule(b, pkg, host, given) orelse return null }) };
     }
 
+    /// Asks the runs of the tests for what the build's options choose, refusing by name what none can
+    /// give. Before every walk of the tests: each walk reads a binary's parts as runs of their own.
+    /// A run in a machine dispatches inside it (`chosen.ask`). A fuzzing session's build is the
+    /// fuzzer's to run.
+    fn askRuns(steps: Steps, b: *std.Build, package: *std.Build, config: Config) void {
+        const fuzzing = steps.profile_options.fuzzing;
+        if ((steps.unpassed or steps.repeat != null) and fuzzing) config.tests.dependOn(&b.addFail(b.fmt("-D{s}: a fuzzing build's tests are its fuzzers' to run: give it to the tests' own", .{if (steps.unpassed) chosen.unpassed_option else chosen.repeat_option})).step);
+        const repeat = if (steps.repeat) |text| chosen.Repeat.parse(text) orelse refused: {
+            config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: a number of runs from 2, as 100, or of seconds, as 30s", .{ chosen.repeat_option, text })).step);
+            break :refused null;
+        } else null;
+        if (steps.workers == 0) config.tests.dependOn(&b.addFail("-D" ++ chosen.workers_option ++ "=0: the tests run in one process at least").step);
+        if (fuzzing) return;
+        chosen.ask(b, config.tests, .{
+            .workers = steps.workers,
+            .unpassed = steps.unpassed,
+            .repeat = repeat,
+            .results = if (steps.results) |path| if (std.Io.Dir.path.isAbsolute(path)) b.graph.cwdRelativePath(path) else package.path(path) else null,
+        }, config.unsharded);
+    }
+
     /// `package` is the package checked; `pkg` is the preflight whose sources and tools the gate runs.
     fn install(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config) void {
         const host = ciTarget(b);
@@ -427,21 +448,7 @@ const Steps = struct {
         var roots_buffer: [2]*std.Build.Step = .{ config.tests, config.tests };
         if (b.top_level_steps.get(fuzzed)) |top| roots_buffer[1] = &top.step;
         const roots: []const *std.Build.Step = &roots_buffer;
-        // Before every walk of the tests: each walk reads a binary's parts as runs of their own.
-        // A run in a machine dispatches inside it (`chosen.ask`). A fuzzing session's build is the
-        // fuzzer's to run.
-        if ((steps.unpassed or steps.repeat != null) and steps.profile_options.fuzzing) config.tests.dependOn(&b.addFail(b.fmt("-D{s}: a fuzzing build's tests are its fuzzers' to run: give it to the tests' own", .{if (steps.unpassed) chosen.unpassed_option else chosen.repeat_option})).step);
-        const repeat = if (steps.repeat) |text| chosen.Repeat.parse(text) orelse refused: {
-            config.tests.dependOn(&b.addFail(b.fmt("-D{s}={s}: a number of runs from 2, as 100, or of seconds, as 30s", .{ chosen.repeat_option, text })).step);
-            break :refused null;
-        } else null;
-        if (steps.workers == 0) config.tests.dependOn(&b.addFail("-D" ++ chosen.workers_option ++ "=0: the tests run in one process at least").step);
-        if (!steps.profile_options.fuzzing) chosen.ask(b, config.tests, .{
-            .workers = steps.workers,
-            .unpassed = steps.unpassed,
-            .repeat = repeat,
-            .results = if (steps.results) |path| if (std.Io.Dir.path.isAbsolute(path)) .{ .cwd_relative = path } else package.path(path) else null,
-        }, config.unsharded);
+        steps.askRuns(b, package, config);
         const counted = record.add(b, package, &underRunner(b, roots_buffer, profile), pkg, executable, .{ .test_timeout = bounded, .test_log_level = config.test_log_level, .quarantine = steps.profile_options.active, .policy = policy, .unsharded = config.unsharded, .coverage = if (steps.profile_options.coverage) coverage.tested(b, roots) else .empty, .fuzz_tests = fuzzTests(b, package, roots, steps.profile_options.fuzzing) });
         const bench_build = bench.add(b, package, pkg, config.tests, config.bench, steps.smoke, policy);
         if (steps.profile_options.fuzzing) hardened.fuzzing(b, roots, steps.profile_options.fuzz_instrumented);

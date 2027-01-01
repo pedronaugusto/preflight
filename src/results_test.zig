@@ -14,7 +14,7 @@ const suite: results.Suite = .{
         .{ .test_name = "checks.glint.decltest.f", .outcome = .skipped },
         .{ .test_name = "root.test_0", .outcome = .passed_before },
         .{ .test_name = "test.\"<&>\" of .test. itself", .outcome = .not_run },
-        .{ .test_name = "root.test.fails", .outcome = .failed, .seconds = 1, .output = "expected <1>,\n\x1b[31mfound\x00 \xff\u{e9}" },
+        .{ .test_name = "root.test.fails", .outcome = .failed, .seconds = 1, .output = "expected <1>,\n\x1b[31mfound\x00 \xff\u{e9}\u{fffe}\xe2\x82" },
         .{ .test_name = "root.test.leaks", .outcome = .failed, .leaks = 2 },
         .{ .test_name = "root.test.logs", .outcome = .failed, .logged_errors = 3 },
     },
@@ -38,7 +38,7 @@ test "JUnit's form names each test by its container, says why one did not run, a
         \\    <testcase classname="root" name="test_0" time="0.000"><skipped message="passed in an earlier run"/></testcase>
         \\    <testcase classname="tests" name="&quot;&lt;&amp;&gt;&quot; of .test. itself" time="0.000"><skipped message="did not run"/></testcase>
         \\    <testcase classname="root" name="fails" time="1.000"><failure message="failed">expected &lt;1&gt;,
-        \\�[31mfound� �é</failure></testcase>
+        \\�[31mfound� �é���</failure></testcase>
         \\    <testcase classname="root" name="leaks" time="0.000"><failure message="leaked 2 allocations"></failure></testcase>
         \\    <testcase classname="root" name="logs" time="0.000"><failure message="logged 3 errors"></failure></testcase>
         \\  </testsuite>

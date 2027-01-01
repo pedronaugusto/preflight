@@ -83,7 +83,6 @@ const Unread = struct {
     /// own object of the same source, or this same one in a build whose options have a module read it.
     fn apart(b: *std.Build, object: *std.Build.Step.Compile) void {
         const name = b.fmt("{s}-checked", .{object.name});
-        object.out_filename = b.fmt("{s}{s}", .{ name, object.out_filename[object.name.len..] });
         const triple = object.root_module.resolved_target.?.query.zigTriple(b.allocator) catch @panic("OOM");
         object.step.name = b.fmt("compile {t} {s} {t} {s}", .{ object.kind, name, object.root_module.optimize orelse .debug, triple });
         object.name = name;

@@ -120,26 +120,25 @@ pub fn valid(gpa: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error![
 fn escaped(w: *std.Io.Writer, text: []const u8, place: enum { text, attribute }) std.Io.Writer.Error!void {
     var at: usize = 0;
     while (at < text.len) {
-        const length = std.unicode.utf8ByteSequenceLength(text[at]) catch {
+        const length = std.unicode.utf8ByteSequenceLength(text[at]) catch 0;
+        const point = text[at..@min(at + length, text.len)];
+        if (length == 0 or !std.unicode.utf8ValidateSlice(point)) {
             try w.writeAll("\u{FFFD}");
             at += 1;
             continue;
-        };
-        const point = if (at + length <= text.len) std.unicode.utf8Decode(text[at..][0..length]) catch null else null;
-        const known = point orelse {
-            try w.writeAll("\u{FFFD}");
-            at += 1;
-            continue;
-        };
-        switch (known) {
+        }
+        if (length > 1) {
+            const none = std.mem.eql(u8, point, "\u{FFFE}") or std.mem.eql(u8, point, "\u{FFFF}");
+            try w.writeAll(if (none) "\u{FFFD}" else point);
+        } else switch (text[at]) {
             '&' => try w.writeAll("&amp;"),
             '<' => try w.writeAll("&lt;"),
             '>' => try w.writeAll("&gt;"),
             '"' => try w.writeAll("&quot;"),
-            '\t', '\n' => if (place == .text) try w.writeByte(text[at]) else try w.print("&#{d};", .{known}),
+            '\t', '\n' => |space| if (place == .text) try w.writeByte(space) else try w.print("&#{d};", .{space}),
             '\r' => try w.writeAll("&#13;"),
-            0...8, 11, 12, 14...31, 0xFFFE, 0xFFFF => try w.writeAll("\u{FFFD}"),
-            else => try w.writeAll(text[at..][0..length]),
+            0...8, 11, 12, 14...31 => try w.writeAll("\u{FFFD}"),
+            else => |plain| try w.writeByte(plain),
         }
         at += length;
     }

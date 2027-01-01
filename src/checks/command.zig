@@ -38,12 +38,13 @@ pub const SideBySide = struct {
     c: src.Context,
     log: phases.Log,
     builds: []const Build,
-    /// The jobs no running build holds. A build waits for its own under `turn`, so that the builds
-    /// start in their order and none that asks for more is passed over by those that ask for less.
+    /// The jobs no running build holds. A build waits for its own while its worker holds `next`, so
+    /// that the builds start in their order and none that asks for more is passed over by those
+    /// that ask for less.
     free: std.Io.Semaphore = .{},
-    turn: std.Io.Mutex = .init,
-    /// The next build a worker takes, by index, and how many failed.
-    next: aegis.Atomic(Builds) = .init(.fromRaw(0)),
+    /// The next build a worker takes, by index.
+    next: aegis.BlockingGuarded(usize) = .init(0),
+    /// How many failed.
     failed: aegis.Atomic(Builds) = .init(.fromRaw(0)),
     /// The builds the system killed, by index, `killed` of them: each runs again alone.
     again: []usize = &.{},
@@ -110,15 +111,16 @@ pub const SideBySide = struct {
 
     /// The next build, by index, its jobs held; null where every build has started.
     fn start(side: *SideBySide, io: std.Io) std.Io.Cancelable!?usize {
-        try side.turn.lock(io);
-        defer side.turn.unlock(io);
-        const index = taken(&side.next);
+        var next = try side.next.acquire(io);
+        defer next.deinit(io);
+        const index = next.value().*;
         if (index >= side.builds.len) return null;
+        next.value().* = index + 1;
         for (0..side.builds[index].jobs) |_| try side.free.wait(io);
         return index;
     }
 
-    /// Adds one to `cell`, and returns what it held: a build's index, or the count before.
+    /// Adds one to `cell`, and returns the count before.
     fn taken(cell: *aegis.Atomic(Builds)) usize {
         const before = cell.fetchAdd(.fromRaw(1), .monotonic) catch aegis.assert.never("no more builds than a usize counts");
         return before.raw();

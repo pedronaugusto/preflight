@@ -13,7 +13,8 @@ const fuzz_calls = @import("fuzz/calls.zig");
 /// `named`: the package named the step, and so must declare shakedown; else a package that
 /// declares none has no `fuzz` step, as it has no properties, and no `ci-fuzz`, so the planner
 /// gives it no fuzz job; and where `step` is the package's tests, the steps fuzz its own
-/// property tests alone (`properties`). `tool` is preflight's program, which runs the fuzzer and
+/// property tests alone (`properties`). A package with none yet has a fuzz job with nothing to
+/// run, which the lint says each time. `tool` is preflight's program, which runs the fuzzer and
 /// spends the fuzz job's budget.
 pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []const u8, named: bool, tool: Tool, compile_only: bool) void {
     if (!configure.declares(b, "shakedown")) {
@@ -21,9 +22,14 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
         tests.dependOn(&b.addFail("addCi .fuzz_step: the fuzzer is shakedown's, as are the properties it fuzzes; declare shakedown: a dev dependency with bay, else a lazy one").step);
         return;
     }
-    const dep = configure.lazy(b, "shakedown", .{ .target = b.graph.host, .optimize = .safe }) orelse return;
     // The package's own property tests, where it names no step and the hardened run fuzzes its tests.
-    const fuzzed = if (named) step else properties(b, package, tests, step);
+    const fuzzed = if (named) step else properties(b, package, tests, step) orelse {
+        // Asked for by name, it fails by name; the job waits for the first property.
+        configure.claim(b, "fuzz", fuzz_about).dependOn(&b.top_level_steps.get(configure.properties_step).?.step); // safe: `properties` made the step
+        _ = configure.claim(b, "ci-fuzz", job_about);
+        return;
+    };
+    const dep = configure.lazy(b, "shakedown", .{ .target = b.graph.host, .optimize = .safe }) orelse return;
     const fuzzer = dep.artifact("shakedown-fuzz");
     // Through preflight's program, which gives the fuzzer's builds this one's jobs (`outer.zig`).
     const run = tool.run(b);
@@ -42,7 +48,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
     }
     run.addPassthruArgs();
     run.has_side_effects = true;
-    configure.claim(b, "fuzz", "Fuzz the check properties off the landing path, corpora and findings outside the package: -- --limit 10M --sessions 1 --store ~/shakedown-fuzz --filter <test>").dependOn(&run.step);
+    configure.claim(b, "fuzz", fuzz_about).dependOn(&run.step);
     // The fuzz job: the same properties for the job's minutes, in the package's store, the
     // tests alone where the step is the package's tests (the source checks are their own job's).
     // A compile apart (`-Dci-compile-only`) builds what the sessions build and fuzzes nothing
@@ -62,7 +68,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
     if (!compile_only) tool.hand(job, &.{"--build-arg"});
     job.setCwd(package.path("."));
     job.has_side_effects = true;
-    configure.claim(b, "ci-fuzz", "The fuzz job: the check properties fuzzed for ci/workflow.json's fuzz_minutes (PREFLIGHT_FUZZ_MINUTES), failing on the first finding with its shrunk tape; corpora and findings in .zig-cache/preflight-fuzz").dependOn(&job.step);
+    configure.claim(b, "ci-fuzz", job_about).dependOn(&job.step);
 }
 
 /// The step the fuzz steps fuzz when the package names none and `name` is its tests: its own
@@ -71,30 +77,34 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, step: []c
 /// run. A session of Zig's fuzzer runs again every Run step its step reaches, a generator's
 /// or a fixture's as much as a test's: fuzzing the tests' whole graph had each session run
 /// all of it, and two of hull's table generators wrote one output path (hull 7623e71, which
-/// named a step of its own until this). None found fails by name. Any other step, as named.
-/// The fuzz job and the hardened campaign (`hardened.zig`) share the one step.
-pub fn properties(b: *std.Build, package: *std.Build, tests: *std.Build.Step, name: []const u8) []const u8 {
+/// named a step of its own until this). Any other step, as named. Null where the package has
+/// no such run yet, as one that has just declared shakedown: the fuzz job and the hardened
+/// campaign (`hardened.zig`), which share the one step, then have nothing to run, the lint
+/// reports it (`nothingFuzzed` in `main.zig`), and the step itself fails by name.
+pub fn properties(b: *std.Build, package: *std.Build, tests: *std.Build.Step, name: []const u8) ?[]const u8 {
     const top = b.top_level_steps.get(name) orelse return name;
     if (&top.step != tests) return name;
-    if (properties_of == b) return properties_step;
-    properties_of = b;
-    const step = configure.claim(b, properties_step, "The package's own property tests alone, which the fuzz steps fuzz: the runs of the tests' binaries that import shakedown, and no other run");
+    if (properties_of) |made| if (made.b == b) return if (made.found) configure.properties_step else null;
+    const step = configure.claim(b, configure.properties_step, "The package's own property tests alone, which the fuzz steps fuzz: the runs of the tests' binaries that import shakedown, and no other run");
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    if (!collect(b, package, tests, step, &seen)) step.dependOn(&b.addFail("ci-fuzz, hardened-fuzz: no test binary the tests run imports shakedown, in whose check the properties the fuzz steps fuzz are written; write them with shakedown, or name the step to fuzz (addCi .fuzz_step, .hardened's fuzz_step)").step);
-    return properties_step;
+    const found = collect(b, package, tests, step, &seen);
+    properties_of = .{ .b = b, .found = found };
+    if (found) return configure.properties_step;
+    step.dependOn(&b.addFail(no_property).step);
+    return null;
 }
 
 /// The step the hardened campaign fuzzes, of the profile's `fuzz_step`: what the fuzz job does
 /// (`properties`), where it is the tests and the package declares shakedown, the one step both
-/// fuzz; else the step as named; null for none.
+/// fuzz; else the step as named; null for none, and where the package has no property yet.
 pub fn campaign(b: *std.Build, package: *std.Build, tests: *std.Build.Step, fuzz_step: ?[]const u8) ?[]const u8 {
     const name = fuzz_step orelse return null;
     return if (configure.declares(b, "shakedown")) properties(b, package, tests, name) else name;
 }
 
-/// The build whose property tests' step `properties` made: the configuring thread's own, as
-/// the build graph it configures is.
-threadlocal var properties_of: ?*std.Build = null;
+/// The build whose property tests' step `properties` made, and whether it found any: the
+/// configuring thread's own, as the build graph it configures is.
+threadlocal var properties_of: ?struct { b: *std.Build, found: bool } = null;
 
 /// Adds to each step a fuzzing session's build may be asked for, the tests (`ci-test`) and those
 /// of `names`, a run of `tool` once all else it holds passed, which says so to whoever judges
@@ -120,8 +130,12 @@ fn sayPassed(b: *std.Build, step: *std.Build.Step, name: []const u8, tool: Tool)
     step.dependOn(&said.step);
 }
 
-/// The step of the package's own property tests (`properties`).
-pub const properties_step = "ci-properties";
+/// What that step fails with, and the lint reports, in a package that declares shakedown and has
+/// no property.
+const no_property = "ci-properties: nothing is fuzzed yet: no test binary the tests run imports shakedown, in whose `check` a property is written; the fuzz job and the hardened campaign fuzz the first one from the day it is there. Fuzz tests written without shakedown are fuzzed by the step that runs them (addCi .fuzz_step, .hardened's fuzz_step)";
+
+const fuzz_about = "Fuzz the check properties off the landing path, corpora and findings outside the package: -- --limit 10M --sessions 1 --store ~/shakedown-fuzz --filter <test>";
+const job_about = "The fuzz job: the check properties fuzzed for ci/workflow.json's fuzz_minutes (PREFLIGHT_FUZZ_MINUTES), failing on the first finding with its shrunk tape; corpora and findings in .zig-cache/preflight-fuzz";
 
 /// Sets `into` on each run of a property test that `step` reaches; whether any was found.
 fn collect(b: *std.Build, package: *std.Build, step: *std.Build.Step, into: *std.Build.Step, seen: *std.AutoHashMapUnmanaged(*std.Build.Step, void)) bool {

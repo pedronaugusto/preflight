@@ -132,13 +132,15 @@ pub fn render(a: std.mem.Allocator, lock: Lock) ![]const u8 {
 }
 
 /// Writes `lock` beside the configuration at `config_path` where the file does not hold it
-/// already, and says whether it wrote: an empty lock needs no file, and makes none.
+/// already, and says whether it wrote: an empty lock needs no file, and makes none. The
+/// configuration's folder is made where a package has none yet, as one that configures nothing.
 pub fn write(c: src.Context, config_path: []const u8, lock: Lock) !bool {
     const at = try path(c.a, config_path);
     const there = try c.exists(at);
     if (!there and lock.toolchain == null and (lock.measured != .object or lock.measured.object.len == 0)) return false;
     const text = try render(c.a, lock);
     if (there and std.mem.eql(u8, try c.read(at), text)) return false;
+    if (std.Io.Dir.path.dirname(at)) |folder| try c.directory().createDirPath(c.io, folder);
     try c.directory().writeFile(c.io, .{ .sub_path = at, .data = text });
     return true;
 }
@@ -201,6 +203,20 @@ test "a lock is written beside its configuration only where it changes, and none
     try std.testing.expect(!try write(c, config, sized));
     try std.testing.expectEqual(96, src.integer((try read(c, config, .whole)).size("setup_seconds")).?);
     try std.testing.expectEqualStrings("{\n  \"schema_version\": 1\n}\n", try render(a, try sized.with(a, "setup_seconds", .null_value)));
+}
+
+test "a lock is written where the package has no folder for its configuration yet" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c: src.Context = .{ .a = a, .io = std.testing.io, .dir = .of(tmp.dir) };
+    // An empty one makes no file, and no folder for it.
+    try std.testing.expect(!try write(c, "ci/workflow.json", .{}));
+    try std.testing.expect(!try c.exists("ci"));
+    try std.testing.expect(try write(c, "ci/workflow.json", try (Lock{}).with(a, "setup_seconds", .{ .number = "96" })));
+    try std.testing.expectEqual(96, src.integer((try read(c, "ci/workflow.json", .whole)).size("setup_seconds")).?);
 }
 
 test "the option values listed are the build's: one measured keeps its seconds, a new one is unmeasured, and one gone goes" {

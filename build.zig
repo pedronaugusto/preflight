@@ -262,6 +262,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 6, .name = "a test whose root a step writes as the build runs is refused by the lint by name: the test and the step", .beside = true },
     .{ .part = 7, .name = "a coverage build compiles a branch where Zig evaluates at compile time by syntax, a declaration's type, `@call`'s modifier or an assembly template, and counts the arms of one beside `++` that runs" },
     .{ .part = 7, .name = "a coverage build compiles a loop that takes the whole default branch quota, at compile time and unrolled at run time: a counter costs none of it", .beside = true },
+    .{ .part = 7, .name = "a project bay new makes takes up the gate by the README's own steps, and shakedown before its first property" },
     .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too", .beside = true },
     .{ .part = 3, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },
     .{ .part = 4, .name = "the Linux legs' job replays each leg its compiles recorded, the hardened and coverage legs' too, with no Zig, and a leg that fails fails the job once the others ran", .beside = true },

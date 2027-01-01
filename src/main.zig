@@ -7,6 +7,7 @@ const glint = @import("glint");
 const recorded_runs = @import("recorded.zig");
 const checks = @import("checks.zig");
 const src = checks.source;
+const configure = @import("configure.zig");
 const facts = @import("facts.zig");
 const seen = @import("seen.zig");
 const jobs_given = @import("jobs.zig");
@@ -633,6 +634,7 @@ fn lintCommand(c: *src.Context, init: std.process.Init, args: @FieldType(Command
         timer = .begin(c.*, "the hosted jobs' configured builds");
         try hostedRefusals(c, snapshot, args.build_option, workflow);
         timer.end(c.*, log);
+        try nothingFuzzed(c, snapshot);
     }
     timer = .begin(c.*, "the sources");
     const steps = try testSteps(c, config, args.test_step, workflow);
@@ -1027,12 +1029,17 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.order(u8, left, right) == .lt;
 }
 
+/// Says, without failing, that a package that declares shakedown has no property yet: its fuzz
+/// job and hardened campaign have nothing to run until it has (`fuzz.properties`).
+fn nothingFuzzed(c: *src.Context, snapshot: facts.Snapshot) !void {
+    for ((try facts.refusals(c.a, snapshot, configure.properties_step)).build) |message| c.report("lint: {s}\n", .{message});
+}
+
 /// What a hosted run would refuse of each tier's jobs before they ran, met before the push: each
 /// step a job runs of the package's build, its own or one run within it (`then`), configured with
 /// its options, is the build's, gives preflight's runner every test it runs, and reaches no
-/// refusal the build makes by name, nor does a step of the same build it builds again (the fuzz
-/// job's properties: ladar's ci-fuzz was refused on its hosted run for properties not written
-/// with shakedown, which no check on the machine had asked). A refusal the configuring machine
+/// refusal the build makes by name, nor does a step of the same build it builds again (ladar's
+/// fuzz job was refused on its hosted run, which no check on the machine had asked). A refusal the configuring machine
 /// decides counts only for a job that runs on a machine of this one's system.
 fn hostedRefusals(c: *src.Context, base: facts.Snapshot, build_option: []const []const u8, workflow: checks.matrix.Inputs) !void {
     var refusing: Refusing = .{ .c = c, .base = base };

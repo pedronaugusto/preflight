@@ -8736,6 +8736,91 @@ test "a package developed with bay runs the gate from dev, and its consumers fet
     try std.testing.expect(std.mem.find(u8, listed.stdout, "\n  ci ") == null);
 }
 
+/// The `dev` the README's Usage gives, as somebody copies it out of the list it stands in.
+fn readmeDev(a: std.mem.Allocator) ![]const u8 {
+    const text = try seam.packageFile(std.testing.io, std.Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ root, "README.md" }), a);
+    const indent = "   ";
+    const from = std.mem.find(u8, text, "\n" ++ indent ++ "pub fn dev(b: *std.Build") orelse return error.NoDevInReadme;
+    var lines = std.mem.splitScalar(u8, text[from + 1 ..], '\n');
+    var out: std.ArrayList(u8) = .empty;
+    while (lines.next()) |line| {
+        const own = if (std.mem.startsWith(u8, line, indent)) line[indent.len..] else line;
+        if (std.mem.eql(u8, own, "```")) return out.items;
+        try out.appendSlice(a, own);
+        try out.append(a, '\n');
+    }
+    return error.UnendedDevInReadme;
+}
+
+test "a project bay new makes takes up the gate by the README's own steps, and shakedown before its first property" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const package_root = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
+    const bay = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").bay, a);
+    const checks = try a.print("-Dci-checks={s}", .{try std.Io.Dir.cwd().realPathFileAlloc(io, @import("test_options").preflight, a)});
+    var env = try std.testing.environ.createMap(a);
+    defer env.deinit();
+    _ = env.swapRemove("GITHUB_STEP_SUMMARY");
+    try env.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(a, &.{ package_root, ".zig-cache", @import("suite_options").fixture_cache }));
+    // `bay new` makes the project with the Zig a person has: here the run's own.
+    try env.put("ZIG", zig_exe);
+    const made = try seam.build(a, io, .{ .argv = &.{ bay, "new", "example" }, .cwd = .{ .dir = .of(tmp.dir) }, .environ_map = &env });
+    if (!command.succeeded(made)) std.debug.print("bay new:\n{s}", .{made.stderr});
+    try std.testing.expect(command.succeeded(made));
+    var project = try tmp.dir.openDir(io, "example", .{});
+    defer project.close(io);
+    try fixtureGit(a, project, &.{ "init", "--quiet" });
+
+    // What `bay add --tool` writes of a release, without fetching it: a workspace has the pin
+    // built from preflight's own directory, the one under test.
+    const at = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const here = try a.dupe(u8, try std.Io.Dir.path.relativeAlloc(a, at, null, at, package_root));
+    std.mem.replaceScalar(u8, here, '\\', '/');
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay.work", .data = try a.print(".{{ .members = .{{ \"example\", \"{s}\" }} }}\n", .{here}) });
+    try linkPackages(a, project, package_root);
+    try edit(a, project, "build.zig.zon", ".dev_dependencies = .{", ".tools = .{ .preflight = .{ .url = \"git+https://github.com/pedronaugusto/preflight#33f5b90fee310441ec88ee654b5074f76d8b14ad\", .hash = \"preflight-0.28.1-LX1Zwnz7SwCjm9fUlSsgExoFMLZKirYMukAoWeVVS1C-\" } },\n    .dev_dependencies = .{");
+    // Then the README's `dev` in place of the empty one, and its two commands.
+    const build = try seam.packageFile(io, project, "build.zig", a);
+    const empty = std.mem.find(u8, build, "pub fn dev(") orelse return error.NoDevFromBayNew;
+    try project.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{ build[0..empty], try readmeDev(a) }) });
+    try formatProject(a, project);
+    _ = try projectStep(a, project, &env, &.{ bay, "generate", checks });
+    _ = try projectStep(a, project, &env, &.{ bay, "ci", checks });
+    try project.access(io, ".github/workflows/ci.yml", .{});
+    try project.access(io, "ci/plan.json", .{});
+
+    // shakedown taken up, and no property written with it yet: the gate holds, and says what
+    // is not fuzzed.
+    const shakedown = try shakedownPin(a);
+    try edit(a, project, "build.zig.zon", ".dev_dependencies = .{", try a.print(".dev_dependencies = .{{ .shakedown = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ shakedown.url, shakedown.hash }));
+    try formatProject(a, project);
+    _ = try projectStep(a, project, &env, &.{ bay, "generate", checks });
+    const said = try projectStep(a, project, &env, &.{ bay, "dev", "lint", checks });
+    try std.testing.expect(std.mem.find(u8, said, "lint: ci-properties: nothing is fuzzed yet") != null);
+    // Asked for by name, the fuzz step says the same, and fails.
+    const fuzzed = try seam.build(a, io, .{ .argv = &.{ bay, "dev", "fuzz", checks }, .cwd = .{ .dir = .of(project) }, .environ_map = &env });
+    try std.testing.expect(!command.succeeded(fuzzed));
+    try std.testing.expect(std.mem.find(u8, fuzzed.stderr, "ci-properties: nothing is fuzzed yet") != null);
+}
+
+/// The project's build files as `zig fmt` leaves them.
+fn formatProject(a: std.mem.Allocator, project: std.Io.Dir) !void {
+    const formatted = try seam.build(a, std.testing.io, .{ .argv = &.{ zig_exe, "fmt", "build.zig", "build.zig.zon" }, .cwd = .{ .dir = .of(project) } });
+    try std.testing.expect(command.succeeded(formatted));
+}
+
+/// What `argv` writes to stderr in `project`, where it has to succeed.
+fn projectStep(a: std.mem.Allocator, project: std.Io.Dir, env: *std.process.Environ.Map, argv: []const []const u8) ![]const u8 {
+    const ran = try seam.build(a, std.testing.io, .{ .argv = argv, .cwd = .{ .dir = .of(project) }, .environ_map = env });
+    if (!command.succeeded(ran)) std.debug.print("{s} {s}:\n{s}", .{ std.Io.Dir.path.basename(argv[0]), argv[1], ran.stderr });
+    try std.testing.expect(command.succeeded(ran));
+    return ran.stderr;
+}
+
 test "toolchain hardened preserves test allocator ownership and detects write after free" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

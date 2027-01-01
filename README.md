@@ -40,18 +40,24 @@ it takes three steps and no configuration file:
 
 1. `bay add --tool git+https://github.com/pedronaugusto/preflight#<commit>`.
 2. In `build.zig`, the gate goes in `dev`, over the package as a dependency of the
-   development build:
+   development build. This one is for the library and the program that `bay new example`
+   makes, in place of its empty `dev`:
 
    ```zig
    pub fn dev(b: *std.Build, tools: type) void {
-       const package = b.dependency("example", .{});
+       const target = b.standardTargetOptions(.{});
+       const optimize = b.standardOptimizeOption(.{});
+       const package = b.dependency("example", .{ .target = target, .optimize = optimize });
        const test_step = b.step("test", "Run the tests");
-       test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = package.module("example") })).step);
+       // The library's tests and the program's.
+       for ([_]*std.Build.Module{ package.module("example"), package.artifact("example").root_module }) |tested| {
+           test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tested })).step);
+       }
        tools.preflight.addCi(b, package.builder, .{ .tests = test_step });
    }
    ```
 
-3. Generate the hosted workflow: `bay generate`.
+3. In the project's git repository, generate the hosted workflow: `bay generate`.
 
 `bay ci` runs the gate locally. The hosted gate builds bay beside the checks and runs
 every step of a package that declares `.tools` or `.dev_dependencies` as `bay dev <step>`, so a
@@ -539,8 +545,9 @@ tests run that the package builds and whose modules import shakedown, and no oth
 the tests' graph. A session of Zig's fuzzer runs every Run step its step reaches again, a
 generator's or a fixture's as much as a test's, so fuzzing the whole tests step had each
 session run all of them (hull's two table generators wrote one output path). A package with
-no such binary is refused by name, its fuzz job and its hardened campaign both; one fuzzing `std.testing.fuzz` tests outside shakedown
-names its step. The fuzzer refuses a step with no property or fuzz test. The fuzzer and the
+no such binary yet, as one that has just taken shakedown up, has a fuzz job and a hardened
+campaign with nothing to run, and every lint says so until its first property; `zig build fuzz`
+there fails by name. One fuzzing `std.testing.fuzz` tests outside shakedown names its step. The fuzzer refuses a step with no property or fuzz test. The fuzzer and the
 properties are the package's own shakedown, which the build that calls `addCi` declares (a
 dev dependency with bay); a package that declares none has no `fuzz` step and fetches
 nothing for one, and one that names a `fuzz_step` without it is refused. The fuzzing,

@@ -53,7 +53,8 @@ pub fn declare(b: *std.Build) Options {
 pub const instrumented_option = "ci-fuzz-instrumented";
 
 /// `campaign`: the step the fuzz campaign fuzzes, the profile's `fuzz_step` as the fuzz job reads
-/// it (`fuzz.properties`); null where the profile names none. `tool` is preflight's program,
+/// it (`fuzz.properties`); null where the profile names none and where the package has no
+/// property yet. `tool` is preflight's program,
 /// which judges the fuzz campaign. `compile_only`: the build is a
 /// compile apart's (`-Dci-compile-only`), whose hardened-fuzz compiles the campaign's tests and
 /// runs nothing (`fuzzCompiles`).
@@ -97,7 +98,7 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     // What the fuzz job fuzzes (`campaign`, `fuzz.properties`): where the step is the package's
     // tests, the runs of its own test binaries that import shakedown, and no other Run step of
     // the tests' graph. The hardened leg runs the suite.
-    const fuzzed = if (given.fuzz_step != null) testsAlone(b, tests, campaign.?) else "ci-test";
+    const fuzzed = if (campaign) |name| testsAlone(b, tests, name) else "ci-test";
     fuzz.addArgs(&.{ "fuzz-campaign", "--step", fuzzed, "--cache" });
     fuzz.addDirectoryArg2(std.Build.LazyPath.cache_root, .{});
     fuzz.addArg("--cwd");
@@ -111,8 +112,9 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, profile: 
     tool.hand(fuzz, &.{});
     fuzz.has_side_effects = true;
     const fuzz_step = configure.claim(b, "hardened-fuzz", "Execute a bounded native Zig fuzzer campaign; Zig retains cache corpus and coverage");
-    if (given.fuzz_step == null) {
-        // Nothing to fuzz, as the package's profile says: the campaign has nothing to run.
+    if (campaign == null) {
+        // Nothing to fuzz, as the package's profile says, or no property yet, as the lint does:
+        // the campaign has nothing to run.
     } else if (given.fuzz_iterations == 0) {
         fuzz_step.dependOn(&b.addFail("hardened-fuzz: needs a positive campaign limit").step);
     } else if (b.graph.host.result.os.tag == .windows or @bitSizeOf(usize) != 64) {

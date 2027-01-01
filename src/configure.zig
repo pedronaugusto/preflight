@@ -162,6 +162,9 @@ pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Buil
 /// The step that removes the objects nothing reads (`objects.add`), by its name in the configuration.
 pub const unread_objects = "ci-unread-objects";
 
+/// The step of the package's own property tests (`fuzz.properties`), by its name in the configuration.
+pub const properties_step = "ci-properties";
+
 /// What the name of each of those objects ends with, after the name of the compile it is made from.
 pub const unread_suffix = "-checked";
 

@@ -60,7 +60,9 @@ pub const Config = struct {
     /// where that is the tests, the package's own property tests alone
     /// (`ci-properties`: the runs of its test binaries that import shakedown, no
     /// other run of the tests' graph), in a package that declares shakedown; one
-    /// that declares none has no `fuzz` step. Naming a step requires shakedown.
+    /// that declares none has no `fuzz` step, and one with no such run yet has a
+    /// fuzz job with nothing to run, which the lint reports. Naming a step
+    /// requires shakedown.
     fuzz_step: ?[]const u8 = null,
     /// Alpine Linux packages the tests need on the riscv64 machine (`-Dci-vm`)
     /// beside its minimal system, by Alpine's names (`openssl`, `bash`). Alpine's
@@ -488,7 +490,7 @@ const Steps = struct {
         if (policy == .family) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
         // After every run of the tests is a step's: the fuzzing sessions' build says which passed.
-        if (steps.profile_options.fuzzing and !steps.compile_only) fuzz.sayBegan(b, config.tests, &.{ fuzzed, fuzz.properties_step, campaign orelse fuzzed }, executable);
+        if (steps.profile_options.fuzzing and !steps.compile_only) fuzz.sayBegan(b, config.tests, &.{ fuzzed, configure.properties_step, campaign orelse fuzzed }, executable);
         // Last, so that every run the gate added is in front of the machine too.
         // preflight-vm and the machines' first processes beside the prebuilt checks, which the
         // toolchain builds for each Linux runner, the hosts that boot the machines.
@@ -538,7 +540,7 @@ const Steps = struct {
     fn testSteps(b: *std.Build, config: Config, fuzzed: []const u8) []const []const u8 {
         var test_steps: std.ArrayList([]const u8) = .empty;
         test_steps.append(b.allocator, "ci") catch @panic("OOM");
-        const named: []const []const u8 = if (config.hardened) |given| &.{ fuzzed, fuzz.properties_step, given.fuzz_step orelse fuzzed, given.tsan_step } else &.{ fuzzed, fuzz.properties_step };
+        const named: []const []const u8 = if (config.hardened) |given| &.{ fuzzed, configure.properties_step, given.fuzz_step orelse fuzzed, given.tsan_step } else &.{ fuzzed, configure.properties_step };
         for (named) |name| if (b.top_level_steps.contains(name)) for (test_steps.items) |kept| {
             if (std.mem.eql(u8, kept, name)) break;
         } else test_steps.append(b.allocator, name) catch @panic("OOM");
@@ -828,7 +830,7 @@ fn testsOnly(b: *std.Build, step: *std.Build.Step, config: Config, compile_only:
     // (`fuzz.zig`, `hardened.fuzzCompiles`).
     const given: Hardened = config.hardened orelse .{ .fuzz_step = null };
     var done: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, fuzz.properties_step }) |given_step| {
+    for ([_]?[]const u8{ if (config.hardened != null) given.tsan_step else null, given.fuzz_step, config.fuzz_step, configure.properties_step }) |given_step| {
         const own = b.top_level_steps.get(given_step orelse continue) orelse continue;
         if (&own.step == config.tests or (done.getOrPut(b.allocator, &own.step) catch @panic("OOM")).found_existing) continue;
         compilesAlone(b, &own.step);

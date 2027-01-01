@@ -472,12 +472,12 @@ const Steps = struct {
         consumer.refuse(b, check);
         steps.optionsCompile(b, package, executable, check);
         const graphs = hardened.checkGraphs(b, package, config.hardened, steps.profile_options, check);
-        const unread = objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
+        const removed = objects.add(b, package, config.tests, steps.sdk, .{ .objects = steps.objects, .links = steps.links, .bench = bench_build, .program = pkg.path("src/main.zig"), .analysis_runner = pkg.path("src/runner/analysis.zig"), .check = own_check, .semantic = steps.semantic, .sources = steps.sources, .tool = executable }, steps.read);
         // After the projection read `check`, so it never reads its own objects back.
         check.dependOn(steps.objects);
-        for (unread.removed) |step| check.dependOn(step);
+        if (removed) |step| check.dependOn(step);
         addCommandSteps(b, package, executable, config);
-        const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed));
+        const source = steps.addLint(b, package, pkg, config, executable, linter, gantry, aegis, ensign, conduit, strand, testSteps(b, config, fuzzed), removed orelse steps.objects);
         if (policy == .family) releaseModes(b, package, config);
         record.counts(b, package, config.tests, executable, counted);
         // After every run of the tests is a step's: the fuzzing sessions' build says which passed.
@@ -560,7 +560,7 @@ const Steps = struct {
 
     /// The source checks' steps, which `addCi` sets beside the tests once `ci-test` has them:
     /// the lint (glint's and the rest), or the rest alone with `-Dci-lint=false`, and the snippets.
-    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8) [2]*std.Build.Step {
+    fn addLint(steps: Steps, b: *std.Build, package: *std.Build, pkg: *std.Build, config: Config, executable: Tool, linter: Tool, gantry: *std.Build.Module, aegis: *std.Build.Module, ensign: *std.Build.Module, conduit: *std.Build.Module, strand: *std.Build.Module, test_steps: []const []const u8, removed: *std.Build.Step) [2]*std.Build.Step {
         // A package that declares no structure is held to none.
         const checker = structureChecker(b, pkg, ciTarget(b), if (configure.exists(package, config.layers)) package.path(config.layers) else pkg.path(default_layers), gantry, aegis, ensign, conduit, strand);
         var format_paths: std.ArrayList([]const u8) = .empty;
@@ -641,7 +641,8 @@ const Steps = struct {
         fixing.has_side_effects = true;
         // What glint takes its types from: the tests and the exported API, compiled for it.
         // The API docs' objects are preflight's own: a package cannot give one of them another target.
-        const made = [_]*std.Build.Step{ steps.objects, if (b.top_level_steps.get(apidocs.step_name)) |docs| &docs.step else steps.objects };
+        // `removed` waits for the objects `ci-check` makes, and is no more the package's than they are.
+        const made = [_]*std.Build.Step{ steps.objects, removed, if (b.top_level_steps.get(apidocs.step_name)) |docs| &docs.step else steps.objects };
         compiled.add(b, package, config.tests, executable, .{ .together = steps.roots_together, .made = &made }, steps.read);
         configure.claim(b, "fix", "Apply glint's deterministic fixes to the sources, then report what is left").dependOn(&fixing.step);
         // The documented snippets alone: a lint that fails, or refuses its configuration,

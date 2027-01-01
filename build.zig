@@ -154,6 +154,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 5, .name = "the compile check compiles a module's assembly sources for COFF, each to an object of its own", .beside = true },
     .{ .part = 3, .name = "the compile check compiles a C library of several sources and no Zig root for COFF, its first source its own object's", .beside = true },
     .{ .part = 4, .name = "the compile check compiles an installed C library of several sources and no Zig root for COFF, which the tests step depends on" },
+    .{ .part = 1, .name = "check leaves no object in the cache, compiles none again while nothing changes, and every build after it finds or makes what it reads" },
     .{ .part = 1, .name = "check compiles the tests for every target of the ci tier, where a test behind another system's branch fails" },
     .{ .part = 4, .name = "shards split the tests once between them by name", .beside = true },
     .{ .part = 3, .name = "a sharded job runs each run that holds no test on one shard, and its other shards leave it out", .beside = true },

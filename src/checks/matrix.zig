@@ -4919,11 +4919,12 @@ test "warp's macOS links share a job, as it declares; its release runs its Linux
     // Its macOS links share one job: a link to macOS is seconds on Linux. Its Windows links,
     // which link with the Windows SDK on the slowest runner the plan holds, stay a job each.
     for (release) |job| if (job.operation == .link) try std.testing.expectEqual(std.mem.eql(u8, job.os, hosts[2]), std.mem.findScalar(u8, job.targets, ' ') == null);
-    // Its other targets link within the two short Linux jobs, two in each: no job is added.
-    for (linking_steps) |step| for (release) |job| if (std.mem.eql(u8, job.step, step)) {
+    // Its other targets link within the short Linux job that holds no types half of the lint, which
+    // weighs more than the four of them where nothing is measured: no job is added.
+    for (linking_steps, [_]usize{ 0, 4 }) |step, wanted| for (release) |job| if (std.mem.eql(u8, job.step, step)) {
         var links: usize = 0;
         for (job.then.?) |each| links += @intFromBool(std.mem.eql(u8, each.step, "ci-link"));
-        try std.testing.expectEqual(@as(usize, 2), links);
+        try std.testing.expectEqual(wanted, links);
     };
     _ = try plan(a, try allowed(a, inputs, .ci, 8, 2), .ci);
     _ = try plan(a, try allowed(a, inputs, .release, 14, 3), .release);
@@ -6125,7 +6126,7 @@ test "a job's own value of an option takes the place of build_args', a configura
     const a = arena.allocator();
     const inputs = try parseJson(a,
         \\{"build_args":["-Dhttp=true","-Dsuite=whole","-Dtag=a","-Dtag=b"],"suite_args":{"ci":["-Dsuite=quick"],"linux":["-Dhttp=false"],"riscv64":["-Dsuite=quick"],"freebsd":["-Dsuite=quick"]},
-        \\"targets":[{"target":"x86_64-linux-musl","args":["http=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
+        \\"targets":[{"target":"x86_64-linux-musl","args":["-Dhttp=false"]}],"configurations":[{"name":"no-http","options":{"http":false}}]}
     );
     for ([_]Tier{ .ci, .release, .nightly }) |tier| for (try plan(a, inputs, tier)) |job| {
         var given: std.StringHashMapUnmanaged(void) = .empty;

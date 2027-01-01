@@ -1,9 +1,10 @@
 //! The command line of the process that started this one, as each system keeps it: what `outer.zig`
-//! finds a build's `-j` in, and the test runner, which deals a binary's tests to as many workers. The system's calls and nothing else, each reading as the system wrote
-//! it. Std alone, as the programs it is compiled into.
+//! finds a build's `-j` in, and the test runner, which deals a binary's tests to as many workers.
+//! The system's calls and nothing else, each reading as the system wrote it. Std alone, as the
+//! programs it is compiled into.
 const std = @import("std");
 const builtin = @import("builtin");
-const cpu_time = @import("cputime.zig");
+const Arguments = @import("arguments.zig").Arguments;
 /// Linux's `/proc` files, which `cputime_test.zig` tests through this module.
 pub const pseudo_file = @import("pseudo_file.zig");
 
@@ -24,7 +25,7 @@ pub fn commandLine(io: std.Io, a: std.mem.Allocator) error{OutOfMemory}!?Line {
             else => null,
         },
         .macos => {
-            const held = cpu_time.Arguments.init(a) catch |err| switch (err) {
+            const held = Arguments.init(a) catch |err| switch (err) {
                 error.OutOfMemory => |e| return e,
                 error.ArgumentsUnsized => return null,
             };

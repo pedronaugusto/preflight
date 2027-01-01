@@ -156,7 +156,11 @@ pub fn claim(b: *std.Build, name: []const u8, description: []const u8) *std.Buil
     const refusal = refused(b, name);
     own.step.dependOn(refusal);
     taken.append(b.allocator, .{ .name = name, .refusal = refusal }) catch @panic("OOM");
-    // A step of the top-level kind that no name reaches; others of preflight's may still depend on it.
+    return unnamed(b, name, description);
+}
+
+/// A step of the top-level kind that no name reaches: others of preflight's may still depend on it.
+pub fn unnamed(b: *std.Build, name: []const u8, description: []const u8) *std.Build.Step {
     const detached = b.allocator.create(std.Build.Step.TopLevel) catch @panic("OOM");
     detached.* = .{ .step = .init(.{ .tag = .top_level, .name = name, .owner = b }), .description = b.graph.dupeString(description) };
     return &detached.step;

@@ -3708,14 +3708,18 @@ test "check leaves no object in the cache, compiles none again while nothing cha
         const checked = try buildFixture(a, tmp.dir, &.{ "check", "-Dci-lint=false", "--summary", "all" });
         if (!command.succeeded(checked)) std.debug.print("{s}\n", .{checked.stderr});
         try std.testing.expect(command.succeeded(checked));
-        // The build here and the one of the other target both compile it, and both say so.
+        // The build here and the one of the other target both compile it, and both say so; what
+        // Zig names a second time in one build is "(reused)", whatever it did the first.
         var said: usize = 0;
         var lines = std.mem.splitScalar(u8, checked.stderr, '\n');
         while (lines.next()) |line| if (std.mem.find(u8, line, "compile obj unread-sample-checked ") != null) {
+            if (std.mem.find(u8, line, "(reused)") != null) continue;
             said += 1;
-            if (again) try std.testing.expect(std.mem.find(u8, line, " cached") != null);
+            if (!again or std.mem.find(u8, line, " cached") != null) continue;
+            std.debug.print("{s}\n", .{line});
+            return error.CompiledAgain;
         };
-        try std.testing.expect(said != 0);
+        try std.testing.expectEqual(@as(usize, 2), said);
         try std.testing.expectEqualStrings("", try cachedObject(a, "unread-sample-checked"));
         // By hand after it: the package's own compiles of the same source, and a build in which a
         // program reads what nothing read, for this machine and for the other target.

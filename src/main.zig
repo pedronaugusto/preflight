@@ -2399,7 +2399,7 @@ fn optionsCommand(context: src.Context, environ: *std.process.Environ.Map, args:
 
 /// One target's objects in Debug, timed: what `zig build check` compiles of each other target.
 fn compileTarget(c: src.Context, log: checks.phases.Log, config: src.Value, target: NamedTarget) !void {
-    // This program is that build's too, which removes each object once it is compiled (`objects.Unread`).
+    // This program is that build's too, which removes each object once it is compiled (`objects.add`).
     const argv = try c.buildOf(try std.mem.concat(c.a, []const u8, &.{ try checks.matrix.crossArgs(c.a, config, target.target, "ci-check", "debug"), &.{try heldChecks(c)} }));
     // The compile's tree at its most, with the jobs it ran at once, in the job's summary.
     // Zig's default is a job per CPU.

@@ -3,6 +3,7 @@
 const std = @import("std");
 const bench = @import("bench.zig");
 const compiled_roots = @import("compiled.zig");
+const configure = @import("configure.zig");
 const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
 
@@ -44,16 +45,13 @@ const Tool = @import("tool.zig").Tool;
 /// with (src/runner/analysis.zig): one that names each test and needs no system.
 pub const Steps = struct { objects: *std.Build.Step, links: *std.Build.Step, bench: ?bench.Built, program: std.Build.LazyPath, analysis_runner: std.Build.LazyPath, check: ?*std.Build.Step, semantic: bool = false, sources: bool = true, tool: ?Tool = null };
 
-/// The runs that remove the objects nothing reads from Zig's cache. A build given preflight's
-/// program has them in `ci-check`; one that compiles it, in `check` alone, which runs the program
-/// in any case (`ci-check` compiles the package and no preflight).
-pub const Unread = struct {
-    removed: []const *std.Build.Step,
-
+/// The objects nothing reads, and the step that removes them from Zig's cache.
+const Unread = struct {
     /// The folders one run removes: the command line of a Windows process holds 32,767 characters.
     const at_once = 64;
 
-    fn of(b: *std.Build, tool: Tool, objects: *std.Build.Step, projections: []const *const Projection) Unread {
+    /// The step whose runs remove those of `objects` that no module of `projections` reads.
+    fn removed(b: *std.Build, tool: Tool, objects: *std.Build.Step, projections: []const *const Projection) *std.Build.Step {
         var unread: std.ArrayList(*std.Build.Step.Compile) = .empty;
         for (objects.dependencies.items) |step| {
             const object = step.cast(std.Build.Step.Compile) orelse continue;
@@ -66,7 +64,7 @@ pub const Unread = struct {
                 unread.append(b.allocator, object) catch @panic("OOM");
             }
         }
-        var removed: std.ArrayList(*std.Build.Step) = .empty;
+        const all = configure.unnamed(b, "ci-unread-objects", "Remove the objects nothing reads from the cache");
         var groups = std.mem.window(*std.Build.Step.Compile, unread.items, at_once, at_once);
         while (groups.next()) |group| {
             if (group.len == 0) break;
@@ -75,9 +73,9 @@ pub const Unread = struct {
             run.addArg("remove-objects");
             for (group) |object| run.addDirectoryArg2(object.getEmittedBinDirectory(), .{ .make_absolute = true });
             run.has_side_effects = true;
-            removed.append(b.allocator, &run.step) catch @panic("OOM");
+            all.dependOn(&run.step);
         }
-        return .{ .removed = removed.items };
+        return all;
     }
 
     /// Names `object` as no compile whose file is read is named. Zig knows a compile by its inputs,
@@ -92,8 +90,12 @@ pub const Unread = struct {
     }
 };
 
-/// Gives `read` each step whose program or test an object here compiles.
-pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) Unread {
+/// Gives `read` each step whose program or test an object here compiles. Returns the step that
+/// removes the objects nothing reads, which `check` holds, null where the build is given no
+/// preflight. A build given preflight's program has it in `ci-check` too; one that compiles it, in
+/// `check` alone, which runs the program in any case (`ci-check` compiles the package and no
+/// preflight).
+pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]const u8, steps: Steps, read: *std.ArrayList(*std.Build.Step)) ?*std.Build.Step {
     const objects = steps.objects;
     const links = steps.links;
     // As std keeps a module's root: its copy has Windows' separators there, and `ownProgram`
@@ -156,11 +158,10 @@ pub fn add(b: *std.Build, package: *std.Build, tests: *std.Build.Step, sdk: ?[]c
         const object = b.addObject(.{ .name = "ci-api", .root_module = api });
         objects.dependOn(&object.step);
     };
-    const tool = steps.tool orelse return .{ .removed = &.{} };
-    const unread: Unread = .of(b, tool, objects, &.{ &projection, &debug, &libc });
-    if (tool == .compiled) return unread;
-    for (unread.removed) |step| objects.dependOn(step);
-    return .{ .removed = &.{} };
+    const tool = steps.tool orelse return null;
+    const removed = Unread.removed(b, tool, objects, &.{ &projection, &debug, &libc });
+    if (tool != .compiled) objects.dependOn(removed);
+    return removed;
 }
 
 /// `module` as a compile's root: where it names no target (`b.addModule` with a root file alone,

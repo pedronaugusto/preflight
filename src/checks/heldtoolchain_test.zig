@@ -155,8 +155,8 @@ fn stepWith(text: []const u8, needle: []const u8) ![]const u8 {
     };
     var start = at;
     while (start > 0) : (start -= 1) if (std.mem.startsWith(u8, text[start..], "    - ") or std.mem.startsWith(u8, text[start..], "      - ")) break;
-    const end = std.mem.findPos(u8, text, at, "\n      - ") orelse std.mem.findPos(u8, text, at, "\n    - ") orelse text.len;
-    return text[start..end];
+    const next = std.mem.findPos(u8, text, at, "\n      - ") orelse std.mem.findPos(u8, text, at, "\n    - ") orelse return text[start..];
+    return text[start .. next + 1];
 }
 
 /// What `key: ` gives in a step, the runner's label in place of `${{ matrix.runner }}` and

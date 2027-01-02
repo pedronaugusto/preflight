@@ -14,7 +14,8 @@
 //! however it is written (`Walk.setText`). A type a call makes (`pub const Words =
 //! Segments(Rules)`) is listed as the container the function returns, its parameters standing for
 //! what the call gives them (`Walk.instance`), so a declaration moved into a function that several
-//! types share is no change. Whitespace, comments and parameter names are not part of it. Added
+//! types share is no change. A call of a function that is not public, and a member of what it makes
+//! (`Decode(T).Made`), is written as the type it comes to (`Walk.followed`). Whitespace, comments and parameter names are not part of it. Added
 //! lines are additions; a line gone is a removed or changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
 //!
@@ -23,7 +24,8 @@
 //! where the configured build binds the name in a module that compiles the file, as glint's
 //! lint reads it (`assembly.ModuleMap`), so the declaration is listed with its shape.
 //!
-//! What the lines cannot see: the type of a function that returns one of several, an inferred error
+//! What the lines cannot see: the type of a function that returns one of several or computes it (one
+//! that is not public is then named by its call), an inferred error
 //! set (`!T`), which only the compiler's analysis knows, the members of what another
 //! package's module declares (`@import("std")` is a line, not std's surface), and those of a
 //! private type that only a public type's field names: a compressor's state is one, which no
@@ -1011,8 +1013,8 @@ const Walk = struct {
     sets: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
     /// Each file's calls by the last token of what they call (`callAt`).
     calls: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
-    /// The type each call met makes (`instance`).
-    types: std.AutoHashMapUnmanaged(Place, ?Place) = .empty,
+    /// What each call met comes to (`comesTo`).
+    types: std.AutoHashMapUnmanaged(Place, ?Resolved) = .empty,
     /// What each error set met holds (`gather`).
     held: std.AutoHashMapUnmanaged(Place, Held) = .empty,
     /// The expressions each expression names, and whether one is written apart (`isApart`).
@@ -1204,6 +1206,15 @@ const Walk = struct {
     /// the container that the function called returns, where the project shows the function and it
     /// returns from one place. Null for any other expression.
     fn instance(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) anyerror!?Place {
+        return switch (try w.comesTo(file, node, depth) orelse return null) {
+            .container => |place| place,
+            .expression => null,
+        };
+    }
+
+    /// `instance`, and where the function returns no container the project holds, the expression it
+    /// returns (`?T`), its parameters standing for what the call gives them.
+    fn comesTo(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) anyerror!?Resolved {
         const t = try w.tree(file);
         var buffer: [1]Ast.Node.Index = undefined;
         const call = t.fullCall(&buffer, node) orelse return null;
@@ -1217,7 +1228,7 @@ const Walk = struct {
         return type_made;
     }
 
-    fn follow(w: *Walk, file: At, call: Ast.full.Call) anyerror!?Place {
+    fn follow(w: *Walk, file: At, call: Ast.full.Call) anyerror!?Resolved {
         const called = w.function(file, call.ast.fn_expr, 0) orelse return null;
         const values = try w.typesReturned(called.inside.file, called.node);
         if (values.len != 1) return null;
@@ -1241,10 +1252,7 @@ const Walk = struct {
             if (w.instances.holds(wanted.in, wanted.in.file, wanted.token)) return null;
             break :id try w.instances.add(w.a, wanted);
         };
-        return switch (try w.reach(.{ .file = wanted.in.file, .call = id }, values[0], 0)) {
-            .container => |at| at,
-            .expression => null,
-        };
+        return try w.reach(.{ .file = wanted.in.file, .call = id }, values[0], 0);
     }
 
     /// What tells the type or value at `place` from another: where a container is written, and the
@@ -1553,8 +1561,8 @@ const Walk = struct {
             const resolving = w.names != null and depth <= max_depth;
             const chain = if (resolving) chainEnd(t, token, last) else token;
             if (resolving and nameStart(t, token)) {
-                if (try w.typeCalled(file, t, token, last)) |type_named| {
-                    try out.writer.writeAll(type_named.path);
+                if (try w.typeCalled(file, t, token, last, depth)) |type_named| {
+                    try out.writer.writeAll(type_named.text);
                     token = type_named.last;
                     continue;
                 }
@@ -1566,17 +1574,32 @@ const Walk = struct {
     }
 
     /// The type a call makes, or one declared in it (`List(u8)`, `List(u8).Node`), that `file` names
-    /// from `first`, by the public path both surfaces have for it, and the last token of its name.
-    /// Null where nothing that starts there has one.
-    fn typeCalled(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?struct { path: []const u8, last: Ast.TokenIndex } {
+    /// from `first`, by the public path both surfaces have for it, and the last token of its name; by
+    /// what it comes to where no function called there has such a path (`followed`). Null where
+    /// nothing that starts there has either.
+    fn typeCalled(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) anyerror!?struct { text: []const u8, last: Ast.TokenIndex } {
         const names = w.names orelse return null;
         var longest: ?struct { path: []const u8, last: Ast.TokenIndex } = null;
+        // What the calls and members read so far come to, of functions of which none is public: what
+        // a call was given is the caller's own text, whatever it says.
+        var plain: ?struct { place: Place, last: Ast.TokenIndex } = null;
+        var public = false;
         var end = chainEnd(t, first, last);
         while (try w.callAt(file, t, first, end)) |call| {
             end = t.lastToken(call);
             if (end > last) break;
-            if (try w.instance(file, call, 0)) |place| if (names.both.get(place)) |path| {
-                longest = .{ .path = path, .last = end };
+            var buffer: [1]Ast.Node.Index = undefined;
+            const called = t.fullCall(&buffer, call).?.ast.fn_expr; // safe: `callAt` gives calls
+            if (w.function(file, called, 0)) |known| {
+                if (names.both.contains(.{ .file = known.inside.file, .node = known.node })) public = true;
+            }
+            if (try w.comesTo(file, call, 0)) |made_type| switch (made_type) {
+                .container => |place| if (names.both.get(place)) |path| {
+                    longest = .{ .path = path, .last = end };
+                },
+                .expression => |place| if (place.file == file or try w.isPlain(place)) {
+                    plain = .{ .place = place, .last = end };
+                },
             };
             while (end + 2 <= last and t.tokenTag(end + 1) == .period and t.tokenTag(end + 2) == .identifier) {
                 end += 2;
@@ -1585,12 +1608,47 @@ const Walk = struct {
                     .container => |place| if (names.get(place)) |path| {
                         longest = .{ .path = path, .last = end };
                     },
-                    .expression => {},
+                    .expression => |place| if (!std.meta.eql(place, Place{ .file = file, .node = node }) and (place.file == file or try w.isPlain(place))) {
+                        plain = .{ .place = place, .last = end };
+                    },
                 }
             }
         }
-        const found = longest orelse return null;
-        return .{ .path = found.path, .last = found.last };
+        if (longest) |found| return .{ .text = found.path, .last = found.last };
+        const found = plain orelse return null;
+        if (public) return null;
+        return .{ .text = try w.followed(found.place, try w.span(file, t, first, found.last, &.{}, max_depth + 1), depth), .last = found.last };
+    }
+
+    /// The type at `place`, which a call of a function that is not public comes to, spelled `spelled`.
+    /// What it gives a function of the project in turn is no type a caller meets: `Out(T, Decoder)`
+    /// makes of `Decoder` what the project does not show.
+    fn followed(w: *Walk, place: Place, spelled: []const u8, depth: usize) anyerror![]const u8 {
+        const t = try w.tree(place.file);
+        const outer = w.met;
+        defer w.met = outer;
+        var buffer: [1]Ast.Node.Index = undefined;
+        if (t.fullCall(&buffer, place.node)) |call| if (w.function(place.file, call.ast.fn_expr, 0) != null) {
+            w.met = .not;
+        };
+        return w.expressed(place, spelled, depth);
+    }
+
+    /// Whether the expression at `place` says the type it gives: names, calls and what is built of
+    /// them (`?T`, `E!T`), where one that computes it (`if`, `switch`, a builtin) may be written
+    /// another way and give the same.
+    fn isPlain(w: *Walk, place: Place) !bool {
+        const t = try w.tree(place.file);
+        for (t.firstToken(place.node)..t.lastToken(place.node) + 1) |n| {
+            const token: Ast.TokenIndex = @intCast(n); // safe: a token of the tree
+            switch (t.tokenTag(token)) {
+                .keyword_struct, .keyword_union, .keyword_enum, .keyword_opaque => return false,
+                .keyword_if, .keyword_switch, .keyword_for, .keyword_while, .keyword_comptime, .keyword_catch, .keyword_orelse => return false,
+                .builtin => if (!nameStart(t, token)) return false,
+                else => {},
+            }
+        }
+        return true;
     }
 
     /// The call of `file` whose function is what `first..last` spells.
@@ -1733,18 +1791,24 @@ const Walk = struct {
                     if (try w.instance(place.file, place.node, depth)) |type_made| if (names.both.get(type_made)) |path| return path;
                 }
                 if (place.file == file and place.node == node) return try w.aliased(file, t, first, last, depth) orelse spelled;
-                if (w.naming) |named| {
-                    try named.append(w.a, place);
-                    return "";
-                }
-                if (try w.isApart(place)) {
-                    const written = names.get(place) orelse spelled;
-                    try w.apart.append(w.a, .{ .place = place, .name = try w.declaredName(written), .met = w.met });
-                    return written;
-                }
-                return w.whole(place, depth + 1);
+                return w.expressed(place, spelled, depth);
             },
         }
+    }
+
+    /// The expression at `place`, which a type names `spelled`: written out, or by its name where it
+    /// is a line of its own (`isApart`).
+    fn expressed(w: *Walk, place: Place, spelled: []const u8, depth: usize) anyerror![]const u8 {
+        if (w.naming) |named| {
+            try named.append(w.a, place);
+            return "";
+        }
+        if (try w.isApart(place)) {
+            const written = w.names.?.get(place) orelse spelled; // safe: a name is resolved once they are known
+            try w.apart.append(w.a, .{ .place = place, .name = try w.declaredName(written), .met = w.met });
+            return written;
+        }
+        return w.whole(place, depth + 1);
     }
 
     /// The expression at `place` as a signature means it.
@@ -2674,6 +2738,81 @@ test "a type a call makes is named alike however the call is written, and a para
     const aliased = try compared(a, named, named ++ "pub const Pair = List(u8, 2);\n");
     try std.testing.expectEqual(0, aliased.removed.len);
     for (aliased.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.Pair"));
+}
+
+test "a type written by a private function is the one it comes to: another spelling is no change, another type is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // strand's `yaml.parseLeakySeeded`, before and after its calls were written once for every format.
+    const core =
+        \\pub fn Out(comptime T: type, comptime Reader: type) type { return if (@hasDecl(Reader, "Made")) Reader.Made else T; }
+        \\pub fn Seeded(comptime Seed: type) type { return struct { seed: Seed }; }
+        \\const Decoder = struct { at: usize = 0, pub fn next(d: *Decoder) u8 { _ = d; return 0; } };
+        \\
+    ;
+    const apart = core ++
+        \\fn Decode(comptime T: type, comptime root: enum { document, stream }) type {
+        \\    return struct { pub const Made = Out(T, Decoder); const whole = root == .document; };
+        \\}
+        \\pub fn parse(seed: anytype, input: []const u8) error{Syntax}!Decode(Seeded(@TypeOf(seed)), .document).Made { _ = input; unreachable; }
+        \\
+    ;
+    const shared = core ++
+        \\const Wire = struct { pub const Reader = Decoder; };
+        \\fn Calls(comptime Format: type) type {
+        \\    return struct {
+        \\        const Reader = Format.Reader;
+        \\        fn Decode(comptime T: type) type { return struct { const Made = Out(T, Reader); }; }
+        \\        pub fn parse(seed: anytype, input: []const u8) error{Syntax}!Decode(Seeded(@TypeOf(seed))).Made { _ = input; unreachable; }
+        \\    };
+        \\}
+        \\pub const parse = Calls(Wire).parse;
+        \\
+    ;
+    for ([_]Change{ try compared(a, apart, shared), try compared(a, shared, apart) }) |change| {
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.removed));
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.added));
+    }
+    // The decoder is no type a caller meets: its own members are no part of the surface.
+    try std.testing.expectEqual(0, (try compared(a, shared, try std.mem.replaceOwned(u8, a, shared, "at: usize = 0", "line: usize"))).removed.len);
+    // Another type made is a change, though no word of the public function is another.
+    for ([_][]const u8{ apart, shared }) |text| {
+        const other = try compared(a, text, try std.mem.replaceOwned(u8, a, text, "Made = Out(T,", "Made = Out(?T,"));
+        try std.testing.expectEqual(1, other.removed.len);
+        try std.testing.expect(std.mem.startsWith(u8, other.removed[0], "pkg.parse fn ( anytype , [ ] const u8 ) error { Syntax } ! pkg.Out ( pkg.Seeded ( @TypeOf ( #1 ) ) ,"));
+    }
+
+    // What a private function returns without a container, and what it is given.
+    const plain =
+        \\fn Found(comptime T: type) type { return ?[]const T; }
+        \\fn Same(comptime T: type) type { return struct { pub const Item = T; }; }
+        \\pub fn find(text: []const u8) Found(u8) { _ = text; return null; }
+        \\pub fn same(item: anytype) Same(@TypeOf(item)).Item { return item; }
+        \\
+    ;
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", (try compared(a, plain,
+        \\pub fn find(text: []const u8) ?[]const u8 { _ = text; return null; }
+        \\pub fn same(item: anytype) @TypeOf(item) { return item; }
+        \\
+    )).removed));
+    const wider = try compared(a, plain, try std.mem.replaceOwned(u8, a, plain, "return ?[]const T", "return ?[]T"));
+    try std.testing.expectEqualStrings("pkg.find fn ( [ ] const u8 ) ? [ ] const u8", try std.mem.join(a, "\n", wider.removed));
+
+    // One that computes its type is named by the call: the source does not say what it comes to, and another call is told.
+    const computed =
+        \\fn Chosen(comptime T: type) type { return if (T == u8) u16 else T; }
+        \\pub fn widen(value: u8) Chosen(u8) { return value; }
+        \\
+    ;
+    const renamed = try compared(a, computed, try std.mem.replaceOwned(u8, a, computed, "Chosen", "Wider"));
+    try std.testing.expectEqualStrings("pkg.widen fn ( u8 ) Chosen ( u8 )", try std.mem.join(a, "\n", renamed.removed));
+
+    // A public function is a name a caller can write, and stays one.
+    const public = try surfaceOf(a, &.{.{ "src/root.zig", "pub fn Found(comptime T: type) type { return ?T; }\npub fn find() Found(u8) { return null; }\n" }});
+    try std.testing.expectEqualStrings("pkg.find fn ( ) pkg.Found ( u8 )", for (public) |line| {
+        if (std.mem.startsWith(u8, line, "pkg.find ")) break line;
+    } else "");
 }
 
 test "a type whose function makes it of itself ends the walk" {

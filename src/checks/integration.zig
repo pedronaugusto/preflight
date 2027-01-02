@@ -3269,6 +3269,67 @@ test "the semantic check compiles each C source of a target once, in Debug, and 
     try std.testing.expect(std.mem.find(u8, broken.stderr, "broken C") != null);
 }
 
+test "a file a dependency's build generates is made once, whichever of the build's steps reach it: two instances of the dependency compile one source" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    // A C library whose source its own build generates, as ztypeset patches HarfBuzz's.
+    try tmp.dir.createDirPath(io, "grown");
+    try tmp.dir.writeFile(io, .{ .sub_path = "grown/build.zig.zon", .data = ".{ .name = .preflight_sample, .version = \"0.0.0\", .minimum_zig_version = \"0.17.0\", .fingerprint = 0x546013632b7c91e4, .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "grown/build.zig", .data =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const grow = b.addExecutable(.{ .name = "grow", .root_module = b.createModule(.{ .root_source_file = b.path("grow.zig"), .target = b.graph.host, .optimize = .debug }) });
+        \\    const library = b.addLibrary(.{ .name = "grown", .linkage = .static, .root_module = b.createModule(.{ .target = target, .optimize = optimize }) });
+        \\    library.root_module.addCSourceFile(.{ .file = b.addRunArtifact(grow).addOutputFileArg("grown.c") });
+        \\    b.installArtifact(library);
+        \\}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "grown/grow.zig", .data =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = "int grown(void) { return 7; }\n" });
+        \\}
+        \\
+    });
+    try edit(a, tmp.dir, "build.zig.zon", ".dependencies = .{", ".dependencies = .{ .grown = .{ .path = \"grown\" },");
+    // The tests link one instance, and a program of the package's, which no test reaches, another.
+    try edit(a, tmp.dir, "build.zig", "    const tests = b.addTest(.{ .root_module = module });\n",
+        \\    module.linkLibrary(b.dependency("grown", .{ .target = target, .optimize = .debug }).artifact("grown"));
+        \\    const user = b.addExecutable(.{ .name = "user", .root_module = b.createModule(.{ .root_source_file = b.path("src/user.zig"), .target = target, .optimize = optimize }) });
+        \\    user.root_module.linkLibrary(b.dependency("grown", .{ .target = target, .optimize = .safe }).artifact("grown"));
+        \\    b.installArtifact(user);
+        \\    const tests = b.addTest(.{ .root_module = module });
+        \\
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/user.zig", .data = "extern fn grown() c_int;\npub fn main() void {\n    _ = grown();\n}\n" });
+    const result = try buildFixture(a, tmp.dir, &.{ "ci-check", "-Dtarget=x86_64-linux-gnu", "-Doptimize=debug", "-Dci-lint=false", "-Dci-semantic=true", "--verbose" });
+    errdefer std.debug.print("{s}\n", .{result.stderr});
+    try std.testing.expect(command.succeeded(result));
+    // Each instance has its compile, and both read one file: Zig takes the second as done.
+    var sources: std.array_hash_map.String(void) = .empty;
+    var compiles: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, result.stderr, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.find(u8, line, " build-obj ") == null) continue;
+        var args = std.mem.tokenizeAny(u8, line, " '\"");
+        while (args.next()) |arg| if (std.mem.endsWith(u8, arg, "grown.c")) {
+            try sources.put(a, arg, {});
+            compiles += 1;
+        };
+    }
+    try std.testing.expectEqual(2, compiles);
+    try std.testing.expectEqual(1, sources.count());
+}
+
 test "the cross check gives a module's C libc where every compile of the module links it: a public module's own compile does only where the module says so" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

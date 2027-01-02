@@ -6,8 +6,9 @@
 //! (blackbox's example ran 45 hours locally; strand's cross-compile jobs and a consumer build hung
 //! to GitHub's 40 minutes). The package's runs of the tests step (an example, a generator, a
 //! benchmark's smoke run) have a bound of their own, `default_limit` or the one `run_bounds`
-//! names; every other run (preflight's checks, the hardened rerun, the consumer builds, the
-//! machine's) has the job's deadline. The fuzz steps are left out: a fuzz session's end is its
+//! names, and so has a dependency's generator, whichever step reaches it; every other run
+//! (preflight's checks, the hardened rerun, the consumer builds, the machine's) has the job's
+//! deadline. The fuzz steps are left out: a fuzz session's end is its
 //! budget's (`checks/budget.zig`), a planned end with its grace.
 //!
 //! Lint's reading of the configured graph (`facts.read`) configures with `-Dci-bound=false`, so it
@@ -16,6 +17,7 @@
 const std = @import("std");
 const reach = @import("reach.zig");
 const Tool = @import("tool.zig").Tool;
+const compiling = @import("compiling.zig");
 
 /// A run's own bound, how long it may make no progress, where the default is too short for it,
 /// and why. `step` is the run's
@@ -46,8 +48,9 @@ pub fn declare(b: *std.Build, pkg: *std.Build, enabled: bool) void {
 
 /// Bounds the runs of `tests` and of `others` (preflight's steps), `slowdown` times longer, as the
 /// tests' bound is under a sanitizer or an emulated machine. A package's run of `tests` has its
-/// own bound; a run of `checker` (preflight's), a run only `others` reach, and a run whose bound
-/// the job's deadline is, have the job's. Left out: test runs, which preflight's runner bounds;
+/// own bound, and so has a dependency's generator wherever it is reached (`generates`); a run of
+/// `checker` (preflight's), any other run only `others` reach, and a run whose bound the job's
+/// deadline is, have the job's. Left out: test runs, which preflight's runner bounds;
 /// a program the host runs only through an emulator (`-fqemu`, `-fwine`), which Zig starts
 /// itself and only as a run's first argument. `bounds` names a run's own bound, each with its
 /// reason; one naming no package run of `tests` is refused. `beside`: the runs that build this build
@@ -101,7 +104,7 @@ const Walk = struct {
             else => {},
         }
         var compiled: ?*std.Build.Step.Compile = null;
-        var own = walk.own;
+        var own = walk.own or walk.generates(run);
         switch (run.argv.items[0]) {
             .artifact => |first| {
                 const artifact = first.artifact;
@@ -134,6 +137,15 @@ const Walk = struct {
         }
         const among = if (std.mem.findScalar(*std.Build.Step, walk.beside, step) != null) walk.beside.len else 1;
         wrap(walk.b, bound, run, nanoseconds, among, libraries);
+    }
+
+    /// Whether `run` makes a file of a dependency's: a build may hold two instances of one package
+    /// (the tests' in Debug, the benchmarks' in ReleaseFast), each with this run. The bound is an
+    /// argument, and Zig names an output's folder by the command that makes it: under two bounds,
+    /// one file was made twice, and all that reads it compiled twice (canopy's HarfBuzz, in each
+    /// target's check). preflight's own runs are all `b`'s.
+    fn generates(walk: *const Walk, run: *const std.Build.Step.Run) bool {
+        return run.step.owner != walk.b and compiling.makes(run);
     }
 };
 

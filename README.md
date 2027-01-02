@@ -176,7 +176,8 @@ for its bound, or at the hosted job's deadline, the tree is ended and the run fa
 step or target, its command and the last line it printed. A package's runs of the tests step
 (an example, a generator, a benchmark's smoke run) may go 300 s without progress, locally too; a run that needs longer names its bound by its step's name, with its
 reason: `.run_bounds = &.{.{ .step = "run exe example", .limit = .fromSeconds(900), .reason =
-"..." }}`, and one naming no such run is refused. The rest have the job's deadline. A program
+"..." }}`, and one naming no such run is refused. A run of a dependency's build that makes a file has the
+same bound whichever step needs it. The rest have the job's deadline. A program
 the host runs only through an emulator (`-fqemu`, `-fwine`) keeps the job's bound alone, since
 Zig starts the emulator only for a run's first argument. `.test_log_level = .info` prints a library's `std.log.info` lines in its tests,
 where Zig's runner prints `.warn` and above. `zig build check-imports -- --audit` exposes gantry's graph for inspection.

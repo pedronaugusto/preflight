@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A file a dependency's build generates is made once, and what is compiled from it compiled once, where a build holds two instances of the dependency (the tests' and the benchmarks'). preflight gave the two runs different bounds, which are arguments, so Zig kept two outputs: each target's check compiled canopy's HarfBuzz twice, and the job ran out of its time and saved no cache.
 - A suite compiled apart runs a test whose input or expected output is large. The compile job gave each run's description to its own program as one argument, which Linux refuses past 128 KiB (`SystemResources`), Windows past 32,767 characters and macOS past 1 MiB, and a test job refused a recorded run past 1 MiB. It goes by file, and a run may hold 384 MiB.
 - The release check lists a type that a call makes (`pub const Words = Segments(Rules)`) by its members, and a function or a type declared in one (`pub const parse = Calls.parse`) as what it is there, each parameter as what the call gives for it. It wrote the call, so a declaration moved into a function that several types share read as removed and asked for a Breaking entry, and a change made there was not seen. A call of a public function that returns a type is named by the function's public path, whichever name it is spelled with.
 - The toolchain job takes the Maker the repository keeps for its machine, as every other job does. It compiled one before each build from source, 65 s of its ten minutes, and a slow machine ran out of them.

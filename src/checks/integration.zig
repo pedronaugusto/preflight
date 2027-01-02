@@ -5122,9 +5122,10 @@ test "a suite compiled in two jobs deals its binaries one to each and the rest i
 
 test "the ThreadSanitizer run's build deals the compiles of the step it runs, the package's own or the tests, each to one of its compile jobs" {
     if ((builtin.target.os.tag != .linux and builtin.target.os.tag != .macos) or (builtin.target.cpu.arch != .x86_64 and builtin.target.cpu.arch != .aarch64)) return error.SkipZigTest;
-    for ([_]struct { given: []const u8, step: []const u8, compiles: usize }{
-        .{ .given = "unit", .step = "unit", .compiles = 3 },
-        .{ .given = "test", .step = "ci-test", .compiles = 6 },
+    for ([_]struct { given: []const u8, step: []const u8, compiles: []const u8 }{
+        .{ .given = "unit", .step = "unit", .compiles = "helper-0 helper-1 test" },
+        // preflight's own program counts the tests: a compile of theirs where the build is given none built.
+        .{ .given = "test", .step = "ci-test", .compiles = "helper-0 helper-1 helper-2 helper-3 helper-4 " ++ (if (held_checks == null) "preflight-checks " else "") ++ "test" },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
@@ -5132,7 +5133,7 @@ test "the ThreadSanitizer run's build deals the compiles of the step it runs, th
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
         try orderedFixture(a, tmp.dir, ".{ .first = &.{ tests, helpers[0] } }");
-        try edit(a, tmp.dir, "build.zig", "        .tests = step,\n", try a.print("        .tests = step,\n        .hardened = .{{ .fuzz_step = null, .tsan_step = \"{s}\" }},\n", .{case.given}));
+        try edit(a, tmp.dir, "build.zig", ".hardened = .{ .fuzz_step = \"profile-tests\", .tsan_step = \"profile-tests\"", try a.print(".hardened = .{{ .fuzz_step = null, .tsan_step = \"{s}\"", .{case.given}));
         try edit(a, tmp.dir, "build.zig", "    var helpers: [6]",
             \\    const unit = b.step("unit", "Run the unit tests and two programs");
             \\    unit.dependOn(&b.addRunArtifact(tests).step);
@@ -5155,10 +5156,20 @@ test "the ThreadSanitizer run's build deals the compiles of the step it runs, th
             var lines = std.mem.splitScalar(u8, configured.stderr, '\n');
             while (lines.next()) |line| if (std.mem.startsWith(u8, line, "dealt ")) try share.append(a, std.mem.trimEnd(u8, line["dealt ".len..], "\r"));
         }
-        try std.testing.expectEqual(case.compiles, shares[0].items.len + shares[1].items.len);
-        for (shares[0].items) |name| for (shares[1].items) |other| try std.testing.expect(!std.mem.eql(u8, name, other));
+        // Every compile of the step, each in one share alone.
+        const all = try std.mem.concat(a, []const u8, &.{ shares[0].items, shares[1].items });
+        std.mem.sort([]const u8, all, {}, struct {
+            fn before(_: void, one: []const u8, other: []const u8) bool {
+                return std.mem.lessThan(u8, one, other);
+            }
+        }.before);
+        try std.testing.expectEqualStrings(case.compiles, try std.mem.join(a, " ", all));
         // The suite's two binaries, one to each.
-        try std.testing.expect(std.mem.eql(u8, "helper-0", shares[1].items[0]) or std.mem.eql(u8, "helper-0", shares[1].items[shares[1].items.len - 1]));
+        for (shares, [_][]const u8{ "test", "helper-0" }) |share, binary| {
+            for (share.items) |name| {
+                if (std.mem.eql(u8, name, binary)) break;
+            } else return error.TestExpectedSuiteBinary;
+        }
     }
 }
 
@@ -7266,9 +7277,14 @@ test "a package wired without bay, as sample/zero is, asks its consumers to fetc
     try std.testing.expect(std.mem.find(u8, fetching.stderr, "invalid.invalid") != null);
 }
 
+/// Puts `to` for `from` in the file `path` of a fixture; a file without `from` fails the test by both.
 fn edit(a: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, from: []const u8, to: []const u8) !void {
     const io = std.testing.io;
     const text = try seam.packageFile(io, dir, path, a);
+    if (std.mem.find(u8, text, from) == null) {
+        std.log.err("{s} does not hold what the test replaces:\n{s}", .{ path, from });
+        return error.NothingToReplace;
+    }
     const changed = try std.mem.replaceOwned(u8, a, text, from, to);
     try std.testing.expect(!std.mem.eql(u8, text, changed));
     try dir.writeFile(io, .{ .sub_path = path, .data = changed });

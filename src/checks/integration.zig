@@ -4399,7 +4399,14 @@ const replayed_counter =
     \\pub fn main(init: std.process.Init) !void {
     \\    var buffer: [4096]u8 = undefined;
     \\    var input = std.Io.File.stdin().readerStreaming(init.io, &buffer);
-    \\    const size = try input.interface.discardRemaining();
+    \\    // Not `discardRemaining`: for a pipe std leaves out of its answer what is in the buffer as the input ends.
+    \\    var size: usize = 0;
+    \\    while (true) {
+    \\        var part: [1024]u8 = undefined;
+    \\        const taken = try input.interface.readSliceShort(&part);
+    \\        size += taken;
+    \\        if (taken < part.len) break;
+    \\    }
     \\    try std.Io.File.stdout().writeStreamingAll(init.io, try init.arena.allocator().print("{d}\n", .{size}));
     \\}
     \\

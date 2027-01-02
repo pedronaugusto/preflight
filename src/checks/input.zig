@@ -89,6 +89,10 @@ pub const Limit = enum {
     timings,
     /// What a replayed run of the tests reads (`replay.zig`): an example's input, in the package.
     input,
+    /// A run of the tests as its compile recorded it (`replay.zig`), or the spec it is recorded
+    /// from: the input and the output its build gives it are in it whole, as JSON, which writes a
+    /// byte in six at most.
+    run,
 
     fn bytes(limit: Limit) aegis.units.Bytes(u64) {
         return .fromRaw(switch (limit) {
@@ -96,6 +100,7 @@ pub const Limit = enum {
             .program => 512 * 1024 * 1024,
             .coverage, .manifest, .timings, .input => 64 * 1024 * 1024,
             .site => 256 * 1024 * 1024,
+            .run => 384 * 1024 * 1024,
         });
     }
 };

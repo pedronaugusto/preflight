@@ -225,7 +225,11 @@ const Walk = struct {
         }
         var json: std.Io.Writer.Allocating = .init(b.allocator);
         std.json.Stringify.value(spec, .{}, &json.writer) catch @panic("OOM");
-        recorder.addArgs(&.{ "--spec-json", json.written(), "--" });
+        // By file: it holds the run's input and its expected output whole, and a system bounds what
+        // an argument is (128 KiB on Linux, 32,767 characters for all of them on Windows).
+        recorder.addArg("--spec-file");
+        recorder.addFileArg2(b.addWriteFiles().add("spec.json", json.written()), .{ .make_absolute = true });
+        recorder.addArg("--");
         // Each argument after `--`, its role ahead of it; first the places the run's paths are
         // in, which the replay has its own of (`checks/roots.zig`).
         recorder.addDirectoryArg2(walk.package.path("."), .{ .prefix = Role.package, .make_absolute = true });

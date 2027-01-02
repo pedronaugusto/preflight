@@ -60,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
         .maker => |args| try makerCommand(&c, init.environ_map, args),
         .machine => |args| try machineCommand(c, init.environ_map, args),
         .compiled => |args| try compiledCommand(c, args),
-        .recorded => |args| try checks.replay.write(c, args.out, args.spec_json, args.given),
+        .recorded => |args| try checks.replay.write(c, args.out, args.spec_file, args.given),
         .save => |args| try saveCommand(c, init.environ_map, args),
         .counts => |args| try checks.counts.check(&c, args.records, args.expect, environment(init.environ_map, "PREFLIGHT_SHARD") orelse "", args.parts, environment(init.environ_map, checks.counts.summary_variable)),
         .ran => |args| try ranCommand(&c, init.environ_map, args),

@@ -740,13 +740,13 @@ pub const Compiled = struct {
 
 pub const Recorded = struct {
     out: []const u8 = "",
-    spec_json: []const u8 = "",
+    spec_file: []const u8 = "",
     given: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Write a run of the tests as the build resolved it, for a suite compiled apart's jobs to replay with no Zig: the build helper's, each argument after -- with its role (arg=, cwd=, stdin=, cache=)",
         .options = .{
             .out = .{ .value_name = "FILE", .hint = .file, .help = "Where the run is written" },
-            .spec_json = .{ .value_name = "JSON", .help = "The run's name, how it talks, its checks and its environment, as the build configured it" },
+            .spec_file = .{ .value_name = "FILE", .hint = .file, .help = "The run's name, how it talks, its input, its checks and its environment, as the build configured it, in JSON" },
             .given = .{ .positional = true, .raw = true, .value_name = "ARG", .help = "The run's arguments, each with its role" },
         },
     };

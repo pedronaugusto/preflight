@@ -4304,6 +4304,16 @@ const replayed_build =
     \\    reads.setCwd(package.path("ci"));
     \\    reads.expectStdOutEqual("read\n");
     \\    step.dependOn(&reads.step);
+    \\    // Inputs past what Linux takes as one argument, and past what macOS takes as all of them.
+    \\    const counter = b.addExecutable(.{ .name = "sample-counter", .root_module = b.createModule(.{ .root_source_file = package.path("src/testing/counter.zig"), .target = target, .optimize = optimize }) });
+    \\    for ([_]usize{ 128 * 1024 + 1, 1024 * 1024 + 1 }) |size| {
+    \\        const text = b.allocator.alloc(u8, size) catch @panic("OOM");
+    \\        @memset(text, 'x');
+    \\        const counts = b.addRunArtifact(counter);
+    \\        counts.setStdIn(.{ .bytes = text });
+    \\        counts.expectStdOutEqual(b.fmt("{d}\n", .{size}));
+    \\        step.dependOn(&counts.step);
+    \\    }
     \\    tools.preflight.addCi(b, package.builder, .{ .tests = step });
     \\}
     \\
@@ -4318,6 +4328,18 @@ const replayed_reader =
     \\    for (args[1..]) |path| try cwd.access(init.io, path, .{});
     \\    try cwd.access(init.io, "given.txt", .{});
     \\    try std.Io.File.stdout().writeStreamingAll(init.io, "read\n");
+    \\}
+    \\
+;
+
+/// Writes how many bytes its input holds.
+const replayed_counter =
+    \\const std = @import("std");
+    \\pub fn main(init: std.process.Init) !void {
+    \\    var buffer: [4096]u8 = undefined;
+    \\    var input = std.Io.File.stdin().readerStreaming(init.io, &buffer);
+    \\    const size = try input.interface.discardRemaining();
+    \\    try std.Io.File.stdout().writeStreamingAll(init.io, try init.arena.allocator().print("{d}\n", .{size}));
     \\}
     \\
 ;
@@ -4395,6 +4417,7 @@ test "a suite job replays its compile's runs with no Zig: the tests, a program t
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/counter.zig", .data = replayed_counter });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
     // Developed with bay, as every package of the family is: its development build has the
@@ -4534,6 +4557,7 @@ test "the Linux legs' job replays each leg its compiles recorded, the hardened a
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/counter.zig", .data = replayed_counter });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
     try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
     // The hardened profile, whose leg runs the tests again hardened; the coverage leg is every
@@ -4649,6 +4673,7 @@ test "the ThreadSanitizer job replays the runs its compile recorded, with no Zig
         try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/helper.zig", .data = replayed_helper });
         try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/caller.zig", .data = replayed_caller });
         try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/reader.zig", .data = replayed_reader });
+        try tmp.dir.writeFile(io, .{ .sub_path = "src/testing/counter.zig", .data = replayed_counter });
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/given.txt", .data = "given" });
         try tmp.dir.writeFile(io, .{ .sub_path = "ci/workflow.json", .data = "{}" });
         const profile = if (own_step) ".{ .fuzz_step = null, .tsan_step = \"unit\" }" else ".{ .fuzz_step = null }";

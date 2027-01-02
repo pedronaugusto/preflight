@@ -25,11 +25,12 @@ const Server = std.zig.Server.Message;
 const Client = std.zig.Client.Message;
 
 /// Writes the run `given` resolves (`preflight recorded`): each argument as the Maker gave it,
-/// its role ahead of it (`recorded.Role`), with the run's spec, to `out`
+/// its role ahead of it (`recorded.Role`), with the run's spec, read from `spec_file`, to `out`
 /// (`<caches>/preflight-runs/<suite>/<kind>/<run>.json`). Each path is written from the place it is in
 /// (`roots.zig`), and each other package one is in is carried; one in no place is refused.
-pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []const []const u8) !void {
-    var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{}), .argv = &.{} };
+pub fn write(c: src.Context, out: []const u8, spec_file: []const u8, given: []const []const u8) !void {
+    const spec_text = try input.file(c.io, std.Io.Dir.cwd(), spec_file, c.a, .run);
+    var recorded: format.Recorded = .{ .spec = try strand.json.parseLeaky(format.Spec, c.a, spec_text, .{ .limits = .sized(spec_text.len) }), .argv = &.{} };
     const runs = std.Io.Dir.path.dirname(out) orelse return error.InvalidRecordPath;
     const cache = roots.cacheOf(runs);
     var places: roots.Roots = .{ .cache = if (cache.len == 0) cache else try std.Io.Dir.path.resolveAlloc(c.a, &.{cache}), .package = "", .preflight = try roots.programs(c) };
@@ -76,7 +77,8 @@ pub fn write(c: src.Context, out: []const u8, spec_text: []const u8, given: []co
     if (namer.refused) return error.PathInNoPlace;
     for (namer.packages.keys()) |package| try roots.carry(c, places.cache, package);
     var text: std.Io.Writer.Allocating = .init(c.a);
-    try strand.json.write(&text.writer, recorded, .{});
+    // Held to no limit of its own: what it holds was read within one.
+    try strand.json.write(&text.writer, recorded, .{ .limits = .sized(std.math.maxInt(usize)) });
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(c.io, runs);
     try cwd.writeFile(c.io, .{ .sub_path = out, .data = text.written() });
@@ -173,8 +175,8 @@ pub fn replay(c: src.Context, environ: *const std.process.Environ.Map, dir: []co
     const places = try roots.here(c, environ, dir);
     var tally: Tally = .{};
     for (names.items) |name| {
-        const text = try input.file(c.io, opened, name, c.a, .record);
-        const named = try strand.json.parseLeaky(format.Recorded, c.a, text, .{});
+        const text = try input.file(c.io, opened, name, c.a, .run);
+        const named = try strand.json.parseLeaky(format.Recorded, c.a, text, .{ .limits = .sized(text.len) });
         const recorded = placedHere(c, places, named) catch |err| {
             if (err == error.NoZigForRun) c.report("preflight: {s}: names Zig, and this job has none on its path or at ZIG\n", .{named.spec.name});
             return err;
@@ -650,7 +652,7 @@ fn replayUntil(a: std.mem.Allocator, dir: std.Io.Dir, until: ?i64, runs: []const
     try dir.createDirPath(io, format.directory ++ "/0/tests");
     for (runs, 0..) |run, order| {
         var text: std.Io.Writer.Allocating = .init(a);
-        try strand.json.write(&text.writer, run, .{});
+        try strand.json.write(&text.writer, run, .{ .limits = .sized(std.math.maxInt(usize)) });
         try dir.writeFile(io, .{ .sub_path = try std.Io.Dir.path.join(a, &.{ format.directory, "0", "tests", try format.fileName(a, order) }), .data = text.written() });
     }
     var environ = try std.testing.environ.createMap(a);
@@ -696,9 +698,13 @@ test "a replayed run reads the input it was recorded with, bytes or a file, and 
     const long = try a.alloc(u8, 256 * 1024);
     @memset(long, 'x');
     try tmp.dir.writeFile(io, .{ .sub_path = "input", .data = long });
+    // Past what a record of any other kind holds, and past strand's own bound for a text.
+    const many = try a.alloc(u8, 9 * 1024 * 1024);
+    @memset(many, 'x');
     const file = try std.Io.Dir.path.join(a, &.{ root, "input" });
     const passed = try replayOf(a, tmp.dir, &.{
         .{ .spec = .{ .name = "run bytes", .stdio = .check, .once = false, .exit = 0, .stdin = "one\ntwo\n", .stdout_exact = &.{"one\ntwo\n"} }, .argv = &.{"/bin/cat"} },
+        .{ .spec = .{ .name = "run many bytes", .stdio = .check, .once = false, .exit = 0, .stdin = many }, .argv = &.{ "/bin/sh", "-c", try a.print("test $(wc -c) -eq {d}", .{many.len}) } },
         .{ .spec = .{ .name = "run file", .stdio = .check, .once = false, .exit = 0, .stdout_exact = &.{long} }, .argv = &.{"/bin/cat"}, .stdin_file = file },
         // One that ends before it has read it all is no failure of the run's.
         .{ .spec = .{ .name = "run first", .stdio = .check, .once = false, .exit = 0 }, .argv = &.{ "/bin/sh", "-c", "exit 0" }, .stdin_file = file },

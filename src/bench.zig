@@ -36,6 +36,37 @@ pub const Bench = struct {
             }
         }.hook;
     }
+
+    /// The module of `options`, as its own `createModule` makes it, with every path in it
+    /// (`addOptionPath` and its like) absolute: `.module = tools.preflight.Bench.absolute(programs)`.
+    /// Each run of a benchmark has an empty directory of its own, and Zig writes an option's path
+    /// from the directory the build was started in, so a benchmark that is told by one where the
+    /// program it drives is finds it only so. Called once the options are all given.
+    pub fn absolute(options: *std.Build.Step.Options) *std.Build.Module {
+        const b = options.step.owner;
+        // Fetched lazily: until it is, this configure pass ends and nothing reads the module.
+        const pkg = (b.dependencyLazy("preflight", .{}) catch return options.createModule()).builder;
+        const values = b.addOptions();
+        values.contents.appendSlice(b.allocator, options.contents.items) catch @panic("OOM");
+        const program = b.addExecutable(.{ .name = "preflight-absolute", .root_module = b.createModule(.{
+            .root_source_file = pkg.path("src/absolute.zig"),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }) });
+        const run = b.addRunArtifact(program);
+        const made = run.addOutputFileArg2("options.zig", .{});
+        run.addFileArg2(values.getOutput(), .{});
+        run.addArg(std.Io.Dir.cwd().realPathFileAlloc(b.graph.io, b.root.toString(b.allocator) catch @panic("OOM"), b.allocator) catch @panic("the package's directory is unavailable"));
+        for (options.files.items) |named| {
+            run.addArg(b.graph.wip_configuration.stringSlice(named.name));
+            run.addFileArg2(named.path, .{ .make_absolute = true });
+        }
+        for ([_][]const std.Build.Step.Options.NamedPath{ options.directories.items, options.untracked_paths.items }) |given| for (given) |named| {
+            run.addArg(b.graph.wip_configuration.stringSlice(named.name));
+            run.addDirectoryArg2(named.path, .{ .make_absolute = true });
+        };
+        return b.createModule(.{ .root_source_file = made });
+    }
 };
 pub const smoke_flag = "--smoke";
 

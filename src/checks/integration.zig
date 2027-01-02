@@ -8694,6 +8694,57 @@ test "the bench contract: ReleaseFast under zig-out/bench, and each program run 
     try std.testing.expect(!command.succeeded(broken));
 }
 
+test "a benchmark finds the program it drives from the empty directory it runs in, timed and in the smoke run" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try fixture(a, tmp.dir);
+    try tmp.dir.createDirPath(io, "bench");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bench/driven.zig", .data = "pub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bench/tick.zig", .data =
+        \\const std = @import("std");
+        \\const programs = @import("programs");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const cwd = std.Io.Dir.cwd();
+        \\    var here = try cwd.openDir(init.io, ".", .{ .iterate = true });
+        \\    defer here.close(init.io);
+        \\    var entries = here.iterate();
+        \\    if (try entries.next(init.io) != null) return error.NotEmpty;
+        \\    if (!std.mem.eql(u8, programs.word, "given")) return error.ValueLost;
+        \\    for ([_][]const u8{ programs.driven, programs.sources, programs.manifest }) |path| {
+        \\        if (!std.Io.Dir.path.isAbsolute(path)) return error.NotAbsolute;
+        \\        try cwd.access(init.io, path, .{});
+        \\    }
+        \\    var child = try std.process.spawn(init.io, .{ .argv = &.{programs.driven} });
+        \\    const term = try child.wait(init.io);
+        \\    if (term != .exited or term.exited != 0) return error.DrivenFailed;
+        \\}
+        \\
+    });
+    const given = ".{ .programs = &.{.{ .name = \"tick\", .source = \"bench/tick.zig\" }}, .imports = preflight.Bench.importsFrom(driving), .target = target, .optimize = optimize }";
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{
+        try std.mem.replaceOwned(u8, a, bench_build[0..std.mem.find(u8, bench_build, "const imports_hook").?], "BENCH", given),
+        \\fn driving(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) []const std.Build.Module.Import {
+        \\    const driven = b.addExecutable(.{ .name = "driven", .root_module = b.createModule(.{ .root_source_file = b.path("bench/driven.zig"), .target = target, .optimize = optimize }) });
+        \\    const programs = b.addOptions();
+        \\    programs.addOption([]const u8, "word", "given");
+        \\    programs.addOptionPath("driven", driven.getEmittedBin());
+        \\    programs.addOptionPathDirectory("sources", b.path("src"));
+        \\    programs.addOptionPathUntracked("manifest", b.path("build.zig.zon"));
+        \\    return b.allocator.dupe(std.Build.Module.Import, &.{.{ .name = "programs", .module = preflight.Bench.absolute(programs) }}) catch @panic("OOM");
+        \\}
+        \\
+    }) });
+    const timed = try buildFixture(a, tmp.dir, &.{"bench"});
+    if (!command.succeeded(timed)) std.debug.print("{s}\n", .{timed.stderr});
+    const smoked = try buildFixture(a, tmp.dir, &.{ "ci-test", "-Dci-lint=false" });
+    if (!command.succeeded(smoked)) std.debug.print("{s}\n", .{smoked.stderr});
+    try std.testing.expect(command.succeeded(timed) and command.succeeded(smoked));
+}
+
 test "what follows -- reaches every timed benchmark program, each argument whole and in order" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

@@ -269,6 +269,7 @@ const suite_parts = [_]SuitePart{
     .{ .part = 7, .name = "a compile apart orders a program that makes a module's source ahead of the test that imports it, and takes one named that only a module needs", .beside = true },
     .{ .part = 7, .name = "a program whose module's source a test's run makes is run by every shard, as one that waits for a test is", .beside = true },
     .{ .part = 7, .name = "what follows -- reaches every timed benchmark program, each argument whole and in order" },
+    .{ .part = 6, .name = "a benchmark finds the program it drives from the empty directory it runs in, timed and in the smoke run" },
     .{ .part = 7, .name = "a fuzz input gives back every block it freed when it ends, so a campaign holds no more for each input it runs", .beside = true },
     .{ .part = 2, .name = "the step a package names for ThreadSanitizer runs its tests under preflight's runner, one neither its tests nor its fuzz step hold too", .beside = true },
     .{ .part = 3, .name = "a suite job replays its compile's runs with no Zig: the tests, a program their run names by path and one another run names in its arguments, from the caches the compile carried" },

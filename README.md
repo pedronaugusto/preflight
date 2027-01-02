@@ -210,7 +210,10 @@ whose `make(&state.imports, b, target, optimize)` gets the state back with `@fie
 under `zig-out/bench` and runs the timed ones one after another with no arguments
 (`.timed = false` leaves out a tool such as a fixture writer); a program's own
 arguments are for running it from `zig-out/bench` by hand, and each run has a
-fresh, empty working directory for the fixtures it writes;
+fresh, empty working directory for the fixtures it writes. An option's path
+(`addOptionPath`) holds only where the build was started, so a benchmark that drives
+another program takes them through `tools.preflight.Bench.absolute(programs)`, in
+place of `programs.createModule()`;
 `zig build test` runs each once with `--smoke`, built in the test's mode, where a
 program runs every point once at its smallest size. A repository with a `bench/`
 directory and no `.bench` fails its tests by name.

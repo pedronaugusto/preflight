@@ -11,8 +11,11 @@
 //! public path it is listed under, one with none by its name, its members listed under
 //! `private.<name>` where a caller meets it (`Walk.Met`), an alias by what it comes to, a
 //! function's parameter by its place (`#1`, `Walk.parameter`), an error set by what it holds,
-//! however it is written (`Walk.setText`). Whitespace, comments and parameter names are not part of it. Added lines are additions; a line gone is a removed or
-//! changed declaration, a breaking change, but for a constant's value (which `added` lists)
+//! however it is written (`Walk.setText`). A type a call makes (`pub const Words =
+//! Segments(Rules)`) is listed as the container the function returns, its parameters standing for
+//! what the call gives them (`Walk.instance`), so a declaration moved into a function that several
+//! types share is no change. Whitespace, comments and parameter names are not part of it. Added
+//! lines are additions; a line gone is a removed or changed declaration, a breaking change, but for a constant's value (which `added` lists)
 //! and a struct that requires fewer fields than it did.
 //!
 //! A facade is read through: an import of a module of the package's own (`pub const archive =
@@ -20,7 +23,7 @@
 //! where the configured build binds the name in a module that compiles the file, as glint's
 //! lint reads it (`assembly.ModuleMap`), so the declaration is listed with its shape.
 //!
-//! What the lines cannot see: the body of a function that returns a type, an inferred error
+//! What the lines cannot see: the type of a function that returns one of several, an inferred error
 //! set (`!T`), which only the compiler's analysis knows, the members of what another
 //! package's module declares (`@import("std")` is a line, not std's surface), and those of a
 //! private type that only a public type's field names: a compressor's state is one, which no
@@ -126,6 +129,10 @@ pub const Reading = struct {
     /// `src/map.zig:Map.Entry` (a file by its path alone), and what is declared there.
     origins: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
     declared: std.StringHashMapUnmanaged(Place) = .empty,
+    /// Every public path of each function.
+    functions: std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = .empty,
+    /// The calls whose types the surface lists.
+    instances: *Instances,
     /// The files that do not parse. With any, the lines are not the whole surface, and a
     /// comparison with them would find changes nobody made.
     unread: []const Unread,
@@ -139,17 +146,19 @@ pub const Reading = struct {
             .a = a,
             .project = try glint.Project.init(gpa, try migrated(a, gpa, io, files.inputs, files.edges), files.edges, .{ .lowering = false, .io = io }),
             .roots = undefined,
+            .instances = try a.create(Instances),
             .unread = files.unread,
         };
         errdefer surface.project.deinit();
+        surface.instances.* = .{};
         var roots: std.ArrayList(Exported) = .empty;
         for (modules) |module| {
             const position = files.index.get(try normalize(a, "", module.root)) orelse continue;
             try roots.append(a, .{ .name = module.name, .file = try surface.project.fileAt(position) });
         }
         surface.roots = roots.items;
-        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .learned = &surface.paths, .chosen = &surface.choices };
-        for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .instances = surface.instances, .open = .empty, .learned = &surface.paths, .chosen = &surface.choices, .callable = &surface.functions };
+        for (surface.roots) |root| try walk.container(root.name, .{ .file = root.file }, .root, 0);
         for (files.inputs, 0..) |input, n| try surface.declare(try surface.project.fileAt(@intCast(n)), .root, input.name); // safe: Loaded stops past max_files
         return surface;
     }
@@ -160,7 +169,7 @@ pub const Reading = struct {
 
     /// The surface's lines, sorted and without repeats.
     pub fn lines(surface: *const Reading) ![]const []const u8 {
-        return (try surface.written(&try surface.named(null, &.empty, &.empty))).lines;
+        return (try surface.written(&try surface.named(null, &.empty, &.{}))).lines;
     }
 
     /// Every public path of a container.
@@ -174,8 +183,8 @@ pub const Reading = struct {
     /// Records the container at `node` of `file` as declared at `origin`, and those its
     /// constants name.
     fn declare(surface: *Reading, file: glint.Project.FileId, node: Ast.Node.Index, origin: []const u8) !void {
-        try surface.origins.put(surface.a, .{ .file = file, .node = node }, origin);
-        try surface.declared.put(surface.a, origin, .{ .file = file, .node = node });
+        try surface.origins.put(surface.a, .{ .file = .{ .file = file }, .node = node }, origin);
+        try surface.declared.put(surface.a, origin, .{ .file = .{ .file = file }, .node = node });
         const t = try surface.project.syntax(surface.project.handle(file));
         var buffer: [2]Ast.Node.Index = undefined;
         const members = if (node == .root) t.rootDecls() else (t.fullContainerDecl(&buffer, node) orelse return).ast.members;
@@ -190,8 +199,8 @@ pub const Reading = struct {
                 try surface.declare(file, value, at);
                 continue;
             }
-            try surface.origins.put(surface.a, .{ .file = file, .node = value }, at);
-            try surface.declared.put(surface.a, at, .{ .file = file, .node = value });
+            try surface.origins.put(surface.a, .{ .file = .{ .file = file }, .node = value }, at);
+            try surface.declared.put(surface.a, at, .{ .file = .{ .file = file }, .node = value });
         }
     }
 
@@ -207,7 +216,7 @@ pub const Reading = struct {
         const a = surface.a;
         var shared: Paths = .empty;
         if (other) |against| {
-            for ([_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &against.paths, &against.choices }) |held| {
+            for ([_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &against.paths, &against.choices, &against.functions }) |held| {
                 var each = held.valueIterator();
                 while (each.next()) |paths| for (paths.items) |path| try shared.put(a, path, path);
             }
@@ -217,7 +226,7 @@ pub const Reading = struct {
                 try shared.put(a, move.value_ptr.*, move.value_ptr.*);
             }
         }
-        var names: Names = .empty;
+        var names: Names = .{};
         const listed = [_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &surface.paths, &surface.choices };
         for (listed) |held| {
             var each = held.iterator();
@@ -231,14 +240,22 @@ pub const Reading = struct {
                 while (each.next()) |entry| if (shortest(entry.value_ptr.items, &shared)) |path| try names.put(a, entry.key_ptr.*, path);
             }
         }
+        const among: ?*const Paths = if (other == null) null else &shared;
+        for ([_]*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)){ &surface.paths, &surface.choices, &surface.functions }) |held| {
+            var each = held.iterator();
+            while (each.next()) |entry| {
+                if (held != &surface.functions and entry.key_ptr.file.call == .none) continue;
+                if (shortest(entry.value_ptr.items, among)) |path| try names.both.put(a, entry.key_ptr.*, path);
+            }
+        }
         return names;
     }
 
     /// The surface's lines, sorted and without repeats, each container by its name in `names`.
     fn written(surface: *const Reading, names: *const Names) !Written {
         const a = surface.a;
-        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .open = .empty, .names = names, .public = &surface.paths };
-        for (surface.roots) |root| try walk.container(root.name, root.file, .root, 0);
+        var walk: Walk = .{ .a = a, .project = &surface.project, .lines = .empty, .instances = surface.instances, .open = .empty, .names = names, .public = &surface.paths };
+        for (surface.roots) |root| try walk.container(root.name, .{ .file = root.file }, .root, 0);
         // What a caller writes for a private type a signature names (`open(.{ .path = p })`), and
         // what those it names in turn hold; what a caller reads of one it is given. One met both
         // ways is listed as written, which holds the other's lines.
@@ -299,7 +316,20 @@ const Written = struct {
 };
 
 /// What a signature names each container by.
-const Names = std.AutoHashMapUnmanaged(Place, []const u8);
+const Names = struct {
+    of: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
+    /// Each function, and each type a call makes, by a public path both surfaces compared have: a
+    /// signature names one without such a path by the call, as the earlier surface does.
+    both: std.AutoHashMapUnmanaged(Place, []const u8) = .empty,
+
+    fn get(names: *const Names, place: Place) ?[]const u8 {
+        return if (place.file.call == .none) names.of.get(place) else names.both.get(place);
+    }
+
+    fn put(names: *Names, a: std.mem.Allocator, place: Place, path: []const u8) !void {
+        try names.of.put(a, place, path);
+    }
+};
 
 /// Public paths, each by the one it is written as.
 const Paths = std.StringHashMapUnmanaged([]const u8);
@@ -600,7 +630,7 @@ fn stringLiteral(a: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) !
 pub fn compare(a: std.mem.Allocator, before: *const Reading, after: *const Reading, moves: []const Move) !Change {
     const whole = try resolved(a, before, after, moves);
     const images = try imagesOf(a, before, after, whole);
-    const names = try after.named(before, &images, &.empty);
+    const names = try after.named(before, &images, &.{});
     const then = try before.written(&try before.named(after, &images, &names));
     const now = try after.written(&names);
     const later: Later = try .init(a, now.lines);
@@ -894,15 +924,68 @@ fn importSpelling(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     return literal[1 .. literal.len - 1];
 }
 
+/// A file, read inside the call (`Instances`) of the function its text is written in, or in none.
+const At = packed struct(u64) {
+    file: glint.Project.FileId,
+    call: Instances.Id = .none,
+};
+
 /// A container, or an expression, of a file.
-const Place = struct { file: glint.Project.FileId, node: Ast.Node.Index };
+const Place = struct { file: At, node: Ast.Node.Index };
+
+/// The calls a walk followed into the type they make (`Iterator(Rules)`), each once: the function,
+/// and what its parameters stand for in its body.
+const Instances = struct {
+    made: std.ArrayList(Call) = .empty,
+
+    const Id = enum(u32) { none = std.math.maxInt(u32), _ };
+    const Call = struct {
+        /// The file that declares the function, inside the call that made the type it is a member of.
+        in: At,
+        /// Its `fn`.
+        token: Ast.TokenIndex,
+        given: []const Given,
+    };
+    /// What a call gives for one parameter: where it is written, and what tells it from another
+    /// (`Walk.identity`).
+    const Given = struct { place: Place, identity: []const u8 };
+
+    fn get(calls: *const Instances, id: Id) ?*const Call {
+        return if (id == .none) null else &calls.made.items[@backingInt(id)];
+    }
+
+    fn find(calls: *const Instances, call: Call) ?Id {
+        for (calls.made.items, 0..) |known, n| {
+            if (known.in != call.in or known.token != call.token or known.given.len != call.given.len) continue;
+            for (known.given, call.given) |one, other| {
+                if (!std.mem.eql(u8, one.identity, other.identity)) break;
+            } else return @fromBackingInt(@intCast(n)); // safe: fewer calls than a source has tokens
+        }
+        return null;
+    }
+
+    fn add(calls: *Instances, a: std.mem.Allocator, call: Call) !Id {
+        try calls.made.append(a, call);
+        return @fromBackingInt(@intCast(calls.made.items.len - 1)); // safe: as in `find`
+    }
+
+    /// Whether what stands at `at` is made by a call of the function at `token` of `file`, or given
+    /// to one that was: a type that grows by calling itself has no end.
+    fn holds(calls: *const Instances, at: At, file: glint.Project.FileId, token: Ast.TokenIndex) bool {
+        const call = calls.get(at.call) orelse return false;
+        if (call.in.file == file and call.token == token) return true;
+        for (call.given) |given| if (calls.holds(given.place.file, file, token)) return true;
+        return calls.holds(call.in, file, token);
+    }
+};
 
 const Walk = struct {
     a: std.mem.Allocator,
     project: *const glint.Project,
+    instances: *Instances,
     lines: std.ArrayList([]const u8),
     /// The containers being listed, so a container that reaches itself ends there.
-    open: std.ArrayList(struct { file: glint.Project.FileId, node: Ast.Node.Index }),
+    open: std.ArrayList(struct { file: At, node: Ast.Node.Index }),
     /// What a signature names each container by. Null while the walk learns the paths.
     names: ?*const Names = null,
     /// Where a walk that learns the containers' public paths puts them, its lines then not the
@@ -910,6 +993,8 @@ const Walk = struct {
     learned: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// Where it puts those of the expressions that are none (`Reading.choices`).
     chosen: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
+    /// Where it puts those of the functions.
+    callable: ?*std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// The public paths of each container, where the walk collects the others a signature names.
     public: ?*const std.AutoHashMapUnmanaged(Place, std.ArrayList([]const u8)) = null,
     /// The containers a signature names by no public path, each by the name written there.
@@ -924,6 +1009,10 @@ const Walk = struct {
     chains: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
     /// Each file's error sets by their first token (`errorSet`).
     sets: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
+    /// Each file's calls by the last token of what they call (`callAt`).
+    calls: std.AutoHashMapUnmanaged(glint.Project.FileId, []const Ast.Node.OptionalIndex) = .empty,
+    /// The type each call met makes (`instance`).
+    types: std.AutoHashMapUnmanaged(Place, ?Place) = .empty,
     /// What each error set met holds (`gather`).
     held: std.AutoHashMapUnmanaged(Place, Held) = .empty,
     /// The expressions each expression names, and whether one is written apart (`isApart`).
@@ -948,11 +1037,11 @@ const Walk = struct {
     /// The tokens of one type of a signature, and how a caller meets it.
     const Part = struct { first: Ast.TokenIndex, last: Ast.TokenIndex, met: Met };
 
-    fn handle(w: *Walk, file: glint.Project.FileId) glint.Project.Handle {
-        return w.project.handle(file);
+    fn handle(w: *Walk, file: At) glint.Project.Handle {
+        return w.project.handle(file.file);
     }
 
-    fn tree(w: *Walk, file: glint.Project.FileId) glint.Project.QueryError!*const Ast {
+    fn tree(w: *Walk, file: At) glint.Project.QueryError!*const Ast {
         return w.project.syntax(w.handle(file));
     }
 
@@ -961,7 +1050,7 @@ const Walk = struct {
     }
 
     /// The scope glint's model gives the container at `node` (the file's own at the root).
-    fn scopeOf(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index) glint.Project.QueryError!?glint.Scope.Id {
+    fn scopeOf(w: *Walk, file: At, node: Ast.Node.Index) glint.Project.QueryError!?glint.Scope.Id {
         const scopes = try w.project.scopes(w.handle(file));
         if (node == .root) return scopes[0].id;
         for (scopes) |scope| if (scope.kind == .container and scope.node == node) return scope.id;
@@ -969,7 +1058,7 @@ const Walk = struct {
     }
 
     /// Lists the public declarations and the fields of the container at `node` in `file`.
-    fn container(w: *Walk, prefix: []const u8, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) anyerror!void {
+    fn container(w: *Walk, prefix: []const u8, file: At, node: Ast.Node.Index, depth: usize) anyerror!void {
         if (depth > max_depth) return;
         for (w.open.items) |open| if (open.file == file and open.node == node) return;
         try w.open.append(w.a, .{ .file = file, .node = node });
@@ -1034,6 +1123,7 @@ const Walk = struct {
                     var buffer: [1]Ast.Node.Index = undefined;
                     const proto = t.fullFnProto(&buffer, declaration.node) orelse continue;
                     const name = t.tokenSlice(proto.name_token.?);
+                    try w.learnFunction(.{ .file = file, .node = declaration.node }, try w.a.print("{s}.{s}", .{ prefix, name }));
                     try w.add("{s}.{s} {s}", .{ prefix, name, try w.signature(.{ .file = file, .node = node }, t, proto) });
                     try w.made(try w.a.print("{s}.{s}()", .{ prefix, name }), file, declaration.node, depth);
                 },
@@ -1056,33 +1146,156 @@ const Walk = struct {
         } else if (node != .root and isTagged(t, node)) try w.add("{s} tagged: {s}", .{ prefix, try std.mem.join(w.a, ", ", named.items) });
     }
 
+    fn learnFunction(w: *Walk, place: Place, path: []const u8) !void {
+        const callable = w.callable orelse return;
+        const entry = try callable.getOrPutValue(w.a, place, .empty);
+        try entry.value_ptr.append(w.a, path);
+    }
+
     /// The members of the type a function that returns one makes (`pub fn List(comptime T:
     /// type) type { return struct { ... }; }`), under `path`: what each of its `return`s
     /// gives, as far as the project shows it.
-    fn made(w: *Walk, path: []const u8, file: glint.Project.FileId, proto_node: Ast.Node.Index, depth: usize) !void {
+    fn made(w: *Walk, path: []const u8, file: At, proto_node: Ast.Node.Index, depth: usize) !void {
+        for (try w.typesReturned(file, proto_node)) |value| _ = try w.describe(path, file, value, depth + 1);
+    }
+
+    /// The expressions that the function at `proto_node` of `file` returns in its own body, where it
+    /// returns a type; none for any other function.
+    fn typesReturned(w: *Walk, file: At, proto_node: Ast.Node.Index) ![]const Ast.Node.Index {
         const t = try w.tree(file);
         var buffer: [1]Ast.Node.Index = undefined;
-        const proto = t.fullFnProto(&buffer, proto_node) orelse return;
-        const returned = proto.ast.return_type.unwrap() orelse return;
-        if (t.nodeTag(returned) != .identifier or !std.mem.eql(u8, t.tokenSlice(t.nodeMainToken(returned)), "type")) return;
+        const proto = t.fullFnProto(&buffer, proto_node) orelse return &.{};
+        const result = proto.ast.return_type.unwrap() orelse return &.{};
+        if (t.nodeTag(result) != .identifier or !std.mem.eql(u8, t.tokenSlice(t.nodeMainToken(result)), "type")) return &.{};
         const body = for (t.nodes.items(.tag), 0..) |tag, n| {
             if (tag != .fn_decl) continue;
             const decl, const block = t.nodeData(@fromBackingInt(@intCast(n))).node_and_node;
             if (decl == proto_node) break block;
-        } else return;
+        } else return &.{};
         const first = t.firstToken(body);
         const last = t.lastToken(body);
+        var values: std.ArrayList(Ast.Node.Index) = .empty;
         for (t.nodes.items(.tag), 0..) |tag, n| {
             if (tag != .@"return") continue;
             const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
             const token = t.nodeMainToken(node);
-            if (token < first or token > last) continue;
-            const value = t.nodeData(node).opt_node.unwrap() orelse continue;
-            _ = try w.describe(path, file, value, depth + 1);
+            if (token < first or token > last or w.functionAt(file, t, token) != proto.ast.fn_token) continue;
+            try values.append(w.a, t.nodeData(node).opt_node.unwrap() orelse continue);
+        }
+        return values.items;
+    }
+
+    /// The `fn` of the innermost function around `token` of `file`.
+    fn functionAt(w: *Walk, file: At, t: *const Ast, token: Ast.TokenIndex) ?Ast.TokenIndex {
+        const scopes = w.project.scopes(w.handle(file)) catch return null;
+        var scope = w.scopeAt(file, token);
+        while (scope) |s| : (scope = scopes[@backingInt(s)].parent) if (functionToken(t, scopes[@backingInt(s)])) |found| return found;
+        return null;
+    }
+
+    /// `file` as what is around the scope `scope` reads it: outside the call, where that is of the
+    /// function whose scope it is.
+    fn outside(w: *Walk, file: At, t: *const Ast, scope: glint.Scope) At {
+        const call = w.instances.get(file.call) orelse return file;
+        return if (functionToken(t, scope) == call.token) call.in else file;
+    }
+
+    /// The type the call at `node` of `file` makes, its parameters standing for what it gives them:
+    /// the container that the function called returns, where the project shows the function and it
+    /// returns from one place. Null for any other expression.
+    fn instance(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) anyerror!?Place {
+        const t = try w.tree(file);
+        var buffer: [1]Ast.Node.Index = undefined;
+        const call = t.fullCall(&buffer, node) orelse return null;
+        if (depth > max_depth) return null;
+        const place: Place = .{ .file = file, .node = node };
+        if (w.types.get(place)) |known| return known;
+        // One met while it is worked out makes itself, and so no type.
+        try w.types.put(w.a, place, null);
+        const type_made = try w.follow(file, call);
+        try w.types.put(w.a, place, type_made);
+        return type_made;
+    }
+
+    fn follow(w: *Walk, file: At, call: Ast.full.Call) anyerror!?Place {
+        const called = w.function(file, call.ast.fn_expr, 0) orelse return null;
+        const values = try w.typesReturned(called.inside.file, called.node);
+        if (values.len != 1) return null;
+        const target = try w.tree(called.inside.file);
+        var buffer: [1]Ast.Node.Index = undefined;
+        const proto = target.fullFnProto(&buffer, called.node) orelse return null;
+        var parameters: usize = 0;
+        var it = proto.iterate(target);
+        while (it.next()) |_| parameters += 1;
+        if (parameters != call.ast.params.len) return null;
+        const arguments = try w.a.alloc(Instances.Given, parameters);
+        for (arguments, call.ast.params) |*one, node| {
+            const place = switch (w.resolve(file, node, 0)) {
+                inline else => |at| at,
+            };
+            one.* = .{ .place = place, .identity = try w.identity(place, 0) };
+        }
+        const wanted: Instances.Call = .{ .in = called.inside.file, .token = proto.ast.fn_token, .given = arguments };
+        const id = w.instances.find(wanted) orelse id: {
+            for (arguments) |one| if (w.instances.holds(one.place.file, wanted.in.file, wanted.token)) return null;
+            if (w.instances.holds(wanted.in, wanted.in.file, wanted.token)) return null;
+            break :id try w.instances.add(w.a, wanted);
+        };
+        return switch (try w.reach(.{ .file = wanted.in.file, .call = id }, values[0], 0)) {
+            .container => |at| at,
+            .expression => null,
+        };
+    }
+
+    /// What tells the type or value at `place` from another: where a container is written, and the
+    /// text of any other expression, each name in it as what it comes to, so that `[]const T` is
+    /// the same wherever it is written for one `T`.
+    fn identity(w: *Walk, place: Place, depth: usize) anyerror![]const u8 {
+        const t = try w.tree(place.file);
+        if (depth > max_depth or place.node == .root or isContainer(t, place.node) or try w.holdsContainer(place)) return w.where(place);
+        var out: std.Io.Writer.Allocating = .init(w.a);
+        const last = t.lastToken(place.node);
+        var token = t.firstToken(place.node);
+        while (token <= last) : (token += 1) {
+            if (out.written().len != 0) try out.writer.writeByte(' ');
+            const end = chainEnd(t, token, last);
+            if (t.tokenTag(token) == .builtin and end != token) if (w.enclosing(place.file, token)) |around| {
+                try out.writer.writeAll(try w.where(around));
+                token = end;
+                continue;
+            };
+            const named: ?Ast.Node.Index = if (nameStart(t, token)) try w.chainNode(place.file, t, token, end) else null;
+            const node = named orelse {
+                try out.writer.writeAll(t.tokenSlice(token));
+                continue;
+            };
+            const at = switch (w.resolve(place.file, node, 0)) {
+                inline else => |at| at,
+            };
+            if (!std.meta.eql(at, Place{ .file = place.file, .node = node })) {
+                try out.writer.writeAll(try w.identity(at, depth + 1));
+            } else if (w.binding(place.file, node, 0)) |bound| {
+                try out.writer.print("{d}:{d}.{d}", .{ @backingInt(bound.file.file), @backingInt(bound.file.call), @backingInt(bound.index) });
+            } else try out.writer.writeAll(try w.span(place.file, t, token, end, &.{}, max_depth + 1));
+            token = end;
+        }
+        return out.written();
+    }
+
+    fn where(w: *Walk, place: Place) ![]const u8 {
+        return w.a.print("{d}:{d}:{d}", .{ @backingInt(place.file.file), @backingInt(place.file.call), @backingInt(place.node) });
+    }
+
+    /// What `resolve` gives, a call that makes a type followed to it (`instance`).
+    fn reach(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) anyerror!Resolved {
+        const found = w.resolve(file, node, depth);
+        switch (found) {
+            .container => return found,
+            .expression => |place| return if (try w.instance(place.file, place.node, depth + 1)) |type_made| .{ .container = type_made } else found,
         }
     }
 
-    fn variable(w: *Walk, prefix: []const u8, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) !void {
+    fn variable(w: *Walk, prefix: []const u8, file: At, node: Ast.Node.Index, depth: usize) !void {
         const t = try w.tree(file);
         const decl = t.fullVarDecl(node) orelse return;
         const name = t.tokenSlice(decl.ast.mut_token + 1);
@@ -1098,6 +1311,7 @@ const Walk = struct {
         }
         // A function given another name is the function: `pub const open = impl.open;`.
         if (w.function(file, init, depth)) |given| {
+            try w.learnFunction(.{ .file = given.inside.file, .node = given.node }, path);
             const target = try w.tree(given.inside.file);
             var buffer: [1]Ast.Node.Index = undefined;
             if (target.fullFnProto(&buffer, given.node)) |proto| {
@@ -1105,7 +1319,7 @@ const Walk = struct {
                 return w.made(try w.a.print("{s}()", .{path}), given.inside.file, given.node, depth + 1);
             }
         }
-        switch (w.resolve(file, init, depth)) {
+        switch (try w.reach(file, init, depth)) {
             .container => {},
             .expression => |place| if (w.chosen) |chosen| {
                 if (!isName(try w.tree(place.file), place.node)) {
@@ -1120,7 +1334,7 @@ const Walk = struct {
 
     /// Whether an expression is a value a consumer computes with: a literal, or what operators
     /// and names of the package make of literals alone (`1 << 20`, `-1`, `limits.max`).
-    fn isValue(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) bool {
+    fn isValue(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) bool {
         if (depth > max_depth) return false;
         const t = w.tree(file) catch return false;
         if (isLiteral(t, node)) return true;
@@ -1144,9 +1358,9 @@ const Walk = struct {
     /// struct), else `= ` and the expression it comes to, followed through the names it is
     /// spelled with, so a renamed alias or a moved file is no change. A comptime choice
     /// between two (`if (linux) A else B`) or more (a `switch`) lists the members of each.
-    fn describe(w: *Walk, path: []const u8, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) anyerror![]const u8 {
+    fn describe(w: *Walk, path: []const u8, file: At, node: Ast.Node.Index, depth: usize) anyerror![]const u8 {
         if (depth > max_depth) return "= ...";
-        switch (w.resolve(file, node, depth)) {
+        switch (try w.reach(file, node, depth)) {
             .container => |place| {
                 try w.container(path, place.file, place.node, depth + 1);
                 return w.head(place);
@@ -1187,7 +1401,7 @@ const Walk = struct {
 
     /// Follows an expression through the names it is spelled with to a container, or to the
     /// expression they come to.
-    fn resolve(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) Resolved {
+    fn resolve(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) Resolved {
         const here: Resolved = .{ .expression = .{ .file = file, .node = node } };
         if (depth > max_depth) return here;
         const t = w.tree(file) catch return here;
@@ -1195,8 +1409,8 @@ const Walk = struct {
         switch (t.nodeTag(node)) {
             .builtin_call_two, .builtin_call_two_comma => {
                 const spelling = importSpelling(t, node) orelse return here;
-                const target = w.project.imported(file, spelling) orelse return here;
-                return .{ .container = .{ .file = target, .node = .root } };
+                const target = w.project.imported(file.file, spelling) orelse return here;
+                return .{ .container = .{ .file = .{ .file = target }, .node = .root } };
             },
             .identifier, .field_access => {
                 const found = w.binding(file, node, depth) orelse return here;
@@ -1208,23 +1422,27 @@ const Walk = struct {
 
     /// The declaration that a name or a member of `file` binds, `a` or `a.b.C`; null where the
     /// project shows none.
-    fn binding(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { file: glint.Project.FileId, index: glint.Declaration.Id, inside: ?Place } {
+    fn binding(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) ?struct { file: At, index: glint.Declaration.Id, inside: ?Place } {
         const t = w.tree(file) catch return null;
         switch (t.nodeTag(node)) {
             .identifier => {
                 const name = t.tokenSlice(t.nodeMainToken(node));
                 const scopes = w.project.scopes(w.handle(file)) catch return null;
                 var scope = w.scopeAt(file, t.nodeMainToken(node));
-                while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
+                var at = file;
+                while (scope) |s| : ({
+                    at = w.outside(at, t, scopes[@backingInt(s)]);
+                    scope = scopes[@backingInt(s)].parent;
+                }) {
                     const index = scopes[@backingInt(s)].names.get(name) orelse continue;
-                    const inside: ?Place = if (s == scopes[0].id) .{ .file = file, .node = .root } else if (scopes[@backingInt(s)].kind == .container) .{ .file = file, .node = scopes[@backingInt(s)].node } else null;
-                    return .{ .file = file, .index = index, .inside = inside };
+                    const inside: ?Place = if (s == scopes[0].id) .{ .file = at, .node = .root } else if (scopes[@backingInt(s)].kind == .container) .{ .file = at, .node = scopes[@backingInt(s)].node } else null;
+                    return .{ .file = at, .index = index, .inside = inside };
                 }
                 return null;
             },
             .field_access => {
                 const left, const member = t.nodeData(node).node_and_token;
-                const outer = switch (w.resolve(file, left, depth + 1)) {
+                const outer = switch (w.reach(file, left, depth + 1) catch return null) {
                     .container => |place| place,
                     .expression => return null,
                 };
@@ -1239,7 +1457,7 @@ const Walk = struct {
 
     /// The function that `node` of `file` comes to through the names it is spelled with, and the
     /// container that declares it; null where it comes to none the project shows.
-    fn function(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ?struct { inside: Place, node: Ast.Node.Index } {
+    fn function(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) ?struct { inside: Place, node: Ast.Node.Index } {
         const last = switch (w.resolve(file, node, depth)) {
             .container => return null,
             .expression => |place| place,
@@ -1251,19 +1469,41 @@ const Walk = struct {
         return .{ .inside = found.inside orelse return null, .node = declaration.node };
     }
 
-    /// What the constant a name binds comes to; null for any other declaration.
-    fn declared(w: *Walk, file: glint.Project.FileId, index: glint.Declaration.Id, depth: usize) ?Resolved {
+    /// What the call `file` is read in gives for the parameter named at `token`; null where that is
+    /// no parameter of the function called.
+    fn standsFor(w: *Walk, file: At, t: *const Ast, token: Ast.TokenIndex) ?Place {
+        const call = w.instances.get(file.call) orelse return null;
+        const scopes = w.project.scopes(w.handle(file)) catch return null;
+        const scope = for (scopes) |scope| {
+            if (functionToken(t, scope) == call.token) break scope;
+        } else return null;
+        var buffer: [1]Ast.Node.Index = undefined;
+        var it = t.fullFnProto(&buffer, scope.node).?.iterate(t); // safe: a function's scope is at its node
+        var place: usize = 0;
+        while (it.next()) |param| : (place += 1) {
+            if (param.name_token == token) return if (place < call.given.len) call.given[place].place else null;
+        }
+        return null;
+    }
+
+    /// What the constant a name binds comes to, or the parameter of a call followed; null for any
+    /// other declaration.
+    fn declared(w: *Walk, file: At, index: glint.Declaration.Id, depth: usize) ?Resolved {
         const declarations = w.project.declarations(w.handle(file)) catch return null;
         const declaration = declarations[@backingInt(index)];
-        if (declaration.kind != .variable) return null;
         const t = w.tree(file) catch return null;
+        if (declaration.kind == .parameter) {
+            const place = w.standsFor(file, t, declaration.token) orelse return null;
+            return w.resolve(place.file, place.node, depth + 1);
+        }
+        if (declaration.kind != .variable) return null;
         const decl = t.fullVarDecl(declaration.node) orelse return null;
         if (decl.ast.type_node != .none) return null;
         const init = decl.ast.init_node.unwrap() orelse return null;
         return w.resolve(file, init, depth + 1);
     }
 
-    fn scopeAt(w: *Walk, file: glint.Project.FileId, token: Ast.TokenIndex) ?glint.Scope.Id {
+    fn scopeAt(w: *Walk, file: At, token: Ast.TokenIndex) ?glint.Scope.Id {
         const scopes = w.project.scopes(w.handle(file)) catch return null;
         var best = &scopes[0];
         for (scopes) |*scope| {
@@ -1274,12 +1514,12 @@ const Walk = struct {
 
     /// The tokens of `node`, one space apart, doc comments left out, each name as `canonical`
     /// gives it.
-    fn tokens(w: *Walk, file: glint.Project.FileId, t: *const Ast, node: Ast.Node.Index) ![]const u8 {
+    fn tokens(w: *Walk, file: At, t: *const Ast, node: Ast.Node.Index) ![]const u8 {
         return w.span(file, t, t.firstToken(node), t.lastToken(node), &.{}, 0);
     }
 
     /// `tokens` of the type at `node`, which a caller meets as `met` says.
-    fn typeText(w: *Walk, file: glint.Project.FileId, t: *const Ast, node: Ast.Node.Index, met: Met) ![]const u8 {
+    fn typeText(w: *Walk, file: At, t: *const Ast, node: Ast.Node.Index, met: Met) ![]const u8 {
         const outer = w.met;
         defer w.met = outer;
         w.met = met;
@@ -1290,7 +1530,7 @@ const Walk = struct {
     /// left out. Once the walk knows `names`, a name a declaration binds is written as what it
     /// comes to (`canonical`), so respelling a type through an alias changes no line, and
     /// changing what a private alias names does.
-    fn span(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, skipped: []const Ast.TokenIndex, depth: usize) anyerror![]const u8 {
+    fn span(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, skipped: []const Ast.TokenIndex, depth: usize) anyerror![]const u8 {
         var out: std.Io.Writer.Allocating = .init(w.a);
         var token = first;
         while (token <= last) : (token += 1) {
@@ -1313,6 +1553,11 @@ const Walk = struct {
             const resolving = w.names != null and depth <= max_depth;
             const chain = if (resolving) chainEnd(t, token, last) else token;
             if (resolving and nameStart(t, token)) {
+                if (try w.typeCalled(file, t, token, last)) |type_named| {
+                    try out.writer.writeAll(type_named.path);
+                    token = type_named.last;
+                    continue;
+                }
                 try out.writer.writeAll(try w.canonical(file, t, token, chain, depth));
                 token = chain;
             } else try out.writer.writeAll(t.tokenSlice(token));
@@ -1320,10 +1565,56 @@ const Walk = struct {
         return out.written();
     }
 
+    /// The type a call makes, or one declared in it (`List(u8)`, `List(u8).Node`), that `file` names
+    /// from `first`, by the public path both surfaces have for it, and the last token of its name.
+    /// Null where nothing that starts there has one.
+    fn typeCalled(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?struct { path: []const u8, last: Ast.TokenIndex } {
+        const names = w.names orelse return null;
+        var longest: ?struct { path: []const u8, last: Ast.TokenIndex } = null;
+        var end = chainEnd(t, first, last);
+        while (try w.callAt(file, t, first, end)) |call| {
+            end = t.lastToken(call);
+            if (end > last) break;
+            if (try w.instance(file, call, 0)) |place| if (names.both.get(place)) |path| {
+                longest = .{ .path = path, .last = end };
+            };
+            while (end + 2 <= last and t.tokenTag(end + 1) == .period and t.tokenTag(end + 2) == .identifier) {
+                end += 2;
+                const node = try w.chainNode(file, t, first, end) orelse break;
+                switch (w.resolve(file, node, 0)) {
+                    .container => |place| if (names.get(place)) |path| {
+                        longest = .{ .path = path, .last = end };
+                    },
+                    .expression => {},
+                }
+            }
+        }
+        const found = longest orelse return null;
+        return .{ .path = found.path, .last = found.last };
+    }
+
+    /// The call of `file` whose function is what `first..last` spells.
+    fn callAt(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
+        const ends = w.calls.get(file.file) orelse made: {
+            const index = try w.a.alloc(Ast.Node.OptionalIndex, t.tokens.len);
+            @memset(index, .none);
+            for (0..t.nodes.len) |n| {
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(n)); // safe: under the tree's nodes
+                var buffer: [1]Ast.Node.Index = undefined;
+                const call = t.fullCall(&buffer, node) orelse continue;
+                index[t.lastToken(call.ast.fn_expr)] = node.toOptional();
+            }
+            try w.calls.put(w.a, file.file, index);
+            break :made index;
+        };
+        const node = ends[last].unwrap() orelse return null;
+        return if (t.firstToken(node) == first) node else null;
+    }
+
     /// The error set `file` writes from `token`, the whole of it: `error{...}`, sets merged by
     /// `||`, or either in parentheses, ending by `last`. Null where none starts there.
-    fn errorSet(w: *Walk, file: glint.Project.FileId, t: *const Ast, token: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
-        const starts = w.sets.get(file) orelse made: {
+    fn errorSet(w: *Walk, file: At, t: *const Ast, token: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
+        const starts = w.sets.get(file.file) orelse made: {
             const index = try w.a.alloc(Ast.Node.OptionalIndex, t.tokens.len);
             @memset(index, .none);
             for (0..t.nodes.len) |n| {
@@ -1334,7 +1625,7 @@ const Walk = struct {
                 if (index[first].unwrap()) |known| if (t.lastToken(known) >= t.lastToken(node)) continue;
                 index[first] = node.toOptional();
             }
-            try w.sets.put(w.a, file, index);
+            try w.sets.put(w.a, file.file, index);
             break :made index;
         };
         const node = starts[token].unwrap() orelse return null;
@@ -1352,7 +1643,7 @@ const Walk = struct {
 
     /// The error set at `node` of `file` as what it holds, however it is written: its names, listed
     /// by itself or by the package's sets it merges, then the sets of elsewhere.
-    fn setText(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) ![]const u8 {
+    fn setText(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) ![]const u8 {
         const held = try w.gather(file, node, depth);
         // It holds every other.
         for (held.others) |other| if (std.mem.eql(u8, other, "anyerror")) return other;
@@ -1364,7 +1655,7 @@ const Walk = struct {
 
     /// What the set at `node` holds, worked out once however many signatures name it: a package's
     /// widest set merges most of its others, and each of its functions has it.
-    fn gather(w: *Walk, file: glint.Project.FileId, node: Ast.Node.Index, depth: usize) anyerror!Held {
+    fn gather(w: *Walk, file: At, node: Ast.Node.Index, depth: usize) anyerror!Held {
         const place: Place = .{ .file = file, .node = node };
         if (w.held.get(place)) |known| return known;
         const t = try w.tree(file);
@@ -1416,13 +1707,13 @@ const Walk = struct {
     /// expression it comes to, a function's parameter by its place, and anything the package
     /// does not declare as it is spelled. A type chosen by an expression that names others so
     /// chosen, or itself, is named as a container is and has a line of its own (`isApart`).
-    fn canonical(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) ![]const u8 {
+    fn canonical(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) ![]const u8 {
         const spelled = try w.span(file, t, first, last, &.{}, max_depth + 1);
         const names = w.names orelse return spelled;
         if (depth > max_depth) return spelled;
         if (t.tokenTag(first) == .builtin) {
             const place = w.enclosing(file, first) orelse return spelled;
-            return names.get(place) orelse spelled;
+            return names.of.get(place) orelse spelled;
         }
         const found = try w.chainNode(file, t, first, last);
         if (try w.parameter(file, t, first, found != null)) |place| {
@@ -1437,6 +1728,10 @@ const Walk = struct {
                 return written;
             },
             .expression => |place| {
+                if (names.both.count() != 0) {
+                    if (w.function(place.file, place.node, depth)) |called| if (names.both.get(.{ .file = called.inside.file, .node = called.node })) |path| return path;
+                    if (try w.instance(place.file, place.node, depth)) |type_made| if (names.both.get(type_made)) |path| return path;
+                }
                 if (place.file == file and place.node == node) return try w.aliased(file, t, first, last, depth) orelse spelled;
                 if (w.naming) |named| {
                     try named.append(w.a, place);
@@ -1507,7 +1802,7 @@ const Walk = struct {
     /// The name `first..last` of `file`, `Allocator.Error`, spelled from what its first word stands
     /// for where that is a longer name of another package's (`std.mem.Allocator`); null where it
     /// stands for none.
-    fn aliased(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) !?[]const u8 {
+    fn aliased(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex, depth: usize) !?[]const u8 {
         if (first == last) return null;
         const word = try w.chainNode(file, t, first, first) orelse return null;
         const place = switch (w.resolve(file, word, depth)) {
@@ -1515,8 +1810,16 @@ const Walk = struct {
             .expression => |place| place,
         };
         const target = try w.tree(place.file);
-        if (target.nodeTag(place.node) != .field_access) return null;
+        if (target.nodeTag(place.node) != .field_access and !w.isGiven(file, t, word)) return null;
         return try w.a.print("{s} {s}", .{ try w.whole(place, depth + 1), try w.span(file, t, first + 1, last, &.{}, max_depth + 1) });
+    }
+
+    /// Whether `word` of `file` is a parameter that a call followed gives something for.
+    fn isGiven(w: *Walk, file: At, t: *const Ast, word: Ast.Node.Index) bool {
+        const bound = w.binding(file, word, 0) orelse return false;
+        const declarations = w.project.declarations(w.handle(bound.file)) catch return false;
+        const declaration = declarations[@backingInt(bound.index)];
+        return declaration.kind == .parameter and w.standsFor(bound.file, t, declaration.token) != null;
     }
 
     /// Keeps the container at `place`, which a type a caller meets names `written`, where that is
@@ -1538,15 +1841,20 @@ const Walk = struct {
     /// outermost function around it, `##1` the first of a function written inside that one, so
     /// that a parameter renamed changes no line, wherever a type names it. Null where it names
     /// none: a token that is no expression's (`used`) names one only where it declares it.
-    fn parameter(w: *Walk, file: glint.Project.FileId, t: *const Ast, token: Ast.TokenIndex, used: bool) !?[]const u8 {
+    fn parameter(w: *Walk, file: At, t: *const Ast, token: Ast.TokenIndex, used: bool) !?[]const u8 {
         const name = t.tokenSlice(token);
         const scopes = w.project.scopes(w.handle(file)) catch return null;
         const declarations = w.project.declarations(w.handle(file)) catch return null;
         var scope = w.scopeAt(file, token);
-        while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
+        var at = file;
+        while (scope) |s| : ({
+            at = w.outside(at, t, scopes[@backingInt(s)]);
+            scope = scopes[@backingInt(s)].parent;
+        }) {
             const index = scopes[@backingInt(s)].names.get(name) orelse continue;
             const declaration = declarations[@backingInt(index)];
             if (declaration.kind != .parameter or (!used and declaration.token != token)) return null;
+            if (w.standsFor(at, t, declaration.token) != null) return null;
             var buffer: [1]Ast.Node.Index = undefined;
             const proto = t.fullFnProto(&buffer, scopes[@backingInt(s)].node) orelse return null;
             var place: usize = 1;
@@ -1556,8 +1864,12 @@ const Walk = struct {
             } else return null;
             var level: usize = 1;
             var outer = scopes[@backingInt(s)].parent;
+            at = w.outside(at, t, scopes[@backingInt(s)]);
             while (outer) |o| : (outer = scopes[@backingInt(o)].parent) {
-                if (scopes[@backingInt(o)].kind == .function) level += 1;
+                const beyond = w.outside(at, t, scopes[@backingInt(o)]);
+                // The function a call was followed into is no function of the type it makes.
+                if (scopes[@backingInt(o)].kind == .function and beyond == at) level += 1;
+                at = beyond;
             }
             const marks = try w.a.alloc(u8, level);
             @memset(marks, '#');
@@ -1570,8 +1882,8 @@ const Walk = struct {
     /// token no other ends at (an identifier at its name, a field access at its member), so the
     /// file's are indexed by it once, where a search of every node for each name a signature
     /// spells made the surface of a package of relic's size a minute's work.
-    fn chainNode(w: *Walk, file: glint.Project.FileId, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
-        const ends = w.chains.get(file) orelse made: {
+    fn chainNode(w: *Walk, file: At, t: *const Ast, first: Ast.TokenIndex, last: Ast.TokenIndex) !?Ast.Node.Index {
+        const ends = w.chains.get(file.file) orelse made: {
             const index = try w.a.alloc(Ast.Node.OptionalIndex, t.tokens.len);
             @memset(index, .none);
             for (t.nodes.items(.tag), 0..) |tag, n| {
@@ -1593,7 +1905,7 @@ const Walk = struct {
                     };
                 }
             }
-            try w.chains.put(w.a, file, index);
+            try w.chains.put(w.a, file.file, index);
             break :made index;
         };
         const node = ends[last].unwrap() orelse return null;
@@ -1601,12 +1913,17 @@ const Walk = struct {
     }
 
     /// The container `@This()` at `token` of `file` names: the innermost one around it.
-    fn enclosing(w: *Walk, file: glint.Project.FileId, token: Ast.TokenIndex) ?Place {
+    fn enclosing(w: *Walk, file: At, token: Ast.TokenIndex) ?Place {
         const scopes = w.project.scopes(w.handle(file)) catch return null;
+        const t = w.tree(file) catch return null;
         var scope = w.scopeAt(file, token);
-        while (scope) |s| : (scope = scopes[@backingInt(s)].parent) {
-            if (s == scopes[0].id) return .{ .file = file, .node = .root };
-            if (scopes[@backingInt(s)].kind == .container) return .{ .file = file, .node = scopes[@backingInt(s)].node };
+        var at = file;
+        while (scope) |s| : ({
+            at = w.outside(at, t, scopes[@backingInt(s)]);
+            scope = scopes[@backingInt(s)].parent;
+        }) {
+            if (s == scopes[0].id) return .{ .file = at, .node = .root };
+            if (scopes[@backingInt(s)].kind == .container) return .{ .file = at, .node = scopes[@backingInt(s)].node };
         }
         return null;
     }
@@ -1652,13 +1969,20 @@ const Walk = struct {
                 node = t.nodeData(node).node;
             } else break;
         }
-        switch (w.resolve(inside.file, node, 0)) {
+        switch (w.reach(inside.file, node, 0) catch return .written) {
             .container => |place| if (place.file == inside.file and place.node == inside.node) return .not,
             .expression => {},
         }
         return if (held) .read else .written;
     }
 };
+
+/// The `fn` of the function whose scope `scope` is; null for any other scope.
+fn functionToken(t: *const Ast, scope: glint.Scope) ?Ast.TokenIndex {
+    if (scope.kind != .function) return null;
+    var buffer: [1]Ast.Node.Index = undefined;
+    return (t.fullFnProto(&buffer, scope.node) orelse return null).ast.fn_token;
+}
 
 /// Whether `token` starts a name: an identifier no `.` comes before, or `@This`.
 fn nameStart(t: *const Ast, token: Ast.TokenIndex) bool {
@@ -2202,6 +2526,178 @@ test "a function a constant gives another name is listed as the function, by wha
     try std.testing.expectEqual(0, in_place.added.len);
 }
 
+test "a declaration moved into a function that types share is the one it was" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // strand's formats: `parse` and its errors, written out in each and then made for each.
+    const outside =
+        \\pub const json = struct {
+        \\    pub const Options = struct { depth: usize = 8 };
+        \\
+    ;
+    const second =
+        \\pub const cbor = struct {
+        \\    pub const Options = struct { strict: bool = false };
+        \\
+    ;
+    const shared =
+        \\pub fn Parsed(comptime T: type) type { return struct { value: T }; }
+        \\const owner = struct { const Parsed = @import("root.zig").Parsed; };
+        \\
+    ;
+    const spelled_out =
+        \\    pub fn Error(comptime T: type) type { return error{Bad} || T.Error; }
+        \\    pub fn parse(comptime T: type, input: []const u8, options: Options) Error(T)!Parsed(T) { _ = input; _ = options; unreachable; }
+        \\};
+        \\
+    ;
+    const given =
+        \\    const Calls = Shared(struct { const Wire = Options; });
+        \\    pub const Error = Calls.Error;
+        \\    pub const parse = Calls.parse;
+        \\};
+        \\
+    ;
+    const calls =
+        \\fn Shared(comptime Format: type) type {
+        \\    return struct {
+        \\        const Settings = Format.Wire;
+        \\        pub fn Error(comptime T: type) type { return error{Bad} || T.Error; }
+        \\        pub fn parse(comptime T: type, input: []const u8, settings: Settings) Error(T)!owner.Parsed(T) { _ = input; _ = settings; unreachable; }
+        \\    };
+        \\}
+        \\
+    ;
+    const before = shared ++ outside ++ spelled_out ++ second ++ spelled_out;
+    const after = shared ++ outside ++ given ++ second ++ given ++ calls;
+    for ([_]Change{ try compared(a, before, after), try compared(a, after, before) }) |change| {
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.removed));
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.added));
+    }
+    // One more parameter there is a change of both.
+    const wider = try std.mem.replaceOwned(u8, a, after, "input: []const u8, settings", "input: []const u8, more: u8, settings");
+    const changed = try compared(a, after, wider);
+    try std.testing.expectEqualStrings(
+        \\pkg.cbor.parse fn ( comptime type , [ ] const u8 , pkg.cbor.Options ) pkg.cbor.Error ( #1 ) ! pkg.Parsed ( #1 )
+        \\pkg.json.parse fn ( comptime type , [ ] const u8 , pkg.json.Options ) pkg.json.Error ( #1 ) ! pkg.Parsed ( #1 )
+    , try std.mem.join(a, "\n", changed.removed));
+}
+
+test "a container that a private function makes of a type's own rules is the one written out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // xenoglyph's `word.Iterator` and `sentence.Iterator`.
+    const written =
+        \\pub const Iterator = struct {
+        \\    bytes: []const u8,
+        \\    at: usize = 0,
+        \\    pub fn init(bytes: []const u8) Iterator { return .{ .bytes = bytes }; }
+        \\    pub fn next(it: *Iterator) ?Span { _ = it; return null; }
+        \\};
+        \\
+    ;
+    const uses =
+        \\pub const Span = struct { start: usize };
+        \\pub fn iterate(bytes: []const u8) Iterator { return .init(bytes); }
+        \\
+    ;
+    const made =
+        \\pub const Iterator = Segments(struct { pub const endOf = end; });
+        \\fn end(at: usize) usize { return at; }
+        \\fn Segments(comptime Rules: type) type {
+        \\    return struct {
+        \\        bytes: []const u8,
+        \\        at: usize = 0,
+        \\        const Self = @This();
+        \\        pub fn init(bytes: []const u8) Self { return .{ .bytes = bytes }; }
+        \\        pub fn next(it: *Segments(Rules)) ?Span { it.at = Rules.endOf(it.at); return null; }
+        \\    };
+        \\}
+        \\
+    ;
+    for ([_]Change{ try compared(a, uses ++ written, uses ++ made), try compared(a, uses ++ made, uses ++ written) }) |change| {
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.removed));
+        try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", change.added));
+    }
+    const less = try compared(a, uses ++ made, try std.mem.replaceOwned(u8, a, uses ++ made, "pub fn init", "fn init"));
+    try std.testing.expectEqualStrings("pkg.Iterator.init fn ( [ ] const u8 ) pkg.Iterator", try std.mem.join(a, "\n", less.removed));
+}
+
+test "a type a call makes is named alike however the call is written, and a parameter as what it is given" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const lists =
+        \\pub fn List(comptime Item: type, comptime size: usize) type {
+        \\    return struct {
+        \\        pub const Node = struct { item: Item };
+        \\        items: [size]Item,
+        \\        pub fn map(list: @This(), comptime To: type, each: *const fn (Item) To) [size]To { _ = list; _ = each; unreachable; }
+        \\    };
+        \\}
+        \\const Text = []const u8;
+        \\
+    ;
+    const named = lists ++
+        \\pub const Names = List(Text, 4);
+        \\pub fn first(names: Names) Names.Node { _ = names; unreachable; }
+        \\pub fn other(list: List(u8, 2)) void { _ = list; }
+        \\
+    ;
+    const lines = try surfaceOf(a, &.{.{ "src/root.zig", named }});
+    for ([_][]const u8{
+        "pkg.Names.items field: [ 4 ] [ ] const u8",
+        "pkg.Names.Node.item field: [ ] const u8",
+        "pkg.Names.map fn ( pkg.Names , comptime type , * const fn ( [ ] const u8 ) #2 ) [ 4 ] #2",
+        "pkg.first fn ( pkg.Names ) pkg.Names.Node",
+        "pkg.other fn ( pkg.List ( u8 , 2 ) ) void",
+    }) |expected| {
+        for (lines) |line| {
+            if (std.mem.eql(u8, line, expected)) break;
+        } else {
+            std.debug.print("no line {s} in\n{s}\n", .{ expected, try std.mem.join(a, "\n", lines) });
+            return error.TestUnexpectedResult;
+        }
+    }
+    const respelled = try compared(a, named, lists ++
+        \\pub const Names = List([]const u8, 4);
+        \\pub fn first(names: List(Text, 4)) List([]const u8, 4).Node { _ = names; unreachable; }
+        \\const Own = List;
+        \\pub fn other(list: Own(u8, 2)) void { _ = list; }
+        \\
+    );
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", respelled.removed));
+    try std.testing.expectEqualStrings("", try std.mem.join(a, "\n", respelled.added));
+    // A name given to a type a signature spells by its call changes no line of the signature.
+    const aliased = try compared(a, named, named ++ "pub const Pair = List(u8, 2);\n");
+    try std.testing.expectEqual(0, aliased.removed.len);
+    for (aliased.added) |line| try std.testing.expect(std.mem.startsWith(u8, line, "pkg.Pair"));
+}
+
+test "a type whose function makes it of itself ends the walk" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const lines = try surfaceOf(a, &.{.{
+        "src/root.zig",
+        \\pub const Chain = Link(u8);
+        \\fn Link(comptime T: type) type {
+        \\    return struct {
+        \\        pub const Same = Link(T);
+        \\        pub const Longer = Link([]T);
+        \\        pub const Turned = Back(T);
+        \\        item: T,
+        \\    };
+        \\}
+        \\fn Back(comptime T: type) type { return struct { pub const Again = Link(*T); item: T }; }
+        \\pub const Endless = Loop(u8);
+        \\fn Loop(comptime T: type) type { return Loop(T); }
+    }});
+    try std.testing.expect(lines.len >= 5);
+}
+
 test "a tag of an enum or a bare field of a union written in a type names nothing, whatever the file imports by its name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2387,7 +2883,7 @@ test "a container that is gone is listed, those in it too; one moved whole, one 
     defer arena.deinit();
     const a = arena.allocator();
     const held = "pub const Digests = struct { gpa: u8 = 0, pub const Inner = struct { n: u8 = 0 }; pub fn of() void {} };\n";
-    const kept = "pub const Kept = struct { pub fn run() void {} };\npub fn plain() void {}\n";
+    const kept = "pub const Kept = struct { pub fn run() void {} };\npub fn oneWord() void {}\n";
     const gone = (try compared(a, held ++ kept, "pub const Kept = struct {};\n")).containers;
     try std.testing.expectEqual(@as(usize, 2), gone.len);
     for (gone) |container| try std.testing.expect(std.mem.startsWith(u8, container, "pkg.Digests"));

@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The release check lists a type that a call makes (`pub const Words = Segments(Rules)`) by its members, and a function or a type declared in one (`pub const parse = Calls.parse`) as what it is there, each parameter as what the call gives for it. It wrote the call, so a declaration moved into a function that several types share read as removed and asked for a Breaking entry, and a change made there was not seen. A call of a public function that returns a type is named by the function's public path, whichever name it is spelled with.
 - The toolchain job takes the Maker the repository keeps for its machine, as every other job does. It compiled one before each build from source, 65 s of its ten minutes, and a slow machine ran out of them.
 - A job that compiles a suite apart runs four of the build's own tools at once. It started every one that was ready: 64 of Cupola's shader compilers held 12 GB of the runner's memory.
 - A job that compiles a suite apart records its runs for the target its options name (`-Dtarget`, `-Dcpu`). It took the target of the first test it met: where that was a tool's, built for the build's own machine, a right program was refused, or the runs were recorded for the compiling runner's own CPU.

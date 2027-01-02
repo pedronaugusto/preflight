@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.31.0] - 2027-01-02
+
 ### Breaking
 
 - The policy in `ci/preflight.json` is named `"policy": "strict"`. The name it had is refused, and the refusal says what to write. What it holds a project to is as it was: glint's profile `strict` as a floor, the hardened runs, a fuzz target for every parser and ReleaseSafe releases.
